@@ -32,6 +32,23 @@
 <li>After Forget this session, the file that holds the tabs you closed before stays on disk until the next start. Someone who has your profile folder can read the addresses in it until then. It is Chromium's own behaviour, and we plan to fix it in Release 4.</li>
 <li>Pointer lock was not tested. Stop screen takeovers also handles it, but that needs a real person to click, and in our real-window test every request was refused. Keyboard lock and fullscreen takeovers were tested in a real window.</li>
 </ul>
+<h2>The Passport</h2><ul>
+<li>The Passport knows only what is on this computer. It cannot tell how old a site is or who runs it. A scam site you went to on two earlier days, by typing it or from a bookmark, reads Known site unless it is on the scam list.</li>
+<li>A visit a site made by itself in another tab, before this tab first showed it, still counts toward Known site.</li>
+<li>A page can raise "You have visited this site N times" by loading itself again. That count is only shown; it does not decide Known site.</li>
+<li>The card details row looks for card fields marked the standard way. A page can hide its fields from it.</li>
+<li>"I know this site" marks stay when you delete history or use Forget this session. Use Forget this site in the Passport to remove one.</li>
+</ul>
+<h2>Accounts, the Shelf and Earlier tabs</h2><ul>
+<li>Outlook mail, Outlook calendar and OneDrive were opened from Your accounts only while signed out, where they show Microsoft's own sign-in page.</li>
+<li>Pinned sites show a letter, not the site's own icon. The Shelf lists only web sites among them.</li>
+<li>A tab reopened from Earlier comes back without its scroll position or anything you typed into it.</li>
+<li>If you go back to an older version after a newer one has changed the Earlier tabs list, the older version only reads the list and moves no tabs. There, Clear earlier tabs, the 30 days and deleting part of your history do not remove entries; deleting all of your history does.</li>
+<li>Earlier tabs is off until you switch it on, in Settings, Appearance or on the Welcome page.</li>
+</ul>
+<h2>Warnings</h2><ul>
+<li>"Report a mistake" opens our public issues page on GitHub. Posting there needs a GitHub account, and the issue is public. Nothing is sent unless you post it.</li>
+</ul>
 <h2>Sites and media</h2><ul>
 <li>No Widevine. Netflix, Disney+, Spotify web and other DRM media will not play.</li>
 <li>Fingerprint noise can upset sites that read canvas pixels, such as some image editors or captchas. Turn it off on the Protection page.</li>

@@ -23,10 +23,12 @@ boring-core (this project's thin patch layer)
 the built browser
 ```
 
-`boring-core` is deliberately small: as of this writing, 37 patch files
-under `boring-core/patches/`, applied in order by
-`boring-core/tools/apply.py`, plus a set of new files copied into the tree
-(`boring-core/components/boring/*` and related overlays). Keeping the
+`boring-core` is kept small: patch files under `boring-core/patches/`,
+applied in order by `boring-core/tools/apply.py` (the README gives the
+count for the current release), plus new files copied into the tree
+(`boring-core/components/boring/*` and the overlays under
+`boring-core/chromium_src/`). New features go in our own files where they
+can, with thin hooks in Chromium's. Keeping the
 patch set small matters for one practical reason: Chromium ships security
 fixes on its own schedule, and a smaller delta is faster to re-merge onto
 a new upstream version.
@@ -35,7 +37,8 @@ a new upstream version.
 
 - **New WebUI surfaces**, under `chrome://boring-*` and wired into
   settings: a Protection page, a first-run welcome screen, a new tab page
-  with a search engine picker, an on-click summary panel, and reader mode.
+  (pinned sites, recent pages, account chips; no search box), an on-click
+  summary panel, and reader mode.
   A scam warning page shows for sites on the built-in scam list, and for
   sites Quad9 blocks while it is the secure DNS provider.
 - **Engine-level ad and tracker blocking**, via a small Rust static
@@ -73,8 +76,17 @@ a new upstream version.
   manifest first. Until a newer lists release is published, the browser
   keeps the lists it shipped with.
 - **UI shape changes**: toolbar, tab shape, omnibox shape, settings page
-  layout, all applied as patches against Chromium's own UI code rather
-  than a bolted-on overlay.
+  layout, colours, icons and the main menu, all applied as patches against
+  Chromium's own UI code rather than a bolted-on overlay.
+- **Native window parts** (Views code under `boring-core/chromium_src/`):
+  the Bar (an autocomplete provider that adds open tabs, Settings pages and
+  actions to the address field's results), the accounts button and pop-up
+  (a list of shortcuts kept in a profile pref), the Passport (a tab helper
+  that works out its facts from history, the scam list and site
+  engagement, and a chip in the location bar), the Shelf side panel, side
+  tabs in it, and Earlier tabs (a per-profile service that moves idle tabs
+  into a file in the profile and back). None of them makes a network
+  request of its own.
 - **Branding**: the name, icon and colour scheme, applied through
   `branding-resources.patch` and `boring-core/tools/rebrand.py`.
 

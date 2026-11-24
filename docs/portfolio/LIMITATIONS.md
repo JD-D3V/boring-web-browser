@@ -80,6 +80,37 @@ is published the browser keeps the lists it shipped with. EasyList and EasyPriva
 
 None of these has been tested on a built release yet.
 
+## The new window is new
+
+Release 3 brings a new look and new parts: the Bar, accounts, the
+Passport, the Shelf, side tabs and Earlier tabs. Each has its own smoke
+test on the built browser. Some parts were not tested in a running
+browser:
+
+- Pinned and grouped tabs never moving to Earlier is checked in the code
+  only. No test can pin or group a tab without sending input.
+- The Shelf's tab groups, reading list and bookmarks rows, and the pinned
+  tiles in side tabs.
+- Outlook mail, Outlook calendar and OneDrive were opened from Your
+  accounts only while signed out.
+
+The Passport works only from what is on this computer. It cannot tell how
+old a site is or who runs it. Its rules and their limits:
+
+- "Known site" means you marked the site, or visited it on two or more
+  earlier days. A day counts only for a visit you started, or one from
+  before this tab first showed the site. A visit a site made by itself in
+  another tab before that still counts.
+- "You have visited this site N times" counts every visit, so a page can
+  raise it by loading itself again. It does not decide Known site.
+- The card details row looks for card fields marked the standard way. A
+  page can hide its fields from it.
+- "I know this site" marks stay after history is deleted. Forget this site
+  in the Passport removes one.
+
+Earlier tabs keeps each tab's address and title, not its scroll position
+or anything typed into it.
+
 ## Not in this release
 
 - Sync. `sync-server/` is a separate Go server. The browser does not use it.
@@ -90,7 +121,9 @@ None of these has been tested on a built release yet.
 ungoogled-chromium removes Google's background calls, and this project adds
 no telemetry. The browser still contacts some services on its own, such as
 Quad9 for DNS. Each release lists what a network audit saw on that build.
-That audit covers the paths it exercised, not every code path.
+That audit covers the paths it exercised, not every code path. Release 3's
+new parts add no connection of their own; the audit has a run with
+accounts in the list for that.
 
 The common screen size reaches scripts only. A page that uses CSS media
 queries such as device-width can still read the real screen size.

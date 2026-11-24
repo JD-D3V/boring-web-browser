@@ -30,7 +30,8 @@ defaults and a calmer UI. It is not a new engine.
   media queries can still read the real screen size.
 - Tracking parameters removed from links to other sites. The list comes
   from Brave; `utm_` tags are kept.
-- DuckDuckGo search, with a picker on the new tab page.
+- DuckDuckGo search. To pick another engine, use the icon at the left of
+  the address field on a new tab.
 - Cookie banners blocked, and answered with no where a page asks.
 - Tracking redirects and AMP copies skipped, so a link opens the real page.
 - Stop screen takeovers. A page cannot lock your keyboard or screen
@@ -55,8 +56,9 @@ Also there:
   pop-up blocker stays on. The Protection page lists these sites. The
   shield also shows what was blocked on the page, and has Forget this
   site, clear on close and never sleep for that site.
-- Fire button: forget this session after one confirmation. It clears the
-  history, cookies, storage and cache since the browser last started.
+- Forget this session, from the Forget button on the toolbar, after one
+  confirmation. It clears the history, cookies, storage and cache since
+  the browser last started.
 - Keep a copy in a folder: your bookmarks and a settings file, copied one
   way into a folder you pick. Loading from it happens only when you click,
   only adds, and no passwords are copied.
@@ -77,6 +79,34 @@ Also there:
   dictionary as a fallback. No download.
 - Import from Chrome or Edge: bookmarks, history and search engines you
   added. Never passwords or cookies.
+
+## The window
+
+- Soft white in light mode, charcoal in dark. Settings, Appearance offers
+  the Looks Soft white, Slate and Dusk (always dark), eight accent colours
+  and Custom. The system font, no downloaded font.
+- The toolbar: Forget, Protected, Downloads, your accounts and the menu.
+  Right-click it for Customize toolbar.
+- The new tab page: pinned sites, "Pick up where you left off" and a
+  Protection line. It has no search box; the address field is the search.
+- The Bar: the address field also finds open tabs, Settings pages and
+  things to do, in groups (Do, Open tabs, Settings, Search). Ctrl+K puts
+  you in it.
+- Accounts: Mail, Calendar and Files for each account you add, from the
+  toolbar and the new tab page. They are shortcuts to each company's own
+  pages. The browser keeps the list on this computer, never sees your
+  password and sends nothing to us.
+- The Passport: a chip in the address field says Known site or New to
+  you. Press it for plain facts about the site, worked out on this
+  computer. Nothing is looked up online.
+- The Shelf: one side panel with pinned sites, tab groups, Earlier tabs,
+  and what you saved and downloaded. With side tabs on, the tab list sits
+  in it and the top tab row goes.
+- Earlier tabs, off until you switch it on: a tab you have not used for a
+  day moves to Earlier and is kept for 30 days. Pinned and grouped tabs
+  never move.
+- Scam warnings keep "Continue anyway" inside "Why was this blocked?", and
+  have a "Report a mistake" link to the public issues page.
 
 ## Updates
 
@@ -114,8 +144,9 @@ Protection page.
 | --- | --- |
 | Blink, V8, the sandbox, site isolation | Chromium, untouched |
 | De-Googling | [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium) |
-| `boring-core/patches/` (81 patches) | Ours. UI shape, settings, new pages, privacy defaults, packaging |
-| `boring-core/components/boring/` | Ours. Blocking, per-site blocking off, Protection page, new tab, welcome, reader, summaries, tracking parameters, updater glue, Chrome and Edge import, store helper setup |
+| `boring-core/patches/` (@@R3_PATCH_COUNT@@ patches) | Ours. UI shape, settings, new pages, privacy defaults, packaging |
+| `boring-core/components/boring/` | Ours. Blocking, per-site blocking off, Protection page, new tab, welcome, reader, summaries, tracking parameters, updater glue, Chrome and Edge import, store helper setup, accounts, the Passport's rules, Earlier tabs' list |
+| `boring-core/chromium_src/` | Ours. Files copied into the Chromium tree: the Bar, the Passport, the Shelf, Earlier tabs, the accounts button, colours and icons |
 | Store helper | [chromium-web-store](https://github.com/NeverDecaf/chromium-web-store) by NeverDecaf, bundled with its self-update address removed and its check interval set to 5 hours |
 | `boring-core/rust/` | Ours. Wraps the third-party `adblock` crate |
 | `boring-core/tools/` | Ours. Apply, rebase, smoke tests, packaging |
@@ -164,8 +195,9 @@ More detail is in [docs/portfolio/BUILD.md](docs/portfolio/BUILD.md).
 
 ## Screenshots
 
-Captured from an earlier build on Chromium 151. The Protection page has
-changed since, so it is not shown.
+Captured from an earlier build on Chromium 151, before Release 3's new
+look. They show the old colours and the old new tab page with its search
+box. The Protection page has changed since, so it is not shown.
 
 | | |
 | --- | --- |

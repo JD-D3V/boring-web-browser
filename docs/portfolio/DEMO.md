@@ -29,12 +29,13 @@ the project (no marketing language).
 ## Scenes
 
 1. **Launch and new tab** (~15s). Cold start to the new tab page. Shows
-   startup time and the actual new-tab UI (search box, shortcuts, the "B"
-   mark, "Just a Browser." / "Find what you came for.").
+   startup time and the actual new-tab UI (pinned sites, "Pick up where
+   you left off", the Protection line; the address field is the search).
 
 2. **Ordinary browsing with protection on** (~30s). Navigate to a couple
-   of ordinary sites. Shows the protection indicator in the toolbar
-   staying green/on, nothing intrusive.
+   of ordinary sites. Shows the toolbar's Protected button with its tick,
+   and the Passport chip in the address field (New to you on a first
+   visit), nothing intrusive.
 
 3. **Protection page** (~30s). Open it from the toolbar. Show the rows
    for ads and trackers, dangerous sites (Quad9), HTTPS-first, WebRTC,
