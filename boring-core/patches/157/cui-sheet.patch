@@ -1,152 +1,255 @@
 diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-@@ -829,6 +829,16 @@
-   BrowserLayoutParams params = layout_data_->revised_params;
-   bool needs_exclusion = true;
-   const HorizontalLayout& horizontal_layout = layout_data_->horizontal_layout;
-+  // boring: the page in a rounded sheet (screen C09, cui-sheet): side tabs,
-+  // not fullscreen, no side panel and no split view (both bring Chromium's
-+  // own inset and corners), not the glass frame (left as Chromium draws it).
-+  // Same test in DoPostLayoutVisualAdjustments().
-+  const bool boring_sheet =
-+      layout_data_->tab_strip_type == TabStripType::kVertical &&
-+      !is_fullscreen(layout_data_->window_state) &&
-+      !horizontal_layout.has_side_panel() &&
-+      !horizontal_layout.is_split_view &&
-+      !layout_data_->separator_info.shadow_box && !in_glass_mode();
+@@ -37,6 +37,9 @@
+ #include "chrome/browser/ui/views/frame/layout/browser_view_layout_params.h"
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/frame/shadow_frame_view.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"  // boring: cui-sheet
++#include "chrome/browser/ui/views/frame/multi_contents_background_view.h"  // boring: cui-sheet
++#include "chrome/browser/ui/views/frame/themed_background.h"  // boring: cui-sheet
+ #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/frame/vertical_tab_strip_background_blur_backdrop.h"
+ #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
+@@ -225,6 +228,15 @@
+   VerticalTabStripAnimation vertical_tab_strip_animation;
+   SeparatorInfo separator_info;
+   SidePanelContentAnimation side_panel_content_animation;
++  // boring: screen C09 (cui-sheet). `boring_frame_row`: side tabs, not
++  // fullscreen, not the glass frame; the toolbar row, the bookmarks bar and
++  // the room around the page are the frame colour, one surface with the
++  // list. `boring_sheet`: that, and not split view (which keeps Chromium's
++  // own inset and corners); the info bars and the page are one sheet with
++  // 8 DIP of frame to its right and below and four rounded corners, also
++  // beside a side panel. Set in DoPreLayoutComputations().
++  bool boring_frame_row = false;
++  bool boring_sheet = false;
  
-   const int target_organizer_width =
-       layout_data_->tab_strip_type == TabStripType::kHorizontal
-@@ -997,9 +1007,10 @@
+   double vertical_tabs_top_corner() const {
+     double top_corner = vertical_tab_strip_animation.top_corner;
+@@ -312,6 +324,18 @@
+       info.adjust_for_missing_separator =
+           info.shadow_box && would_have_separator;
+       break;
++  }
++
++  // boring: no line under the toolbar or the bookmarks bar above the sheet;
++  // its rounded top parts it from them (cui-sheet). With a side panel open
++  // the sheet stands in for Chromium's shadow box (its corner pieces are
++  // the toolbar colour and would show on the frame colour), so the page
++  // keeps the same margin and corners as without the panel.
++  if (layout_data_->boring_sheet) {
++    info.shadow_box = false;
++    info.adjust_for_missing_separator = false;
++    info.multi_contents_separator = false;
++    info.top_container_separator = false;
+   }
+ 
+   return info;
+@@ -997,9 +1021,10 @@
                     views().browser_view)) {
      gfx::Rect corner_bounds;
      const double top_corner = layout_data_->vertical_tabs_top_corner();
-+    // boring: not with the sheet; the toolbar and the list are one surface.
++    // boring: not on the frame row; the toolbar and the list are one surface.
      const bool top_corner_visible =
          layout_data_->tab_strip_type == TabStripType::kVertical &&
 -        top_corner > 0.0;
-+        top_corner > 0.0 && !boring_sheet;
++        top_corner > 0.0 && !layout_data_->boring_frame_row;
  
      // The top corner is drawn when the tabstrip goes all the way to the top.
      if (top_corner_visible) {
-@@ -1020,9 +1031,10 @@
+@@ -1020,9 +1045,10 @@
                     views().browser_view)) {
      gfx::Rect corner_bounds;
      const double bottom_corner = layout_data_->vertical_tabs_bottom_corner();
-+    // boring: not with the sheet; the page rounds its own corners.
++    // boring: not on the frame row; the page rounds its own corners.
      const bool bottom_corner_visible =
          layout_data_->tab_strip_type == TabStripType::kVertical &&
 -        bottom_corner > 0.0;
-+        bottom_corner > 0.0 && !boring_sheet;
++        bottom_corner > 0.0 && !layout_data_->boring_frame_row;
      if (bottom_corner_visible) {
        auto preferred =
            views().vertical_tab_strip_bottom_corner->GetPreferredSize();
-@@ -1085,7 +1097,9 @@
+@@ -1085,7 +1111,10 @@
      } else {
        main_background_bounds = params.visual_client_area;
      }
 -    const bool main_background_visibility = horizontal_layout.has_side_panel();
-+    // boring: with the sheet the main background shows as its margin.
++    // boring: on the frame row the main background is the frame colour
++    // around the page (the sheet's margin, split view's gaps).
 +    const bool main_background_visibility =
-+        horizontal_layout.has_side_panel() || boring_sheet;
++        horizontal_layout.has_side_panel() || layout_data_->boring_frame_row;
      main_background_layout =
          &layout.AddChild(views().main_background_region, main_background_bounds,
                           main_background_visibility);
-@@ -1219,8 +1233,9 @@
-   // especially obvious in split view, where turning the separator off provides
-   // the required top padding.
-   const auto& separator_info = layout_data_->separator_info;
-+  // boring: the sheet's rounded top needs no line across it.
-   views().multi_contents_view->SetShouldShowTopSeparator(
--      separator_info.multi_contents_separator);
-+      separator_info.multi_contents_separator && !boring_sheet);
- 
-   // Updating the top, left and right insets for contents container view when
-   // in split view. This is dependent on a number of other browser states.
-@@ -1261,6 +1276,17 @@
-   // force the logic to be updated when multi-contents is fully rolled-out.
-   CHECK(IsParentedToAndVisible(views().multi_contents_view,
-                                views().browser_view));
+@@ -1186,6 +1215,19 @@
+     top_container_layout.bounds =
+         GetTopContainerBoundsInParent(top_container_local_bounds, params);
+     params.SetTop(top_container_layout.bounds.bottom());
++  }
 +
-+  // boring: the sheet's margin, 8 DIP on the trailing side and below, as
-+  // Chromium's own side panel shadow box insets the page. Leading and top
-+  // stay 0: the list and the toolbar already give that room.
-+  if (boring_sheet) {
++  // boring: the sheet (info bars and page) stops 8 DIP short of the
++  // window's trailing edge and its bottom, on the frame colour. Leading and
++  // top stay 0: the list and the top container already give that room. The
++  // toolbar row and the bookmarks bar keep the full width.
++  if (layout_data_->boring_sheet) {
 +    constexpr int kBoringSheetMargin = 8;
-+    const gfx::Insets sheet_insets =
-+        gfx::Insets::TLBR(0, 0, kBoringSheetMargin, kBoringSheetMargin);
++    const gfx::Insets sheet_insets = gfx::Insets::TLBR(
++        0, base::i18n::IsRTL() ? kBoringSheetMargin : 0, kBoringSheetMargin,
++        base::i18n::IsRTL() ? 0 : kBoringSheetMargin);
 +    params.Inset(sheet_insets);
 +    unclipped_contents_region.Inset(sheet_insets);
-+  }
+   }
  
-   // Because side panels have minimum width, in a small browser, it is possible
-   // for the combination of minimum-sized contents pane and minimum-sized side
-@@ -1579,6 +1605,27 @@
+   // Lay out infobar container.
+@@ -1511,6 +1553,11 @@
+       IsParentedTo(views().horizontal_tab_strip_region_view,
+                    views().top_container)) {
+     background->SetPrimaryColor(ui::kColorFrameActive);
++  } else if (layout_data_->boring_frame_row) {
++    // boring: the toolbar row and the bookmarks bar, window buttons
++    // included, are the frame colour on the frame row (cui-sheet), active
++    // and inactive as the list.
++    background->SetPrimaryColor(CustomCornersBackground::FrameTheme());
+   } else {
+     background->SetPrimaryColor(CustomCornersBackground::ToolbarTheme());
+   }
+@@ -1572,6 +1619,13 @@
+   layout_data_->organizer_panel_animation = CalculateOrganizerPanelAnimation();
+   layout_data_->vertical_tab_strip_animation =
+       CalculateVerticalTabStripAnimation();
++  // boring: the page in a rounded sheet (screen C09, cui-sheet); see
++  // TransientLayoutData.
++  layout_data_->boring_frame_row =
++      layout_data_->tab_strip_type == TabStripType::kVertical &&
++      !is_fullscreen(layout_data_->window_state) && !in_glass_mode();
++  layout_data_->boring_sheet = layout_data_->boring_frame_row &&
++                               !layout_data_->horizontal_layout.is_split_view;
+   layout_data_->separator_info = CalculateSeparatorInfo();
+   layout_data_->side_panel_content_animation =
+       CalculateSidePanelContentAnimation();
+@@ -1579,6 +1633,48 @@
  
  void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      const BrowserLayoutParams& params) {
-+  // boring: the page in a rounded sheet (screen C09, cui-sheet); the same
-+  // test as in CalculateProposedLayout().
-+  const bool boring_sheet =
-+      layout_data_->tab_strip_type == TabStripType::kVertical &&
-+      !is_fullscreen(layout_data_->window_state) &&
-+      !layout_data_->horizontal_layout.has_side_panel() &&
-+      !layout_data_->horizontal_layout.is_split_view &&
-+      !layout_data_->separator_info.shadow_box && !in_glass_mode();
-+  if (boring_sheet) {
-+    // All four corners at 10 DIP, through the same rounding Chromium uses
-+    // for split view and the glass frame (it clips the page itself).
++  // boring: the sheet's corners (screen C09, cui-sheet), 10 DIP. The top two
++  // are on the top-most part of the sheet: the info bars when they show
++  // (their container is clipped to rounded top corners), else the page;
++  // the bottom two are on the page. The page is rounded through the same
++  // call Chromium uses for split view and the glass frame.
++  {
 +    constexpr float kBoringSheetRadius = 10.0f;
-+    views().multi_contents_view->SetBackgroundRadii(gfx::RoundedCornersF(
-+        kBoringSheetRadius, kBoringSheetRadius, kBoringSheetRadius,
-+        kBoringSheetRadius));
-+  } else if (!in_glass_mode() &&
-+             !views().multi_contents_view->GetBackgroundRadii().IsEmpty()) {
-+    // boring: leaving the sheet (top tabs, fullscreen, a side panel).
-+    views().multi_contents_view->SetBackgroundRadii(gfx::RoundedCornersF());
++    const bool sheet = layout_data_->boring_sheet;
++    const bool infobar_on_top =
++        sheet && views().infobar_container &&
++        views().infobar_container->GetVisible() &&
++        !views().infobar_container->bounds().IsEmpty();
++    const float page_top = infobar_on_top ? 0.0f : kBoringSheetRadius;
++    if (sheet) {
++      views().multi_contents_view->SetBackgroundRadii(
++          gfx::RoundedCornersF(page_top, page_top, kBoringSheetRadius,
++                               kBoringSheetRadius));
++    } else if (!in_glass_mode() &&
++               !views().multi_contents_view->GetBackgroundRadii().IsEmpty()) {
++      // Leaving the sheet: top tabs, fullscreen, split view.
++      views().multi_contents_view->SetBackgroundRadii(gfx::RoundedCornersF());
++    }
++    if (InfoBarContainerView* const infobars = views().infobar_container) {
++      if (infobar_on_top) {
++        if (!infobars->layer()) {
++          infobars->SetPaintToLayer();
++          infobars->layer()->SetFillsBoundsOpaquely(false);
++        }
++        const gfx::RoundedCornersF infobar_corners(
++            kBoringSheetRadius, kBoringSheetRadius, 0.0f, 0.0f);
++        if (infobars->layer()->rounded_corner_radii() != infobar_corners) {
++          infobars->layer()->SetRoundedCornerRadius(infobar_corners);
++          infobars->layer()->SetIsFastRoundedCorner(true);
++        }
++      } else if (infobars->layer() &&
++                 !infobars->layer()->rounded_corner_radii().IsEmpty()) {
++        // Only ever made here: back to Chromium's own painting.
++        infobars->DestroyLayer();
++      }
++    }
 +  }
 +
    // If the window goes out of glass mode, these changes won't hurt anything.
    if (in_glass_mode()) {
      gfx::RoundedCornersF content_corners;
-@@ -1709,7 +1756,9 @@
-             frame_color.opacity,
-     };
-     // Vertical tab strip always draws trailing edge.
--    vertical_tabs_outline.trailing = true;
-+    // boring: except beside the sheet, where list, toolbar and margin are one
-+    // surface and the page's own corners part it from them.
-+    vertical_tabs_outline.trailing = !boring_sheet;
-     // Top edge is drawn when the tabstrip is not flush with the edge of the
-     // screen, or with a visual element that provides a natural border.
-     if (animation.expand_on_hover_width > 0.0 || top_corner < 0.0 ||
-@@ -1866,6 +1915,14 @@
+@@ -1718,6 +1814,14 @@
+     }
+     if (animation.expand_on_hover_width > 0.0) {
+       vertical_tabs_outline.bottom = true;
++    }
++    // boring: on the frame row the list, the toolbar row and the room around
++    // the page are one surface; no line parts them (the page's corners do).
++    // A list flying out over the page on hover keeps its outline.
++    if (layout_data_->boring_frame_row &&
++        animation.expand_on_hover_width <= 0.0) {
++      vertical_tabs_outline.trailing = false;
++      vertical_tabs_outline.top = false;
+     }
+     vertical_tabs_background->SetOutline(vertical_tabs_outline);
+ 
+@@ -1866,6 +1970,46 @@
        break;
    }
    toolbar_background->SetCorners(toolbar_corners);
-+  // boring: with the sheet the toolbar row is the frame colour, one surface
-+  // with the list and the margin (screen C09); otherwise Chromium's colour.
-+  if (boring_sheet) {
-+    toolbar_background->SetPrimaryColor(frame_color);
-+  } else {
-+    toolbar_background->SetPrimaryColor(
-+        CustomCornersBackground::ToolbarTheme());
++  // boring: on the frame row the toolbar is the frame colour, one surface
++  // with the list (screen C09); otherwise Chromium's toolbar colour.
++  toolbar_background->SetPrimaryColor(
++      layout_data_->boring_frame_row
++          ? CustomCorners::ColorChoice(CustomCorners::FrameTheme())
++          : CustomCorners::ColorChoice(CustomCorners::ToolbarTheme()));
++
++  // boring: the bookmarks bar paints no colour of its own on the frame row,
++  // so the top container's frame colour shows through it (screen C09); it
++  // gets Chromium's own background back otherwise.
++  if (BookmarkBarView* const bookmarks = views().bookmark_bar) {
++    if (layout_data_->boring_frame_row) {
++      if (bookmarks->background()) {
++        bookmarks->SetBackground(nullptr);
++      }
++    } else if (!bookmarks->background()) {
++      if (auto* const browser_view =
++              views::AsViewClass<BrowserView>(views().browser_view.get())) {
++        bookmarks->SetBackground(
++            std::make_unique<ThemedBackground>(browser_view));
++      }
++    }
++  }
++
++  // boring: in split view on the frame row Chromium's light backing behind
++  // the two pages lets the frame-coloured main background show instead, so
++  // the gaps are the frame colour like the rest of the row (no white strip).
++  for (views::View* const child : views().multi_contents_view->children()) {
++    if (views::IsViewClass<MultiContentsBackgroundView>(child) &&
++        child->layer()) {
++      const float opacity =
++          layout_data_->boring_frame_row &&
++                  layout_data_->horizontal_layout.is_split_view
++              ? 0.0f
++              : 1.0f;
++      if (child->layer()->opacity() != opacity) {
++        child->layer()->SetOpacity(opacity);
++      }
++    }
 +  }
  
    auto* const top_container_background =
        views().top_container->background()->AsA<CustomCornersBackground>();
-@@ -1995,6 +2052,13 @@
+@@ -1995,6 +2139,13 @@
      }
  
      main_background->SetCorners(main_background_corners);
-+    // boring: the sheet's margin is the frame colour; otherwise Chromium's
-+    // toolbar colour, as the view is made.
-+    if (boring_sheet) {
-+      main_background->SetPrimaryColor(frame_color);
-+    } else {
-+      main_background->SetPrimaryColor(CustomCornersBackground::ToolbarTheme());
-+    }
++    // boring: on the frame row the room around the page is the frame colour
++    // (the sheet's margin, a side panel's gaps, split view's gaps); otherwise
++    // Chromium's toolbar colour, as the view is made.
++    main_background->SetPrimaryColor(
++        layout_data_->boring_frame_row
++            ? CustomCorners::ColorChoice(CustomCorners::FrameTheme())
++            : CustomCorners::ColorChoice(CustomCorners::ToolbarTheme()));
    }
  }
  

@@ -112,6 +112,64 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(smoke_sidetabs.rounded_corners(20, square, box, smoke_sidetabs.MAGENTA, 3), 0)
         self.assertIsNone(smoke_sidetabs.colour_box(4, 4, b"\x00" * 64, smoke_sidetabs.MAGENTA))
 
+    @staticmethod
+    def window(w, h, sheet, page, cut, line=False, stray=None):
+        """BGRA of a window: frame grey; the sheet white with the page
+        magenta inside it; the sheet's four corner pixels grey when `cut`;
+        `line` draws a darker row just above the sheet; `stray` paints one
+        white pixel (x, y)."""
+        px = bytearray(b"\xe4\xe8\xea\xff" * (w * h))
+
+        def put(x, y, bgra):
+            px[(y * w + x) * 4:(y * w + x) * 4 + 4] = bgra
+
+        for y in range(sheet[1], sheet[3]):
+            for x in range(sheet[0], sheet[2]):
+                corner = x in (sheet[0], sheet[2] - 1) and y in (sheet[1], sheet[3] - 1)
+                if cut and corner:
+                    continue
+                inside_page = page[0] <= x < page[2] and page[1] <= y < page[3]
+                put(x, y, b"\xff\x00\xff\xff" if inside_page else b"\xff\xff\xff\xff")
+        if line:
+            for x in range(sheet[0], sheet[2]):
+                put(x, sheet[1] - 1, b"\x80\x80\x80\xff")
+        if stray:
+            put(stray[0], stray[1], b"\xff\xff\xff\xff")
+        return bytes(px)
+
+    def test_sheet_facts(self):
+        w, h = 400, 300
+        # List 0-100, toolbar 0-50, info bar 50-80, page 80-292; margin 8.
+        sheet, page = (100, 50, 392, 292), (100, 80, 392, 292)
+        bitmap = self.window(w, h, sheet, page, True)
+        box = smoke_sidetabs.colour_box(w, h, bitmap, smoke_sidetabs.MAGENTA)
+        f = smoke_sidetabs.sheet_facts(w, bitmap, 0, 0, w, h, 1.0, box)
+        self.assertTrue(f["row_ok"])
+        self.assertEqual(f["sheet"], sheet)
+        self.assertTrue(f["infobar"])
+        self.assertEqual(f["corners"], 4)
+        self.assertEqual(f["gaps"], (8, 8))
+        self.assertIsNone(f["margin_bad"])
+        self.assertFalse(f["top_line"])
+        self.assertFalse(f["left_line"])
+        # Square corners, a hairline above, surface colour in the margin.
+        square = smoke_sidetabs.sheet_facts(w, self.window(w, h, sheet, page, False), 0, 0, w, h, 1.0, box)
+        self.assertEqual(square["corners"], 0)
+        lined = smoke_sidetabs.sheet_facts(w, self.window(w, h, sheet, page, True, line=True),
+                                           0, 0, w, h, 1.0, box)
+        self.assertTrue(lined["top_line"])
+        stray = smoke_sidetabs.sheet_facts(w, self.window(w, h, sheet, page, True, stray=(396, 60)),
+                                           0, 0, w, h, 1.0, box)
+        self.assertEqual(stray["margin_bad"], 60)
+        # No info bar: the sheet is the page.
+        alone = self.window(w, h, page, page, True)
+        box = smoke_sidetabs.colour_box(w, h, alone, smoke_sidetabs.MAGENTA)
+        f = smoke_sidetabs.sheet_facts(w, alone, 0, 0, w, h, 1.0, box)
+        self.assertFalse(f["infobar"])
+        self.assertEqual(f["corners"], 4)
+        self.assertTrue(smoke_sidetabs.near((1, 2, 3), (4, 5, 6), 3))
+        self.assertFalse(smoke_sidetabs.near((1, 2, 3), (9, 2, 3), 3))
+
     def test_top_row_tabs(self):
         client = (0, 0, 1280, 800)
         rects = [("Live1", (250, 2, 450, 36)), ("Live2 - Memory usage - 5 MB", (450, 2, 650, 36)),
@@ -131,11 +189,17 @@ class SheetTests(unittest.TestCase):
         files = re.findall(r"^\+\+\+ b/(\S+)", text, re.M)
         self.assertEqual(files, ["chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc"])
         added = "\n".join(added_lines(text))
+        # Top tabs, app and pop-up windows untouched: every look change sits
+        # behind the side tabs flags.
+        for word in ("bool boring_frame_row = false;", "bool boring_sheet = false;"):
+            self.assertIn(word, added, word)
         self.assertIn("boring", added)
-        # Side tabs only, never fullscreen, a side panel, split view or glass.
+        # Side tabs only, never fullscreen, split view or glass; beside a side
+        # panel the sheet stands in for Chromium's shadow box.
         for word in ("TabStripType::kVertical", "!is_fullscreen(layout_data_->window_state)",
-                     "has_side_panel()", "is_split_view", "!in_glass_mode()",
-                     "kBoringSheetMargin = 8", "kBoringSheetRadius = 10.0f"):
+                     "!layout_data_->horizontal_layout.is_split_view", "!in_glass_mode()",
+                     "info.shadow_box = false", "kBoringSheetMargin = 8",
+                     "kBoringSheetRadius = 10.0f"):
             self.assertIn(word, added, word)
 
 

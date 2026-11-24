@@ -28,11 +28,26 @@ What it asserts (nothing is asserted that was not looked at):
      the first loose tab (UI Automation bounds).
  10. The page in a rounded sheet: with cui-sheet.patch in the series the
      page stops 8 DIP (6 to 10) short of the client area's right and bottom
-     edges, with four rounded corners; without it, it runs to both. The
-     page's edges come from its own pixels (painted magenta after the
-     photograph, read with PrintWindow). With the sheet only: in fullscreen
-     it runs to both, maximised it keeps the sheet (both put the window on
-     a monitor for a moment).
+     edges; without it, it runs to both. The page's edges come from its own
+     pixels (painted magenta after the photograph, read with PrintWindow).
+     With the sheet only (sheet_facts, check_sheet): the toolbar row is the
+     list's colour at its left, middle and window buttons; the sheet (the
+     info bar, when WebDriver's automation bar shows, and the page) has four
+     rounded corners, the top two on the info bar when there is one;
+     nothing but frame colour in the 8 DIP right margin from top to bottom;
+     no line above the sheet or between it and the list; the bookmarks bar,
+     shown or hidden, is the frame colour. Light and dark, the bookmarks bar
+     on and off, no info bar, the list narrowed with its toggle, another
+     window in front, maximised (puts the window on a monitor for about two
+     seconds). With Chromium's Customize toolbar side panel open the row
+     stays the frame colour and the page keeps its corners and 8 DIP below
+     (Reading mode's panel did not show in these off-screen test windows,
+     top tabs or side, so it is not used);
+     split view keeps the row the frame colour with no light strip below
+     the pages; a
+     private window holds the sheet; a top tabs window keeps its toolbar
+     colour and its page runs to the edges. Fullscreen is not run (an off
+     screen window does not go fullscreen): the sheet is off there by code.
  11. Ledger 60: side tabs replace the top row. Top tabs at start, switched
      live to side from Settings (chrome.settingsPrivate, as the Tabs row
      writes it) with several tabs open, a second window, back to top, side
@@ -316,6 +331,142 @@ def page_from_pixels(under, b):
     return page, client, scale, rounded_corners(w, bgra, box, MAGENTA, max(4, round(6 * scale)))
 
 
+def pixel(w, bgra, x, y):
+    """RGB of one pixel of a PrintWindow bitmap. Pure."""
+    i = (y * w + x) * 4
+    return (bgra[i + 2], bgra[i + 1], bgra[i])
+
+
+def near(a, b, tol=4):
+    """Two RGB colours within `tol` on every channel. Pure."""
+    return bool(a and b) and all(abs(p - q) <= tol for p, q in zip(a, b))
+
+
+def sheet_facts(w, bgra, ox, oy, cw, ch, scale, page):
+    """What screen C09's look comes to in one PrintWindow bitmap of our
+    window. `ox, oy, cw, ch`: the client area inside the bitmap; `page`:
+    the page's box (left, top, right, bottom exclusive) in the bitmap, found
+    by its magenta. The frame colour is read from the list, 4 DIP in from
+    the window's left edge, half way down. Pure, so it is tested without a
+    browser. Keys:
+      list, row (three toolbar row samples 3 DIP below the top: just right
+      of the list, the middle, inside the window-button block), row_ok;
+      sheet (left, top, right, bottom of info bars + page: the page box
+      grown upward to the first frame-colour pixel), infobar (the sheet
+      starts above the page); corners (how many of the sheet's four corners
+      are rounded: the corner pixel is frame colour while 12 DIP in along
+      both edges is not); gaps (right, bottom DIP to the client's edges);
+      top_dip (the sheet's top below the client's top); bar_ok (when a
+      bar sits above the sheet, 6 DIP above the sheet at three quarters
+      across is frame colour); margin_bad (first y, in DIP, in the 8 DIP
+      margin column 4 DIP from the right edge that is not frame colour, or
+      None); top_line / left_line (any pixel on the row just above the sheet
+      / the column just left of it that is not frame colour: a hairline or
+      a square corner)."""
+    s = scale
+    d = lambda v: max(1, round(v * s))  # noqa: E731
+    frame = pixel(w, bgra, ox + d(4), oy + ch // 2)
+    left, top, right, bottom = page
+    row_y = oy + d(3)
+    xs = (left + d(4), (left + right) // 2, ox + cw - d(70))
+    row = [pixel(w, bgra, x, row_y) for x in xs]
+    probe = left + d(30)
+    sheet_top = top
+    while sheet_top - 1 > oy and not near(pixel(w, bgra, probe, sheet_top - 1), frame):
+        sheet_top -= 1
+    sheet = (left, sheet_top, right, bottom)
+
+    def inside(x, y):
+        return not near(pixel(w, bgra, x, y), frame)
+
+    corners = 0
+    corner_map = ""
+    i = d(12)
+    for cx, cy, dx, dy in ((left, sheet_top, 1, 1), (right - 1, sheet_top, -1, 1),
+                           (left, bottom - 1, 1, -1), (right - 1, bottom - 1, -1, -1)):
+        if not inside(cx, cy) and inside(cx + dx * i, cy) and inside(cx, cy + dy * i):
+            corners += 1
+            corner_map += "R"
+        else:
+            corner_map += "S"
+    margin_bad = None
+    mx = ox + cw - d(4)
+    # From 12 DIP down: the window's own rounded corner sits above that.
+    for y in range(oy + d(12), oy + ch - d(14)):
+        if not near(pixel(w, bgra, mx, y), frame):
+            margin_bad = round((y - oy) / s, 1)
+            break
+    # A hairline on the sheet's top is taken into the sheet by the scan
+    # above; it shows as a top row unlike the rows just below it.
+    middle = range(left + d(12), right - d(12), 3)
+    top_line = (sheet_top > oy + 1 and any(
+        not near(pixel(w, bgra, x, sheet_top - 1), frame) for x in middle)) or all(
+        not near(pixel(w, bgra, x, sheet_top), pixel(w, bgra, x, sheet_top + 2)) for x in middle)
+    left_line = any(not near(pixel(w, bgra, left - 1, y), frame)
+                    for y in range(sheet_top + d(12), bottom - d(12), 3))
+    top_dip = round((sheet_top - oy) / s, 1)
+    bar_ok = near(pixel(w, bgra, left + (right - left) * 3 // 4, sheet_top - d(6)), frame)
+    return {
+        "list": frame, "row": row, "row_ok": all(near(c, frame) for c in row),
+        "sheet": sheet, "infobar": sheet_top < top, "corners": corners,
+        # Top left, top right, bottom left, bottom right: R rounded, S not.
+        "corner_map": corner_map,
+        "gaps": (round((ox + cw - right) / s, 1), round((oy + ch - bottom) / s, 1)),
+        "top_dip": top_dip, "bar_ok": bar_ok, "margin_bad": margin_bad,
+        "top_line": top_line, "left_line": left_line,
+    }
+
+
+def look_of(under, b=None, paint=True, hwnd=None):
+    """sheet_facts of our window now (`hwnd`, else the biggest window of
+    ours), the page painted magenta first."""
+    import ctypes
+    from ctypes import wintypes
+
+    if paint and b is not None:
+        b.run(PAINT_PAGE_JS)
+        time.sleep(0.8)
+    hwnd = hwnd or frame_window(CHROME, under=under)
+    user32 = ctypes.windll.user32
+    w, h, bgra, wr = _print_window(hwnd)
+    rc = wintypes.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(rc))
+    origin = wintypes.POINT(0, 0)
+    user32.ClientToScreen(hwnd, ctypes.byref(origin))
+    scale = (user32.GetDpiForWindow(hwnd) or 96) / 96
+    box = colour_box(w, h, bgra, MAGENTA)
+    if not box:
+        return None
+    return sheet_facts(w, bgra, origin.x - wr[0], origin.y - wr[1], rc.right, rc.bottom, scale, box)
+
+
+def check_sheet(checks, label, f, infobar=None, bar=None):
+    """Assert the sheet of screen C09 (T1 to T4) from sheet_facts."""
+    if f is None:
+        checks(f"{label}: the page was found by its pixels", False, "no magenta")
+        return
+    checks(f"{label}: the toolbar row is the list's colour (left, middle, window buttons)",
+           f["row_ok"], f"list {f['list']} row {f['row']}")
+    checks(f"{label}: the sheet stops 8 DIP short of the right and bottom edges",
+           all(6 <= g <= 10 for g in f["gaps"]), f"gaps {f['gaps']}")
+    checks(f"{label}: the sheet has four rounded corners", f["corners"] == 4,
+           f"{f['corner_map']} (top left, top right, bottom left, bottom right); sheet {f['sheet']}")
+    checks(f"{label}: nothing but the frame colour in the right margin, top to bottom",
+           f["margin_bad"] is None, f"first other pixel at {f['margin_bad']} DIP")
+    checks(f"{label}: no line or square corner above the sheet", not f["top_line"], str(f["sheet"]))
+    checks(f"{label}: no line between the list and the sheet", not f["left_line"], str(f["sheet"]))
+    if infobar is not None:
+        checks(f"{label}: the info bar is {'in' if infobar else 'not in'} the sheet",
+               f["infobar"] == infobar, str(f["sheet"]))
+    if bar is not None:
+        # Toolbar 50 DIP; the bookmarks bar adds about 28 below it.
+        has_bar = f["top_dip"] >= 70
+        checks(f"{label}: the bookmarks bar is {'shown' if bar else 'hidden'} above the sheet",
+               has_bar == bar, f"sheet top {f['top_dip']} DIP")
+        if bar:
+            checks(f"{label}: the bookmarks bar is the frame colour", f["bar_ok"], str(f["list"]))
+
+
 def cdp(b, cmd, params):
     return b._req("POST", f"/session/{b.sid}/goog/cdp/execute", {"cmd": cmd, "params": params})
 
@@ -364,11 +515,14 @@ def handles(b):
     return b._req("GET", f"/session/{b.sid}/window/handles")["value"]
 
 
-def seed_profile(profile, vertical):
-    """A profile with side tabs on, written before the browser starts."""
+def seed_profile(profile, vertical, bookmarks=True):
+    """A profile with side tabs on, written before the browser starts.
+    `bookmarks` False hides the bookmarks bar (it is on by default)."""
     default = Path(profile) / "Default"
     default.mkdir(parents=True, exist_ok=True)
     prefs = {"vertical_tabs": {"enabled": bool(vertical)}}
+    if not bookmarks:
+        prefs["bookmark_bar"] = {"show_on_all_tabs": False}
     (default / "Preferences").write_text(json.dumps(prefs), encoding="utf-8")
 
 
@@ -442,6 +596,8 @@ def run_main(port, out, captures, dark, checks, full):
             # to its right and below; without the patch it runs to the edges.
             # The page's own pixels (painted magenta for the measure, after
             # the photograph) give its edges; UI Automation has no page box.
+            # WebDriver's automation bar is an info bar: here the sheet is the
+            # info bar and the page, the top corners on the info bar.
             shoot(out, dark, captures, checks)
             want = "sheet" if sheet_expected() else "flush"
             page, client, scale, corners = page_from_pixels(under, b)
@@ -450,56 +606,246 @@ def run_main(port, out, captures, dark, checks, full):
                    " (series has cui-sheet.patch: " + str(want == "sheet") + ")",
                    got == want, f"right, bottom gap DIP {gaps}; page {page}; client {client}")
             if want == "sheet":
-                checks(f"{theme}: the sheet has four rounded corners", corners == 4, str(corners))
+                check_sheet(checks, f"{theme}, info bar", look_of(under, b), infobar=True, bar=True)
             if not full:
                 return
             # 5. The toggle narrows the list and widens it again.
             press(under, TOGGLE)
             narrow = wait_for(lambda: width_taken(b) < LIST_WIDTH - 40, 8)
             checks("the toggle narrows the list to icons", bool(narrow), str(width_taken(b)))
+            if sheet_expected():
+                # T10: the sheet holds beside the narrow list. The page is
+                # drawn again first, so it is measured where the narrowing
+                # left it, not mid-way.
+                time.sleep(1.0)
+                b.run("location.reload()")
+                time.sleep(1.5)
+                grab(frame_window(CHROME, under=under), str(Path(out) / f"sidetabs-collapsed-{theme}.png"))
+                check_sheet(checks, "list narrowed", look_of(under, b), infobar=True, bar=True)
             press(under, TOGGLE)
             wide = wait_for(lambda: width_taken(b) >= LIST_WIDTH, 8)
             checks("the toggle widens it again", bool(wide), str(width_taken(b)))
             if not sheet_expected():
-                # Without the sheet there is no margin to lose in fullscreen or
-                # keep when maximised, and nothing to put on a monitor.
+                # Without the sheet there is no margin to keep when maximised,
+                # and nothing to put on a monitor.
                 run_new_tab(b, under, checks)
                 return
-            # In fullscreen the sheet's margin goes away. WebDriver cannot
-            # make an off-screen window fullscreen, so the page asks for it
-            # with a user gesture (DevTools); the window then covers a
-            # monitor for about two seconds.
-            cdp(b, "Runtime.evaluate", {"expression": "document.documentElement.requestFullscreen()",
-                                        "userGesture": True, "awaitPromise": True})
-            time.sleep(1.5)
-            full = b.run("return [innerWidth, innerHeight, screen.width, screen.height, "
-                         "!!document.fullscreenElement]")
-            page, client, scale, _c = page_from_pixels(under, b)
-            got, gaps = sheet_state(page, client, scale)
-            checks("fullscreen: the page fills the screen", bool(full[4]) and full[0] == full[2]
-                   and full[1] == full[3], str(full))
-            checks("fullscreen: the page runs to the edges", got == "flush", f"gaps {gaps}")
-            cdp(b, "Runtime.evaluate", {"expression": "document.exitFullscreen()",
-                                        "userGesture": True, "awaitPromise": True})
-            time.sleep(1.5)
-            # Maximised: the sheet keeps its 8 DIP and corners.
+            # Fullscreen (no sheet, the page fills the screen) is proved by the
+            # code path, not here: an off-screen window does not go
+            # fullscreen, and this test puts no window on a monitor for it.
+            # Maximised: the sheet keeps its 8 DIP and corners. This puts the
+            # window on a monitor for about two seconds.
             rect = b._req("GET", f"/session/{b.sid}/window/rect")["value"]
             try:
                 b._req("POST", f"/session/{b.sid}/window/maximize", {})
                 time.sleep(1.5)
-                page, client, scale, corners = page_from_pixels(under, b)
-                got, gaps = sheet_state(page, client, scale)
-                checks("maximised: the page is " + ("in a sheet" if sheet_expected() else "flush"),
-                       got == ("sheet" if sheet_expected() else "flush"), f"gaps {gaps}")
-                if sheet_expected():
-                    checks("maximised: four rounded corners", corners == 4, str(corners))
-                grab(frame_window(CHROME, under=under), str(Path(out) / "sidetabs-maximised.png"))
+                b.run("location.reload()")
+                time.sleep(1.0)
+                grab(frame_window(CHROME, under=under), str(Path(out) / f"sidetabs-maximised-{theme}.png"))
+                check_sheet(checks, "maximised", look_of(under, b), infobar=True, bar=True)
             except RuntimeError as e:
                 checks("maximised: WebDriver could maximise the window", False, str(e)[:200])
             b._req("POST", f"/session/{b.sid}/window/rect",
                    {k: rect[k] for k in ("x", "y", "width", "height")})
             time.sleep(1.5)
             run_new_tab(b, under, checks)
+
+
+SPLIT_JS = r"""
+// cui-sheet: two tabs in one split view, the split in front (Chromium's own
+// chrome.tabs.createSplit, as smoke_tabs.py makes one).
+window.sceneSplit = async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const [a, b] = await open(['Left page', 'Right page']);
+  await wait(1200);
+  const s = await chrome.tabs.createSplit([a, b]);
+  await chrome.tabs.update(a, {active: true});
+  await wait(800);
+  const x = await chrome.tabs.get(a);
+  const y = await chrome.tabs.get(b);
+  return {made: Number.isInteger(s), same: !!x.splitViewId && x.splitViewId === y.splitViewId};
+};
+"""
+
+
+def row_and_list(under):
+    """(list colour, [toolbar row samples], bitmap facts) of our window
+    without touching the page: for states where the page is not one sheet
+    (a side panel, split view). Samples 3 DIP below the top, just right of
+    the list (found as the first pixel along that row, from 40 DIP in, that
+    is not the list's colour 30 DIP down), the middle, the window buttons."""
+    import ctypes
+    from ctypes import wintypes
+
+    hwnd = frame_window(CHROME, under=under)
+    user32 = ctypes.windll.user32
+    w, h, bgra, wr = _print_window(hwnd)
+    rc = wintypes.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(rc))
+    origin = wintypes.POINT(0, 0)
+    user32.ClientToScreen(hwnd, ctypes.byref(origin))
+    s = (user32.GetDpiForWindow(hwnd) or 96) / 96
+    ox, oy, cw, ch = origin.x - wr[0], origin.y - wr[1], rc.right, rc.bottom
+    frame = pixel(w, bgra, ox + round(4 * s), oy + ch // 2)
+    y = oy + round(3 * s)
+    xs = (ox + round(260 * s), ox + cw // 2, ox + cw - round(70 * s))
+    return frame, [pixel(w, bgra, x, y) for x in xs]
+
+
+def run_sheet_plain(port, out, captures, dark, checks, bookmarks, extras=None):
+    """The sheet with no info bar (no automation bar): the page alone, four
+    rounded corners, the bookmarks bar shown or not. `extras` "panel":
+    Chromium's reading side panel opened (T6); "inactive": the window put
+    behind a second window."""
+    theme = "dark" if dark else "light"
+    label = f"{theme}, no info bar, bookmarks bar {'on' if bookmarks else 'off'}"
+    base = f"http://127.0.0.1:{port}"
+    args = ["--window-size=1280,800"] + (["--force-dark-mode"] if dark else [])
+    with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
+        profile = Path(tmp) / "profile"
+        seed_profile(profile, True, bookmarks=bookmarks)
+        with Browser(headful=True, user_data_dir=str(profile), args=args,
+                     keep_switches=["enable-automation"]) as b:
+            under = DRIVER_PID[0] = b.proc.pid
+            b.get(base + "/Sheet")
+            wait_for(lambda: OPEN_HEADING in names_of(under), 20)
+            time.sleep(1.0)
+            name = f"sheet-{theme}" + ("" if bookmarks else "-nobookmarks") + ".png"
+            grab(frame_window(CHROME, under=under), str(Path(out) / name))
+            check_sheet(checks, label, look_of(under, b), infobar=False, bar=bookmarks)
+            if extras == "panel":
+                # T6: one of Chromium's side panels, Customize toolbar, opened
+                # from Settings, Appearance (as smoke_settings_appearance.py
+                # opens it); then the tab goes back to the plain page.
+                import smoke_settings_appearance as sa  # noqa: PLC0415
+                b.get("chrome://settings/appearance")
+                time.sleep(2.0)
+                b.run(sa.CLICK, ["#customizeToolbar"])
+                checks("side panel: Customize toolbar opened Chromium's side panel", sa.panel_open(b))
+                b.get(base + "/Sheet")
+                time.sleep(2.5)
+                shown = "Close side panel" in names_of(under)
+                checks("side panel: still open on the plain page", shown)
+                grab(frame_window(CHROME, under=under), str(Path(out) / f"sidepanel-{theme}.png"))
+                f = look_of(under, b)
+                if f is None:
+                    checks("side panel: the page was found by its pixels", False, "no magenta")
+                    return
+                checks("side panel: the toolbar row stays the list's colour (left, middle, window buttons)",
+                       f["row_ok"], f"list {f['list']} row {f['row']}")
+                checks("side panel: the page keeps four rounded corners", f["corners"] == 4,
+                       f"{f['corner_map']}; sheet {f['sheet']}")
+                checks("side panel: the page keeps 8 DIP of frame below it", 6 <= f["gaps"][1] <= 10,
+                       f"gaps {f['gaps']}")
+                checks("side panel: no line above the page or beside the list",
+                       not f["top_line"] and not f["left_line"], str(f["sheet"]))
+            if extras != "inactive":
+                return
+            # The window not in front: the row and the list change together.
+            # A small pop-up window takes the front; our window is measured
+            # by its own handle, taken before.
+            main = frame_window(CHROME, under=under)
+            b.run("window.open(arguments[0], 'other', 'popup,width=420,height=320')", [base + "/Other"])
+            time.sleep(2.0)
+            check_sheet(checks, f"{label}, another window in front",
+                        look_of(under, b, paint=False, hwnd=main))
+            grab(main, str(Path(out) / f"sheet-{theme}-inactive.png"))
+
+
+def run_split(port, out, checks):
+    """T6: Chromium's split view on the frame row: the toolbar row stays the
+    frame colour and the room around the two pages is the frame colour (no
+    light backing). Made by the tab groups test extension."""
+    import smoke_tabgroups as tg  # noqa: PLC0415
+
+    with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
+        profile = Path(tmp) / "profile"
+        seed_profile(profile, True)
+        ext = Path(tmp) / "ext"
+        ext.mkdir()
+        tg.write_extension(ext)
+        run_js = ext / "run.js"
+        run_js.write_text(run_js.read_text(encoding="utf-8") + SPLIT_JS, encoding="utf-8")
+        args = ["--window-size=1280,800", "--load-extension=" + str(ext)]
+        with Browser(headful=True, user_data_dir=str(profile), args=args,
+                     keep_switches=["enable-automation"]) as b:
+            under = DRIVER_PID[0] = b.proc.pid
+            tg.run_page(b)
+            made = tg.call(b, "sceneSplit")
+            checks("split: two tabs in one split view", isinstance(made, dict) and made.get("made")
+                   and made.get("same"), str(made))
+            time.sleep(2.0)
+            grab(frame_window(CHROME, under=under), str(Path(out) / "split-light.png"))
+            frame, row = row_and_list(under)
+            checks("split: the toolbar row stays the list's colour (left, middle, window buttons)",
+                   all(near(c, frame) for c in row), f"list {frame} row {row}")
+            # The gap below the two pages, 4 DIP above the client's bottom, at
+            # a quarter and three quarters across the page area: frame colour.
+            import ctypes
+            from ctypes import wintypes
+            hwnd = frame_window(CHROME, under=under)
+            w, h, bgra, wr = _print_window(hwnd)
+            rc = wintypes.RECT()
+            ctypes.windll.user32.GetClientRect(hwnd, ctypes.byref(rc))
+            origin = wintypes.POINT(0, 0)
+            ctypes.windll.user32.ClientToScreen(hwnd, ctypes.byref(origin))
+            ox, oy = origin.x - wr[0], origin.y - wr[1]
+            y = oy + rc.bottom - 4
+            gap = [pixel(w, bgra, ox + x, y) for x in (400, 700, 1000)]
+            checks("split: the room below the pages is the frame colour, no light strip",
+                   all(near(c, frame) for c in gap), f"list {frame} below {gap}")
+
+
+def run_private(port, out, checks):
+    """T11: a private window with side tabs, the sheet in its own frame
+    colour."""
+    with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
+        profile = Path(tmp) / "profile"
+        seed_profile(profile, True)
+        with Browser(headful=True, user_data_dir=str(profile),
+                     args=["--window-size=1280,800", "--incognito"],
+                     keep_switches=["enable-automation"]) as b:
+            under = DRIVER_PID[0] = b.proc.pid
+            b.get(f"http://127.0.0.1:{port}/Private")
+            wait_for(lambda: TOGGLE in names_of(under), 20)
+            time.sleep(1.0)
+            grab(frame_window(CHROME, under=under), str(Path(out) / "private-light.png"))
+            check_sheet(checks, "private window", look_of(under, b), infobar=False)
+
+
+def run_top_tabs(port, out, checks):
+    """T7: a top tabs window keeps its own look: the toolbar row is not the
+    frame colour of the tab strip above it, and the page runs to the
+    window's edges (no sheet). cap_t7-style pixel compares live with the
+    builder's notes."""
+    import ctypes
+    from ctypes import wintypes
+
+    with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
+        profile = Path(tmp) / "profile"
+        seed_profile(profile, False)
+        with Browser(headful=True, user_data_dir=str(profile), args=["--window-size=1280,800"],
+                     keep_switches=["enable-automation"]) as b:
+            under = DRIVER_PID[0] = b.proc.pid
+            b.get(f"http://127.0.0.1:{port}/Top")
+            time.sleep(2.0)
+            b.run(PAINT_PAGE_JS)
+            time.sleep(0.8)
+            hwnd = frame_window(CHROME, under=under)
+            w, h, bgra, wr = _print_window(hwnd)
+            rc = wintypes.RECT()
+            ctypes.windll.user32.GetClientRect(hwnd, ctypes.byref(rc))
+            origin = wintypes.POINT(0, 0)
+            ctypes.windll.user32.ClientToScreen(hwnd, ctypes.byref(origin))
+            ox, oy = origin.x - wr[0], origin.y - wr[1]
+            strip = pixel(w, bgra, ox + rc.right // 2, oy + 3)
+            toolbar = pixel(w, bgra, ox + rc.right // 2, oy + 44)
+            checks("top tabs: the toolbar row keeps its own colour, not the frame's",
+                   not near(toolbar, strip), f"strip {strip} toolbar {toolbar}")
+            box = colour_box(w, h, bgra, MAGENTA)
+            flush = bool(box) and box[2] >= ox + rc.right - 1 and box[3] >= oy + rc.bottom - 1
+            checks("top tabs: the page runs to the window's right and bottom edges", flush,
+                   f"page {box} client {(ox, oy, ox + rc.right, oy + rc.bottom)}")
 
 
 def run_new_tab(b, under, checks):
@@ -719,6 +1065,17 @@ def main():
         run_variant("default profile", [], False, checks, {"open_heading": False, "toggle": True})
         run_main(port, args.out, args.captures, False, checks, full=True)
         run_main(port, args.out, args.captures, True, checks, full=False)
+        if sheet_expected():
+            # 10. The sheet without an info bar, light and dark, with and
+            # without the bookmarks bar; another window in front; a side
+            # panel; split view; a private window; top tabs untouched.
+            run_sheet_plain(port, args.out, args.captures, False, checks, bookmarks=True, extras="panel")
+            run_sheet_plain(port, args.out, args.captures, False, checks, bookmarks=False,
+                            extras="inactive")
+            run_sheet_plain(port, args.out, args.captures, True, checks, bookmarks=True)
+            run_split(port, args.out, checks)
+            run_private(port, args.out, checks)
+        run_top_tabs(port, args.out, checks)
         run_groups(checks)
         # 11. Ledger 60: side tabs replace the top row, at start and live.
         run_live_switch(port, args.out, checks)
