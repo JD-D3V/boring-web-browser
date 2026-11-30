@@ -333,6 +333,8 @@ def check_accent_live(checks):
 # browser.theme.user_color2, and its variant (BrowserColorVariant kTonalSpot).
 GREEN_SEED_INT = 0xFF1F8A72 - (1 << 32)
 TONAL_SPOT = 1
+BEIGE_SEED_INT = 0xFFC8BDA4 - (1 << 32)
+DARK_SCHEME = 2  # browser.theme.color_scheme2: 0 match system, 1 light, 2 dark
 ACCENT_GREEN = "#1a7f55"  # the Green dot of the accent row in Settings
 # Release 2's Green palette, which must not come back (Cool surfaces with a
 # green accent): its accent, light.
@@ -362,6 +364,18 @@ OLD_STATES = {
     # Follow device colours on.
     "old device colours": ({"follows_system_colors": True}, "",
                            None, None, SOFT_LIGHT["frame"], OWN_ACCENT[False]),
+    # Release 2's Beige swatch: kBeigeSeed (opaque 0xc8bda4) in user_color2,
+    # tonal spot, as the Green one was stored.
+    "old Beige": ({"user_color2": BEIGE_SEED_INT, "color_variant2": TONAL_SPOT,
+                   "follows_system_colors": False}, "user_color_theme_id",
+                  None, None, SOFT_LIGHT["frame"], OWN_ACCENT[False]),
+    # The same state with the browser's own Light or dark on Dark
+    # (browser.theme.color_scheme2 is 2): the migration keeps dark, so the
+    # window draws the Look's dark frame without --force-dark-mode.
+    "old Beige, dark": ({"user_color2": BEIGE_SEED_INT, "color_variant2": TONAL_SPOT,
+                         "follows_system_colors": False, "color_scheme2": DARK_SCHEME},
+                        "user_color_theme_id",
+                        None, None, SOFT_DARK["frame"], OWN_ACCENT_SOFT_DARK),
 }
 
 
@@ -418,6 +432,10 @@ def check_old_state(name, checks):
         value = dig(saved, keys)
         checks[f"{tag}: {'.'.join(keys)} is a new profile's"] = (
             value is None or value == fresh, value)
+    if "color_scheme2" in theme:
+        kept_scheme = dig(saved, ("browser", "theme", "color_scheme2"))
+        checks[f"{tag}: Light or dark is kept (the pref still says dark)"] = (
+            kept_scheme == theme["color_scheme2"], kept_scheme)
     if name == "old Green":
         checks[f"{tag}: not the old Green palette"] = (
             seen_accent != rgb(OLD_GREEN_ACCENT) and seen_frame != rgb(SLATE_LIGHT["frame"]),
