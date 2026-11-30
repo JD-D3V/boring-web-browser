@@ -383,7 +383,25 @@ def main():
             # --- run one: an earlier session -----------------------------
             with Browser(user_data_dir=profile, args=args, headful=True) as b:
                 for host in (ALPHA, BETA):
-                    b.get(url(host, "before"))
+                    want = url(host, "before")
+                    b.get(want)
+                    seen = safe(lambda: b.run("return [location.href, document.title]"))
+                    landed = bool(seen) and seen[0] == want
+                    if not landed:
+                        # Item 17: once the first load left a document that
+                        # refused the cookie. Say where we were, load again.
+                        print(f"first load of {want} landed on {seen!r}; loading it again")
+                        b.get(want)
+                        seen_again = safe(lambda: b.run("return [location.href, document.title]"))
+                        landed = bool(seen_again) and seen_again[0] == want
+                        seen = [seen, seen_again]
+                    check(
+                        f"earlier session: {host} first load shows {want}",
+                        landed,
+                        f"first look: {seen}",
+                    )
+                    if not landed:
+                        continue
                     b.run("document.cookie = 'old=1; Max-Age=3600; path=/'; return 1")
                     check(
                         f"earlier session: cookie on {host}",
