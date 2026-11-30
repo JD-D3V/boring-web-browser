@@ -84,7 +84,9 @@ Also there:
 
 - Soft white in light mode, charcoal in dark. Settings, Appearance offers
   the Looks Soft white, Slate and Dusk (always dark), eight accent colours
-  and Custom. The system font, no downloaded font.
+  and Custom. The colours come from the Look and the accent alone; the
+  Customize Boring Browser panel holds only the Toolbar card. The system
+  font, no downloaded font.
 - The toolbar: Forget, Protected, Downloads, your accounts and the menu.
   Right-click it for Customize toolbar.
 - The new tab page: pinned sites, "Pick up where you left off" and a
@@ -101,7 +103,10 @@ Also there:
   computer. Nothing is looked up online.
 - The Shelf: one side panel with pinned sites, tab groups, Earlier tabs,
   and what you saved and downloaded. With side tabs on, the tab list sits
-  in it and the top tab row goes.
+  in it and the top tab row goes: at start-up, when you switch in
+  Settings either way, in a second window and after a restart. The page
+  then sits in a rounded sheet with a margin of the frame colour to the
+  right and below.
 - Earlier tabs, off until you switch it on: a tab you have not used for a
   day moves to Earlier and is kept for 30 days. Pinned and grouped tabs
   never move.

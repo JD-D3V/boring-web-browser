@@ -91,6 +91,9 @@ browser:
   only. No test can pin or group a tab without sending input.
 - The Shelf's tab groups, reading list and bookmarks rows, and the pinned
   tiles in side tabs.
+- Leaving an installed store theme alone when a profile is upgraded from
+  Release 2 is checked by unit tests that read the source, not in a
+  running browser.
 - Outlook mail, Outlook calendar and OneDrive were opened from Your
   accounts only while signed out.
 
