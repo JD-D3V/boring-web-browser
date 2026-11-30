@@ -984,6 +984,30 @@ def check_layout(checks, label, pid, titles, want):
     return bool(ok)
 
 
+SECOND_TITLE = "SecondWin"
+
+
+def check_second_window(checks, label, pid, want):
+    """The window that holds the tab SECOND_TITLE, looked at by itself: with
+    want 'side' it has the side list and that tab is in no top row; with
+    'top' the tab is in the top row and there is no list. It fails when the
+    window is not found, so it never passes with nothing checked."""
+    titles = [SECOND_TITLE]
+
+    def mine():
+        return [f for f in frames_of(pid) if any(n.startswith(SECOND_TITLE) for n in f[1])]
+
+    wait_for(lambda: [f for f in mine() if tab_layout(f, titles)[0] == want], 15)
+    found = mine()
+    checks(f"{label}: the window holding {SECOND_TITLE} was found", len(found) == 1,
+           f"{len(found)} windows hold it")
+    for f in found:
+        got, counts = tab_layout(f, titles)
+        checks(f"{label}: that window shows {want} tabs only", got == want,
+               f"got {got}; list {OPEN_HEADING in f[1]}; {counts}; "
+               f"top row {top_row_tabs(f[2], titles, f[3], f[4])[:3]}")
+
+
 def run_live_switch(port, out, checks):
     """Ledger 60: side tabs replace the top row, they never double up.
     Start with top tabs, switch to side live from Settings (several tabs
@@ -1019,11 +1043,20 @@ def run_live_switch(port, out, checks):
             time.sleep(2.0)
             two = wait_for(lambda: len(frames_of(pid)) >= 2, 10)
             checks("live: a second window opened", bool(two), str(len(frames_of(pid))))
+            # Give the second window a tab of its own, so a top strip drawn in
+            # it would show that title in the top band of that window.
+            first_handle = handles(b)[0]
+            b._req("POST", f"/session/{b.sid}/window", {"handle": handles(b)[-1]})
+            b.get(base + "/" + SECOND_TITLE)
+            time.sleep(1.5)
+            check_second_window(checks, "live, second window, side", pid, "side")
             check_layout(checks, "live, two windows, side", pid, LIVE_TITLES, "side")
+            b._req("POST", f"/session/{b.sid}/window", {"handle": first_handle})
             # Back to the top: the top row returns, the list goes.
             ok = set_side_tabs(b, False)
             checks("live: Settings writes side tabs off", ok == [True, False], str(ok))
             check_layout(checks, "live, switched back to top", pid, LIVE_TITLES, "top")
+            check_second_window(checks, "live, second window, back to top", pid, "top")
             checks("live, back to top: no tab lost", len(handles(b)) == tabs_before + 1,
                    f"{tabs_before} + 1 -> {len(handles(b))}")
             ok = set_side_tabs(b, True)
