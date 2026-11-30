@@ -159,7 +159,8 @@ class PageServer(http.server.ThreadingHTTPServer):
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
                 server.paths.append(self.path)
-                title = {"/weather": "Weather", "/hostile": HOSTILE, "/": "Bank"}.get(self.path)
+                title = {"/weather": "Weather", "/hostile": HOSTILE, "/": "Bank",
+                         "/lightrain": "Light rain"}.get(self.path)
                 if title is None:
                     self.send_error(404)
                     return
@@ -345,8 +346,9 @@ def main():
                str([r["hintGap"] for r in rows]))
         sites = [r["site"] for r in rows if r["site"]]
         checks(f"{mode}: an Open tabs row shows its site whole beside the title",
-               # The dark step types "light", which matches no open tab.
-               (bool(sites) or dark) and all(s["width"] > 20 and s["text"].startswith("127.0.0.1")
+               # An empty list is a failure: nothing was checked. The dark
+               # step types "light", which the tab titled "Light rain" matches.
+               bool(sites) and all(s["width"] > 20 and s["text"].startswith("127.0.0.1")
                                    for s in sites), str(sites))
         header = look["header"] or {}
         checks(f"{mode}: group headers are 11.5px at weight 600",
@@ -485,13 +487,15 @@ def main():
         write_prefs(dark, {"browser": {"theme": {"color_scheme2": 2}}})
         # Item 51: only the row's own word takes Enter, so in dark it is
         # "light" (typing "dark" while dark searches, one Down from the row).
-        report = hook(dark, "light", ["--force-dark-mode"], tabs)
+        # A tab titled "Light rain" is open so the query gives an Open tabs row.
+        report = hook(dark, "light", ["--force-dark-mode"], (*tabs, f"{server.url}/lightrain"))
         rows = report["rows"]
         print("rows for 'light', dark:", rows)
         checks("dark: 'Turn on light mode' is first and selected",
                bool(rows) and rows[0][:2] == ("Do", "Turn on light mode") and rows[0][3], str(rows[:1]))
-        checks("dark: the groups are in the same order (no open tab says light)",
-               group_order(rows) == [g for g in GROUPS if g != "Open tabs"], str(group_order(rows)))
+        checks("dark: the groups are in the same order, with the Light rain tab under Open tabs",
+               group_order(rows) == GROUPS and any(r[0] == "Open tabs" and r[1].startswith("Light rain") for r in rows),
+               str(rows))
         no_banned(rows, "dark")
         session = photograph("dark", dark=True)
         if session:
