@@ -251,6 +251,10 @@ def history_urls(profile):
         con.close()
 
 
+# The Secure DNS server the build declares (connections.json).
+SECURE_DNS_HOST = "dns.quad9.net"
+
+
 def net_log_hosts(path):
     """Every http(s) host the net log mentions."""
     with contextlib.suppress(OSError):
@@ -410,8 +414,12 @@ def main():
         stop()
         hosts = net_log_hosts(net_log)
         print("hosts in the net log:", hosts)
-        checks("the run asked no host but our local server",
-               hosts is not None and set(hosts) <= {"127.0.0.1"}, str(hosts))
+        # The Secure DNS server is a declared connection (connections.json,
+        # net_audit.py). A slow run lives long enough for the browser to open
+        # it. It carries nothing typed here: the resolver rule fails every
+        # name before a lookup is sent.
+        checks("the run asked no host but our local server and the declared Secure DNS server",
+               hosts is not None and set(hosts) <= {"127.0.0.1", SECURE_DNS_HOST}, str(hosts))
         checks("our server was asked only for its two pages",
                set(server.paths) <= {"/weather", "/hostile", "/favicon.ico"}, str(server.paths))
 
