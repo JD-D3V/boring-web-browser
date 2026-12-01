@@ -50,7 +50,9 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_BUILD = r"E:\ung-157\build\src\out\Default"
 DEFAULT_OUT = r"E:\tmp\r3-window-pass"
 DEFAULT_NET_SECONDS = 90
-EXPECT_VERSION = "157.0.8103.38"
+# The Chromium this pass was written for: the 157 test tree (.38) and the
+# Release 3 tree (.50) both start with it; another major does not.
+EXPECT_VERSION = "157.0.8103."
 
 # Scripts that parse arguments, so `--help` is safe to run on them. A smoke
 # without argparse would START the test on --help, so none of those are asked.
