@@ -29,24 +29,26 @@ the project (no marketing language).
 ## Scenes
 
 1. **Launch and new tab** (~15s). Cold start to the new tab page. Shows
-   startup time and the actual new-tab UI (search box, shortcuts, the "B"
-   mark, "Just a Browser." / "Find what you came for.").
+   startup time and the actual new-tab UI (pinned sites, "Pick up where
+   you left off", the Protection line; the address field is the search).
 
 2. **Ordinary browsing with protection on** (~30s). Navigate to a couple
-   of ordinary sites. Shows the protection indicator in the toolbar
-   staying green/on, nothing intrusive.
+   of ordinary sites. Shows the toolbar's Protected button with its tick,
+   and the Passport chip in the address field (New to you on a first
+   visit), nothing intrusive.
 
 3. **Protection page** (~30s). Open it from the toolbar. Show the rows
    for ads and trackers, dangerous sites (Quad9), HTTPS-first, WebRTC,
    fingerprint noise and updates.
 
-4. **A blocked dangerous site** (~20s). Open a Quad9 test domain, not a
-   live malicious site, and show that it does not load. There is no
-   warning page in release 1; say so on screen.
+4. **A blocked dangerous site** (~20s). Open the scam list's test address,
+   not a live malicious site, and show the warning page. Say that the list
+   is thin outside Poland.
 
-5. **Senior Safe Mode** (~20s). Turn it on from the welcome screen or the
-   Protection page. Show sponsored results staying hidden, and the
-   confirmation it asks for before turning off.
+5. **The plain switches** (~20s). On the Protection page, show Stop screen
+   takeovers and Hide sponsored results (both on), and turn on No way past
+   scam warnings (off by default, offered on the welcome screen). Show the
+   continue anyway link disappear from the warning page.
 
 6. **Reader mode** (~20s). Open a normal article page, trigger reader
    mode from the toolbar, show the clean, decluttered result.
@@ -60,7 +62,7 @@ the project (no marketing language).
    navigation, showing it's a normal, readable settings surface, not
    hiding anything unusual.
 
-9. **Close** (~10s). A title card: release 1, Chromium 153.0.8010.52,
+9. **Close** (~10s). A title card: release 3, Chromium 157.0.8103.50,
    unsigned, link to this repo.
 
 ## What must not be on screen
