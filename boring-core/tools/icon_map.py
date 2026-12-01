@@ -161,7 +161,12 @@ ICON_MAP = {
     "c-key": ["boring_key", "password_manager_old", "password_manager"],
     "c-trash": ["boring_trash", "trash_can_refresh_old", "trash_can_old"],
     "b-cast": ["cast_chrome_refresh_old", "cast"],
-    "c-save": ["boring_save", "file_save_chrome_refresh_old", "file_save_old", "file_save"],
+    "c-save": [
+        "boring_save",
+        "file_save_chrome_refresh_old",
+        "file_save_old",
+        "file_save",
+    ],
     "c-exit": ["boring_exit", "exit_menu_old", "exit_to_app"],
     "b-tab-groups": ["saved_tab_group_bar_everything_old"],
     "b-minus": [

@@ -32,16 +32,21 @@ PALETTE = ("hover", "ok", "bad", "bad-tint", "solid", "solid-ink")
 # The window's colours the page reads, with the TOKENS rows as fallbacks:
 # token -> (CSS variable, colour id, what the mixer sets it from).
 TOKENS = {
-    "--page": ("--color-new-tab-page-background", "kColorNewTabPageBackground",
-               "page"),
+    "--page": ("--color-new-tab-page-background", "kColorNewTabPageBackground", "page"),
     "--surface": ("--color-toolbar", "kColorToolbar", "p.toolbar"),
-    "--field": ("--color-location-bar-background",
-                "kColorLocationBarBackground", "p.field"),
+    "--field": (
+        "--color-location-bar-background",
+        "kColorLocationBarBackground",
+        "p.field",
+    ),
     "--line": ("--color-toolbar-separator", "kColorToolbarSeparator", "p.line"),
     "--edge": ("--color-boring-edge", "kColorBoringEdge", "p.edge"),
     "--ink": ("--color-toolbar-text", "kColorToolbarText", "p.ink"),
-    "--ink2": ("--color-toolbar-button-icon-inactive",
-               "kColorToolbarButtonIconInactive", "p.muted"),
+    "--ink2": (
+        "--color-toolbar-button-icon-inactive",
+        "kColorToolbarButtonIconInactive",
+        "p.muted",
+    ),
     "--accent": ("--color-sys-primary", "kColorSysPrimary", "p.accent"),
 }
 

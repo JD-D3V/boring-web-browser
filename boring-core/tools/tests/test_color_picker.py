@@ -33,7 +33,15 @@ NEW_PATCH = CORE / "patches" / "157" / "cui-old-colours.patch"
 COLOURS_PATCH = CORE / "patches" / "157" / "cui-colours.patch"
 SETTINGS_PATCH = CORE / "patches" / "157" / "cui-settings.patch"
 FRAME_PATCH = CORE / "patches" / "157" / "frame-color.patch"
-MIXER = CORE / "chromium_src" / "chrome" / "browser" / "ui" / "color" / "boring_color_mixer.cc"
+MIXER = (
+    CORE
+    / "chromium_src"
+    / "chrome"
+    / "browser"
+    / "ui"
+    / "color"
+    / "boring_color_mixer.cc"
+)
 PREFS_CC = CORE / "components" / "boring" / "core" / "boring_prefs.cc"
 PREFS_H = CORE / "components" / "boring" / "core" / "boring_prefs.h"
 TOOLS = CORE / "tools"
@@ -53,9 +61,11 @@ def added(path, file_marker=None):
     if file_marker:
         start = text.index("+++ b/" + file_marker)
         end = text.find("\ndiff --git", start)
-        text = text[start:end if end != -1 else len(text)]
+        text = text[start : end if end != -1 else len(text)]
     return "\n".join(
-        ln[1:] for ln in text.splitlines() if ln.startswith("+") and not ln.startswith("+++")
+        ln[1:]
+        for ln in text.splitlines()
+        if ln.startswith("+") and not ln.startswith("+++")
     )
 
 
@@ -69,13 +79,13 @@ def key_block():
     text = added(COLOURS_PATCH, "chrome/browser/themes/theme_service.cc")
     # The last added lines of the file's section; its closing brace is a
     # context line.
-    return text[text.index("// boring: cui-old-colours (ledger 61)."):]
+    return text[text.index("// boring: cui-old-colours (ledger 61).") :]
 
 
 def reset_function():
     src = PREFS_CC.read_text(encoding="utf-8")
     start = src.index("void ResetRetiredColourPrefs(PrefService* prefs) {")
-    return src[start:src.index("\n}\n", start)]
+    return src[start : src.index("\n}\n", start)]
 
 
 class D1StoredColourNeverPicksThePalette(unittest.TestCase):
@@ -88,13 +98,16 @@ class D1StoredColourNeverPicksThePalette(unittest.TestCase):
         )
         self.assertIn("key.user_color = kBoringSeed;", block)
         self.assertIn(
-            "key.user_color_source = ui::ColorProviderKey::UserColorSource::kAccent;", block
+            "key.user_color_source = ui::ColorProviderKey::UserColorSource::kAccent;",
+            block,
         )
-        self.assertIn("GetSchemeVariant(ui::mojom::BrowserColorVariant::kTonalSpot);", block)
+        self.assertIn(
+            "GetSchemeVariant(ui::mojom::BrowserColorVariant::kTonalSpot);", block
+        )
 
     def test_it_runs_last_so_nothing_after_it_puts_the_stored_colour_back(self):
         text = added(COLOURS_PATCH, "chrome/browser/themes/theme_service.cc")
-        tail = text[text.index("// boring: cui-old-colours (ledger 61)."):]
+        tail = text[text.index("// boring: cui-old-colours (ledger 61).") :]
         self.assertNotIn("key.user_color = user_color", tail)
         patch = COLOURS_PATCH.read_text(encoding="utf-8")
         # The block is followed by the function's own return.
@@ -105,11 +118,20 @@ class D1StoredColourNeverPicksThePalette(unittest.TestCase):
         )
 
     def test_the_seed_is_the_mixers_and_the_registered_default(self):
-        theme = rgb(re.search(r"kBoringSeed = (SkColorSetRGB\([^)]*\))",
-                              added(COLOURS_PATCH)).group(1))
-        mixer = rgb(re.search(r"kCoolSeed = (SkColorSetRGB\([^)]*\))",
-                              MIXER.read_text(encoding="utf-8")).group(1))
-        default = rgb(next(ln for ln in added(FRAME_PATCH).splitlines() if "SkColorSetRGB" in ln))
+        theme = rgb(
+            re.search(
+                r"kBoringSeed = (SkColorSetRGB\([^)]*\))", added(COLOURS_PATCH)
+            ).group(1)
+        )
+        mixer = rgb(
+            re.search(
+                r"kCoolSeed = (SkColorSetRGB\([^)]*\))",
+                MIXER.read_text(encoding="utf-8"),
+            ).group(1)
+        )
+        default = rgb(
+            next(ln for ln in added(FRAME_PATCH).splitlines() if "SkColorSetRGB" in ln)
+        )
         self.assertEqual({theme, mixer, default}, {"#4f46e5"})
 
     def test_the_mixer_recognises_only_that_seed_and_no_store_theme(self):
@@ -123,8 +145,10 @@ class D1StoredColourNeverPicksThePalette(unittest.TestCase):
         src = MIXER.read_text(encoding="utf-8")
         self.assertIn("const Palette& look = LookPalette(key, dark);", src)
         # The accent never depends on the seed either.
-        self.assertNotIn("user_color", re.search(
-            r"bool HasCustomAccent\(.*?\n\}", src, re.S).group(0))
+        self.assertNotIn(
+            "user_color",
+            re.search(r"bool HasCustomAccent\(.*?\n\}", src, re.S).group(0),
+        )
 
 
 class D2NoSwatchesInTheSidePanel(unittest.TestCase):
@@ -135,33 +159,48 @@ class D2NoSwatchesInTheSidePanel(unittest.TestCase):
 
     def test_the_appearance_card_and_its_line_are_not_shown(self):
         self.assertIn("cui-old-colours.patch", series())
-        css = added(NEW_PATCH, "chrome/browser/resources/side_panel/customize_chrome/app.css")
-        self.assertIn("#appearance,\n#appearance + .sp-cards-separator {\n  display: none;\n}", css)
+        css = added(
+            NEW_PATCH, "chrome/browser/resources/side_panel/customize_chrome/app.css"
+        )
+        self.assertIn(
+            "#appearance,\n#appearance + .sp-cards-separator {\n  display: none;\n}",
+            css,
+        )
 
     def test_the_toolbar_card_is_untouched(self):
         text = NEW_PATCH.read_text(encoding="utf-8")
         self.assertNotIn("toolbar", added(NEW_PATCH).replace("Toolbar card", ""))
         files = [ln for ln in text.splitlines() if ln.startswith("+++ ")]
         self.assertEqual(
-            files, ["+++ b/chrome/browser/resources/side_panel/customize_chrome/app.css"]
+            files,
+            ["+++ b/chrome/browser/resources/side_panel/customize_chrome/app.css"],
         )
 
     def test_the_new_patch_sits_before_the_tail_other_tests_pin(self):
         names = series()
-        self.assertLess(names.index("cui-settings.patch"), names.index("cui-old-colours.patch"))
-        self.assertLess(names.index("cui-old-colours.patch"), names.index("sidetabs.patch"))
+        self.assertLess(
+            names.index("cui-settings.patch"), names.index("cui-old-colours.patch")
+        )
+        self.assertLess(
+            names.index("cui-old-colours.patch"), names.index("sidetabs.patch")
+        )
 
 
 class D3UpgradedProfilesStartFresh(unittest.TestCase):
     def test_it_runs_from_the_profile_migration_before_theme_service(self):
         src = PREFS_CC.read_text(encoding="utf-8")
-        body = src[src.index("void MigrateObsoleteProfilePrefs(PrefService* prefs) {"):]
+        body = src[
+            src.index("void MigrateObsoleteProfilePrefs(PrefService* prefs) {") :
+        ]
         self.assertIn("ResetRetiredColourPrefs(prefs);", body[: body.index("\n}\n")])
         # chrome-browser-prefs.patch calls it from Chromium's own migration,
         # which profile_impl.cc runs before any keyed service is made.
-        prefs_patch = (CORE / "patches" / "157" / "chrome-browser-prefs.patch").read_text(
-            encoding="utf-8")
-        self.assertIn("+  boring::MigrateObsoleteProfilePrefs(profile_prefs);", prefs_patch)
+        prefs_patch = (
+            CORE / "patches" / "157" / "chrome-browser-prefs.patch"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "+  boring::MigrateObsoleteProfilePrefs(profile_prefs);", prefs_patch
+        )
         self.assertIn("ThemeService exists", PREFS_H.read_text(encoding="utf-8"))
 
     def test_the_pref_names_are_chromiums(self):
@@ -175,30 +214,47 @@ class D3UpgradedProfilesStartFresh(unittest.TestCase):
             ("kFollowsSystemColorsPref", "browser.theme.follows_system_colors"),
             ("kAutogeneratedColorPref", "autogenerated.theme.color"),
         ):
-            self.assertRegex(src, rf'constexpr char {name}\[\] =\s*"{re.escape(value)}";')
+            self.assertRegex(
+                src, rf'constexpr char {name}\[\] =\s*"{re.escape(value)}";'
+            )
 
     def test_it_clears_every_picker_pref_and_keeps_light_or_dark(self):
         body = reset_function()
-        for name in ("kThemeIdPref", "kUserColorPref", "kColorVariantPref",
-                     "kGrayscalePref", "kFollowsSystemColorsPref", "kAutogeneratedColorPref"):
+        for name in (
+            "kThemeIdPref",
+            "kUserColorPref",
+            "kColorVariantPref",
+            "kGrayscalePref",
+            "kFollowsSystemColorsPref",
+            "kAutogeneratedColorPref",
+        ):
             self.assertIn(f"prefs->ClearPref({name});", body)
         # No name for Light or dark (browser.theme.color_scheme2) is declared.
-        self.assertNotRegex(PREFS_CC.read_text(encoding="utf-8"),
-                            r'constexpr char \w+\[\] =\s*"browser\.theme\.color_scheme')
+        self.assertNotRegex(
+            PREFS_CC.read_text(encoding="utf-8"),
+            r'constexpr char \w+\[\] =\s*"browser\.theme\.color_scheme',
+        )
         self.assertNotIn("color_scheme", body)
 
     def test_a_store_autogenerated_or_policy_theme_is_left_alone(self):
         body = reset_function()
-        self.assertIn("if (!theme_id.empty() && theme_id != kUserColorThemeId) {\n    return;", body)
+        self.assertIn(
+            "if (!theme_id.empty() && theme_id != kUserColorThemeId) {\n    return;",
+            body,
+        )
         # Nothing is cleared before that check.
-        self.assertLess(body.index("theme_id != kUserColorThemeId"), body.index("ClearPref"))
+        self.assertLess(
+            body.index("theme_id != kUserColorThemeId"), body.index("ClearPref")
+        )
 
     def test_green_gets_the_accent_rows_green_only_over_the_default(self):
         src = PREFS_CC.read_text(encoding="utf-8")
         self.assertIn("constexpr uint32_t kRetiredGreenSeed = 0xFF1F8A72u;", src)
         green = re.search(r'kAccentGreen\[\] = "(#[0-9a-f]{6})";', src).group(1)
-        rows = re.findall(r"\{value: '(#[0-9a-f]{6})', name: '(\w+)'",
-                          SETTINGS_PATCH.read_text(encoding="utf-8"))
+        rows = re.findall(
+            r"\{value: '(#[0-9a-f]{6})', name: '(\w+)'",
+            SETTINGS_PATCH.read_text(encoding="utf-8"),
+        )
         self.assertIn((green, "Green"), rows)
         body = reset_function()
         # Read before the clear, applied after it, and only over the default.
@@ -206,7 +262,9 @@ class D3UpgradedProfilesStartFresh(unittest.TestCase):
         self.assertIn(
             "if (had_green && prefs->GetString(prefs::kAppearanceAccent) ==\n"
             "                       prefs::kAccentDefault) {\n"
-            "    prefs->SetString(prefs::kAppearanceAccent, kAccentGreen);", body)
+            "    prefs->SetString(prefs::kAppearanceAccent, kAccentGreen);",
+            body,
+        )
 
     def test_the_green_seed_is_release_2s_swatch(self):
         # The swatch colour.patch put in the picker was 0x1f8a72; ThemeService
@@ -218,8 +276,17 @@ class D3UpgradedProfilesStartFresh(unittest.TestCase):
 class D4OldSchemesAreGone(unittest.TestCase):
     def test_no_beige_or_green_palette_or_seed_is_left(self):
         src = MIXER.read_text(encoding="utf-8")
-        for name in ("kBeigeLight", "kBeigeDark", "kGreenLight", "kGreenDark", "kBeigeSeed",
-                     "kLegacyBeigeSeed", "kGreenSeed", "WantsBeige", "WantsGreen"):
+        for name in (
+            "kBeigeLight",
+            "kBeigeDark",
+            "kGreenLight",
+            "kGreenDark",
+            "kBeigeSeed",
+            "kLegacyBeigeSeed",
+            "kGreenSeed",
+            "WantsBeige",
+            "WantsGreen",
+        ):
             self.assertNotIn(name, src)
 
     def test_the_switch_takes_the_looks_only(self):
@@ -233,7 +300,9 @@ class D4OldSchemesAreGone(unittest.TestCase):
         for path in TOOLS.glob("*.py"):
             text = path.read_text(encoding="utf-8", errors="replace")
             self.assertNotRegex(text, r"boring-scheme=(green|beige|cool)\b", path.name)
-            self.assertNotRegex(text, r'"--boring-scheme=" \+ args\.scheme\b.*beige', path.name)
+            self.assertNotRegex(
+                text, r'"--boring-scheme=" \+ args\.scheme\b.*beige', path.name
+            )
 
 
 if __name__ == "__main__":

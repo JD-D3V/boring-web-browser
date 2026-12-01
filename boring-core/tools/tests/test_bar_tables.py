@@ -22,7 +22,9 @@ BANNED = re.compile(r"\bchrom(e|ium)\b|google|\u2014|\u2013", re.IGNORECASE)
 # The glyphs the results page may show (unit 6 maps each to an SVG).
 GLYPHS = {"moon", "plus", "win", "priv", "clock", "down", "print", "find", "zoom",
           "trash", "erase", "sliders", "tab"}  # fmt: skip
-DO_ROW = re.compile(r'\{"(\w+)",\s*u"([^"]*)",\s*u"([^"]*)",\s*"(\w+)",\s*(true|false)\}')
+DO_ROW = re.compile(
+    r'\{"(\w+)",\s*u"([^"]*)",\s*u"([^"]*)",\s*"(\w+)",\s*(true|false)\}'
+)
 SETTINGS_ROW = re.compile(r'\{u"([^"]*)",\s*u"([^"]*)",\s*"([^"]+)"\}')
 COMMAND = re.compile(r'\{"(\w+)",\s*(IDC_\w+)\}')
 
@@ -56,30 +58,47 @@ class Tables(unittest.TestCase):
     def test_default_only_for_the_rows_own_word(self):
         # Item 51: "dark" or "light" (the row's id), not mode, night or theme.
         text = PROVIDER.read_text(encoding="utf-8")
-        self.assertRegex(text, r"row\.may_be_default &&\s*TypesWholeKeyword\(words, \{base::UTF8ToUTF16\(row\.id\)\}\)")
+        self.assertRegex(
+            text,
+            r"row\.may_be_default &&\s*TypesWholeKeyword\(words, \{base::UTF8ToUTF16\(row\.id\)\}\)",
+        )
 
     def test_rows_only_in_the_address_field(self):
         # Item 48: an allow-list of the address field's own classifications.
         text = PROVIDER.read_text(encoding="utf-8")
-        start = text[text.index("void BoringBarProvider::Start("):]
-        self.assertIn("if (!IsAddressFieldPage(input.current_page_classification()))", start)
-        allow = text[text.index("bool IsAddressFieldPage("):]
-        allow = allow[:allow.index("\n}\n")]
+        start = text[text.index("void BoringBarProvider::Start(") :]
+        self.assertIn(
+            "if (!IsAddressFieldPage(input.current_page_classification()))", start
+        )
+        allow = text[text.index("bool IsAddressFieldPage(") :]
+        allow = allow[: allow.index("\n}\n")]
         listed = set(re.findall(r"case OmniboxEventProto::(\w+):", allow))
-        self.assertEqual(listed, {
-            "OTHER", "INVALID_SPEC", "BLANK", "HOME_PAGE",
-            "INSTANT_NTP_WITH_OMNIBOX_AS_STARTING_FOCUS",
-            "SEARCH_RESULT_PAGE_NO_SEARCH_TERM_REPLACEMENT",
-            "SEARCH_RESULT_PAGE_DOING_SEARCH_TERM_REPLACEMENT"})
-        for other in ("NTP_REALBOX", "NTP_COMPOSEBOX", "LENS_SIDE_PANEL_SEARCHBOX",
-                      "CONTEXTUAL_SEARCHBOX", "OTHER_OMNIBOX_COMPOSEBOX"):
+        self.assertEqual(
+            listed,
+            {
+                "OTHER",
+                "INVALID_SPEC",
+                "BLANK",
+                "HOME_PAGE",
+                "INSTANT_NTP_WITH_OMNIBOX_AS_STARTING_FOCUS",
+                "SEARCH_RESULT_PAGE_NO_SEARCH_TERM_REPLACEMENT",
+                "SEARCH_RESULT_PAGE_DOING_SEARCH_TERM_REPLACEMENT",
+            },
+        )
+        for other in (
+            "NTP_REALBOX",
+            "NTP_COMPOSEBOX",
+            "LENS_SIDE_PANEL_SEARCHBOX",
+            "CONTEXTUAL_SEARCHBOX",
+            "OTHER_OMNIBOX_COMPOSEBOX",
+        ):
             self.assertNotIn(other, listed)
         self.assertIn("default:\n      return false;", allow)
 
     def test_open_tab_row_names_its_site(self):
         # Item 50: the host, formatted as the address field does, beside the title.
         text = PROVIDER.read_text(encoding="utf-8")
-        tabs = text[text.index("void BoringBarProvider::AddOpenTabRows("):]
+        tabs = text[text.index("void BoringBarProvider::AddOpenTabRows(") :]
         self.assertIn("url_formatter::FormatOriginForSecurityDisplay(", tabs)
         # Shown swapped: the title, then the site as its own quiet fragment,
         # and "Switch to tab" at the right.
@@ -91,14 +110,18 @@ class Tables(unittest.TestCase):
         # Ledger 57 (S-D1): in bar.patch, our Open tabs row loses deduplication
         # to a match that may be the default, before Chromium's kOpenTab rule.
         patch = (PATCHES / "bar.patch").read_text(encoding="utf-8")
-        section = patch[patch.index("+++ b/components/omnibox/browser/autocomplete_match.cc"):]
-        section = section[: section.find("\ndiff --git ") if "\ndiff --git " in section else None]
+        section = patch[
+            patch.index("+++ b/components/omnibox/browser/autocomplete_match.cc") :
+        ]
+        section = section[
+            : section.find("\ndiff --git ") if "\ndiff --git " in section else None
+        ]
         self.assertIn("boring:", section)
         self.assertIn("AutocompleteProvider::Type::kBoringBar", section)
         self.assertIn("allowed_to_be_default_match", section)
         self.assertIn("+  // boring:", section)
         text = PROVIDER.read_text(encoding="utf-8")
-        tabs = text[text.index("void BoringBarProvider::AddOpenTabRows("):]
+        tabs = text[text.index("void BoringBarProvider::AddOpenTabRows(") :]
         self.assertIn("match.allowed_to_be_default_match = false;", tabs)
 
     def test_glyphs_are_known(self):
@@ -106,14 +129,18 @@ class Tables(unittest.TestCase):
         self.assertLessEqual(used, GLYPHS, used - GLYPHS)
 
     def test_text_is_plain(self):
-        texts = [t for r in do_rows() for t in r[1:3]] + [t for r in settings_rows() for t in r[:2]]
+        texts = [t for r in do_rows() for t in r[1:3]] + [
+            t for r in settings_rows() for t in r[:2]
+        ]
         bad = [t for t in texts if BANNED.search(t)]
         self.assertEqual(bad, [])
         self.assertTrue(all(t == t.strip() and t for t in texts))
 
     def test_settings_rows_are_local_pages(self):
         for title, _, url in settings_rows():
-            self.assertRegex(url, r"^chrome://(settings/[a-z]+|password-manager)$", title)
+            self.assertRegex(
+                url, r"^chrome://(settings/[a-z]+|password-manager)$", title
+            )
 
     @unittest.skipUnless(ROUTES.is_file(), "no 157 tree")
     def test_settings_routes_exist(self):
@@ -166,9 +193,14 @@ class SmokeHelpers(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "log.json"
-            path.write_text('{"params":{"url":"http://127.0.0.1:5/weather"}},'
-                            '{"params":{"url":"https://example.com/"}}', encoding="utf-8")
-            self.assertEqual(smoke_bar.net_log_hosts(path), ["127.0.0.1", "example.com"])
+            path.write_text(
+                '{"params":{"url":"http://127.0.0.1:5/weather"}},'
+                '{"params":{"url":"https://example.com/"}}',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                smoke_bar.net_log_hosts(path), ["127.0.0.1", "example.com"]
+            )
         self.assertIsNone(smoke_bar.net_log_hosts(Path(folder) / "missing.json"))
 
 

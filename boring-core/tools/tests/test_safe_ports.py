@@ -23,7 +23,23 @@ class FakeSocket:
 
 class RestrictedListTest(unittest.TestCase):
     def test_the_ports_inside_a_low_dynamic_range_are_on_the_list(self):
-        for port in (1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6669, 6697, 10080):
+        for port in (
+            1719,
+            1720,
+            1723,
+            2049,
+            3659,
+            4045,
+            4190,
+            5060,
+            5061,
+            6000,
+            6566,
+            6665,
+            6669,
+            6697,
+            10080,
+        ):
             self.assertTrue(safe_ports.is_restricted(port), port)
 
     def test_ordinary_ports_are_not(self):
@@ -112,7 +128,11 @@ class ServerBindTest(unittest.TestCase):
             server.server_close()
 
     def test_drive_installs_it(self):
-        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "drive.py"), encoding="utf-8").read()
+        drive = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "drive.py"
+        )
+        with open(drive, encoding="utf-8") as f:
+            src = f.read()
         self.assertIn("safe_ports.install()", src)
         self.assertIn("return safe_ports.free_port()", src)
 

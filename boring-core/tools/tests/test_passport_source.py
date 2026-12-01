@@ -37,22 +37,34 @@ class PassportSourceTest(unittest.TestCase):
     def test_nothing_is_sent(self):
         for path in PASSPORT:
             body = code(path)
-            for word in ("URLLoader", "SimpleURLLoader", "NetworkTrafficAnnotation",
-                         "url_loader_factory", "UMA_HISTOGRAM", "base::UmaHistogram"):
+            for word in (
+                "URLLoader",
+                "SimpleURLLoader",
+                "NetworkTrafficAnnotation",
+                "url_loader_factory",
+                "UMA_HISTOGRAM",
+                "base::UmaHistogram",
+            ):
                 self.assertNotIn(word, body, f"{path.name} names {word}")
 
     def test_no_password_or_card_values(self):
         for path in PASSPORT:
             body = code(path)
-            for word in ("password_value", "username_value", "FormFieldData",
-                         "FormData", ".value()", "GetLoginsWithAffiliations"):
+            for word in (
+                "password_value",
+                "username_value",
+                "FormFieldData",
+                "FormData",
+                ".value()",
+                "GetLoginsWithAffiliations",
+            ):
                 if word == ".value()" and path.name == "boring_passport_tab_helper.cc":
                     # base::expected's value(): the list of entries, of which
                     # only two flags are read below.
                     continue
                 self.assertNotIn(word, body, f"{path.name} names {word}")
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
-        consumer = helper[helper.index("OnGetPasswordStoreResultsOrErrorFrom("):]
+        consumer = helper[helper.index("OnGetPasswordStoreResultsOrErrorFrom(") :]
         consumer = consumer[: consumer.index("\n}\n")]
         fields = set(re.findall(r"credential\.(\w+)", consumer))
         self.assertEqual(fields, {"blocked_by_user", "match_type"})
@@ -62,35 +74,40 @@ class PassportSourceTest(unittest.TestCase):
         # yes or no question in an isolated world. The answer may only add
         # the card row; it never clears a fact or touches the chip.
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
-        script = re.search(r"kAsksCardScript\[\] =\s*((?:u\"(?:[^\"\\]|\\.)*\"\s*)+);", helper)
+        script = re.search(
+            r"kAsksCardScript\[\] =\s*((?:u\"(?:[^\"\\]|\\.)*\"\s*)+);", helper
+        )
         self.assertIsNotNone(script, "the question is one fixed constant")
         joined = "".join(re.findall(r"u\"((?:[^\"\\]|\\.)*)\"", script.group(1)))
         self.assertEqual(
             joined.replace('\\"', '"'),
-            "!!document.querySelector('input[autocomplete*=\"cc-number\" i],"
-            "input[autocomplete*=\"cc-csc\" i]')")
+            '!!document.querySelector(\'input[autocomplete*="cc-number" i],'
+            'input[autocomplete*="cc-csc" i]\')',
+        )
         # Only the isolated world call, once, with the fixed text.
         self.assertEqual(len(re.findall(r"ExecuteJavaScript\w*\(", helper)), 1)
-        call = helper[helper.index("ExecuteJavaScriptInIsolatedWorld("):]
+        call = helper[helper.index("ExecuteJavaScriptInIsolatedWorld(") :]
         call = call[: call.index("ISOLATED_WORLD_ID_CHROME_INTERNAL)")]
         self.assertIn("kAsksCardScript,", call)
         # The answer: a bool that can only set the fact, never clear it.
-        self.assertEqual(set(re.findall(r"result\.(\w+)", call)), {"is_bool", "GetBool"})
+        self.assertEqual(
+            set(re.findall(r"result\.(\w+)", call)), {"is_bool", "GetBool"}
+        )
         self.assertIn("facts_.asks_card = true;", call)
         self.assertNotIn("asks_card = false", helper)
         for word in ("LOG(", "VLOG(", "DVLOG("):
             self.assertNotIn(word, helper)
         # Only http and https frames, only when the parser is not running.
-        ask = helper[helper.index("::AskFrameForCardFields("):]
+        ask = helper[helper.index("::AskFrameForCardFields(") :]
         ask = ask[: ask.index("\n}\n")]
         self.assertIn("SchemeIsHTTPOrHTTPS()", ask)
         self.assertIn("AutofillParsesForms()", ask)
-        page = helper[helper.index("::AskPageForCardFields("):]
+        page = helper[helper.index("::AskPageForCardFields(") :]
         page = page[: page.index("\n}\n")]
         self.assertIn("AutofillParsesForms()", page)
         self.assertIn("GetPrimaryPage()", page)
         # The chip's inputs never read the card fact.
-        inputs = helper[helper.index("::Inputs("):]
+        inputs = helper[helper.index("::Inputs(") :]
         inputs = inputs[: inputs.index("\n}\n")]
         self.assertNotIn("asks_card", inputs)
 
@@ -99,7 +116,7 @@ class PassportSourceTest(unittest.TestCase):
         # number or a security code. Nothing a person types is read.
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
         start = helper.index("::OnFieldTypesDetermined(")
-        body = helper[start: helper.index("\n}\n", start)]
+        body = helper[start : helper.index("\n}\n", start)]
         self.assertIn("field->Type().GetTypes()", body)
         self.assertIn("CREDIT_CARD_NUMBER", body)
         self.assertIn("CREDIT_CARD_VERIFICATION_CODE", body)
@@ -112,8 +129,13 @@ class PassportSourceTest(unittest.TestCase):
     def test_chip_is_drawn_to_the_design_size(self):
         # Window.dc.html: 28 high, padding 0 10, 7px dot, 7px gap, radius 6.
         chip = text(VIEWS / "boring_passport_chip.cc")
-        for line in ("kChipHeight = 28;", "kChipPadding = 10;", "kChipGap = 7;",
-                     "kDotSize = 7;", "kChipRadius = 6;"):
+        for line in (
+            "kChipHeight = 28;",
+            "kChipPadding = 10;",
+            "kChipGap = 7;",
+            "kDotSize = 7;",
+            "kChipRadius = 6;",
+        ):
             self.assertIn(line, chip)
         self.assertIn("SEMIBOLD", chip)
 
@@ -139,30 +161,43 @@ class PassportSourceTest(unittest.TestCase):
                 # Item 56: the one fixed isolated-world question, whose bool
                 # answer is pinned by test_card_question_is_fixed_isolated_and_one_way.
                 body = body.replace("ExecuteJavaScriptInIsolatedWorld(", "")
-            for word in ("GetTitle(", "GetFavicon", "ExecuteJavaScript",
-                         "GetTitle(" if helper else "GetVisibleURL()"):
+            for word in (
+                "GetTitle(",
+                "GetFavicon",
+                "ExecuteJavaScript",
+                "GetTitle(" if helper else "GetVisibleURL()",
+            ):
                 self.assertNotIn(word, body, f"{path.name} names {word}")
 
     def test_chip_only_for_the_committed_page(self):
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
         self.assertRegex(helper, r"GetVisibleURL\(\) != url")
-        for check in ("HostStringIsLocalhost", "HostIsIPAddress", "IsHostnameNonUnique",
-                      "SchemeIsHTTPOrHTTPS"):
+        for check in (
+            "HostStringIsLocalhost",
+            "HostIsIPAddress",
+            "IsHostnameNonUnique",
+            "SchemeIsHTTPOrHTTPS",
+        ):
             self.assertIn(check, helper)
 
     def test_chip_steps_aside_unless_secure_and_normal(self):
         # Item 52: anything but SECURE keeps Chromium's own indicator, and an
         # error page or Chromium's interstitial is never eligible.
         chip = code(VIEWS / "boring_passport_chip.cc")
-        inputs = chip[chip.index("InputsFor("):]
-        inputs = inputs[:inputs.index("helper->Inputs(")]
+        inputs = chip[chip.index("InputsFor(") :]
+        inputs = inputs[: inputs.index("helper->Inputs(")]
         self.assertRegex(inputs, r"GetSecurityLevel\(\)\s*!=\s*security_state::SECURE")
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
-        eligible = helper[helper.index("::Eligible() const"):]
-        eligible = eligible[:eligible.index("\n}\n")]
-        self.assertRegex(eligible, r"GetPageType\(\)\s*!=\s*content::PAGE_TYPE_NORMAL\s*&&\s*!BlockedPage\(\)")
+        eligible = helper[helper.index("::Eligible() const") :]
+        eligible = eligible[: eligible.index("\n}\n")]
+        self.assertRegex(
+            eligible,
+            r"GetPageType\(\)\s*!=\s*content::PAGE_TYPE_NORMAL\s*&&\s*!BlockedPage\(\)",
+        )
         words = code(CORE / "components" / "boring" / "passport" / "passport_words.cc")
-        decide = words[words.index("Chip DecideChip("):words.index("Chip DecideLayout(")]
+        decide = words[
+            words.index("Chip DecideChip(") : words.index("Chip DecideLayout(")
+        ]
         # The field's own state is checked before either soft chip is chosen.
         self.assertLess(decide.index("in.chromium_text"), decide.index("Chip::kKnown"))
         self.assertLess(decide.index("in.pending"), decide.index("Chip::kKnown"))
@@ -171,8 +206,8 @@ class PassportSourceTest(unittest.TestCase):
         # S-C10: a mark on one tenant host is not a mark on its siblings.
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
         for name in ("::MarkedKnown() const", "::SetMarkedKnown("):
-            body = helper[helper.index(name):]
-            body = body[:body.index("\n}\n")]
+            body = helper[helper.index(name) :]
+            body = body[: body.index("\n}\n")]
             self.assertNotIn("GetBlockingSite", body)
             self.assertNotIn("GetDomainAndRegistry", body)
             self.assertIn("OriginsOf(", body)
@@ -186,43 +221,50 @@ class PassportSourceTest(unittest.TestCase):
             self.assertIn("FactsAreFor(", body, name)
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
         self.assertRegex(helper, r"IsSameOriginWith\(url\)")
-        self.assertRegex(helper, r"in\.pending\s*=\s*!same_page\s*\|\|\s*facts_\.pending > 0")
+        self.assertRegex(
+            helper, r"in\.pending\s*=\s*!same_page\s*\|\|\s*facts_\.pending > 0"
+        )
 
     def test_test_hook_needs_its_switch(self):
         newtab = text(CORE / "components" / "boring" / "newtab" / "newtab_ui.cc")
         at = newtab.index('"passportTest"')
-        self.assertIn("kPassportTestSwitch", newtab[at - 300: at])
+        self.assertIn("kPassportTestSwitch", newtab[at - 300 : at])
         bubble = code(VIEWS / "boring_passport_bubble.cc")
-        run = bubble[bubble.index("base::Value RunPassportTestCommand("):]
+        run = bubble[bubble.index("base::Value RunPassportTestCommand(") :]
         self.assertIn("HasSwitch(kPassportTestSwitch)", run[:400])
 
     def test_scam_list_offers_no_mark(self):
         words = text(CORE / "components" / "boring" / "passport" / "passport_words.cc")
-        scam = words[words.index("case Chip::kScamList:\n      // Not"):]
+        scam = words[words.index("case Chip::kScamList:\n      // Not") :]
         self.assertIn("return {kLeaveThisSite};", scam[:200])
 
     def test_patch_hunks_are_marked(self):
         hunks = text(PATCH).split("\n@@")[1:]
         self.assertTrue(hunks)
         for hunk in hunks:
-            added = [l for l in hunk.splitlines() if l.startswith("+")]
+            added = [line for line in hunk.splitlines() if line.startswith("+")]
             if added:
-                self.assertTrue(any("boring" in l for l in added), hunk[:200])
+                self.assertTrue(any("boring" in line for line in added), hunk[:200])
 
     def test_card_question_skips_frames_with_javascript_blocked(self):
         # Ledger 59 (S-D7): checked before the isolated-world script runs.
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
-        ask = helper[helper.index("void BoringPassportTabHelper::AskFrameForCardFields("):]
+        ask = helper[
+            helper.index("void BoringPassportTabHelper::AskFrameForCardFields(") :
+        ]
         ask = ask[: ask.index("\n}\n")]
         self.assertIn("ContentSettingsType::JAVASCRIPT", helper)
-        self.assertLess(ask.index("JavaScriptBlocked("), ask.index("ExecuteJavaScriptInIsolatedWorld"))
+        self.assertLess(
+            ask.index("JavaScriptBlocked("),
+            ask.index("ExecuteJavaScriptInIsolatedWorld"),
+        )
 
     def test_known_days_come_from_the_rule_not_daily_counts(self):
         # Ledger 58 (S-D2): days are counted by CountKnownDays from visit rows
         # with their transitions, read on the history thread and cancelable.
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
         self.assertIn("ScheduleDBTask(", helper)
-        self.assertIn("&tracker_", helper[helper.index("ScheduleDBTask("):][:600])
+        self.assertIn("&tracker_", helper[helper.index("ScheduleDBTask(") :][:600])
         self.assertIn("CountKnownDays(", helper)
         self.assertNotIn("days_with_visits", helper)
         self.assertIn("FirstShown(url)", helper)
@@ -230,18 +272,34 @@ class PassportSourceTest(unittest.TestCase):
     def test_open_passport_gains_a_late_card_row(self):
         # Ledger 59 (S-D3).
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
-        found = helper[helper.index("void BoringPassportTabHelper::CardFactFound("):]
-        self.assertIn("BoringPassportBubble::FactsChangedFor(", found[: found.index("\n}\n")])
+        found = helper[helper.index("void BoringPassportTabHelper::CardFactFound(") :]
+        self.assertIn(
+            "BoringPassportBubble::FactsChangedFor(", found[: found.index("\n}\n")]
+        )
         self.assertEqual(helper.count("asks_card = true;"), 2)
         self.assertEqual(helper.count("CardFactFound();"), 2)
 
     def test_shelf_rechecks_a_download_at_the_press(self):
         # Ledger 59 (Shelf): the row was built earlier; the press checks again.
-        shelf = code(CORE / "chromium_src" / "chrome" / "browser" / "ui" / "views" / "side_panel"
-                     / "boring_shelf" / "boring_shelf_view.cc")
-        press = shelf[shelf.index("void BoringShelfView::ActivateDownload("):]
+        shelf = code(
+            CORE
+            / "chromium_src"
+            / "chrome"
+            / "browser"
+            / "ui"
+            / "views"
+            / "side_panel"
+            / "boring_shelf"
+            / "boring_shelf_view.cc"
+        )
+        press = shelf[shelf.index("void BoringShelfView::ActivateDownload(") :]
         press = press[: press.index("\n}\n")]
-        for word in ("COMPLETE", "IsDangerous()", "IsInsecure()", "GetFileExternallyRemoved()"):
+        for word in (
+            "COMPLETE",
+            "IsDangerous()",
+            "IsInsecure()",
+            "GetFileExternallyRemoved()",
+        ):
             self.assertLess(press.index(word), press.index("OpenDownload()"), word)
 
     def test_no_em_dashes_or_browser_names_in_words(self):

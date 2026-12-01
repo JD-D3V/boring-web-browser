@@ -6,7 +6,6 @@ Usage:
   python -m unittest boring-core/tools/tests/test_tab_groups.py -v
 """
 
-import re
 import sys
 import tempfile
 import unittest
@@ -21,31 +20,50 @@ PATCH = CORE / "patches" / "157" / "tab-groups.patch"
 SERIES = CORE / "patches" / "series"
 # The compiled design's TOKENS rows (design/v12-compiled/canvas-source/Window.dc.html).
 DESIGN = {
-    "light": {"frame": (0xEC, 0xEA, 0xE6), "ink2": (0x5D, 0x5A, 0x54),
-              "group": (0x0F, 0x6F, 0x66), "groupTint": (0xD9, 0xEC, 0xEA)},
-    "dark": {"frame": (0x11, 0x11, 0x10), "ink2": (0xA9, 0xA7, 0x9F),
-             "group": (0x6F, 0xCF, 0xC4), "groupTint": (0x15, 0x30, 0x2E)},
+    "light": {
+        "frame": (0xEC, 0xEA, 0xE6),
+        "ink2": (0x5D, 0x5A, 0x54),
+        "group": (0x0F, 0x6F, 0x66),
+        "groupTint": (0xD9, 0xEC, 0xEA),
+    },
+    "dark": {
+        "frame": (0x11, 0x11, 0x10),
+        "ink2": (0xA9, 0xA7, 0x9F),
+        "group": (0x6F, 0xCF, 0xC4),
+        "groupTint": (0x15, 0x30, 0x2E),
+    },
 }
 
 
 def series():
-    return [ln.strip() for ln in SERIES.read_text(encoding="utf-8").splitlines()
-            if ln.strip() and not ln.startswith("#")]
+    return [
+        ln.strip()
+        for ln in SERIES.read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.startswith("#")
+    ]
 
 
 class Patch(unittest.TestCase):
     def test_in_the_series_after_every_tab_patch(self):
         names = series()
         self.assertIn("tab-groups.patch", names)
-        for older in ("tab-underline.patch", "tab-connected.patch",
-                      "tab-mock-metrics.patch", "tab-chrome-sizes.patch"):
+        for older in (
+            "tab-underline.patch",
+            "tab-connected.patch",
+            "tab-mock-metrics.patch",
+            "tab-chrome-sizes.patch",
+        ):
             self.assertLess(names.index(older), names.index("tab-groups.patch"))
 
     def test_every_file_it_touches_has_a_boring_marker(self):
         text = PATCH.read_text(encoding="utf-8")
         for part in text.split("diff --git ")[1:]:
             name = part.split("\n", 1)[0]
-            added = [ln for ln in part.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
+            added = [
+                ln
+                for ln in part.splitlines()
+                if ln.startswith("+") and not ln.startswith("+++")
+            ]
             self.assertTrue(any("boring:" in ln for ln in added), name)
 
     def test_line_is_3_dip_top_and_side(self):
@@ -62,9 +80,12 @@ class Patch(unittest.TestCase):
 
     def test_wash_on_top_tabs_side_tabs_and_the_label(self):
         text = PATCH.read_text(encoding="utf-8")
-        for f in ("horizontal_tab_style_views.cc", "vertical_tab_style_views.cc",
-                  "tab_group_header.cc"):
-            part = text.split(f"diff --git a/chrome/browser/ui/views/tabs/")
+        for f in (
+            "horizontal_tab_style_views.cc",
+            "vertical_tab_style_views.cc",
+            "tab_group_header.cc",
+        ):
+            part = text.split("diff --git a/chrome/browser/ui/views/tabs/")
             hunk = next(p for p in part if p.split(" ", 1)[0].endswith(f))
             self.assertIn("TabGroupStyle::GetTabTint(", hunk, f)
 
@@ -94,13 +115,17 @@ class Colours(unittest.TestCase):
     def test_tab_titles_on_the_wash_at_least_4_5_to_1(self):
         for name, (light, dark) in self.colours.items():
             self.assertGreaterEqual(
-                sm.contrast(DESIGN["light"]["ink2"], sm.tint(light, False)), 4.5, name)
+                sm.contrast(DESIGN["light"]["ink2"], sm.tint(light, False)), 4.5, name
+            )
             self.assertGreaterEqual(
-                sm.contrast(DESIGN["dark"]["ink2"], sm.tint(dark, True)), 4.5, name)
+                sm.contrast(DESIGN["dark"]["ink2"], sm.tint(dark, True)), 4.5, name
+            )
 
     def test_line_stands_out_from_the_strip(self):
         for name, (light, dark) in self.colours.items():
-            self.assertGreaterEqual(sm.contrast(light, DESIGN["light"]["frame"]), 3, name)
+            self.assertGreaterEqual(
+                sm.contrast(light, DESIGN["light"]["frame"]), 3, name
+            )
             self.assertGreaterEqual(sm.contrast(dark, DESIGN["dark"]["frame"]), 3, name)
 
     def test_cyan_wash_is_close_to_the_designs(self):
@@ -125,13 +150,13 @@ class Pictures(unittest.TestCase):
 
     def strip(self, line=3, gaps=False):
         rows = blank(400, 70, DESIGN["light"]["frame"])
-        fill(rows, 10, 300, 6, 44, self.T)              # header and tab wash
+        fill(rows, 10, 300, 6, 44, self.T)  # header and tab wash
         if gaps:
             for x in (110, 190, 270):
                 fill(rows, x, x + 6, 6, 44, DESIGN["light"]["frame"])
-        fill(rows, 16, 46, 12, 33, self.G)              # label chip
-        fill(rows, 20, 30, 20, 23, sm.WHITE)            # its text
-        fill(rows, 10, 300, 41, 41 + line, self.G)      # the line
+        fill(rows, 16, 46, 12, 33, self.G)  # label chip
+        fill(rows, 20, 30, 20, 23, sm.WHITE)  # its text
+        fill(rows, 10, 300, 41, 41 + line, self.G)  # the line
         return rows
 
     def test_a_drawn_group_passes(self):
@@ -144,7 +169,9 @@ class Pictures(unittest.TestCase):
 
     def test_separators_in_the_wash_fail(self):
         found = sm.top_group(self.strip(gaps=True), self.G, self.T, 1.0)
-        self.assertFalse(sm.top_group_ok(found, 1.0, 200)["wash unbroken along the group"])
+        self.assertFalse(
+            sm.top_group_ok(found, 1.0, 200)["wash unbroken along the group"]
+        )
 
     def test_side_group(self):
         rows = blank(400, 400, (0x11, 0x11, 0x10))
@@ -154,11 +181,14 @@ class Pictures(unittest.TestCase):
         fill(rows, 16, 300, 50, 250, t)
         found = sm.side_group(rows, g, t, 1.0)
         self.assertTrue(all(sm.side_group_ok(found, 1.0).values()), found)
-        fill(rows, 13, 14, 50, 250, g)                   # a 4 px line
-        self.assertFalse(sm.side_group_ok(sm.side_group(rows, g, t, 1.0), 1.0)["side line is 3 DIP"])
+        fill(rows, 13, 14, 50, 250, g)  # a 4 px line
+        self.assertFalse(
+            sm.side_group_ok(sm.side_group(rows, g, t, 1.0), 1.0)["side line is 3 DIP"]
+        )
 
     def test_png_round_trip(self):
         from capture_native import write_png
+
         rows = self.strip()
         bgra = bytes(b for r in rows for (cr, cg, cb) in r for b in (cb, cg, cr, 255))
         with tempfile.TemporaryDirectory() as d:

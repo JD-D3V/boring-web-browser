@@ -27,10 +27,22 @@ VCVARS = (
 NONE, KNOWN, NEW, BLOCKED, SCAM = range(5)
 
 
-def inputs(eligible=1, blocked=0, scam=0, text=0, marked=0, visited=0, lookalike=0, pending=0,
-           held=0, failed=0):
-    return (f"{eligible} {blocked} {scam} {text} {marked} {visited} {lookalike} {pending}"
-            f" {held} {failed}")
+def inputs(
+    eligible=1,
+    blocked=0,
+    scam=0,
+    text=0,
+    marked=0,
+    visited=0,
+    lookalike=0,
+    pending=0,
+    held=0,
+    failed=0,
+):
+    return (
+        f"{eligible} {blocked} {scam} {text} {marked} {visited} {lookalike} {pending}"
+        f" {held} {failed}"
+    )
 
 
 # ui::PageTransition numbers for the Known days rule.
@@ -65,7 +77,9 @@ class PassportWordsTest(unittest.TestCase):
                 f'/I "{CORE}" /Fe"{cls.exe}" '
                 f'"{os.path.join(TESTS, "passport_probe.cc")}" "{WORDS}"\n'
             )
-        done = subprocess.run(["cmd", "/c", bat], capture_output=True, text=True, timeout=300)
+        done = subprocess.run(
+            ["cmd", "/c", bat], capture_output=True, text=True, timeout=300
+        )
         if done.returncode != 0 or not os.path.exists(cls.exe):
             raise AssertionError("probe did not build:\n" + done.stdout + done.stderr)
 
@@ -75,8 +89,11 @@ class PassportWordsTest(unittest.TestCase):
 
     def ask(self, *questions):
         done = subprocess.run(
-            [self.exe], input="\n".join(questions) + "\n",
-            capture_output=True, text=True, timeout=60,
+            [self.exe],
+            input="\n".join(questions) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=60,
         )
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.splitlines()
@@ -147,37 +164,70 @@ class PassportWordsTest(unittest.TestCase):
     def test_self_made_link_visits_after_the_tab_opened_do_not_count(self):
         # The tab first showed the site on day 7; the page loads itself on
         # days 8 and 9 (after midnight, a plain link visit each time).
-        self.assertEqual(self.known_days([visit(8, LINK | CHAIN), visit(9, LINK | CHAIN)]), 0)
+        self.assertEqual(
+            self.known_days([visit(8, LINK | CHAIN), visit(9, LINK | CHAIN)]), 0
+        )
         # A form, a reload or a client redirect the page makes count no more.
-        self.assertEqual(self.known_days([visit(8, 7 | CHAIN), visit(9, RELOAD | CHAIN),
-                                          visit(9, TYPED | CHAIN | CLIENT_REDIRECT)]), 0)
+        self.assertEqual(
+            self.known_days(
+                [
+                    visit(8, 7 | CHAIN),
+                    visit(9, RELOAD | CHAIN),
+                    visit(9, TYPED | CHAIN | CLIENT_REDIRECT),
+                ]
+            ),
+            0,
+        )
         # Going back to an entry the person typed is the page's doing too.
         self.assertEqual(self.known_days([visit(8, TYPED | CHAIN | FORWARD_BACK)]), 0)
         # Later the same day the tab opened it, too.
         self.assertEqual(self.known_days([visit(7, LINK | CHAIN, hour=10)]), 0)
 
     def test_visits_the_person_started_count(self):
-        self.assertEqual(self.known_days([visit(8, TYPED | CHAIN), visit(9, BOOKMARK | CHAIN)]), 2)
+        self.assertEqual(
+            self.known_days([visit(8, TYPED | CHAIN), visit(9, BOOKMARK | CHAIN)]), 2
+        )
         # A typed address that the server redirected keeps its type.
-        self.assertEqual(self.known_days([visit(8, TYPED | CHAIN | SERVER_REDIRECT)]), 1)
+        self.assertEqual(
+            self.known_days([visit(8, TYPED | CHAIN | SERVER_REDIRECT)]), 1
+        )
         for core in (2, 5, 6, 9):  # bookmark or tile, generated, top level, keyword
             self.assertEqual(self.known_days([visit(8, core | CHAIN)]), 1, core)
 
     def test_visits_before_the_tab_first_showed_the_site_count(self):
-        self.assertEqual(self.known_days([visit(3, LINK | CHAIN), visit(5, LINK | CHAIN)]), 2)
+        self.assertEqual(
+            self.known_days([visit(3, LINK | CHAIN), visit(5, LINK | CHAIN)]), 2
+        )
         # Earlier the same day the tab first showed it.
         self.assertEqual(self.known_days([visit(7, LINK | CHAIN, hour=8)]), 1)
         # Mixed: one day before, one self-made day after.
-        self.assertEqual(self.known_days([visit(5, LINK | CHAIN), visit(8, LINK | CHAIN)]), 1)
+        self.assertEqual(
+            self.known_days([visit(5, LINK | CHAIN), visit(8, LINK | CHAIN)]), 1
+        )
 
     def test_days_are_earlier_days_counted_once_and_visible_only(self):
         # Today never counts; two visits on one day are one day.
-        self.assertEqual(self.known_days([visit(10, TYPED | CHAIN), visit(4, LINK | CHAIN),
-                                          visit(4, TYPED | CHAIN, hour=20)]), 1)
+        self.assertEqual(
+            self.known_days(
+                [
+                    visit(10, TYPED | CHAIN),
+                    visit(4, LINK | CHAIN),
+                    visit(4, TYPED | CHAIN, hour=20),
+                ]
+            ),
+            1,
+        )
         # Not the end of a chain, a frame, or a search results page.
-        self.assertEqual(self.known_days([visit(4, TYPED | CHAIN_START_ONLY),
-                                          visit(5, SUBFRAME | CHAIN),
-                                          visit(6, KEYWORD_GENERATED | CHAIN)]), 0)
+        self.assertEqual(
+            self.known_days(
+                [
+                    visit(4, TYPED | CHAIN_START_ONLY),
+                    visit(5, SUBFRAME | CHAIN),
+                    visit(6, KEYWORD_GENERATED | CHAIN),
+                ]
+            ),
+            0,
+        )
         self.assertEqual(self.known_days([]), 0)
 
     def test_known_by_history_or_mark(self):
@@ -217,7 +267,9 @@ class PassportWordsTest(unittest.TestCase):
 
     def test_new_to_you(self):
         n, text, verdict, buttons = self.chip()
-        self.assertEqual((n, text, verdict), (NEW, "New to you", "New to you. Take a moment."))
+        self.assertEqual(
+            (n, text, verdict), (NEW, "New to you", "New to you. Take a moment.")
+        )
         self.assertEqual(buttons, ["Leave this site", "I know this site"])
 
     # Section 4.3: visits.
@@ -232,16 +284,22 @@ class PassportWordsTest(unittest.TestCase):
         self.assertEqual(first, "This is the first time you have visited this site.")
         self.assertEqual(today, "You have visited this site 5 times today.")
         self.assertEqual(month, "You have visited this site 14 times since March.")
-        self.assertEqual(year, "You have visited this site 3 times since December 2025.")
+        self.assertEqual(
+            year, "You have visited this site 3 times since December 2025."
+        )
         # This page counts too: never "1 times", even if history lags behind.
         self.assertEqual(floor, "You have visited this site 2 times since May.")
 
     def test_twin_and_connection_words(self):
         used, brand, priv, not_priv = self.ask(
-            "twin royalpost.example 1", "twin paypal.com 0", "connection 1", "connection 0"
+            "twin royalpost.example 1",
+            "twin paypal.com 0",
+            "connection 1",
+            "connection 0",
         )
         self.assertEqual(
-            used, "It looks like royalpost.example, a site you use, but it is not the same."
+            used,
+            "It looks like royalpost.example, a site you use, but it is not the same.",
         )
         self.assertEqual(brand, "It looks like paypal.com, but it is not the same.")
         self.assertEqual(priv, "The connection is private.")
@@ -250,7 +308,10 @@ class PassportWordsTest(unittest.TestCase):
     # Footer joins and plurals.
     def test_footer(self):
         zero, one, two, many = self.ask(
-            "footer 0 0 0 0 0", "footer 0 3 0 0 0", "footer 0 4 0 0 1", "footer 1 2 1 2 3"
+            "footer 0 0 0 0 0",
+            "footer 0 3 0 0 0",
+            "footer 0 4 0 0 1",
+            "footer 1 2 1 2 3",
         )
         self.assertEqual(zero, "Nothing blocked on this page.")
         self.assertEqual(one, "Blocked on this page: 3 trackers.")
@@ -278,7 +339,9 @@ class PassportWordsTest(unittest.TestCase):
         self.assertEqual(rows, "scam;visits;twin;card;")
 
     def test_blocked_and_none_have_no_rows(self):
-        self.assertEqual(self.ask(f"facts {BLOCKED} 1 1 0 1", f"facts {NONE} 1 1 0 1"), ["", ""])
+        self.assertEqual(
+            self.ask(f"facts {BLOCKED} 1 1 0 1", f"facts {NONE} 1 1 0 1"), ["", ""]
+        )
 
     def test_no_em_dashes_or_browser_names(self):
         with open(WORDS, encoding="utf-8") as f:

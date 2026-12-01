@@ -540,9 +540,11 @@ class HarnessVerdictTest(unittest.TestCase):
             "alias.test",
         )
         for blank in ("", "  "):
-            with contextlib.redirect_stderr(io.StringIO()):
-                with self.assertRaises(SystemExit):
-                    ap.parse_args(["--non-local-name", blank])
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                ap.parse_args(["--non-local-name", blank])
         self.assertIsNone(ap.parse_args([]).non_local_name)
 
     def test_non_local_http_ignored(self):

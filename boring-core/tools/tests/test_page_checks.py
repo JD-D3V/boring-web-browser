@@ -32,9 +32,7 @@ class RawStringTest(unittest.TestCase):
         self.assertEqual(page_checks.raw_string(SAMPLE, "kA"), "<p>one</p>")
 
     def test_a_close_paren_and_quote_inside_does_not_end_it(self):
-        self.assertEqual(
-            page_checks.raw_string(SAMPLE, "kB"), '\nvar x = ")";\n'
-        )
+        self.assertEqual(page_checks.raw_string(SAMPLE, "kB"), '\nvar x = ")";\n')
 
     def test_unknown_name_is_none(self):
         self.assertIsNone(page_checks.raw_string(SAMPLE, "kC"))
@@ -108,7 +106,9 @@ class WarningPageContractTest(unittest.TestCase):
         page = WARNING.read_text(encoding="utf-8")
         self.assertIn('<p class="calm">%CALM%</p>', page)
         self.assertIn("base::EscapeForHTML(text.calm)", page)
-        header = re.sub(r'"\s*\n\s*"', "", (SCAM / "warning_page.h").read_text(encoding="utf-8"))
+        header = re.sub(
+            r'"\s*\n\s*"', "", (SCAM / "warning_page.h").read_text(encoding="utf-8")
+        )
         self.assertIn(
             '"Your computer is fine. Nothing was sent, and you do not need to call anyone."',
             header,
@@ -141,7 +141,7 @@ class WarningPageContractTest(unittest.TestCase):
         page = WARNING.read_text(encoding="utf-8")
         build = page.split("std::string BuildWarningPage(")[1]
         self.assertEqual(build.count("kReportButton"), 2)
-        self.assertEqual(page.count("reportMistake()\\\">Report a mistake</button>"), 1)
+        self.assertEqual(page.count('reportMistake()\\">Report a mistake</button>'), 1)
 
 
 class NewTabRecentTest(unittest.TestCase):
@@ -149,7 +149,9 @@ class NewTabRecentTest(unittest.TestCase):
 
     def test_titles_are_cut_on_a_character_boundary(self):
         text = NEWTAB.read_text(encoding="utf-8")
-        self.assertIn("base::TruncateUTF8ToByteSize(title, kMaxRecentTitleLength)", text)
+        self.assertIn(
+            "base::TruncateUTF8ToByteSize(title, kMaxRecentTitleLength)", text
+        )
         self.assertNotIn("title.resize(kMaxRecentTitleLength)", text)
 
     def test_shortcut_titles_are_cut_on_a_character_boundary(self):
@@ -239,7 +241,9 @@ class SaveCaptureTest(unittest.TestCase):
 
     def test_the_folder_comes_from_the_option_then_the_environment(self):
         with mock.patch.dict("os.environ", {page_checks.CAPTURES_ENV: "from-env"}):
-            self.assertEqual(page_checks.captures_folder("from-option"), Path("from-option"))
+            self.assertEqual(
+                page_checks.captures_folder("from-option"), Path("from-option")
+            )
             self.assertEqual(page_checks.captures_folder(), Path("from-env"))
         with mock.patch.dict("os.environ", {}, clear=True):
             self.assertIsNone(page_checks.captures_folder())
@@ -255,7 +259,9 @@ class SaveCaptureTest(unittest.TestCase):
             (shots / "dark" / "c10-settings.png").write_bytes(b"d")
             with mock.patch.object(page_checks, "SHOTS", shots):
                 self.assertEqual(page_checks.screen_picture("C10").parent, shots)
-                self.assertEqual(page_checks.screen_picture("c10", dark=True).parent, shots / "dark")
+                self.assertEqual(
+                    page_checks.screen_picture("c10", dark=True).parent, shots / "dark"
+                )
                 self.assertIsNone(page_checks.screen_picture("c99"))
 
     def test_no_folder_means_nothing_is_written(self):
@@ -270,10 +276,14 @@ class SaveCaptureTest(unittest.TestCase):
             shots = self.shots(folder)
             with mock.patch.object(page_checks, "SHOTS", shots):
                 missing = Path(folder) / "none.png"
-                self.assertIsNone(page_checks.save_capture(missing, "menu", "c07", folder=folder))
+                self.assertIsNone(
+                    page_checks.save_capture(missing, "menu", "c07", folder=folder)
+                )
                 ours = Path(folder) / "ours.png"
                 ours.write_bytes(b"x")
-                self.assertIsNone(page_checks.save_capture(ours, "menu", "c07", folder=folder))
+                self.assertIsNone(
+                    page_checks.save_capture(ours, "menu", "c07", folder=folder)
+                )
 
     def test_one_image_per_screen_and_theme_ours_on_the_left(self):
         try:
@@ -283,13 +293,17 @@ class SaveCaptureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             shots = self.shots(folder)
             Image.new("RGB", (40, 40), (0, 0, 255)).save(shots / "c07-menuopen.png")
-            Image.new("RGB", (40, 40), (0, 255, 0)).save(shots / "dark" / "c07-menuopen.png")
+            Image.new("RGB", (40, 40), (0, 255, 0)).save(
+                shots / "dark" / "c07-menuopen.png"
+            )
             ours = Path(folder) / "ours.png"
             Image.new("RGB", (100, 80), (255, 0, 0)).save(ours)
             out = Path(folder) / "caps"
             with mock.patch.object(page_checks, "SHOTS", shots):
                 light = page_checks.save_capture(ours, "menu", "c07", folder=out)
-                dark = page_checks.save_capture(ours, "menu", "c07", dark=True, folder=out, label="c07-x")
+                dark = page_checks.save_capture(
+                    ours, "menu", "c07", dark=True, folder=out, label="c07-x"
+                )
             self.assertEqual(light, out / "menu" / "c07-light.png")
             self.assertEqual(dark, out / "menu" / "c07-x-dark.png")
             with Image.open(light) as sheet:
@@ -311,7 +325,9 @@ class SaveCaptureTest(unittest.TestCase):
             ):
                 dest = page_checks.save_capture(ours, "menu", "c07", folder=out)
             self.assertEqual(dest.read_bytes(), b"real")
-            self.assertEqual((out / "menu" / "c07-light-design.png").read_bytes(), b"design")
+            self.assertEqual(
+                (out / "menu" / "c07-light-design.png").read_bytes(), b"design"
+            )
 
 
 if __name__ == "__main__":

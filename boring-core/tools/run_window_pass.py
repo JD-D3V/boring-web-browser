@@ -218,7 +218,13 @@ def build_steps(out, net_seconds):
         Step(
             "1k-customize-toolbar",
             "Customize toolbar panel finish (smoke and pictures, light and dark)",
-            [tool("smoke_customize_toolbar.py", "--out", str(shots / "customize-toolbar"))],
+            [
+                tool(
+                    "smoke_customize_toolbar.py",
+                    "--out",
+                    str(shots / "customize-toolbar"),
+                )
+            ],
             600,
             "two short browser launches, off screen",
             smoke_lines,
@@ -228,7 +234,12 @@ def build_steps(out, net_seconds):
             "app menu in the compiled finish beside screen C07, light and dark",
             [
                 tool("smoke_app_menu.py", "--captures", str(shots / "app-menu-finish")),
-                tool("smoke_app_menu.py", "--dark", "--captures", str(shots / "app-menu-finish")),
+                tool(
+                    "smoke_app_menu.py",
+                    "--dark",
+                    "--captures",
+                    str(shots / "app-menu-finish"),
+                ),
             ],
             900,
             "browser launches, off screen, with the main menu open",
@@ -247,7 +258,15 @@ def build_steps(out, net_seconds):
         Step(
             "1n-bar",
             "the Bar: grouped results, Ctrl+K, Do rows beside screen C06, light and dark",
-            [tool("smoke_bar.py", "--out", str(shots / "bar"), "--captures", str(shots / "bar-captures"))],
+            [
+                tool(
+                    "smoke_bar.py",
+                    "--out",
+                    str(shots / "bar"),
+                    "--captures",
+                    str(shots / "bar-captures"),
+                )
+            ],
             900,
             "eight short browser launches, off screen",
             smoke_lines,

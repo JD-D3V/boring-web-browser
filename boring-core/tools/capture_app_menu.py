@@ -108,7 +108,11 @@ def main():
     ap.add_argument("--size", default="1404x900", help="window size, WxH")
     ap.add_argument("--dark", action="store_true")
     # A Look by the --boring-scheme switch; "profile" draws the stored Look.
-    ap.add_argument("--scheme", choices=["profile", "soft_white", "slate", "dusk"], default="profile")
+    ap.add_argument(
+        "--scheme",
+        choices=["profile", "soft_white", "slate", "dusk"],
+        default="profile",
+    )
     ap.add_argument("--url", default="chrome://boring-newtab")
     ap.add_argument("--expect-height", type=float, help="menu height in DIP")
     ap.add_argument("--tolerance", type=float, default=6)

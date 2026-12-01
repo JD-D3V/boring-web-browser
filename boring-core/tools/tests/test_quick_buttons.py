@@ -231,7 +231,8 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(report["hwnd"], 123)
         self.assertEqual(report["items"], [("Customize toolbar", True)])
         self.assertEqual(
-            report["buttons"], [("PinnedActionToolbarButton", "Settings", "Settings", False)]
+            report["buttons"],
+            [("PinnedActionToolbarButton", "Settings", "Settings", False)],
         )
 
     def test_find_key_looks_anywhere(self):

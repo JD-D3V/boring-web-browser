@@ -21,23 +21,25 @@ import run_window_pass  # noqa: E402
 import smoke_accounts as sa  # noqa: E402
 import smoke_all  # noqa: E402
 
-REPORT = "\n".join([
-    "button\tYour accounts\tP",
-    "panel\t1",
-    "hwnd\t1234",
-    "width\t376",
-    "label\tYour accounts",
-    "label\tPersonal",
-    "label\tGoogle account",
-    "button\tMail\ton",
-    "button\tCalendar\ton",
-    "button\tFiles\ton",
-    "label\tAdd an account",
-    "button\tGoogle\ton",
-    "button\tOther\toff",
-    "end",
-    "",
-])
+REPORT = "\n".join(
+    [
+        "button\tYour accounts\tP",
+        "panel\t1",
+        "hwnd\t1234",
+        "width\t376",
+        "label\tYour accounts",
+        "label\tPersonal",
+        "label\tGoogle account",
+        "button\tMail\ton",
+        "button\tCalendar\ton",
+        "button\tFiles\ton",
+        "label\tAdd an account",
+        "button\tGoogle\ton",
+        "button\tOther\toff",
+        "end",
+        "",
+    ]
+)
 
 
 def read(*parts):
@@ -55,9 +57,20 @@ class Report(unittest.TestCase):
         self.assertTrue(r["panel"])
         self.assertEqual(r["hwnd"], 1234)
         self.assertEqual(r["width"], 376)
-        self.assertEqual(r["labels"], ["Your accounts", "Personal", "Google account", "Add an account"])
-        self.assertEqual(r["buttons"], [("Mail", True), ("Calendar", True), ("Files", True),
-                                        ("Google", True), ("Other", False)])
+        self.assertEqual(
+            r["labels"],
+            ["Your accounts", "Personal", "Google account", "Add an account"],
+        )
+        self.assertEqual(
+            r["buttons"],
+            [
+                ("Mail", True),
+                ("Calendar", True),
+                ("Files", True),
+                ("Google", True),
+                ("Other", False),
+            ],
+        )
         self.assertEqual(sa.links_of(r), ["Mail", "Calendar", "Files"])
 
     def test_closed_panel_and_glyph(self):
@@ -73,8 +86,10 @@ class Seed(unittest.TestCase):
         self.assertEqual(prefs["boring"]["accounts"]["list"], sa.SEED)
         self.assertEqual(sa.stored_accounts(prefs), sa.SEED)
         self.assertEqual(sa.stored_accounts({}), [])
-        self.assertIn('"boring.accounts.list"',
-                      read("components", "boring", "accounts", "accounts_store.h"))
+        self.assertIn(
+            '"boring.accounts.list"',
+            read("components", "boring", "accounts", "accounts_store.h"),
+        )
 
     def test_seed_names_known_companies_only(self):
         for entry in sa.SEED:
@@ -87,8 +102,15 @@ class Seed(unittest.TestCase):
         self.assertFalse(sa.bad_text(sa.FOOTER))
 
     def test_words_match_the_browser(self):
-        button = read("chromium_src", "chrome", "browser", "ui", "views", "toolbar",
-                      "boring_accounts_button.cc")
+        button = read(
+            "chromium_src",
+            "chrome",
+            "browser",
+            "ui",
+            "views",
+            "toolbar",
+            "boring_accounts_button.cc",
+        )
         flat = " ".join(button.replace('"\n           u"', "").split())
         for text in (sa.SUBLINE, sa.FOOTER):
             self.assertIn(text.split(". ")[0], flat)

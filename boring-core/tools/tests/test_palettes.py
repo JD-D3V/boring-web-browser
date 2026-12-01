@@ -52,25 +52,46 @@ NAMES = ["kSoftWhiteLight", "kSoftWhiteDark", "kDuskDark", *OLD_NAMES]
 # mapped to the palette's fields (see the Soft white comment in the mixer).
 SOFT_WHITE = {
     "kSoftWhiteLight": {
-        "window": "#eceae6", "frame": "#eceae6", "toolbar": "#ffffff",
-        "field": "#f4f3ef", "paper": "#ffffff", "ink": "#1f1e1c",
-        "muted": "#5d5a54", "line": "#e2dfd9", "accent": "#4f46e5",
-        "tint": "#f0eeea", "edge": "#8a867d",
+        "window": "#eceae6",
+        "frame": "#eceae6",
+        "toolbar": "#ffffff",
+        "field": "#f4f3ef",
+        "paper": "#ffffff",
+        "ink": "#1f1e1c",
+        "muted": "#5d5a54",
+        "line": "#e2dfd9",
+        "accent": "#4f46e5",
+        "tint": "#f0eeea",
+        "edge": "#8a867d",
     },
     "kSoftWhiteDark": {
-        "window": "#111110", "frame": "#111110", "toolbar": "#1c1c1a",
-        "field": "#121211", "paper": "#20201e", "ink": "#ecebe7",
-        "muted": "#a9a79f", "line": "#2d2d2a", "accent": "#9b98ff",
-        "tint": "#292927", "edge": "#77756d",
+        "window": "#111110",
+        "frame": "#111110",
+        "toolbar": "#1c1c1a",
+        "field": "#121211",
+        "paper": "#20201e",
+        "ink": "#ecebe7",
+        "muted": "#a9a79f",
+        "line": "#2d2d2a",
+        "accent": "#9b98ff",
+        "tint": "#292927",
+        "edge": "#77756d",
     },
 }
 # Dusk (ledger item 23): the canvas swatches and the row worked out to sit
 # with them, mapped to the palette's fields as Soft white's are.
 DUSK = {
-    "window": "#0f1017", "frame": "#0f1017", "toolbar": "#1b1d2b",
-    "field": "#262838", "paper": "#1f2232", "ink": "#e6e7f0",
-    "muted": "#a7aac2", "line": "#303347", "accent": "#9b98ff",
-    "tint": "#282b3c", "edge": "#7c809c",
+    "window": "#0f1017",
+    "frame": "#0f1017",
+    "toolbar": "#1b1d2b",
+    "field": "#262838",
+    "paper": "#1f2232",
+    "ink": "#e6e7f0",
+    "muted": "#a7aac2",
+    "line": "#303347",
+    "accent": "#9b98ff",
+    "tint": "#282b3c",
+    "edge": "#7c809c",
 }
 PREFS_H = CORE / "components" / "boring" / "core" / "boring_prefs.h"
 PREFS_CC = CORE / "components" / "boring" / "core" / "boring_prefs.cc"
@@ -283,22 +304,36 @@ class PaletteTest(unittest.TestCase):
         self.assertGreaterEqual(contrast(p["muted"], page), 4.5)
         self.assertGreaterEqual(contrast(p["edge"], page), 3)
         self.assertGreaterEqual(contrast(p["window"], p["accent"]), 4.5)
-        self.assertIn("page = SkColorSetRGB(0x14, 0x15, 0x20);", MIXER.read_text(encoding="utf-8"))
+        self.assertIn(
+            "page = SkColorSetRGB(0x14, 0x15, 0x20);", MIXER.read_text(encoding="utf-8")
+        )
 
     def test_dusk_is_always_dark(self):
         # The key is dark whatever Light or dark says, without touching
         # that pref, and the mixer draws Dusk's one palette as dark.
         patch = COLOURS_PATCH.read_text(encoding="utf-8")
-        self.assertIn('+    if (profile_->GetPrefs()->GetString(kBoringLookPref) == "dusk") {\n'
-                      "+      key.color_mode = ui::ColorProviderKey::ColorMode::kDark;", patch)
-        self.assertNotIn("SetBrowserColorScheme", "".join(
-            line for line in patch.splitlines() if line.startswith("+")))
+        self.assertIn(
+            '+    if (profile_->GetPrefs()->GetString(kBoringLookPref) == "dusk") {\n'
+            "+      key.color_mode = ui::ColorProviderKey::ColorMode::kDark;",
+            patch,
+        )
+        self.assertNotIn(
+            "SetBrowserColorScheme",
+            "".join(line for line in patch.splitlines() if line.startswith("+")),
+        )
         src = MIXER.read_text(encoding="utf-8")
-        self.assertRegex(src, r"const bool dark =\s*key\.color_mode == ui::ColorProviderKey::"
-                              r"ColorMode::kDark \|\|\s*GetLook\(key\) == ui::ColorProviderKey::"
-                              r"BoringLook::kDusk;")
-        self.assertNotIn("kCoolLight", re.search(
-            r"case ui::ColorProviderKey::BoringLook::kDusk:\s*return [^;]+;", src).group(0))
+        self.assertRegex(
+            src,
+            r"const bool dark =\s*key\.color_mode == ui::ColorProviderKey::"
+            r"ColorMode::kDark \|\|\s*GetLook\(key\) == ui::ColorProviderKey::"
+            r"BoringLook::kDusk;",
+        )
+        self.assertNotIn(
+            "kCoolLight",
+            re.search(
+                r"case ui::ColorProviderKey::BoringLook::kDusk:\s*return [^;]+;", src
+            ).group(0),
+        )
 
     def test_edge_goes_on_fields_outline_buttons_and_off_switches(self):
         src = MIXER.read_text(encoding="utf-8")
@@ -316,7 +351,11 @@ class PaletteTest(unittest.TestCase):
 
     def test_ok_is_the_tokens_green_and_legible_on_every_toolbar(self):
         src = MIXER.read_text(encoding="utf-8")
-        m = re.search(r"mixer\[kColorBoringOk\]\s*=\s*\{dark \? (.*?)\s*:\s*(SkColorSetRGB\(.*?\))\}", src, re.S)
+        m = re.search(
+            r"mixer\[kColorBoringOk\]\s*=\s*\{dark \? (.*?)\s*:\s*(SkColorSetRGB\(.*?\))\}",
+            src,
+            re.S,
+        )
         dark_ok, light_ok = (
             tuple(int(g, 16) for g in RGB.search(s).groups()) for s in m.groups()
         )
@@ -324,7 +363,9 @@ class PaletteTest(unittest.TestCase):
         for name, p in PALETTES.items():
             ok = dark_ok if "Dark" in name else light_ok
             self.assertGreaterEqual(contrast(ok, p["toolbar"]), 4.5, name)
-        self.assertIn("+  E_CPONLY(kColorBoringOk) \\", COLOURS_PATCH.read_text(encoding="utf-8"))
+        self.assertIn(
+            "+  E_CPONLY(kColorBoringOk) \\", COLOURS_PATCH.read_text(encoding="utf-8")
+        )
 
     def test_look_pref_is_one_name_everywhere_and_soft_white_by_default(self):
         prefs_h = PREFS_H.read_text(encoding="utf-8")
@@ -336,7 +377,9 @@ class PaletteTest(unittest.TestCase):
             PREFS_CC.read_text(encoding="utf-8"),
         )
         patch = COLOURS_PATCH.read_text(encoding="utf-8")
-        self.assertIn('+constexpr char kBoringLookPref[] = "boring.appearance.look";', patch)
+        self.assertIn(
+            '+constexpr char kBoringLookPref[] = "boring.appearance.look";', patch
+        )
         # Repaints when the pref changes, and carries it in the key.
         # (UseDefaultTheme repaints too, when it first drops a theme: item 46.)
         self.assertRegex(patch, r"\+\s+kBoringLookPref,\n\+\s+base::BindRepeating\(")
@@ -352,8 +395,11 @@ class PaletteTest(unittest.TestCase):
         body = re.search(r"const Palette& LookPalette\(.*?\n\}", src, re.S).group(0)
         self.assertRegex(body, r"kSlate:\s*return dark \? kCoolDark : kCoolLight;")
         self.assertRegex(body, r"kDusk:\s*return kDuskDark;")
-        self.assertTrue(body.rstrip("}").rstrip().endswith(
-            "return dark ? kSoftWhiteDark : kSoftWhiteLight;"))
+        self.assertTrue(
+            body.rstrip("}")
+            .rstrip()
+            .endswith("return dark ? kSoftWhiteDark : kSoftWhiteLight;")
+        )
         self.assertIn("const Palette& look = LookPalette(key, dark);", src)
 
     def test_scheme_switch_reads_the_command_line(self):
@@ -369,19 +415,40 @@ class PaletteTest(unittest.TestCase):
 # Settings, Appearance's accent row (ledger item 20). The dots screen 10
 # draws (design/v12-compiled/canvas-source/PageSettings.dc.html).
 PRESETS = {
-    "Indigo": "#4f46e5", "Blue": "#2563c9", "Teal": "#0f766e",
-    "Green": "#1a7f55", "Amber": "#a16207", "Rose": "#be2d5a",
-    "Violet": "#7c3aed", "Graphite": "#4b5160",
+    "Indigo": "#4f46e5",
+    "Blue": "#2563c9",
+    "Teal": "#0f766e",
+    "Green": "#1a7f55",
+    "Amber": "#a16207",
+    "Rose": "#be2d5a",
+    "Violet": "#7c3aed",
+    "Graphite": "#4b5160",
 }
 # Values a person (or a broken sync, or a hand-edited Preferences file) can
 # put in the pref: the extremes, colours that sit on a surface, a bright
 # yellow and a mid grey.
 HOSTILE = [
-    "#ffffff", "#000000", "#ffff00", "#808080", "#00ffff", "#ff00ff",
-    "#1c1c1a", "#20201e", "#f4f3ef", "#eceae6", "#111110", "#fefefe",
+    "#ffffff",
+    "#000000",
+    "#ffff00",
+    "#808080",
+    "#00ffff",
+    "#ff00ff",
+    "#1c1c1a",
+    "#20201e",
+    "#f4f3ef",
+    "#eceae6",
+    "#111110",
+    "#fefefe",
 ]
 # The palettes each Look draws, light and dark (Dusk is always dark).
-LOOK_PALETTES = ["kSoftWhiteLight", "kSoftWhiteDark", "kCoolLight", "kCoolDark", "kDuskDark"]
+LOOK_PALETTES = [
+    "kSoftWhiteLight",
+    "kSoftWhiteDark",
+    "kCoolLight",
+    "kCoolDark",
+    "kDuskDark",
+]
 SURFACES = ("frame", "toolbar", "field", "paper")
 DEFAULT_ACCENT = "#4f46e5"
 
@@ -393,7 +460,7 @@ def parse_accent(value):
         return None
     if not all(chr(c) in "0123456789abcdefABCDEF" for c in raw[1:]):
         return None
-    return tuple(int(raw[i:i + 2], 16) for i in (1, 3, 5))
+    return tuple(int(raw[i : i + 2], 16) for i in (1, 3, 5))
 
 
 def chromium_luminance(c):
@@ -413,7 +480,10 @@ def chromium_contrast(a, b):
 
 def alpha_blend(fg, bg, alpha):
     # color_utils::AlphaBlend for opaque colours, rounded as ClampRound.
-    return tuple(math.floor(f * alpha + b * (1 - alpha) + 0.5) for f, b in zip(fg, bg, strict=True))
+    return tuple(
+        math.floor(f * alpha + b * (1 - alpha) + 0.5)
+        for f, b in zip(fg, bg, strict=True)
+    )
 
 
 def derive(name, accent_hex):
@@ -424,8 +494,14 @@ def derive(name, accent_hex):
     custom = accent is not None and accent != parse_accent(DEFAULT_ACCENT)
     if not custom:
         on = p["window"] if dark else (255, 255, 255)
-        return {"fill": p["accent"], "tint": p["tint"], "on": on,
-                "ring": p["accent"], "text": p["accent"], "p": p}
+        return {
+            "fill": p["accent"],
+            "tint": p["tint"],
+            "on": on,
+            "ring": p["accent"],
+            "text": p["accent"],
+            "p": p,
+        }
     p["accent"] = accent
     if not name.startswith("kSoftWhite") and name != "kDuskDark":
         p["tint"] = alpha_blend(accent, p["toolbar"], 0.18 if dark else 0.11)
@@ -439,8 +515,14 @@ def derive(name, accent_hex):
                 return c
         return p["ink"]
 
-    return {"fill": accent, "tint": p["tint"], "on": on,
-            "ring": on_surfaces(3.0), "text": on_surfaces(4.5), "p": p}
+    return {
+        "fill": accent,
+        "tint": p["tint"],
+        "on": on,
+        "ring": on_surfaces(3.0),
+        "text": on_surfaces(4.5),
+        "p": p,
+    }
 
 
 class AccentTest(unittest.TestCase):
@@ -458,14 +540,23 @@ class AccentTest(unittest.TestCase):
 
     def test_theme_service_puts_the_accent_in_the_key_and_repaints(self):
         patch = COLOURS_PATCH.read_text(encoding="utf-8")
-        self.assertIn('+constexpr char kBoringAccentPref[] = "boring.appearance.accent";', patch)
-        self.assertRegex(patch, r"\+\s+kBoringAccentPref, base::BindRepeating\(&ThemeService::NotifyThemeChanged")
+        self.assertIn(
+            '+constexpr char kBoringAccentPref[] = "boring.appearance.accent";', patch
+        )
+        self.assertRegex(
+            patch,
+            r"\+\s+kBoringAccentPref, base::BindRepeating\(&ThemeService::NotifyThemeChanged",
+        )
         self.assertIn("+  std::optional<SkColor> boring_accent = std::nullopt;", patch)
         self.assertEqual(patch.count("other.boring_accent"), 4)
         # The strict check that parse_accent mirrors.
-        self.assertIn("+  if (boring_accent.size() == 7 && boring_accent[0] == '#' &&", patch)
+        self.assertIn(
+            "+  if (boring_accent.size() == 7 && boring_accent[0] == '#' &&", patch
+        )
         self.assertIn("base::IsHexDigit(c)", patch)
-        self.assertIn("+    key.boring_accent = SkColorSetA(rgb, SK_AlphaOPAQUE);", patch)
+        self.assertIn(
+            "+    key.boring_accent = SkColorSetA(rgb, SK_AlphaOPAQUE);", patch
+        )
 
     def test_parse_takes_exactly_hash_and_six_hex_digits(self):
         self.assertEqual(parse_accent("#4f46e5"), (0x4F, 0x46, 0xE5))
@@ -473,9 +564,24 @@ class AccentTest(unittest.TestCase):
         self.assertEqual(parse_accent("#000000"), (0, 0, 0))
         wide_four = "#" + chr(0xFF14) + "f46e5"
         arabic_five = "#4f46e" + chr(0x665)
-        for bad in ("", "#", "#fff", "4f46e5", "#4f46e5 ", " #4f46e5", "#4f46e5ff",
-                    "#gggggg", "#+12345", "#-12345", "#0x1234", "rgb(1,2,3)",
-                    wide_four, arabic_five, "##4f46e5", "#4f 46e"):
+        for bad in (
+            "",
+            "#",
+            "#fff",
+            "4f46e5",
+            "#4f46e5 ",
+            " #4f46e5",
+            "#4f46e5ff",
+            "#gggggg",
+            "#+12345",
+            "#-12345",
+            "#0x1234",
+            "rgb(1,2,3)",
+            wide_four,
+            arabic_five,
+            "##4f46e5",
+            "#4f 46e",
+        ):
             self.assertIsNone(parse_accent(bad), repr(bad))
 
     def test_default_or_bad_value_leaves_every_palette_as_drawn(self):
@@ -487,7 +593,9 @@ class AccentTest(unittest.TestCase):
                 self.assertEqual(a["ring"], p["accent"], name)
                 self.assertEqual(a["tint"], p["tint"], name)
         src = MIXER.read_text(encoding="utf-8")
-        self.assertIn("return key.boring_accent && *key.boring_accent != kDefaultAccent;", src)
+        self.assertIn(
+            "return key.boring_accent && *key.boring_accent != kDefaultAccent;", src
+        )
         self.assertEqual(src.count("if (!HasCustomAccent(key)) {"), 3)
 
     def test_the_accent_changes_only_the_accent_and_its_wash(self):
@@ -496,7 +604,9 @@ class AccentTest(unittest.TestCase):
             self.assertEqual(hexof(a["fill"]), "#be2d5a")
             for field in FIELDS:
                 if field not in ("accent", "tint"):
-                    self.assertEqual(a["p"][field], PALETTES[name][field], f"{name} {field}")
+                    self.assertEqual(
+                        a["p"][field], PALETTES[name][field], f"{name} {field}"
+                    )
             if name.startswith("kSoftWhite") or name == "kDuskDark":
                 self.assertEqual(a["tint"], PALETTES[name]["tint"], name)
             else:
@@ -509,10 +619,20 @@ class AccentTest(unittest.TestCase):
                     continue  # Each palette as drawn, tested above.
                 a = derive(name, value)
                 where = f"{name} {value}"
-                self.assertGreaterEqual(chromium_contrast(a["on"], a["fill"]), 4.5, where + " ink on accent")
+                self.assertGreaterEqual(
+                    chromium_contrast(a["on"], a["fill"]), 4.5, where + " ink on accent"
+                )
                 for s in SURFACES:
-                    self.assertGreaterEqual(chromium_contrast(a["ring"], a["p"][s]), 3, f"{where} ring on {s}")
-                    self.assertGreaterEqual(chromium_contrast(a["text"], a["p"][s]), 4.5, f"{where} link on {s}")
+                    self.assertGreaterEqual(
+                        chromium_contrast(a["ring"], a["p"][s]),
+                        3,
+                        f"{where} ring on {s}",
+                    )
+                    self.assertGreaterEqual(
+                        chromium_contrast(a["text"], a["p"][s]),
+                        4.5,
+                        f"{where} link on {s}",
+                    )
                 # The person's colour is never changed where it is filled.
                 self.assertEqual(hexof(a["fill"]), value)
 
@@ -536,8 +656,11 @@ class AccentTest(unittest.TestCase):
         self.assertIn("GetContrastRatio(SK_ColorWHITE, p.accent) >= 4.5f", src)
         for s in SURFACES:
             self.assertIn(f"GetContrastRatio(c, p.{s}) >= ratio", src)
-        for name in ("ui::kColorFocusableBorderFocused", "ui::kColorSysStateFocusRing",
-                     "kColorOmniboxResultsIconSelected"):
+        for name in (
+            "ui::kColorFocusableBorderFocused",
+            "ui::kColorSysStateFocusRing",
+            "kColorOmniboxResultsIconSelected",
+        ):
             self.assertRegex(src, rf"mixer\[{name}\]\s*=\s*\{{accent_ring\}}")
         for name in ("ui::kColorLinkForeground", "ui::kColorLinkForegroundDefault"):
             self.assertRegex(src, rf"mixer\[{name}\]\s*=\s*\{{accent_text\}}")

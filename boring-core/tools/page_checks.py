@@ -162,7 +162,9 @@ def save_capture(ours, piece, screen, dark=False, folder=None, label=None):
     ours = Path(ours)
     if folder is None or ref is None or not ours.is_file():
         return None
-    dest = folder / piece / f"{label or screen.lower()}-{'dark' if dark else 'light'}.png"
+    dest = (
+        folder / piece / f"{label or screen.lower()}-{'dark' if dark else 'light'}.png"
+    )
     done = compose(ours, ref, dest)
     if done is None:
         dest.parent.mkdir(parents=True, exist_ok=True)

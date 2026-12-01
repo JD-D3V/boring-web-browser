@@ -95,23 +95,36 @@ class Sources(unittest.TestCase):
 
     def test_parser_checks(self):
         store = read("components", "boring", "accounts", "accounts_store.cc")
-        for needle in ("url::kHttpsScheme", "has_username()", "has_password()",
-                       "HostIsIPAddress()", 'DomainIs("localhost")',
-                       "GetDomainAndRegistry", "FormatUrlForSecurityDisplay"):
+        for needle in (
+            "url::kHttpsScheme",
+            "has_username()",
+            "has_password()",
+            "HostIsIPAddress()",
+            'DomainIs("localhost")',
+            "GetDomainAndRegistry",
+            "FormatUrlForSecurityDisplay",
+        ):
             self.assertIn(needle, store)
 
     def test_pref_is_not_syncable(self):
         store = read("components", "boring", "accounts", "accounts_store.cc")
         self.assertIn("registry->RegisterListPref(kAccountsPref);", store)
         self.assertNotIn("SYNCABLE_PREF", store)
-        self.assertIn('"boring.accounts.list"',
-                      read("components", "boring", "accounts", "accounts_store.h"))
+        self.assertIn(
+            '"boring.accounts.list"',
+            read("components", "boring", "accounts", "accounts_store.h"),
+        )
 
 
 def run_probe(exe, lines):
-    done = subprocess.run([exe], input="\n".join(lines) + "\n",
-                          capture_output=True, text=True, encoding="utf-8",
-                          timeout=60)
+    done = subprocess.run(
+        [exe],
+        input="\n".join(lines) + "\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
     assert done.returncode == 0, done.stderr
     return done.stdout.split("\n")[:-1]
 
@@ -137,8 +150,9 @@ class Probe(unittest.TestCase):
                 f'"{os.path.join(TESTS, "accounts_probe.cc")}" '
                 f'"{os.path.join(ACCOUNTS, "accounts_rules.cc")}"\n'
             )
-        done = subprocess.run(["cmd", "/c", bat], capture_output=True, text=True,
-                              timeout=300)
+        done = subprocess.run(
+            ["cmd", "/c", bat], capture_output=True, text=True, timeout=300
+        )
         if done.returncode != 0 or not os.path.exists(exe):
             raise AssertionError("probe did not compile:\n" + done.stdout + done.stderr)
         cls.exe = exe
@@ -204,8 +218,9 @@ class Probe(unittest.TestCase):
         # A URL parser reads "\" as "/", so the host here is evil.com and
         # the "@good.com" is path. Either way it must not pass as good.com.
         got = self.url("https://evil.com\\@good.com/")
-        self.assertTrue(got == "ok https://evil.com\\@good.com/" or
-                        got.startswith("not_"), got)
+        self.assertTrue(
+            got == "ok https://evil.com\\@good.com/" or got.startswith("not_"), got
+        )
 
     def test_names_are_cleaned(self):
         cases = {
@@ -213,8 +228,8 @@ class Probe(unittest.TestCase):
             "Work mail": "[Workmail]",
             "Tab\tname": "[Tabname]",
             "Bell\x07name\x85": "[Bellname]",
-            "Bank\u202Emoc.live": "[Bankmoc.live]",
-            "Zero\u200Bwidth": "[Zerowidth]",
+            "Bank\u202emoc.live": "[Bankmoc.live]",
+            "Zero\u200bwidth": "[Zerowidth]",
             "x" * 60: "[" + "x" * 40 + "]",
             "\u00e9" * 50: "[" + "\u00e9" * 40 + "]",
             "": "[]",
@@ -227,15 +242,17 @@ class Probe(unittest.TestCase):
                 self.assertEqual(got, want)
 
     def test_default_names(self):
-        answers = run_probe(self.exe, [
-            "D Google",
-            "D Google|Google",
-            "D Google|Google|Google 2",
-            "D Google|Google 2",
-            "D Yahoo|Google",
-        ])
-        self.assertEqual(answers, ["Google", "Google 2", "Google 3", "Google",
-                                   "Yahoo"])
+        answers = run_probe(
+            self.exe,
+            [
+                "D Google",
+                "D Google|Google",
+                "D Google|Google|Google 2",
+                "D Google|Google 2",
+                "D Yahoo|Google",
+            ],
+        )
+        self.assertEqual(answers, ["Google", "Google 2", "Google 3", "Google", "Yahoo"])
 
     def test_limit_is_twelve(self):
         self.assertEqual(run_probe(self.exe, ["M"]), ["12"])

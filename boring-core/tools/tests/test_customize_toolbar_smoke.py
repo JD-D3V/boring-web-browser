@@ -17,7 +17,13 @@ GOOD = {
     "panelBg": smoke.BAR["light"], "miniBg": smoke.FRAME["light"], "miniBase": smoke.BAR["light"], "miniGlyph": smoke.INK["light"],
 }  # fmt: skip
 # The panel and preview surfaces (item 27), in dark.
-DARK_SURFACES = {"panelBg": smoke.BAR["dark"], "miniBg": smoke.FRAME["dark"], "miniBase": smoke.BAR["dark"], "miniGlyph": smoke.INK["dark"], "headColor": smoke.MUTED["dark"]}
+DARK_SURFACES = {
+    "panelBg": smoke.BAR["dark"],
+    "miniBg": smoke.FRAME["dark"],
+    "miniBase": smoke.BAR["dark"],
+    "miniGlyph": smoke.INK["dark"],
+    "headColor": smoke.MUTED["dark"],
+}
 
 
 class Recorder:
@@ -45,7 +51,11 @@ class StylesTest(unittest.TestCase):
 
     def test_stock_switch_and_rows_fail(self):
         r = Recorder()
-        smoke.check_styles(r, "light", {**GOOD, "bar": [26, 16], "rowHeight": 40, "offColor": "rgb(1, 2, 3)"})
+        smoke.check_styles(
+            r,
+            "light",
+            {**GOOD, "bar": [26, 16], "rowHeight": 40, "offColor": "rgb(1, 2, 3)"},
+        )
         self.assertEqual(len(r.failed), 3)
 
     def test_dark_wants_the_dark_edge(self):
@@ -79,7 +89,11 @@ class PatchTest(unittest.TestCase):
         core = Path(__file__).resolve().parents[2]
         text = (core / "patches" / "157" / "cui-menu.patch").read_text(encoding="utf-8")
         self.assertIn("customize_toolbar/toolbar.css", text)
-        for line in ("+  --cr-toggle-track-width: 34px;", "+  height: 36px;", "+  font-size: 11.5px;"):
+        for line in (
+            "+  --cr-toggle-track-width: 34px;",
+            "+  height: 36px;",
+            "+  font-size: 11.5px;",
+        ):
             self.assertIn(line, text)
         names = (core / "patches" / "series").read_text().split()
         self.assertLess(names.index("cui-toolbar.patch"), names.index("cui-menu.patch"))

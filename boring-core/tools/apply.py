@@ -242,8 +242,15 @@ def already_patched(src, rel, stack):
                 f.write(current)
             reversed_ok = all(
                 subprocess.run(
-                    ["git", "-c", "core.autocrlf=false", "apply", "--reverse",
-                     include, os.path.abspath(patch)],
+                    [
+                        "git",
+                        "-c",
+                        "core.autocrlf=false",
+                        "apply",
+                        "--reverse",
+                        include,
+                        os.path.abspath(patch),
+                    ],
                     cwd=work,
                     env=env,
                     capture_output=True,
@@ -252,9 +259,11 @@ def already_patched(src, rel, stack):
                 for patch in reversed(stack[:k])
             )
             # Reversing a patch that created the file deletes it: a change.
-            if reversed_ok and not (
-                os.path.exists(copy) and open(copy, "rb").read() == current
-            ):
+            unchanged = False
+            if os.path.exists(copy):
+                with open(copy, "rb") as f:
+                    unchanged = f.read() == current
+            if reversed_ok and not unchanged:
                 return True
         finally:
             shutil.rmtree(work, ignore_errors=True)

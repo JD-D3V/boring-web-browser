@@ -20,7 +20,9 @@ PATCH = CORE / "patches" / "157" / "cui-colours.patch"
 def look_observer():
     """The added lines that register the Look pref's observer."""
     text = PATCH.read_text(encoding="utf-8")
-    start = text.index("+  // boring: a new Look in Settings, Appearance repaints at once")
+    start = text.index(
+        "+  // boring: a new Look in Settings, Appearance repaints at once"
+    )
     end = text.index("+  // boring: so does a new accent.", start)
     return text[start:end]
 
@@ -39,7 +41,7 @@ class LookResetsThemeTest(unittest.TestCase):
 
     def test_it_is_in_theme_service(self):
         text = PATCH.read_text(encoding="utf-8")
-        hunk = text[text.index("+++ b/chrome/browser/themes/theme_service.cc"):]
+        hunk = text[text.index("+++ b/chrome/browser/themes/theme_service.cc") :]
         self.assertIn("UseDefaultTheme", hunk[: hunk.index("diff --git")])
 
     def test_picking_the_look_already_chosen_resets_too(self):
@@ -47,7 +49,7 @@ class LookResetsThemeTest(unittest.TestCase):
         # page's click handler resets the theme itself in that case.
         text = (PATCH.parent / "cui-settings.patch").read_text(encoding="utf-8")
         start = text.index("+  protected onBoringLookClick_(e: Event): void {")
-        click = text[start:text.index("\n   }\n", start)]
+        click = text[start : text.index("\n   }\n", start)]
         self.assertIn("if (value === this.boringLookPref_?.value) {", click)
         self.assertIn("this.appearanceBrowserProxy_.useDefaultTheme();", click)
         self.assertLess(click.index("useDefaultTheme"), click.index("setPrefValue"))

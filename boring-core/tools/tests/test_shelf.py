@@ -14,29 +14,55 @@ import smoke_shelf  # noqa: E402
 PATCHES = CORE / "patches/157"
 SHELF_PATCH = PATCHES / "shelf.patch"
 OVERLAY = [
-    *(CORE / "chromium_src/chrome/browser/ui/views/side_panel/boring_shelf").glob("*.*"),
+    *(CORE / "chromium_src/chrome/browser/ui/views/side_panel/boring_shelf").glob(
+        "*.*"
+    ),
     CORE / "chromium_src/chrome/browser/ui/views/frame/boring_shelf_toggle.cc",
     CORE / "chromium_src/chrome/browser/ui/views/frame/boring_shelf_toggle.h",
 ]
 
 
 def series():
-    return [ln.strip() for ln in (CORE / "patches/series").read_text().splitlines() if ln.strip()]
+    return [
+        ln.strip()
+        for ln in (CORE / "patches/series").read_text().splitlines()
+        if ln.strip()
+    ]
 
 
 class ShelfStateTests(unittest.TestCase):
-    NAMES = [smoke_shelf.TOGGLE, smoke_shelf.PANE, "Pinned", "Local Library", "Local News",
-             "Saved and downloaded", smoke_shelf.FILE_NAME]
+    NAMES = [
+        smoke_shelf.TOGGLE,
+        smoke_shelf.PANE,
+        "Pinned",
+        "Local Library",
+        "Local News",
+        "Saved and downloaded",
+        smoke_shelf.FILE_NAME,
+    ]
 
     def test_everything_present(self):
-        state = smoke_shelf.shelf_state(self.NAMES, ["Local Library", "Local News"], smoke_shelf.FILE_NAME)
-        self.assertTrue(all([state["toggle"], state["pane"], state["pinned_heading"], state["saved_heading"],
-                             state["file"]]))
+        state = smoke_shelf.shelf_state(
+            self.NAMES, ["Local Library", "Local News"], smoke_shelf.FILE_NAME
+        )
+        self.assertTrue(
+            all(
+                [
+                    state["toggle"],
+                    state["pane"],
+                    state["pinned_heading"],
+                    state["saved_heading"],
+                    state["file"],
+                ]
+            )
+        )
         self.assertEqual(state["tiles"], ["Local Library", "Local News"])
         self.assertFalse(state["earlier_heading"])
 
     def test_missing_tile_is_missing(self):
-        state = smoke_shelf.shelf_state(["Pinned", "Local News"], ["Local Library", "Local News"])
+        state = smoke_shelf.shelf_state(
+            ["Pinned", "Local News"], ["Local Library", "Local News"]
+        )
         self.assertEqual(state["tiles"], ["Local News"])
         self.assertFalse(state["toggle"])
         self.assertFalse(state["file"])
@@ -51,7 +77,9 @@ class PatchTests(unittest.TestCase):
         # Side tabs (item 14) go right after the Shelf; Earlier tabs (item 16)
         # come after them.
         at = names.index("shelf.patch")
-        self.assertEqual(names[at:at + 3], ["shelf.patch", "sidetabs.patch", "earlier.patch"])
+        self.assertEqual(
+            names[at : at + 3], ["shelf.patch", "sidetabs.patch", "earlier.patch"]
+        )
         self.assertLess(names.index("passport.patch"), names.index("shelf.patch"))
         self.assertTrue(SHELF_PATCH.exists())
 
@@ -65,17 +93,31 @@ class PatchTests(unittest.TestCase):
     def test_every_color_id_is_declared_defined_and_used(self):
         patch = SHELF_PATCH.read_text()
         declared = set(re.findall(r"E_CPONLY\((kColorBoringShelf\w+)\)", patch))
-        mixer = (CORE / "chromium_src/chrome/browser/ui/color/boring_color_mixer.cc").read_text()
+        mixer = (
+            CORE / "chromium_src/chrome/browser/ui/color/boring_color_mixer.cc"
+        ).read_text()
         for name in declared:
-            self.assertGreaterEqual(mixer.count(f"[{name}]"), 2, f"{name}: mixer sets it under any theme and ours")
+            self.assertGreaterEqual(
+                mixer.count(f"[{name}]"),
+                2,
+                f"{name}: mixer sets it under any theme and ours",
+            )
         self.assertEqual(len(declared), 8)
 
     def test_every_chromium_hunk_is_marked(self):
-        added = [ln[1:] for ln in SHELF_PATCH.read_text().splitlines() if ln.startswith("+") and not ln.startswith("+++")]
+        added = [
+            ln[1:]
+            for ln in SHELF_PATCH.read_text().splitlines()
+            if ln.startswith("+") and not ln.startswith("+++")
+        ]
         self.assertTrue(any("boring:" in ln for ln in added))
         # Each changed file's added block carries the marker.
         for chunk in SHELF_PATCH.read_text().split("diff --git ")[1:]:
-            plus = "\n".join(ln for ln in chunk.splitlines() if ln.startswith("+") and not ln.startswith("+++"))
+            plus = "\n".join(
+                ln
+                for ln in chunk.splitlines()
+                if ln.startswith("+") and not ln.startswith("+++")
+            )
             self.assertIn("boring", plus, chunk.splitlines()[0])
 
 
@@ -85,12 +127,26 @@ class WordsTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertNotIn("—", text, path.name)
             for literal in re.findall(r'u"([^"]*)"', text):
-                self.assertNotRegex(literal, r"(?i)chrom(e|ium)", f"{path.name}: {literal}")
+                self.assertNotRegex(
+                    literal, r"(?i)chrom(e|ium)", f"{path.name}: {literal}"
+                )
 
     def test_the_words_match_the_design(self):
-        text = "".join(p.read_text(encoding="utf-8") for p in OVERLAY if p.suffix == ".cc")
-        for words in ("Show or hide the Shelf", "The Shelf", "Pinned", "Groups", "Earlier", "kept 30 days",
-                      "Saved and downloaded", "Read later", "Today", "Show all "):
+        text = "".join(
+            p.read_text(encoding="utf-8") for p in OVERLAY if p.suffix == ".cc"
+        )
+        for words in (
+            "Show or hide the Shelf",
+            "The Shelf",
+            "Pinned",
+            "Groups",
+            "Earlier",
+            "kept 30 days",
+            "Saved and downloaded",
+            "Read later",
+            "Today",
+            "Show all ",
+        ):
             self.assertIn(f'u"{words}', text)
 
 

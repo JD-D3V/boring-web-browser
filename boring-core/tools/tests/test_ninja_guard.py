@@ -131,7 +131,9 @@ class GuardTest(unittest.TestCase):
         newer = self.tree.add_path_ninja("1.13.2")
         self.tree.write_log("# ninja log v6")
         with self.tree.path_only(newer):
-            self.assertEqual(ninja_guard.guard(self.tree.out), own)
+            # Compared as the same file: one side can be a short 8.3 path
+            # (RUNNER~1 on the CI machine) and the other the long one.
+            self.assertTrue(os.path.samefile(ninja_guard.guard(self.tree.out), own))
 
     def test_no_log_passes_even_with_a_newer_ninja(self):
         newer = self.tree.add_path_ninja("1.13.2")

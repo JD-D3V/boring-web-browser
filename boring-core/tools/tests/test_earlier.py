@@ -16,14 +16,22 @@ PATCH = CORE / "patches/157/earlier.patch"
 VIEWS = CORE / "chromium_src/chrome/browser/ui/views"
 SERVICE = (VIEWS / "boring/boring_earlier_tabs_service.cc").read_text(encoding="utf-8")
 SERVICE_H = (VIEWS / "boring/boring_earlier_tabs_service.h").read_text(encoding="utf-8")
-STORE = (CORE / "components/boring/earlier/earlier_store.cc").read_text(encoding="utf-8")
-STORE_H = (CORE / "components/boring/earlier/earlier_store.h").read_text(encoding="utf-8")
+STORE = (CORE / "components/boring/earlier/earlier_store.cc").read_text(
+    encoding="utf-8"
+)
+STORE_H = (CORE / "components/boring/earlier/earlier_store.h").read_text(
+    encoding="utf-8"
+)
 PREFS = (CORE / "components/boring/core/boring_prefs.cc").read_text(encoding="utf-8")
 WELCOME = (CORE / "components/boring/welcome/welcome_ui.cc").read_text(encoding="utf-8")
 
 
 def series():
-    return [ln.strip() for ln in (CORE / "patches/series").read_text().splitlines() if ln.strip()]
+    return [
+        ln.strip()
+        for ln in (CORE / "patches/series").read_text().splitlines()
+        if ln.strip()
+    ]
 
 
 class HelperTests(unittest.TestCase):
@@ -65,12 +73,17 @@ class PatchTests(unittest.TestCase):
     def test_last_in_series(self):
         names = series()
         # Only the look round's patches may come after it.
-        self.assertTrue(set(names[names.index("earlier.patch") + 1:]) <= {"cui-look-3.patch", "cui-look-5.patch", "cui-sheet.patch"},
-                        names[names.index("earlier.patch") + 1:])
+        self.assertTrue(
+            set(names[names.index("earlier.patch") + 1 :])
+            <= {"cui-look-3.patch", "cui-look-5.patch", "cui-sheet.patch"},
+            names[names.index("earlier.patch") + 1 :],
+        )
         self.assertTrue(PATCH.exists())
 
     def test_command_ids_are_in_our_block_and_free(self):
-        added = "\n".join(ln for ln in PATCH.read_text().splitlines() if ln.startswith("+"))
+        added = "\n".join(
+            ln for ln in PATCH.read_text().splitlines() if ln.startswith("+")
+        )
         ids = re.findall(r"#define IDC_BORING_\w+ (\d+)", added)
         self.assertEqual(ids, ["40321", "40322"])
 
@@ -83,7 +96,7 @@ class PatchTests(unittest.TestCase):
             self.assertIn("boring", added, chunk.splitlines()[0])
 
     def test_settings_allowlist_names_the_pref(self):
-        self.assertIn('boring.earlier.enabled', PATCH.read_text())
+        self.assertIn("boring.earlier.enabled", PATCH.read_text())
 
 
 class LookTests(unittest.TestCase):
@@ -93,10 +106,12 @@ class LookTests(unittest.TestCase):
         self.assertIn("kRowHeight = 34;", popup)
         self.assertIn("kRowGap = 12;", popup)
         self.assertIn("kRowHeight, kRowGap", popup)
-        show_all = popup[popup.index("OnShowAll,"):]
+        show_all = popup[popup.index("OnShowAll,") :]
         self.assertIn("gfx::Font::Weight::MEDIUM", show_all[:300])
         # The Shelf's own rows keep 32 and 10.
-        row_h = (VIEWS / "side_panel/boring_shelf/shelf_row.h").read_text(encoding="utf-8")
+        row_h = (VIEWS / "side_panel/boring_shelf/shelf_row.h").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("kHeight = 32;", row_h)
         self.assertIn("kGap = 10;", row_h)
 
@@ -104,7 +119,9 @@ class LookTests(unittest.TestCase):
 class SideSectionTests(unittest.TestCase):
     """Side tabs (screen C09): the Earlier section in the list (cui-look-4)."""
 
-    SECTION = (VIEWS / "boring/boring_side_earlier_section.cc").read_text(encoding="utf-8")
+    SECTION = (VIEWS / "boring/boring_side_earlier_section.cc").read_text(
+        encoding="utf-8"
+    )
     LOOK3 = (CORE / "patches/157/cui-look-3.patch").read_text(encoding="utf-8")
 
     def test_names_say_what_the_section_shows(self):
@@ -119,6 +136,7 @@ class SideSectionTests(unittest.TestCase):
 
     def test_side_prefs_turn_side_tabs_on(self):
         import tempfile
+
         with tempfile.TemporaryDirectory() as tmp:
             smoke_earlier.seed_side_prefs(tmp, False)
             prefs = json.loads((Path(tmp) / "Default" / "Preferences").read_text())
@@ -126,13 +144,21 @@ class SideSectionTests(unittest.TestCase):
         self.assertFalse(prefs["boring"]["earlier"]["enabled"])
 
     def test_reuses_the_shelf_and_the_service(self):
-        for piece in ("ShelfSectionHeading", "ShelfRow", "GetEarlierState", "ShowAllText",
-                      "AddObserver(this)", "->Reopen(id, browser_)"):
+        for piece in (
+            "ShelfSectionHeading",
+            "ShelfRow",
+            "GetEarlierState",
+            "ShowAllText",
+            "AddObserver(this)",
+            "->Reopen(id, browser_)",
+        ):
             self.assertIn(piece, self.SECTION, piece)
         self.assertIn('u"Earlier", u"kept 30 days"', self.SECTION)
         # Show all runs the existing command; with side tabs it opens the section out.
         self.assertIn("IDC_BORING_EARLIER_SHOW_ALL", self.SECTION)
-        coord = (VIEWS / "side_panel/boring_shelf/boring_shelf_coordinator.cc").read_text(encoding="utf-8")
+        coord = (
+            VIEWS / "side_panel/boring_shelf/boring_shelf_coordinator.cc"
+        ).read_text(encoding="utf-8")
         self.assertIn("BoringSideEarlierSection::ShowAllFor(browser)", coord)
         chip = (VIEWS / "boring/boring_earlier_chip.cc").read_text(encoding="utf-8")
         self.assertIn("BoringSideEarlierSection::RevealFor(browser_)", chip)
@@ -158,13 +184,21 @@ class SafetyTests(unittest.TestCase):
 
     def test_only_regular_profiles_get_a_service(self):
         for needle in ("IsOffTheRecord()", "IsGuestSession()", "IsRegularProfile()"):
-            self.assertIn(needle, SERVICE.split("EarlierTabsService* EarlierTabsService::Get")[1][:400])
+            self.assertIn(
+                needle,
+                SERVICE.split("EarlierTabsService* EarlierTabsService::Get")[1][:400],
+            )
 
     def test_write_first_close_second(self):
         # The tab is closed in OnMoveWritten only, never in Check().
-        check = SERVICE.split("void EarlierTabsService::Check()")[1].split("void EarlierTabsService::OnMoveWritten")[0]
+        check = SERVICE.split("void EarlierTabsService::Check()")[1].split(
+            "void EarlierTabsService::OnMoveWritten"
+        )[0]
         self.assertNotIn("CloseWebContentsAt", check)
-        self.assertIn("CloseWebContentsAt", SERVICE.split("void EarlierTabsService::OnMoveWritten")[1])
+        self.assertIn(
+            "CloseWebContentsAt",
+            SERVICE.split("void EarlierTabsService::OnMoveWritten")[1],
+        )
         self.assertIn("WriteFileAtomically", SERVICE)
 
     def test_no_recently_closed_record(self):
@@ -173,7 +207,12 @@ class SafetyTests(unittest.TestCase):
 
     def test_uses_chromiums_discard_rules_and_skips_pinned_and_grouped(self):
         self.assertIn("CanDiscardWithCustomRecentVisibilityWindow", SERVICE)
-        for needle in ("IsTabPinned", "GetTabGroupForTab", "IsSplit", "NeedToFireBeforeUnload"):
+        for needle in (
+            "IsTabPinned",
+            "GetTabGroupForTab",
+            "IsSplit",
+            "NeedToFireBeforeUnload",
+        ):
             self.assertIn(needle, SERVICE)
 
     def test_only_web_addresses_are_kept_or_reopened(self):
@@ -191,7 +230,9 @@ class SafetyTests(unittest.TestCase):
 
     def test_no_network(self):
         for text in (SERVICE, STORE):
-            self.assertNotRegex(text, r"URLLoader|SimpleURLLoader|network::|HttpRequest")
+            self.assertNotRegex(
+                text, r"URLLoader|SimpleURLLoader|network::|HttpRequest"
+            )
 
     def test_test_switches_only_shorten_timers(self):
         for name in ("idle", "keep", "check", "settle"):
@@ -214,7 +255,9 @@ class SafetyTests(unittest.TestCase):
             self.assertNotIn("—", text, p.name)
             for line in text.splitlines():
                 if '"' in line and not line.strip().startswith("//"):
-                    self.assertNotRegex(line, r'u?"[^"]*\b(Chrome|Chromium)\b[^"]*"', p.name)
+                    self.assertNotRegex(
+                        line, r'u?"[^"]*\b(Chrome|Chromium)\b[^"]*"', p.name
+                    )
 
 
 class PromiseTests(unittest.TestCase):
@@ -222,7 +265,9 @@ class PromiseTests(unittest.TestCase):
 
     def deletions(self):
         at = SERVICE.index("void EarlierTabsService::OnHistoryDeletions(")
-        return SERVICE[at:SERVICE.index("void EarlierTabsService::HistoryServiceBeingDeleted(")]
+        return SERVICE[
+            at : SERVICE.index("void EarlierTabsService::HistoryServiceBeingDeleted(")
+        ]
 
     def test_history_deletion_checks_the_back_and_forward_list(self):
         body = self.deletions()
@@ -232,11 +277,13 @@ class PromiseTests(unittest.TestCase):
     def test_corrupt_file_is_deleted_never_kept(self):
         self.assertNotIn("base::Move(", SERVICE)
         self.assertNotIn("MoveAside", SERVICE + SERVICE_H)
-        clear = SERVICE[SERVICE.index("void EarlierTabsService::ClearAll()"):]
-        self.assertIn("DeleteFiles", clear[:clear.index("\n}\n")])
+        clear = SERVICE[SERVICE.index("void EarlierTabsService::ClearAll()") :]
+        self.assertIn("DeleteFiles", clear[: clear.index("\n}\n")])
         self.assertIn("DeleteFiles", self.deletions())
-        read = SERVICE[SERVICE.index("EarlierTabsService::ReadFile("):]
-        self.assertIn('AddExtension(FILE_PATH_LITERAL("bad"))', read[:read.index("\n}\n")])
+        read = SERVICE[SERVICE.index("EarlierTabsService::ReadFile(") :]
+        self.assertIn(
+            'AddExtension(FILE_PATH_LITERAL("bad"))', read[: read.index("\n}\n")]
+        )
 
     def test_clear_all_before_the_file_is_read_is_kept(self):
         self.assertIn("clear_when_loaded_ = true", self.deletions())

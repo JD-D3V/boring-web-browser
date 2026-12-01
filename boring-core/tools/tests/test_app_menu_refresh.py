@@ -202,9 +202,15 @@ def page_numbers():
     numbers = {}
     row = re.search(r"const mrow = .*?height: 30px;(.*?)'", page, re.S).group(1)
     numbers["row_radius"] = px(r"border-radius: (\d+)px", row)
-    numbers["card_radius"] = px(r"padding: 3px; border-radius: (\d+)px; background: \{\{c\.card\}\}")
-    numbers["card_padding"] = px(r"padding: (\d+)px; border-radius: \d+px; background: \{\{c\.card\}\}")
-    numbers["tile_height"] = px(r"<button style=\"height: (\d+)px; display: flex; flex-direction: column")
+    numbers["card_radius"] = px(
+        r"padding: 3px; border-radius: (\d+)px; background: \{\{c\.card\}\}"
+    )
+    numbers["card_padding"] = px(
+        r"padding: (\d+)px; border-radius: \d+px; background: \{\{c\.card\}\}"
+    )
+    numbers["tile_height"] = px(
+        r"<button style=\"height: (\d+)px; display: flex; flex-direction: column"
+    )
     numbers["tile_radius"] = px(r"flex-direction: column;[^\"]*?border-radius: (\d+)px")
     numbers["tile_gap"] = px(r"repeat\(3, minmax\(0, 1fr\)\); gap: (\d+)px")
     numbers["menu_padding"] = px(r'role="menu"[^>]*?padding: (\d+)px', page)
@@ -243,7 +249,9 @@ class PatchTest(unittest.TestCase):
             # lines as they are; removing or changing any is still refused.
             build = "chrome/browser/ui/views/toolbar/BUILD.gn"
             if build in touched:
-                section = text.split(f"+++ b/{build}\n", 1)[1].split("\ndiff --git ", 1)[0]
+                section = text.split(f"+++ b/{build}\n", 1)[1].split(
+                    "\ndiff --git ", 1
+                )[0]
                 changed = [ln for ln in section.splitlines() if ln.startswith("-")]
                 self.assertEqual(changed, [], f"{name} changes lines in {build}")
                 touched.discard(build)
@@ -252,7 +260,9 @@ class PatchTest(unittest.TestCase):
             # this patch's lines as they are; changing any is still refused.
             ids = "chrome/app/chrome_command_ids.h"
             if ids in touched:
-                section = text.split(f"+++ b/{ids}\n", 1)[1].split("\ndiff --git ", 1)[0]
+                section = text.split(f"+++ b/{ids}\n", 1)[1].split("\ndiff --git ", 1)[
+                    0
+                ]
                 changed = [ln for ln in section.splitlines() if ln.startswith("-")]
                 self.assertEqual(changed, [], f"{name} changes lines in {ids}")
                 touched.discard(ids)

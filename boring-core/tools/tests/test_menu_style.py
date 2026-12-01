@@ -18,7 +18,13 @@ REPO = CORE.parent
 PATCH = CORE / "patches" / "menu-style.patch"
 WIDTH_PATCH = CORE / "patches" / "menu-width.patch"
 MENU_VIEWS = (
-    CORE / "chromium_src" / "chrome" / "browser" / "ui" / "views" / "boring"
+    CORE
+    / "chromium_src"
+    / "chrome"
+    / "browser"
+    / "ui"
+    / "views"
+    / "boring"
     / "boring_app_menu.cc"
 )
 BUTTON = (
@@ -127,9 +133,11 @@ class MenuStyleTest(unittest.TestCase):
     def test_forget_label_is_the_protection_chips_weight(self):
         # Ledger item 35: Forget and Protected side by side in one weight,
         # the drawn 500.
-        patch = (CORE / "patches" / "157" / "cui-toolbar.patch").read_text(encoding="utf-8")
-        forget = patch[patch.index('+    SetText(u"Forget");'):]
-        forget = forget[:forget.index("+  }")]
+        patch = (CORE / "patches" / "157" / "cui-toolbar.patch").read_text(
+            encoding="utf-8"
+        )
+        forget = patch[patch.index('+    SetText(u"Forget");') :]
+        forget = forget[: forget.index("+  }")]
         self.assertIn("DeriveWithWeight(gfx::Font::Weight::MEDIUM)", forget)
         self.assertNotIn("NORMAL", forget)
 

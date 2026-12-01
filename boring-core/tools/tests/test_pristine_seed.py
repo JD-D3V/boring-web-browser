@@ -48,24 +48,8 @@ STACK_FIRST = (
     "+F\n"
     " g\n"
 )
-PATCH_B = (
-    "--- a/a/f.cc\n"
-    "+++ b/a/f.cc\n"
-    "@@ -1,3 +1,3 @@\n"
-    " a\n"
-    "-b\n"
-    "+B\n"
-    " c\n"
-)
-STACK_LATER = (
-    "--- a/a/f.cc\n"
-    "+++ b/a/f.cc\n"
-    "@@ -1,3 +1,3 @@\n"
-    " a\n"
-    "-B\n"
-    "+b\n"
-    " c\n"
-)
+PATCH_B = "--- a/a/f.cc\n+++ b/a/f.cc\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n"
+STACK_LATER = "--- a/a/f.cc\n+++ b/a/f.cc\n@@ -1,3 +1,3 @@\n a\n-B\n+b\n c\n"
 
 
 def git(cwd, *args):
@@ -187,7 +171,9 @@ class SeedPristine(unittest.TestCase):
 
     def test_a_file_with_part_of_the_stack_in_is_not_taken_for_the_original(self):
         patches = self.stacked_pair()
-        self.write(self.file, STACK_ORIGINAL.replace("b\n", "B\n").replace("f\n", "F\n"))
+        self.write(
+            self.file, STACK_ORIGINAL.replace("b\n", "B\n").replace("f\n", "F\n")
+        )
         self.assertEqual(apply.seed_pristine(self.src, patches, self.store), [])
 
     def test_a_header_path_outside_the_tree_is_skipped(self):

@@ -314,7 +314,9 @@ class CompiledSetTest(unittest.TestCase):
 
     def test_our_icons_declare_the_toolbar_canvas(self):
         for name in icon_map.OURS:
-            text = (CHROMIUM_SRC / "chrome" / "app" / "vector_icons" / (name + ".icon")).read_text()
+            text = (
+                CHROMIUM_SRC / "chrome" / "app" / "vector_icons" / (name + ".icon")
+            ).read_text()
             self.assertIn("CANVAS_DIMENSIONS, 20,", text, name)
 
     def test_build_gn_patch_lists_every_new_icon_of_ours_once(self):

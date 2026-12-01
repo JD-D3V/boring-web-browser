@@ -24,11 +24,19 @@ SHELF = SRC / "side_panel/boring_shelf"
 
 
 def series():
-    return [ln.strip() for ln in (CORE / "patches/series").read_text().splitlines() if ln.strip()]
+    return [
+        ln.strip()
+        for ln in (CORE / "patches/series").read_text().splitlines()
+        if ln.strip()
+    ]
 
 
 def added_lines(text):
-    return [ln[1:] for ln in text.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
+    return [
+        ln[1:]
+        for ln in text.splitlines()
+        if ln.startswith("+") and not ln.startswith("+++")
+    ]
 
 
 class StateTests(unittest.TestCase):
@@ -58,18 +66,26 @@ class HeadingPlaceTests(unittest.TestCase):
         head, above, below = (10, 100, 200, 118), (10, 60, 200, 92), (10, 120, 200, 152)
         self.assertTrue(smoke_sidetabs.heading_between(head, above, below))
         self.assertTrue(smoke_sidetabs.heading_between(head, None, below))
-        self.assertFalse(smoke_sidetabs.heading_between(head, (10, 60, 200, 105), below))
-        self.assertFalse(smoke_sidetabs.heading_between(head, above, (10, 110, 200, 140)))
+        self.assertFalse(
+            smoke_sidetabs.heading_between(head, (10, 60, 200, 105), below)
+        )
+        self.assertFalse(
+            smoke_sidetabs.heading_between(head, above, (10, 110, 200, 140))
+        )
         self.assertFalse(smoke_sidetabs.heading_between(None, above, below))
 
     def test_first_rect_skips_empty(self):
         rects = [("Weather", (0, 0, 0, 0)), ("Weather", (1, 2, 3, 4))]
-        self.assertEqual(smoke_sidetabs.first_rect(rects, lambda t: t == "Weather"), (1, 2, 3, 4))
+        self.assertEqual(
+            smoke_sidetabs.first_rect(rects, lambda t: t == "Weather"), (1, 2, 3, 4)
+        )
         self.assertIsNone(smoke_sidetabs.first_rect(rects, lambda t: t == "x"))
 
     def test_heading_moved_into_the_unpinned_container(self):
-        self.assertIn("boring_open_heading_ =\n+        AddChildView(std::make_unique<BoringSideTabHeading>(u\"Open tabs\"))",
-                      self.LOOK3)
+        self.assertIn(
+            'boring_open_heading_ =\n+        AddChildView(std::make_unique<BoringSideTabHeading>(u"Open tabs"))',
+            self.LOOK3,
+        )
         self.assertIn("-    boring_open_heading_ =", self.LOOK3)
         # Always listed in the layout, shown or hidden.
         self.assertIn("boring_heading, false,", self.LOOK3)
@@ -83,12 +99,22 @@ class SheetTests(unittest.TestCase):
 
     def test_states(self):
         client = (0, 0, 1000, 800)
-        self.assertEqual(smoke_sidetabs.sheet_state((260, 60, 992, 792), client, 1.0)[0], "sheet")
-        self.assertEqual(smoke_sidetabs.sheet_state((260, 60, 1000, 800), client, 1.0)[0], "flush")
-        self.assertEqual(smoke_sidetabs.sheet_state((260, 60, 980, 800), client, 1.0)[0], "other")
+        self.assertEqual(
+            smoke_sidetabs.sheet_state((260, 60, 992, 792), client, 1.0)[0], "sheet"
+        )
+        self.assertEqual(
+            smoke_sidetabs.sheet_state((260, 60, 1000, 800), client, 1.0)[0], "flush"
+        )
+        self.assertEqual(
+            smoke_sidetabs.sheet_state((260, 60, 980, 800), client, 1.0)[0], "other"
+        )
         # 8 DIP at 150 % is 12 pixels.
-        self.assertEqual(smoke_sidetabs.sheet_state((390, 90, 1488, 1188), (0, 0, 1500, 1200), 1.5)[0],
-                         "sheet")
+        self.assertEqual(
+            smoke_sidetabs.sheet_state((390, 90, 1488, 1188), (0, 0, 1500, 1200), 1.5)[
+                0
+            ],
+            "sheet",
+        )
         self.assertEqual(smoke_sidetabs.sheet_state(None, client, 1.0)[0], "other")
 
     @staticmethod
@@ -100,17 +126,27 @@ class SheetTests(unittest.TestCase):
             for x in range(box[0], box[2]):
                 corner = x in (box[0], box[2] - 1) and y in (box[1], box[3] - 1)
                 if not (radius_cut and corner):
-                    px[(y * w + x) * 4:(y * w + x) * 4 + 4] = b"\xff\x00\xff\xff"
+                    px[(y * w + x) * 4 : (y * w + x) * 4 + 4] = b"\xff\x00\xff\xff"
         return bytes(px)
 
     def test_colour_box_and_corners(self):
         box = (3, 2, 17, 12)
         rounded = self.picture(20, 15, box, True)
-        self.assertEqual(smoke_sidetabs.colour_box(20, 15, rounded, smoke_sidetabs.MAGENTA), box)
-        self.assertEqual(smoke_sidetabs.rounded_corners(20, rounded, box, smoke_sidetabs.MAGENTA, 3), 4)
+        self.assertEqual(
+            smoke_sidetabs.colour_box(20, 15, rounded, smoke_sidetabs.MAGENTA), box
+        )
+        self.assertEqual(
+            smoke_sidetabs.rounded_corners(20, rounded, box, smoke_sidetabs.MAGENTA, 3),
+            4,
+        )
         square = self.picture(20, 15, box, False)
-        self.assertEqual(smoke_sidetabs.rounded_corners(20, square, box, smoke_sidetabs.MAGENTA, 3), 0)
-        self.assertIsNone(smoke_sidetabs.colour_box(4, 4, b"\x00" * 64, smoke_sidetabs.MAGENTA))
+        self.assertEqual(
+            smoke_sidetabs.rounded_corners(20, square, box, smoke_sidetabs.MAGENTA, 3),
+            0,
+        )
+        self.assertIsNone(
+            smoke_sidetabs.colour_box(4, 4, b"\x00" * 64, smoke_sidetabs.MAGENTA)
+        )
 
     @staticmethod
     def window(w, h, sheet, page, cut, line=False, stray=None):
@@ -121,7 +157,7 @@ class SheetTests(unittest.TestCase):
         px = bytearray(b"\xe4\xe8\xea\xff" * (w * h))
 
         def put(x, y, bgra):
-            px[(y * w + x) * 4:(y * w + x) * 4 + 4] = bgra
+            px[(y * w + x) * 4 : (y * w + x) * 4 + 4] = bgra
 
         for y in range(sheet[1], sheet[3]):
             for x in range(sheet[0], sheet[2]):
@@ -153,13 +189,24 @@ class SheetTests(unittest.TestCase):
         self.assertFalse(f["top_line"])
         self.assertFalse(f["left_line"])
         # Square corners, a hairline above, surface colour in the margin.
-        square = smoke_sidetabs.sheet_facts(w, self.window(w, h, sheet, page, False), 0, 0, w, h, 1.0, box)
+        square = smoke_sidetabs.sheet_facts(
+            w, self.window(w, h, sheet, page, False), 0, 0, w, h, 1.0, box
+        )
         self.assertEqual(square["corners"], 0)
-        lined = smoke_sidetabs.sheet_facts(w, self.window(w, h, sheet, page, True, line=True),
-                                           0, 0, w, h, 1.0, box)
+        lined = smoke_sidetabs.sheet_facts(
+            w, self.window(w, h, sheet, page, True, line=True), 0, 0, w, h, 1.0, box
+        )
         self.assertTrue(lined["top_line"])
-        stray = smoke_sidetabs.sheet_facts(w, self.window(w, h, sheet, page, True, stray=(396, 60)),
-                                           0, 0, w, h, 1.0, box)
+        stray = smoke_sidetabs.sheet_facts(
+            w,
+            self.window(w, h, sheet, page, True, stray=(396, 60)),
+            0,
+            0,
+            w,
+            h,
+            1.0,
+            box,
+        )
         self.assertEqual(stray["margin_bad"], 60)
         # No info bar: the sheet is the page.
         alone = self.window(w, h, page, page, True)
@@ -172,11 +219,19 @@ class SheetTests(unittest.TestCase):
 
     def test_top_row_tabs(self):
         client = (0, 0, 1280, 800)
-        rects = [("Live1", (250, 2, 450, 36)), ("Live2 - Memory usage - 5 MB", (450, 2, 650, 36)),
-                 ("Live3", (12, 120, 236, 152)), ("Other", (700, 2, 900, 36))]
-        top = smoke_sidetabs.top_row_tabs(rects, ["Live1", "Live2", "Live3"], client, 1.0)
+        rects = [
+            ("Live1", (250, 2, 450, 36)),
+            ("Live2 - Memory usage - 5 MB", (450, 2, 650, 36)),
+            ("Live3", (12, 120, 236, 152)),
+            ("Other", (700, 2, 900, 36)),
+        ]
+        top = smoke_sidetabs.top_row_tabs(
+            rects, ["Live1", "Live2", "Live3"], client, 1.0
+        )
         self.assertEqual([t for t, _r in top], ["Live1", "Live2 - Memory usage - 5 MB"])
-        self.assertEqual(smoke_sidetabs.top_row_tabs(rects[2:], ["Live3"], client, 1.0), [])
+        self.assertEqual(
+            smoke_sidetabs.top_row_tabs(rects[2:], ["Live3"], client, 1.0), []
+        )
 
     def test_expected_follows_the_series(self):
         self.assertEqual(smoke_sidetabs.sheet_expected(), "cui-sheet.patch" in series())
@@ -187,7 +242,10 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(series()[-1], "cui-sheet.patch")
         text = self.SHEET.read_text()
         files = re.findall(r"^\+\+\+ b/(\S+)", text, re.M)
-        self.assertEqual(files, ["chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc"])
+        self.assertEqual(
+            files,
+            ["chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc"],
+        )
         added = "\n".join(added_lines(text))
         # Top tabs, app and pop-up windows untouched: every look change sits
         # behind the side tabs flags.
@@ -196,10 +254,15 @@ class SheetTests(unittest.TestCase):
         self.assertIn("boring", added)
         # Side tabs only, never fullscreen, split view or glass; beside a side
         # panel the sheet stands in for Chromium's shadow box.
-        for word in ("TabStripType::kVertical", "!is_fullscreen(layout_data_->window_state)",
-                     "!layout_data_->horizontal_layout.is_split_view", "!in_glass_mode()",
-                     "info.shadow_box = false", "kBoringSheetMargin = 8",
-                     "kBoringSheetRadius = 10.0f"):
+        for word in (
+            "TabStripType::kVertical",
+            "!is_fullscreen(layout_data_->window_state)",
+            "!layout_data_->horizontal_layout.is_split_view",
+            "!in_glass_mode()",
+            "info.shadow_box = false",
+            "kBoringSheetMargin = 8",
+            "kBoringSheetRadius = 10.0f",
+        ):
             self.assertIn(word, added, word)
 
 
@@ -209,8 +272,16 @@ class PatchTests(unittest.TestCase):
         at = names.index("sidetabs.patch")
         self.assertEqual(names[at - 1], "shelf.patch")
         # Only later pieces' patches come after it.
-        self.assertTrue(set(names[at + 1:]) <= {"earlier.patch", "cui-look-3.patch", "cui-look-5.patch", "cui-sheet.patch"},
-                        names[at + 1:])
+        self.assertTrue(
+            set(names[at + 1 :])
+            <= {
+                "earlier.patch",
+                "cui-look-3.patch",
+                "cui-look-5.patch",
+                "cui-sheet.patch",
+            },
+            names[at + 1 :],
+        )
 
     def test_top_tabs_stay_the_default(self):
         text = PATCH.read_text()
@@ -233,14 +304,22 @@ class PatchTests(unittest.TestCase):
             self.assertNotIn("–", text, f.name)
         # Strings a person reads: the quoted text of added lines.
         for f in [*OVERLAY, PATCH]:
-            for ln in (added_lines(f.read_text()) if f == PATCH else f.read_text().splitlines()):
+            for ln in (
+                added_lines(f.read_text()) if f == PATCH else f.read_text().splitlines()
+            ):
                 for lit in re.findall(r'u"([^"]*)"', ln):
                     self.assertNotRegex(lit, r"(?i)chrom", f"{f.name}: {lit}")
 
     def test_no_network(self):
         for f in OVERLAY:
             text = f.read_text()
-            for word in ("URLLoader", "SimpleURLLoader", "NetworkContext", "http://", "https://"):
+            for word in (
+                "URLLoader",
+                "SimpleURLLoader",
+                "NetworkContext",
+                "http://",
+                "https://",
+            ):
                 self.assertNotIn(word, text, f.name)
 
     def test_sizes_from_the_design(self):
