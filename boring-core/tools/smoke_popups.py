@@ -23,7 +23,6 @@ left to native verification.
 import json
 import os
 import shutil
-import socket
 import sys
 import tempfile
 import threading
@@ -31,6 +30,7 @@ import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+import safe_ports
 from drive import Browser
 
 PAGE = """<!doctype html>
@@ -50,9 +50,8 @@ ALLOW = 1  # CONTENT_SETTING_ALLOW
 
 
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    # Never a port Chromium refuses to load (safe_ports.py).
+    return safe_ports.free_port()
 
 
 def serve(directory, port):

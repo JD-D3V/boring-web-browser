@@ -15,12 +15,18 @@ import atexit
 import json
 import os
 import shutil
-import socket
 import subprocess
 import tempfile
 import time
 import urllib.error
 import urllib.request
+
+import safe_ports
+
+# Every local test server that asks for any free port gets one Chromium will
+# load. Without this a full run now and then lands a server on a restricted
+# port and the page it serves is an ERR_UNSAFE_PORT error page.
+safe_ports.install()
 
 OUT = os.environ.get("BORING_OUT", r"E:\ung-154\build\src\out\Default")
 CHROME = os.path.join(OUT, "chrome.exe")
@@ -59,10 +65,9 @@ OFFSCREEN = "-32000,-32000"
 
 
 def free_port():
-    """Pick a port nobody is listening on, and let the driver take it."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """Pick a port nobody is listening on, and let the driver take it.
+    Never one Chromium refuses to load (safe_ports.py)."""
+    return safe_ports.free_port()
 
 
 def headful_allowed():
