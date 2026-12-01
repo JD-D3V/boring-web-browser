@@ -212,7 +212,17 @@ class Browser:
     def run(self, script, args=None):
         """Run sync JavaScript in the page. Use a return statement."""
         body = {"script": script, "args": args or []}
-        return self._req("POST", f"/session/{self.sid}/execute/sync", body)["value"]
+        try:
+            return self._req("POST", f"/session/{self.sid}/execute/sync", body)["value"]
+        except RuntimeError as e:
+            # Say which document the script ran on. A script that fails on a
+            # page that never loaded (an error page, the page before) reads
+            # like a product failure otherwise.
+            try:
+                where = self.current_url()
+            except Exception:  # noqa: BLE001
+                where = "unknown"
+            raise RuntimeError(f"{e} [document: {where}]") from e
 
     def run_async(self, script, args=None):
         """Run async JavaScript. The last argument is the done callback."""
