@@ -6,8 +6,8 @@ What this release does not do, or has not proven yet.
 
 Release 3 is built on Chromium 157.0.8103.50.
 
-The whole test suite passed on the final build: 68 test scripts and 999 unit
-tests. The 31 steps that need a real window also passed on the final build,
+The whole test suite passed on the final build: 68 test scripts and 976 unit
+tests (23 more are skipped on this PC). The 31 steps that need a real window also passed on the final build,
 with the windows kept off screen. A network audit (90 seconds per scenario)
 saw nothing contacted with everything off, and nothing contacted by saved
 accounts. The installer, a first run, use and removal were tested on a clean
@@ -17,8 +17,8 @@ there on the final build.
 Not tested: pointer lock, which needs a real person to click. Button hover
 on the toolbar and full screen with side tabs were checked in the code only;
 they need a real mouse and keyboard. The check for challenge loops on outside
-sites last ran on the build before the new look; the fingerprint code has
-not changed since.
+sites last ran on the build before the new look, on Chromium 157.0.8103.38;
+the fingerprint code has not changed since.
 
 That clean install found a real bug: the ad block engine needed the
 Visual C++ runtime, so on a PC without it blocking was silently off.
@@ -71,10 +71,12 @@ play.
 ## Blocking lists update rarely
 
 The ad and tracker lists can update between releases: about once a week
-the browser looks for a newer lists release on the project's GitHub page,
-and uses it only if its signature checks out. The project publishes
-lists releases from time to time, so they can be weeks apart. Until one
-is published the browser keeps the lists it shipped with. EasyList and EasyPrivacy are used under their own licence terms.
+the browser looks for a published lists release on the project's GitHub
+page, and uses the newest one only if its signature checks out. The project
+publishes lists releases from time to time, so they can be weeks apart. The
+browser does not compare a published release with the lists it shipped
+with: about a week after install it switches to the newest published one,
+even if that one is older. EasyList and EasyPrivacy are used under their own licence terms.
 
 ## Extensions, spelling and import are new
 
@@ -89,7 +91,8 @@ is published the browser keeps the lists it shipped with. EasyList and EasyPriva
 - Import reads Chrome and Edge from their usual folders on this computer.
   It never takes passwords or cookies.
 
-None of these has been tested on a built release yet.
+Installing from the Web Store, spellcheck and import each passed a test on
+the final build. An extension updating through the helper was not tested.
 
 ## The new window is new
 
@@ -107,6 +110,10 @@ browser:
   running browser.
 - Outlook mail, Outlook calendar and OneDrive were opened from Your
   accounts only while signed out.
+- Ctrl+K is pressed through a test hook, not as a real key.
+- Forget this session clearing "Pick up where you left off" on an open
+  new tab page is tested through a history deletion from Settings, which
+  uses the same code.
 
 The Passport works only from what is on this computer. It cannot tell how
 old a site is or who runs it. Its rules and their limits:

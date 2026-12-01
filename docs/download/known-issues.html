@@ -21,9 +21,9 @@
 <li>A site on the scam list shows a warning page. So does a site on Quad9’s list of dangerous sites, with no way through, as long as Quad9 is the secure DNS provider. If the extra check cannot run, that site fails to open as before.</li>
 <li>Switching secure DNS away from Quad9, or turning it off, removes that protection.</li>
 <li>Secure DNS may be turned off on a managed network or when Windows uses a VPN or policy that sets its own DNS. Not tested.</li>
-<li>With Keep blocking lists up to date on, the browser checks about once a week for newer blocking lists on the project's GitHub releases page and downloads them from there. Until a new lists release is published, the lists are the ones it shipped with.</li>
+<li>With Keep blocking lists up to date on, the browser checks about once a week for a published lists release on the project's GitHub releases page and downloads the newest one. It then uses those lists in place of the ones that came with the browser. It does not compare the two, so if the newest published lists are older than the ones that came with the browser, it still switches to them.</li>
 <li>Turning on Hide cookie notices or a regional list takes effect on the next page you load.</li>
-<li>Regional lists update only with a browser update.</li>
+<li>Regional lists update with the other lists, when a lists release is published.</li>
 <li>Ad blocking can break parts of some sites.</li>
 <li>YouTube video ads are not fully blocked. Some are, but YouTube changes often.</li>
 </ul>
