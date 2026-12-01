@@ -122,6 +122,24 @@ def run_with_chrome(checks, switches):
             ".contains('hidden') && document.getElementById(id+'-done')"
             ".classList.contains('hidden');})"
         )
+        # Both Turn on buttons stay one line high and the same size, however
+        # long the words beside them are, and the two options do not touch.
+        sizes = b.run(
+            "return ['no-bypass-on','earlier-on'].map(function(id){"
+            "var r=document.getElementById(id).getBoundingClientRect();"
+            "return [Math.round(r.width), Math.round(r.height)];})"
+        )
+        print("Turn on buttons, width and height:", sizes)
+        checks["both Turn on buttons are one line high and the same size"] = (
+            len(sizes) == 2 and sizes[0] == sizes[1] and 0 < sizes[0][1] <= 44
+        )
+        gap = b.run(
+            "var o=document.querySelectorAll('.option');"
+            "return Math.round(o[1].getBoundingClientRect().top"
+            " - o[0].getBoundingClientRect().bottom)"
+        )
+        print("space between the two options:", gap)
+        checks["the two welcome options have space between them"] = gap >= 10
         # The other two start on, so there is nothing to offer.
         checks["welcome does not offer the two that start on"] = b.run(
             "return !/screen takeovers|sponsored/i.test(document.body.innerText)"

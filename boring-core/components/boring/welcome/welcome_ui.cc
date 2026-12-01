@@ -57,6 +57,10 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
            border-radius: 12px; padding: 1.3em 1.5em; margin: 0 0 1.2em; }
   .row { display: flex; align-items: center; justify-content: space-between;
          gap: 1em; }
+  /* The button keeps its width and its label stays on one line, however
+     long the words beside it are. */
+  .row > button { flex: none; white-space: nowrap; }
+  .option + .option { margin-top: 1.1em; }
   .primary, .secondary { min-height: 40px; padding: 10px 18px;
                           border-radius: 7px; font-weight: 600;
                           font-size: 13px; border: none; cursor: pointer;
