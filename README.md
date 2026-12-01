@@ -12,7 +12,7 @@ defaults and a calmer UI. It is not a new engine.
   SHA-256 from the release page instead.
 - Downloads: the [release 3 page](https://github.com/JD-D3V/boring-web-browser/releases/tag/v157.0.8103.50.1),
   with the installer, the zip and `SHA256SUMS.txt`.
-- Installer SHA-256: `12ad83b17bd29c639e915f5d6f22c04ff31c44e703af2f247a279cd5eeade36f`
+- Installer SHA-256: `da22d6bdb916bf1a36144ed86ebdf4baa85922caf7c7bd649d309c5b49f17950`
 
 ## On by default
 
@@ -200,16 +200,15 @@ More detail is in [docs/portfolio/BUILD.md](docs/portfolio/BUILD.md).
 
 ## Screenshots
 
-Captured from an earlier build on Chromium 151, before Release 3's new
-look. They show the old colours and the old new tab page with its search
-box. The Protection page has changed since, so it is not shown.
+Captured from the Release 3 build (Chromium 157.0.8103.50) on a new
+profile, in the Soft white Look.
 
 | | |
 | --- | --- |
 | ![New tab](docs/portfolio/images/ntp-light.png) | ![Welcome](docs/portfolio/images/welcome.png) |
 | New tab | Welcome |
 | ![Settings](docs/portfolio/images/settings-menu.png) | ![An ordinary page](docs/portfolio/images/browsing.png) |
-| Settings | An ordinary page |
+| Settings, Appearance | An ordinary page |
 
 ## Licences
 
