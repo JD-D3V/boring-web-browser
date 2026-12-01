@@ -6,9 +6,19 @@ What this release does not do, or has not proven yet.
 
 Release 3 is built on Chromium 157.0.8103.50.
 
-@@R3_WHAT_WAS_TESTED@@
+The whole test suite passed on the final build: 68 test scripts and 999 unit
+tests. The 31 steps that need a real window also passed on the final build,
+with the windows kept off screen. A network audit (90 seconds per scenario)
+saw nothing contacted with everything off, and nothing contacted by saved
+accounts. The installer, a first run, use and removal were tested on a clean
+Windows 11 install in Windows Sandbox, and the update from release 2 passed
+there on the final build.
 
-Not tested: pointer lock, which needs a real person to click.
+Not tested: pointer lock, which needs a real person to click. Button hover
+on the toolbar and full screen with side tabs were checked in the code only;
+they need a real mouse and keyboard. The check for challenge loops on outside
+sites last ran on the build before the new look; the fingerprint code has
+not changed since.
 
 That clean install found a real bug: the ad block engine needed the
 Visual C++ runtime, so on a PC without it blocking was silently off.
@@ -22,8 +32,9 @@ installs only after you agree, and only with a valid EdDSA signature from
 our key. A copy run from the zip does not update. In a Sandbox test with a
 throwaway key, the prompt, download and signature check worked, and
 tampered or wrongly signed installers were refused. Updating from release 2
-to release 3 then passed in 3 of 3 Sandbox runs: the update installed, the
-browser reports Chromium 157 and the release 2 profile kept its settings.
+to release 3 then passed in a Sandbox run on the final build (51 checks):
+the update installed, the browser reports Chromium 157.0.8103.50 and the
+release 2 profile kept its settings.
 The update came from a test feed on the same machine, not from our site,
 so an update over the internet is not proven. If it fails, an out-of-date
 Chromium gets less safe every week, so check the release page yourself.

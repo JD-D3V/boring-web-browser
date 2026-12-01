@@ -12,7 +12,7 @@ defaults and a calmer UI. It is not a new engine.
   SHA-256 from the release page instead.
 - Downloads: the [release 3 page](https://github.com/JD-D3V/boring-web-browser/releases/tag/v157.0.8103.50.1),
   with the installer, the zip and `SHA256SUMS.txt`.
-- Installer SHA-256: `@@R3_SHA256_INSTALLER@@`
+- Installer SHA-256: `12ad83b17bd29c639e915f5d6f22c04ff31c44e703af2f247a279cd5eeade36f`
 
 ## On by default
 
@@ -149,7 +149,7 @@ Protection page.
 | --- | --- |
 | Blink, V8, the sandbox, site isolation | Chromium, untouched |
 | De-Googling | [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium) |
-| `boring-core/patches/` (@@R3_PATCH_COUNT@@ patches) | Ours. UI shape, settings, new pages, privacy defaults, packaging |
+| `boring-core/patches/` (99 patches) | Ours. UI shape, settings, new pages, privacy defaults, packaging |
 | `boring-core/components/boring/` | Ours. Blocking, per-site blocking off, Protection page, new tab, welcome, reader, summaries, tracking parameters, updater glue, Chrome and Edge import, store helper setup, accounts, the Passport's rules, Earlier tabs' list |
 | `boring-core/chromium_src/` | Ours. Files copied into the Chromium tree: the Bar, the Passport, the Shelf, Earlier tabs, the accounts button, colours and icons |
 | Store helper | [chromium-web-store](https://github.com/NeverDecaf/chromium-web-store) by NeverDecaf, bundled with its self-update address removed and its check interval set to 5 hours |
