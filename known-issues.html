@@ -1,14 +1,14 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Known issues · Boring Browser</title><link rel="icon" href="brand.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css"></head>
 <body><a class="skip" href="#main">Skip to content</a><header class="wrap header"><a class="wordmark" href="./"><img src="brand.svg" width="36" height="36" alt="">boring browser</a><nav aria-label="Main navigation"><a href="index.html#download">Download</a><a href="index.html#details">Before you try it</a><a href="privacy.html">Privacy &amp; notices</a></nav></header>
-<main id="main" class="wrap prose"><p class="eyebrow">RELEASE 2 / KNOWN ISSUES</p><h1>Known issues.</h1><p class="notice">Release 2 · 29 September 2026. Boring Browser 2 on Chromium 154.0.8037.57, Windows x64.</p>
+<main id="main" class="wrap prose"><p class="eyebrow">RELEASE 3 / KNOWN ISSUES</p><h1>Known issues.</h1><p class="notice">Release 3 · 1 December 2026. Boring Browser 3 on Chromium 157.0.8103.50, Windows x64.</p>
 <h2>Install</h2><ul>
 <li>The installer is not signed. SmartScreen will show “Windows protected your PC”. Do not turn SmartScreen or Defender off to get past it.</li>
-<li>Tested on a clean Windows 11 24H2 (build 26100) in Windows Sandbox: installs for the current user without admin rights, adds Start menu and desktop shortcuts and an entry in Installed apps. Uninstalling removes the program, the shortcuts and the entry.</li>
-<li>Installed apps lists the publisher as “The Chromium Authors”.</li>
+<li>Tested on a clean Windows 11 24H2 (build 26100) in Windows Sandbox: installs for the current user, into your own AppData folder, adds Start menu and desktop shortcuts and an entry in Installed apps. Uninstalling removes the program, the shortcuts and the entry.</li>
 <li>Uninstalling leaves your profile behind: bookmarks, history and settings stay in <code>%LOCALAPPDATA%\BoringBrowser\User Data</code>. Delete that folder to remove them.</li>
 </ul>
 <h2>Updates</h2><ul>
+<li>Updating from release 2 to release 3 was tested in Windows Sandbox on the final build, from a test feed on the same machine, and passed (one run, 51 checks): the check, the prompt, the download and the install worked, the updated browser reports Chromium 157.0.8103.50, and the release 2 profile kept its settings. An altered update, or one signed by another key, was refused.</li>
 <li>Updating from release 1 to release 2 was tested in Windows Sandbox with a throwaway test key, not our release key. The check, the prompt, the download, the signature check and the install all worked, and the updated browser starts and browses. An installer changed after signing, or signed by another key, was refused.</li>
 <li>If an update does not install, download the new version from the site and run it; your settings are kept.</li>
 <li>Only installed copies update. A copy run from the zip does not; install a new release yourself.</li>
@@ -16,19 +16,43 @@
 <li>The installer is not signed, so an update may show a Windows warning too. Not confirmed: the test served the update from the same PC.</li>
 </ul>
 <h2>Blocking</h2><ul>
-<li>Dangerous sites are blocked only if Quad9 knows them. New sites get through.</li>
-<li>A blocked site shows as “not found”, not as a warning.</li>
+<li>Dangerous sites are blocked only if they are on the built-in scam list or Quad9 knows them. New sites get through.</li>
+<li>The scam list comes from CERT Polska and DurableNapkin only, so it is thin outside Poland. It changes only with a browser update.</li>
+<li>A site on the scam list shows a warning page. So does a site on Quad9’s list of dangerous sites, with no way through, as long as Quad9 is the secure DNS provider. If the extra check cannot run, that site fails to open as before.</li>
 <li>Switching secure DNS away from Quad9, or turning it off, removes that protection.</li>
 <li>Secure DNS may be turned off on a managed network or when Windows uses a VPN or policy that sets its own DNS. Not tested.</li>
-<li>The browser checks about once a week for newer blocking lists, but none are published yet, so the lists are the ones it shipped with.</li>
+<li>With Keep blocking lists up to date on, the browser checks about once a week for a published lists release on the project's GitHub releases page and downloads the newest one. It then uses those lists in place of the ones that came with the browser. It does not compare the two, so if the newest published lists are older than the ones that came with the browser, it still switches to them.</li>
 <li>Turning on Hide cookie notices or a regional list takes effect on the next page you load.</li>
-<li>Regional lists update only with a browser update.</li>
+<li>Regional lists update with the other lists, when a lists release is published.</li>
 <li>Ad blocking can break parts of some sites.</li>
 <li>YouTube video ads are not fully blocked. Some are, but YouTube changes often.</li>
+</ul>
+<h2>Sessions and takeovers</h2><ul>
+<li>New profiles continue where you left off. Session cookies therefore survive closing the browser, and you stay signed in to sites. This is Chromium's own behaviour for that setting.</li>
+<li>After Forget this session, the file that holds the tabs you closed before stays on disk until the next start. Someone who has your profile folder can read the addresses in it until then. It is Chromium's own behaviour, and we plan to fix it in Release 4.</li>
+<li>Pointer lock was not tested. Stop screen takeovers also handles it, but that needs a real person to click, and in our real-window test every request was refused. Keyboard lock and fullscreen takeovers were tested in a real window.</li>
+</ul>
+<h2>The Passport</h2><ul>
+<li>The Passport knows only what is on this computer. It cannot tell how old a site is or who runs it. A scam site you went to on two earlier days, by typing it or from a bookmark, reads Known site unless it is on the scam list.</li>
+<li>A visit a site made by itself in another tab, before this tab first showed it, still counts toward Known site.</li>
+<li>A page can raise "You have visited this site N times" by loading itself again. That count is only shown; it does not decide Known site.</li>
+<li>The card details row looks for card fields marked the standard way. A page can hide its fields from it.</li>
+<li>"I know this site" marks stay when you delete history or use Forget this session. Use Forget this site in the Passport to remove one.</li>
+</ul>
+<h2>Accounts, the Shelf and Earlier tabs</h2><ul>
+<li>Outlook mail, Outlook calendar and OneDrive were opened from Your accounts only while signed out, where they show Microsoft's own sign-in page.</li>
+<li>Pinned sites show a letter, not the site's own icon. The Shelf lists only web sites among them.</li>
+<li>A tab reopened from Earlier comes back without its scroll position or anything you typed into it.</li>
+<li>If you go back to an older version after a newer one has changed the Earlier tabs list, the older version only reads the list and moves no tabs. There, Clear earlier tabs, the 30 days and deleting part of your history do not remove entries; deleting all of your history does.</li>
+<li>Earlier tabs is off until you switch it on, in Settings, Appearance or on the Welcome page.</li>
+</ul>
+<h2>Warnings</h2><ul>
+<li>"Report a mistake" opens our public issues page on GitHub. Posting there needs a GitHub account, and the issue is public. Nothing is sent unless you post it.</li>
 </ul>
 <h2>Sites and media</h2><ul>
 <li>No Widevine. Netflix, Disney+, Spotify web and other DRM media will not play.</li>
 <li>Fingerprint noise can upset sites that read canvas pixels, such as some image editors or captchas. Turn it off on the Protection page.</li>
+<li>The common screen size is given to scripts only. A page that uses CSS media queries such as device-width can still read the real screen size.</li>
 <li>HTTPS-first can show a warning on sites that only work over HTTP.</li>
 </ul>
 <h2>Extensions, spelling and import</h2><ul>
@@ -41,7 +65,8 @@
 <li>Sponsored results are hidden only on supported search pages.</li>
 <li>A remote summary provider receives the page text. Use a local one, or none, for private pages.</li>
 </ul>
-<h2>Not in this release</h2><p>Scam warning page, scam list, sync, Tor windows, code signing.</p>
-<h2>Found in testing</h2><p>The automated test pass on 154.0.8037.57 and a clean install and update in Windows Sandbox found nothing a user would see. No open issue from that pass.</p>
+<h2>Not yet</h2><p>A broad scam list, sync, Tor windows, code signing.</p>
+<h2>Found in testing</h2><p>The tests on this release found these, and they were fixed before release: the Protection page switches showed as off while the settings were on; the Protection and Forget this session menu rows were greyed out; the connection to release-assets.githubusercontent.com was missing from the list of what the browser connects to; a new profile showed a Web Store icon in the toolbar.</p>
+<p>Found while testing the new look and fixed before release: any https page could crash the browser once the site passport chip was added; opening the Shelf could crash it; typing the address of a site that was open in another tab and pressing Enter could run a search instead of going to the site; a tab left open on a site could come to read "Known site" from visits the page made itself; a profile that had picked Green or Beige in release 2 kept the old colours whatever Look was chosen. Still open: in split view with side tabs, small white chips show at the corners of each pane.</p>
 <p>Found in the clean machine test and fixed before release: the ad block engine needed the Visual C++ runtime, so on a PC without it, ad and tracker blocking was off. It now carries its own runtime, and blocking was checked on the clean install. The update prompt also showed the Chromium version without our release number, which read like a downgrade.</p>
-</main><footer class="wrap"><a href="index.html">Back to Boring Browser</a><span>Independent project by JD · Release 2</span></footer></body></html>
+</main><footer class="wrap"><a href="index.html">Back to Boring Browser</a><span>Independent project by JD · Release 3</span></footer></body></html>
