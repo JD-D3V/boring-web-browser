@@ -86,6 +86,9 @@ NEW_TAB = "New tab"
 OPEN_HEADING = "Open tabs"
 PINNED_HEADING = "Pinned"
 LIST_WIDTH = 248
+# The page is measured by its exact colour (magenta). A display colour
+# profile shifts page colours, so every browser here draws in sRGB.
+SRGB = "--force-color-profile=srgb"
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -545,7 +548,7 @@ def shoot(out, dark, folder, checks):
 def run_main(port, out, captures, dark, checks, full):
     theme = "dark" if dark else "light"
     base = f"http://127.0.0.1:{port}"
-    args = ["--window-size=1280,800"]
+    args = ["--window-size=1280,800", SRGB]
     if dark:
         args.append("--force-dark-mode")
     with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
@@ -700,7 +703,7 @@ def run_sheet_plain(port, out, captures, dark, checks, bookmarks, extras=None):
     theme = "dark" if dark else "light"
     label = f"{theme}, no info bar, bookmarks bar {'on' if bookmarks else 'off'}"
     base = f"http://127.0.0.1:{port}"
-    args = ["--window-size=1280,800"] + (["--force-dark-mode"] if dark else [])
+    args = ["--window-size=1280,800", SRGB] + (["--force-dark-mode"] if dark else [])
     with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
         profile = Path(tmp) / "profile"
         seed_profile(profile, True, bookmarks=bookmarks)
@@ -766,7 +769,7 @@ def run_split(port, out, checks):
         tg.write_extension(ext)
         run_js = ext / "run.js"
         run_js.write_text(run_js.read_text(encoding="utf-8") + SPLIT_JS, encoding="utf-8")
-        args = ["--window-size=1280,800", "--load-extension=" + str(ext)]
+        args = ["--window-size=1280,800", SRGB, "--load-extension=" + str(ext)]
         with Browser(headful=True, user_data_dir=str(profile), args=args,
                      keep_switches=["enable-automation"]) as b:
             under = DRIVER_PID[0] = b.proc.pid
@@ -803,7 +806,7 @@ def run_private(port, out, checks):
         profile = Path(tmp) / "profile"
         seed_profile(profile, True)
         with Browser(headful=True, user_data_dir=str(profile),
-                     args=["--window-size=1280,800", "--incognito"],
+                     args=["--window-size=1280,800", SRGB, "--incognito"],
                      keep_switches=["enable-automation"]) as b:
             under = DRIVER_PID[0] = b.proc.pid
             b.get(f"http://127.0.0.1:{port}/Private")
@@ -824,7 +827,7 @@ def run_top_tabs(port, out, checks):
     with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
         profile = Path(tmp) / "profile"
         seed_profile(profile, False)
-        with Browser(headful=True, user_data_dir=str(profile), args=["--window-size=1280,800"],
+        with Browser(headful=True, user_data_dir=str(profile), args=["--window-size=1280,800", SRGB],
                      keep_switches=["enable-automation"]) as b:
             under = DRIVER_PID[0] = b.proc.pid
             b.get(f"http://127.0.0.1:{port}/Top")
@@ -883,7 +886,7 @@ def run_groups(checks):
         tg.write_extension(ext)
         run_js = ext / "run.js"
         run_js.write_text(run_js.read_text(encoding="utf-8") + GROUP_FIRST_JS, encoding="utf-8")
-        args = ["--window-size=1280,800", "--load-extension=" + str(ext)]
+        args = ["--window-size=1280,800", SRGB, "--load-extension=" + str(ext)]
         with Browser(headful=True, user_data_dir=str(profile), args=args,
                      keep_switches=["enable-automation"]) as b:
             DRIVER_PID[0] = b.proc.pid  # chromedriver starts Chrome
@@ -1017,7 +1020,7 @@ def run_live_switch(port, out, checks):
     with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
         profile = Path(tmp) / "profile"
         seed_profile(profile, False)
-        with Browser(headful=True, user_data_dir=str(profile), args=["--window-size=1280,800"]) as b:
+        with Browser(headful=True, user_data_dir=str(profile), args=["--window-size=1280,800", SRGB]) as b:
             DRIVER_PID[0] = b.proc.pid
             pid = b.proc.pid
             b.get(base + "/Home")
@@ -1062,7 +1065,7 @@ def run_live_switch(port, out, checks):
             ok = set_side_tabs(b, True)
             checks("live: side tabs on again before the restart", ok == [True, True], str(ok))
         # Restart on the same profile: side tabs stay on, no top row.
-        with Browser(headful=True, user_data_dir=str(profile), args=["--window-size=1280,800"]) as b:
+        with Browser(headful=True, user_data_dir=str(profile), args=["--window-size=1280,800", SRGB]) as b:
             DRIVER_PID[0] = b.proc.pid
             b.get(base + "/Restart1")
             for t in ("Restart2", "Restart3"):
@@ -1075,7 +1078,7 @@ def run_variant(name, extra_args, vertical, checks, expect):
     with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
         profile = Path(tmp) / "profile"
         seed_profile(profile, vertical)
-        with Browser(headful=True, user_data_dir=str(profile), args=["--window-size=1280,800", *extra_args]) as b:
+        with Browser(headful=True, user_data_dir=str(profile), args=["--window-size=1280,800", SRGB, *extra_args]) as b:
             DRIVER_PID[0] = b.proc.pid  # chromedriver starts Chrome
             time.sleep(8)
             names = names_of(DRIVER_PID[0])
