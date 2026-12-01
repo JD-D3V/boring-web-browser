@@ -4,7 +4,7 @@
 <main id="main" class="wrap prose"><p class="eyebrow">RELEASE 3 / KNOWN ISSUES</p><h1>Known issues.</h1><p class="notice">Release 3 · 1 December 2026. Boring Browser 3 on Chromium 157.0.8103.50, Windows x64.</p>
 <h2>Install</h2><ul>
 <li>The installer is not signed. SmartScreen will show “Windows protected your PC”. Do not turn SmartScreen or Defender off to get past it.</li>
-<li>Tested on a clean Windows 11 24H2 (build 26100) in Windows Sandbox: installs for the current user without admin rights, adds Start menu and desktop shortcuts and an entry in Installed apps. Uninstalling removes the program, the shortcuts and the entry.</li>
+<li>Tested on a clean Windows 11 24H2 (build 26100) in Windows Sandbox: installs for the current user, into your own AppData folder, adds Start menu and desktop shortcuts and an entry in Installed apps. Uninstalling removes the program, the shortcuts and the entry.</li>
 <li>Uninstalling leaves your profile behind: bookmarks, history and settings stay in <code>%LOCALAPPDATA%\BoringBrowser\User Data</code>. Delete that folder to remove them.</li>
 </ul>
 <h2>Updates</h2><ul>
