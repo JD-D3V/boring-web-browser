@@ -28,23 +28,47 @@ each once. Run two is the session under test, on the same profile:
   - a new tab page that is already open drops its recent rows when history
     is deleted, without a reload
 
+Then the files (LEDGER-r4 item 17), on a profile of their own, with the
+browser started straight from chrome.exe. Every address has a random word
+in it, so a file either has that word in it or not:
+
+  - an earlier session saves a tab group and closes a tab
+  - the session to forget has an open tab, a closed tab, a tab group of its
+    own, and sends the earlier group's tab to another address
+  - as soon as Forget this session has opened its window, with the browser
+    still running, no file the browser keeps tabs in (Sessions,
+    Sessions_Encrypted, the saved tab groups) holds an address of that
+    session, and Sessions has no file left but the ones being written
+  - the browser keeps those last few to itself, so they are read after it
+    has quit: they hold the new session and nothing of the old one
+  - the earlier group is back as it was, and the next start continues with
+    the new session
+
 Usage: python smoke_forget.py [--shots DIR] [--dark]
   --shots photographs the panel row, the question in the panel and the
-  question the menu asks into DIR, with --dark in the dark theme.
+  question the menu asks into DIR, with --dark in the dark theme. The files
+  do not depend on the theme, so --dark leaves that part out.
 """
 
 import argparse
 import ctypes
+import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote
 
 from capture_native import frame_window, grab
 from drive import CHROME, Browser, free_port
+from smoke_memory import close
+from smoke_session_copies import driver_page
 from smoke_site_panel import (
     Window,
     browser_windows,
@@ -55,6 +79,7 @@ from smoke_site_panel import (
     user32,
     window_handles,
 )
+from smoke_tabs import hard_kill, launch, page_urls, run_js, wait_urls
 
 ALPHA = "alpha.localhost"
 BETA = "beta.localhost"
@@ -328,6 +353,338 @@ def is_app_menu_button(name):
     )
 
 
+def open_forget_dialog(b, frame):
+    """Press Forget this session in the app menu. The menu's window, the
+    dialog's window (None for one that did not come) and the dialog's names."""
+    try:
+        with Window(frame) as w:
+            how = w.press(is_app_menu_button)
+        print(f"  app menu button pressed by {how}")
+    except Exception as e:
+        print(f"  could not press the app menu button: {e!r}")
+        with Window(frame) as w:
+            print(f"  frame names: {w.names()[:60]}")
+    menu, _ = window_with(b, frame, lambda ns: MENU_ROW in ns)
+    if menu:
+        press(menu, MENU_ROW)
+    dialog, names = window_with(
+        b, frame, lambda ns: DIALOG_TITLE in ns and "Cancel" in ns
+    )
+    return menu, dialog, names
+
+
+# --- the files ------------------------------------------------------------
+
+# Where the browser keeps tabs on disk, under the profile.
+SESSION_FOLDERS = ("Sessions", "Sessions_Encrypted")
+GROUPS_FOLDER = os.path.join("Sync Data", "LevelDB")
+TAB_FOLDERS = (*SESSION_FOLDERS, GROUPS_FOLDER)
+
+# How long the browser waits before it writes a change to its tabs.
+SAVED_AFTER = 5.0
+
+DRIVER = {
+    "manifest.json": json.dumps(
+        {
+            "manifest_version": 3,
+            "name": "smoke_forget driver",
+            "version": "1.0",
+            "permissions": ["tabs", "sessions", "tabGroups"],
+            "background": {"service_worker": "bg.js"},
+        }
+    ),
+    "bg.js": "self.addEventListener('install', () => {});\n",
+    "page.html": "<!doctype html><title>driver</title>",
+}
+
+# Put the tab at an address in a group of its own. Chromium saves it by
+# itself.
+GROUP_TAB = """(async () => {
+  const [address, title] = %s;
+  const tab = (await chrome.tabs.query({})).find(
+      t => (t.url || t.pendingUrl || '').startsWith(address));
+  if (!tab) return {error: 'no tab'};
+  const id = await chrome.tabs.group({tabIds: [tab.id]});
+  await chrome.tabGroups.update(id, {title});
+  return {group: id};
+})()"""
+
+# Send the tab at an address somewhere else, as the address field does.
+MOVE_TAB = """(async () => {
+  const [from, to] = %s;
+  const tab = (await chrome.tabs.query({})).find(
+      t => (t.url || t.pendingUrl || '').startsWith(from));
+  if (!tab) return {error: 'no tab'};
+  await chrome.tabs.update(tab.id, {url: to});
+  return {group: tab.groupId};
+})()"""
+
+
+def tab_files(profile_dir):
+    """The files the browser keeps tabs in, as 'folder/name' to path."""
+    found = {}
+    for folder in TAB_FOLDERS:
+        path = Path(profile_dir) / folder
+        for f in sorted(path.iterdir()) if path.is_dir() else []:
+            # LOCK is empty and held by the database on purpose.
+            if f.is_file() and f.name != "LOCK":
+                found[f"{folder}/{f.name}"] = f
+    return found
+
+
+def look_on_disk(profile_dir, words):
+    """Read every file the browser keeps tabs in, as bytes.
+
+    Returns (held, refused, names): which words each file holds, as UTF-8 or
+    UTF-16, for the files that hold any; the files the system would not let
+    us read; and the names of all of them."""
+    held, refused = {}, []
+    files = tab_files(profile_dir)
+    for name, path in files.items():
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            continue  # Deleted since it was listed, which is fine.
+        except OSError:
+            refused.append(name)
+            continue
+        hits = [w for w in words if w.encode() in data or w.encode("utf-16-le") in data]
+        if hits:
+            held[name] = hits
+    return held, refused, list(files)
+
+
+def session_kind(name):
+    """'Sessions/Tabs' for 'Sessions/Tabs_134', None for any other file."""
+    folder, _, base = name.partition("/")
+    kind, _, stamp = base.partition("_")
+    if folder in SESSION_FOLDERS and stamp.isdigit():
+        return f"{folder}/{kind}"
+    return None
+
+
+def not_being_written(names):
+    """The session files that are not the newest of their kind. The browser
+    writes one of each kind at a time and opens it for itself alone
+    (FLAG_WIN_EXCLUSIVE_READ in command_storage_backend.cc), so only that one
+    may refuse to be read while it runs."""
+    newest = {}
+    for name in names:
+        kind = session_kind(name)
+        if kind:
+            newest[kind] = max(
+                newest.get(kind, name), name, key=lambda n: int(n[len(kind) + 1 :])
+            )
+    return [n for n in names if newest.get(session_kind(n)) != n]
+
+
+def check_disk(check, url, log_args):
+    work = Path(tempfile.mkdtemp(prefix="forget-disk-", dir=os.environ.get("TMP")))
+    profile = work / "profile"
+    default = profile / "Default"
+    extension = work / "driver"
+    extension.mkdir()
+    for name, text in DRIVER.items():
+        (extension / name).write_text(text, encoding="utf-8")
+    load = f"--load-extension={extension}"
+    # The helpers find our windows by the process that started the browser,
+    # which here is this one.
+    us = SimpleNamespace(proc=SimpleNamespace(pid=os.getpid()))
+
+    def word():
+        return uuid.uuid4().hex[:12]
+
+    kept_group, old_closed = word(), word()
+    went_to, left_open, own_group, closed = word(), word(), word(), word()
+    after = word()
+    forgotten = [went_to, left_open, own_group, closed]
+    name_of = {
+        went_to: "the earlier group's new address",
+        left_open: "the open tab",
+        own_group: "the session's own group",
+        closed: "the closed tab",
+        old_closed: "the tab closed before",
+        kept_group: "the earlier group",
+        after: "the new session",
+    }
+
+    def say(held):
+        return "; ".join(
+            f"{f}: {', '.join(name_of[w] for w in ws)}" for f, ws in held.items()
+        )
+
+    def at(w):
+        return url(BETA, w)
+
+    proc = None
+    try:
+        # The earlier session.
+        proc, cdp = launch(profile, [load])
+        time.sleep(2)
+        driver = driver_page(cdp)
+        cdp.open_tab(at(kept_group), background=False)
+        check(
+            "disk: the earlier session opens its page", wait_urls(cdp, [at(kept_group)])
+        )
+        made = run_js(cdp, driver, GROUP_TAB % json.dumps([at(kept_group), "Kept"]))
+        check("disk: and puts it in a tab group", "group" in made, str(made))
+        tab = cdp.open_tab(at(old_closed), background=False)
+        wait_urls(cdp, [at(old_closed)])
+        cdp.send("Target.closeTarget", targetId=tab)
+        time.sleep(SAVED_AFTER)
+        close(proc, cdp)
+
+        # The session to forget.
+        proc, cdp = launch(profile, [load, *log_args])
+        check(
+            "disk: the next start continues with the group",
+            wait_urls(cdp, [at(kept_group)], timeout=30),
+        )
+        driver = driver_page(cdp)
+        moved = run_js(
+            cdp, driver, MOVE_TAB % json.dumps([at(kept_group), at(went_to)])
+        )
+        check(
+            "disk: the group's tab goes to another address",
+            moved.get("group", -1) != -1 and wait_urls(cdp, [at(went_to)]),
+            str(moved),
+        )
+        for w in (left_open, own_group, closed):
+            tab = cdp.open_tab(at(w), background=False)
+            check(f"disk: {name_of[w]} is there", wait_urls(cdp, [at(w)]))
+        cdp.send("Target.closeTarget", targetId=tab)
+        made = run_js(cdp, driver, GROUP_TAB % json.dumps([at(own_group), "Own"]))
+        check("disk: a tab group of this session is made", "group" in made, str(made))
+        time.sleep(SAVED_AFTER)
+        held, _, _ = look_on_disk(default, forgotten)
+        in_groups = {
+            w for f, ws in held.items() if f.startswith(GROUPS_FOLDER) for w in ws
+        }
+        check(
+            "disk: control, the addresses in groups are in the groups' files",
+            {went_to, own_group} <= in_groups,
+            say(held),
+        )
+
+        frame = frame_window(CHROME, under=os.getpid())
+        _, dialog, _ = open_forget_dialog(us, frame)
+        check("disk: Forget this session asks", bool(dialog))
+        if dialog:
+            press(dialog, "Forget")
+        old = [at(w) for w in (*forgotten, kept_group)]
+        new_window = poll(
+            lambda: (
+                lambda urls: (
+                    urls and not any(u.startswith(o) for u in urls for o in old)
+                )
+            )(page_urls(cdp)),
+            timeout=60,
+        )
+        check(
+            "disk: Forget leaves a window with none of the tabs",
+            bool(new_window),
+            str(page_urls(cdp)),
+        )
+
+        # The window is how Forget says it is done, so nothing waits here.
+        held, refused, names = look_on_disk(default, [*forgotten, old_closed])
+        older = not_being_written(names)
+        print(f"  files: {', '.join(names)}")
+        check(
+            "disk: still running, no file holds an address of the forgotten session",
+            not held,
+            say(held),
+        )
+        check(
+            "disk: no session file is left but the ones being written",
+            not [n for n in older if session_kind(n)],
+            ", ".join(n for n in older if session_kind(n)),
+        )
+        check(
+            "disk: every other file could be read",
+            not [n for n in refused if n in older],
+            ", ".join(n for n in refused if n in older),
+        )
+        if refused:
+            print(
+                "  kept to itself by the browser, read after it quits: "
+                + ", ".join(refused)
+            )
+
+        cdp.open_tab(at(after), background=False)
+        check("disk: the new session opens a page", wait_urls(cdp, [at(after)]))
+        time.sleep(SAVED_AFTER)
+        held, _, _ = look_on_disk(default, forgotten)
+        check("disk: and nothing is written back by then", not held, say(held))
+        close(proc, cdp)
+        time.sleep(1.0)
+
+        held, refused, _ = look_on_disk(
+            default, [*forgotten, old_closed, after, kept_group]
+        )
+        check(
+            "disk: after it quit every file can be read",
+            not refused,
+            ", ".join(refused),
+        )
+        bad = {
+            f: [w for w in ws if w in (*forgotten, old_closed)]
+            for f, ws in held.items()
+        }
+        bad = {f: ws for f, ws in bad.items() if ws}
+        check(
+            "disk: and none holds an address of the forgotten session",
+            not bad,
+            say(bad),
+        )
+        check(
+            "disk: control, the new session's address is in its file",
+            any(after in ws for f, ws in held.items() if f.startswith("Sessions/")),
+            say(held),
+        )
+        check(
+            "disk: the earlier group has its own address back",
+            any(
+                kept_group in ws
+                for f, ws in held.items()
+                if f.startswith(GROUPS_FOLDER)
+            ),
+            say(held),
+        )
+
+        with open(
+            profile / "chrome_debug.log", encoding="utf-8", errors="replace"
+        ) as f:
+            lines = [ln.strip() for ln in f if "boring_forget" in ln]
+        for ln in lines:
+            print("  log: " + ln[-160:])
+        answers = [ln.rsplit(" ", 1)[-1] for ln in lines if "deleted from disk" in ln]
+        check(
+            "disk: the browser deleted before and after the data, and says it worked",
+            len(answers) == 2 and answers[-1] == "1",
+            str(answers),
+        )
+
+        # The next start.
+        proc, cdp = launch(profile, [load])
+        check(
+            "disk: the next start continues with the new session",
+            wait_urls(cdp, [at(after)], timeout=30),
+            str(page_urls(cdp)),
+        )
+        time.sleep(3.0)
+        back = [
+            u for u in page_urls(cdp) if any(w in u for w in (*forgotten, old_closed))
+        ]
+        check("disk: and with nothing of the forgotten one", not back, str(back))
+        close(proc, cdp)
+        proc = None
+    finally:
+        if proc and proc.poll() is None:
+            hard_kill(proc)
+        shutil.rmtree(work, ignore_errors=True)
+
+
 # --- the test -------------------------------------------------------------
 
 
@@ -565,21 +922,8 @@ def main():
                     "localStorage.setItem('k', 'v'); return 1"
                 )
 
-                try:
-                    with Window(frame) as w:
-                        how = w.press(is_app_menu_button)
-                    print(f"  app menu button pressed by {how}")
-                except Exception as e:
-                    print(f"  could not press the app menu button: {e!r}")
-                    with Window(frame) as w:
-                        print(f"  frame names: {w.names()[:60]}")
-                menu, names = window_with(b, frame, lambda ns: MENU_ROW in ns)
+                menu, dialog, names = open_forget_dialog(b, frame)
                 check("the app menu has Forget this session", bool(menu))
-                if menu:
-                    press(menu, MENU_ROW)
-                dialog, names = window_with(
-                    b, frame, lambda ns: DIALOG_TITLE in ns and "Cancel" in ns
-                )
                 check("the menu row asks once, with a dialog", bool(dialog))
                 check("with Forget and Cancel", "Forget" in names and "Cancel" in names)
                 time.sleep(0.8)
@@ -727,6 +1071,8 @@ def main():
                     recently_closed == "0",
                     str(recently_closed),
                 )
+        if not opts.dark:
+            check_disk(check, url, ["--enable-logging", "--vmodule=boring_forget=1"])
     finally:
         server.shutdown()
 
