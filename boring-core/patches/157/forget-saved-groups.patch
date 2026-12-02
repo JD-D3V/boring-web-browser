@@ -1,0 +1,157 @@
+diff --git a/components/saved_tab_groups/internal/saved_tab_group_sync_bridge.cc b/components/saved_tab_groups/internal/saved_tab_group_sync_bridge.cc
+--- a/components/saved_tab_groups/internal/saved_tab_group_sync_bridge.cc
++++ b/components/saved_tab_groups/internal/saved_tab_group_sync_bridge.cc
+@@ -110,6 +110,8 @@
+     }
+     if (group_guids.contains(proto.specifics().tab().group_guid())) {
+       tabs.emplace_back(DataToSavedTabGroupTab(proto));
++      // boring: what "Forget this session" puts back.
++      tabs.back().RememberAsLoaded();
+       continue;
+     }
+     tabs_missing_groups.push_back(std::move(proto));
+@@ -549,6 +551,12 @@
+ 
+   // Keep track of the newly orphaned tabs since their group no longer exists.
+   for (const SavedTabGroupTab& tab : removed_group.saved_tabs()) {
++    // boring: without sync there is no other device to leave the tabs for.
++    // They go with their group, or their addresses stay on disk for good.
++    if (!change_processor()->IsTrackingMetadata()) {
++      RemoveEntitySpecific(tab.saved_tab_guid(), ongoing_write_batch_.get());
++      continue;
++    }
+     tabs_missing_groups_.emplace_back(SavedTabGroupTabToData(tab));
+   }
+ 
+diff --git a/components/saved_tab_groups/public/saved_tab_group_tab.h b/components/saved_tab_groups/public/saved_tab_group_tab.h
+--- a/components/saved_tab_groups/public/saved_tab_group_tab.h
++++ b/components/saved_tab_groups/public/saved_tab_group_tab.h
+@@ -72,6 +72,16 @@
+   }
+   bool is_pending_ntp() const { return is_pending_ntp_; }
+ 
++  // boring: The address and title the tab had on disk when the browser
++  // started, so "Forget this session" can put them back. The address is empty
++  // for a tab saved since.
++  const GURL& loaded_url() const { return loaded_url_; }
++  const std::u16string& loaded_title() const { return loaded_title_; }
++  void RememberAsLoaded() {
++    loaded_url_ = url_;
++    loaded_title_ = title_;
++  }
++
+   // Mutators.
+   SavedTabGroupTab& SetURL(GURL url) {
+     url_ = std::move(url);
+@@ -224,6 +234,10 @@
+   // server side. A pending NTP always has the position zero and is the only
+   // tab in the group.
+   bool is_pending_ntp_ = false;
++
++  // boring: See loaded_url(). Not saved.
++  GURL loaded_url_;
++  std::u16string loaded_title_;
+ };
+ 
+ class SavedTabGroupTabBuilder {
+diff --git a/components/sync/model/data_type_store_backend.cc b/components/sync/model/data_type_store_backend.cc
+--- a/components/sync/model/data_type_store_backend.cc
++++ b/components/sync/model/data_type_store_backend.cc
+@@ -291,6 +291,27 @@
+                     ModelError::Type::kDataTypeStoreBackendDeletePrefixFailed});
+ }
+ 
++// boring: see the header.
++bool DataTypeStoreBackend::EraseDeletedData() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (!db_) {
++    return false;
++  }
++  // Turns the log into a table and deletes the log. The table still has the
++  // old values, and LevelDB never compacts the last level by itself.
++  db_->CompactRange(nullptr, nullptr);
++  // So put a small table on top that reaches over every key (it deletes two
++  // that do not exist, before the first and after the last), and compact the
++  // two into one. That drops the old values and these two.
++  leveldb::WriteBatch ends;
++  ends.Delete(leveldb::Slice("\0", 1));
++  ends.Delete("\xff\xff\xff\xff");
++  leveldb::Status status = db_->Write(leveldb::WriteOptions(), &ends);
++  LogDbStatusByCallingSiteIfNeeded("EraseDeletedData", status);
++  db_->CompactRange(nullptr, nullptr);
++  return status.ok();
++}
++
+ std::optional<ModelError> DataTypeStoreBackend::MigrateForTest(
+     int64_t current_version,
+     int64_t desired_version) {
+diff --git a/components/sync/model/data_type_store_backend.h b/components/sync/model/data_type_store_backend.h
+--- a/components/sync/model/data_type_store_backend.h
++++ b/components/sync/model/data_type_store_backend.h
+@@ -90,6 +90,10 @@
+ 
+   std::optional<ModelError> DeleteDataAndMetadataForPrefix(
+       const std::string& prefix);
++
++  // boring: Rewrites the files without what was deleted or replaced. Returns
++  // false if the database could not be opened or written.
++  bool EraseDeletedData();
+ 
+   // Migrate the db schema from `current_version` to `desired_version`.
+   std::optional<ModelError> MigrateForTest(int64_t current_version,
+diff --git a/components/sync/model/data_type_store_service.h b/components/sync/model/data_type_store_service.h
+--- a/components/sync/model/data_type_store_service.h
++++ b/components/sync/model/data_type_store_service.h
+@@ -8,6 +8,8 @@
+ #include "base/files/file_path.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/task/sequenced_task_runner.h"
++// boring: for EraseDeletedData().
++#include "base/functional/callback.h"
+ #include "components/keyed_service/core/keyed_service.h"
+ #include "components/sync/model/data_type_store.h"
+ 
+@@ -33,6 +35,13 @@
+   virtual RepeatingDataTypeStoreFactory GetStoreFactoryForAccountStorage() = 0;
+ 
+   virtual scoped_refptr<base::SequencedTaskRunner> GetBackendTaskRunner() = 0;
++
++  // boring: Takes what was deleted from the stores out of their files too,
++  // then runs `done` with whether that worked. The database otherwise keeps
++  // it until it has written a good deal more.
++  virtual void EraseDeletedData(base::OnceCallback<void(bool)> done) {
++    std::move(done).Run(false);
++  }
+ };
+ 
+ }  // namespace syncer
+diff --git a/components/sync/model/data_type_store_service_impl.cc b/components/sync/model/data_type_store_service_impl.cc
+--- a/components/sync/model/data_type_store_service_impl.cc
++++ b/components/sync/model/data_type_store_service_impl.cc
+@@ -225,4 +225,14 @@
+   return backend_task_runner_;
+ }
+ 
++// boring: see the base class.
++void DataTypeStoreServiceImpl::EraseDeletedData(
++    base::OnceCallback<void(bool)> done) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(ui_sequence_checker_);
++  backend_task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce(&DataTypeStoreBackend::EraseDeletedData, store_backend_),
++      std::move(done));
++}
++
+ }  // namespace syncer
+diff --git a/components/sync/model/data_type_store_service_impl.h b/components/sync/model/data_type_store_service_impl.h
+--- a/components/sync/model/data_type_store_service_impl.h
++++ b/components/sync/model/data_type_store_service_impl.h
+@@ -40,6 +40,8 @@
+   RepeatingDataTypeStoreFactory GetStoreFactory() override;
+   RepeatingDataTypeStoreFactory GetStoreFactoryForAccountStorage() override;
+   scoped_refptr<base::SequencedTaskRunner> GetBackendTaskRunner() override;
++  // boring: see the base class.
++  void EraseDeletedData(base::OnceCallback<void(bool)> done) override;
+ 
+  private:
+   void BackendInitializationDone(std::optional<ModelError> error);

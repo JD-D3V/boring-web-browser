@@ -73,6 +73,8 @@ site-rules.patch
 phone-banner-tab-helper.patch
 session-restore-default.patch
 forget-session.patch
+forget-files.patch
+forget-saved-groups.patch
 fingerprint-uniform.patch
 native-hosts-check.patch
 native-hosts-launch.patch
