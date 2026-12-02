@@ -79,12 +79,23 @@ import('chrome://resources/js/cr.js')
 """
 
 
+# A page that never stops drawing, so that the end of a slide is in our pictures
+# (smoke_sidetabs.draw_again). That function's own way goes through the tabs,
+# which takes the keyboard off the row whose ring is looked at here.
+DRAWING = (
+    "<style>i{position:fixed;left:50%;top:50%;width:2px;height:2px;background:#888;"
+    "animation:a .3s infinite alternate}@keyframes a{to{opacity:.5}}</style><i></i>"
+)
+
+
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         name = self.path.strip("/") or "Home"
         script = ""
         if name.startswith("Guarded"):
             script = "<script>window.onbeforeunload = () => 'x';</script>"
+        if name.startswith("Side"):
+            script = DRAWING
         body = f"<!doctype html><title>{name}</title><p>{name}</p>{script}".encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -628,7 +639,7 @@ def scenario_side_show_all(b, base, pid, profile, checks):
         return
     # Show all puts the keyboard on the first row: its whole ring shows, and
     # "Clear earlier tabs" starts where the heading does.
-    time.sleep(0.8)
+    time.sleep(1.5)
     w, bgra, rects, _client, scale = smoke_sidetabs.picture_of(pid)
     first = smoke_sidetabs.first_rect(rects, lambda t: t == titles[0])
     sides = ring_sides(w, bgra, first, scale) if first else None
