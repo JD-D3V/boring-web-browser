@@ -42,6 +42,9 @@ in it, so a file either has that word in it or not:
     session, and Sessions has no file left but the ones being written
   - the browser keeps those last few to itself, so they are read after it
     has quit: they hold the new session and nothing of the old one
+  - no address can be found in the encrypted copies by reading them, so the
+    browser is started on those alone: it knows the new session and nothing
+    of the old one
   - the earlier groups are back as they were, in the order they were in,
     right away and after the next start, which continues with the new session
 
@@ -69,8 +72,9 @@ from urllib.parse import quote
 
 from capture_native import frame_window, grab
 from drive import CHROME, Browser, free_port
+from leveldb_text import leveldb_text
 from smoke_memory import close
-from smoke_session_copies import driver_page
+from smoke_session_copies import driver_page, encrypted_only
 from smoke_site_panel import (
     Window,
     browser_windows,
@@ -304,6 +308,22 @@ def press(hwnd, name, actions=None):
         return w.press(lambda n: n == name, actions)
 
 
+# A dialog does nothing with a press that comes sooner after it shows than the
+# second click of a double click does (InputEventActivationProtector in
+# ui/views), so that a click meant for what was there before cannot answer it.
+# The dialog stays, and says nothing. A person reads the question first, we do not.
+DIALOG_LISTENS_AFTER = user32.GetDoubleClickTime() / 1000 + 0.3
+
+
+def answer(dialog, name):
+    """Press a button of a dialog, once, when the dialog listens to presses.
+    Whether the dialog took it, which is when its window goes away. Never
+    presses again: a button that needs two presses is broken."""
+    time.sleep(DIALOG_LISTENS_AFTER)
+    press(dialog, name)
+    return bool(poll(lambda: not user32.IsWindowVisible(dialog), timeout=5))
+
+
 def big_windows(b):
     """How many browser windows are open: our top level windows that are
     not a tooltip or a menu."""
@@ -446,19 +466,22 @@ def tab_files(profile_dir):
 
 
 def look_on_disk(profile_dir, words):
-    """Read every file the browser keeps tabs in, as bytes.
+    """Read every file the browser keeps tabs in, as bytes, and the groups'
+    database as what it says too: it is compressed, which can hide a word.
 
     Returns (held, refused, names): which words each file holds, as UTF-8 or
     UTF-16, for the files that hold any; the files the system would not let
-    us read; and the names of all of them."""
+    us read, or that make no sense; and the names of all of them."""
     held, refused = {}, []
     files = tab_files(profile_dir)
     for name, path in files.items():
         try:
             data = path.read_bytes()
+            if name.startswith(GROUPS_FOLDER):
+                data = leveldb_text(path.name, data)
         except FileNotFoundError:
             continue  # Deleted since it was listed, which is fine.
-        except OSError:
+        except (OSError, ValueError):
             refused.append(name)
             continue
         hits = [w for w in words if w.encode() in data or w.encode("utf-16-le") in data]
@@ -628,8 +651,10 @@ def check_disk(check, url, log_args):
         frame = frame_window(CHROME, under=os.getpid())
         _, dialog, _ = open_forget_dialog(us, frame)
         check("disk: Forget this session asks", bool(dialog))
-        if dialog:
-            press(dialog, "Forget")
+        check(
+            "disk: the question takes the press on Forget",
+            bool(dialog) and answer(dialog, "Forget"),
+        )
         old = [at(w) for w in (*forgotten, *page_of.values())]
         new_window = poll(
             lambda: (
@@ -647,6 +672,7 @@ def check_disk(check, url, log_args):
 
         # The window is how Forget says it is done, so nothing waits here.
         held, refused, names = look_on_disk(default, [*forgotten, old_closed])
+        shut = refused
         older = not_being_written(names)
         print(f"  files: {', '.join(names)}")
         check(
@@ -685,13 +711,19 @@ def check_disk(check, url, log_args):
         close(proc, cdp)
         time.sleep(1.0)
 
-        held, refused, _ = look_on_disk(
+        held, refused, names = look_on_disk(
             default, [*forgotten, old_closed, after, *page_of.values()]
         )
         check(
             "disk: after it quit every file can be read",
             not refused,
             ", ".join(refused),
+        )
+        # Or they could have held anything when Forget was done.
+        check(
+            "disk: and the ones it kept to itself are among them",
+            set(shut) <= set(names),
+            f"kept {shut}, now {names}",
         )
         bad = {
             f: [w for w in ws if w in (*forgotten, old_closed)]
@@ -728,6 +760,15 @@ def check_disk(check, url, log_args):
             "disk: the browser deleted before and after the data, and says it worked",
             len(answers) == 2 and answers[-1] == "1",
             str(answers),
+        )
+
+        known = encrypted_only(
+            work, profile, extension, "encrypted", [*forgotten, old_closed, after]
+        )
+        check(
+            "disk: from the encrypted copies alone it knows only the new session",
+            known == [after],
+            ", ".join(name_of[w] for w in known),
         )
 
         # The next start.
@@ -1000,8 +1041,10 @@ def main():
                 time.sleep(0.8)
                 shot(dialog, "fire-confirm")
                 check("nothing is closed while it asks", len(window_handles(b)) == 2)
-                if dialog:
-                    press(dialog, "Forget")
+                check(
+                    "the question takes the press on Forget",
+                    bool(dialog) and answer(dialog, "Forget"),
+                )
 
                 # The window the driver was on is closed; wait for the new one.
                 after = watch_closing(b, before)

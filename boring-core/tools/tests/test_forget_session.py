@@ -14,9 +14,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 CORE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CORE / "tools"))
+sys.path.insert(0, str(CORE / "tools" / "tests"))
 
 FORGET = (
     CORE
@@ -289,6 +292,16 @@ class ReadingTheFilesTest(unittest.TestCase):
         held, refused, _ = self.smoke.look_on_disk(self.profile, ["word1"])
         self.assertEqual((held, refused), ({"Sessions/Tabs_5": ["word1"]}, []))
 
+    def test_the_groups_are_read_as_what_they_say(self):
+        from test_leveldb_text import PAGES, TABLE
+
+        words = [p.decode() for p in PAGES]
+        self.put("Sync Data/LevelDB/000013.ldb", TABLE)
+        self.put("Sync Data/LevelDB/000015.ldb", b"half a table")
+        held, refused, _ = self.smoke.look_on_disk(self.profile, words)
+        self.assertEqual(held, {self.smoke.GROUPS_FOLDER + "/000013.ldb": words})
+        self.assertEqual(refused, [self.smoke.GROUPS_FOLDER + "/000015.ldb"])
+
     def test_only_the_newest_of_each_kind_may_be_closed_to_us(self):
         names = [
             "Sessions/Tabs_9",
@@ -309,6 +322,42 @@ class ReadingTheFilesTest(unittest.TestCase):
                 "Sessions/Tabs_x",
             ],
         )
+
+    def answer(self, closes):
+        """answer() on a dialog that does or does not take the press: what it
+        said, and the steps in order."""
+        steps = []
+        sm = self.smoke
+
+        def patch(target, name, with_this):
+            patcher = mock.patch.object(target, name, with_this)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        patch(sm.time, "sleep", lambda s: steps.append(("wait", s)))
+        patch(sm, "press", lambda hwnd, name: steps.append(("press", hwnd, name)))
+        patch(sm, "poll", lambda fn, timeout: fn())
+        patch(sm, "user32", SimpleNamespace(IsWindowVisible=lambda hwnd: not closes))
+        return sm.answer(7, "Forget"), steps
+
+    def test_a_dialog_is_pressed_once_and_not_before_it_listens(self):
+        double_click = ctypes.windll.user32.GetDoubleClickTime() / 1000
+        self.assertGreater(self.smoke.DIALOG_LISTENS_AFTER, double_click)
+        took, steps = self.answer(closes=True)
+        self.assertIs(took, True)
+        self.assertEqual(
+            steps, [("wait", self.smoke.DIALOG_LISTENS_AFTER), ("press", 7, "Forget")]
+        )
+
+    def test_a_press_the_dialog_drops_is_said_and_not_repeated(self):
+        took, steps = self.answer(closes=False)
+        self.assertIs(took, False)
+        self.assertEqual([s[0] for s in steps], ["wait", "press"])
+
+    def test_every_press_on_the_question_is_checked(self):
+        source = read(CORE / "tools" / "smoke_forget.py")
+        self.assertNotIn('press(dialog, "Forget")', source)
+        self.assertEqual(source.count('bool(dialog) and answer(dialog, "Forget")'), 2)
 
     def test_the_groups_on_the_bar_are_read_from_left_to_right(self):
         names = [
