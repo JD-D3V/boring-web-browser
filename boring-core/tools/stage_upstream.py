@@ -40,9 +40,19 @@ import urllib.request
 from pathlib import Path
 
 REPO = "https://github.com/ungoogled-software/ungoogled-chromium-windows"
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
-# The tree that builds today. Never written to by this script.
-LIVE_TREE = Path(r"E:\ung")
+def built_tree_at(path: Path) -> Path | None:
+    """The folder, path or one of its parents, that holds a built browser.
+
+    Staging is only ever for a new folder; one with a built chrome.exe is
+    a tree someone builds from. No fixed path to keep up to date.
+    """
+    path = Path(path).resolve()
+    for folder in (path, *path.parents):
+        if (folder / "build" / "src" / "out" / "Default" / "chrome.exe").exists():
+            return folder
+    return None
 
 
 def run(args, **kwargs):
@@ -53,15 +63,66 @@ def run(args, **kwargs):
     return result
 
 
-def clone(tag: str, dest: Path) -> None:
+def head_sha(repo: Path) -> str | None:
+    """The commit a checkout is on, or None if git cannot say."""
+    r = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True
+    )
+    sha = r.stdout.strip()
+    return sha if r.returncode == 0 and SHA_RE.match(sha) else None
+
+
+def pick_tag_sha(ls_remote: str, tag: str) -> str | None:
+    """The commit a tag names, from `git ls-remote` lines. An annotated tag
+    lists its own object first and the commit it points at as tag^{}."""
+    direct = peeled = None
+    for line in ls_remote.splitlines():
+        sha, _, ref = line.partition("\t")
+        if not SHA_RE.match(sha):
+            continue
+        if ref == f"refs/tags/{tag}^{{}}":
+            peeled = sha
+        elif ref == f"refs/tags/{tag}":
+            direct = sha
+    return peeled or direct
+
+
+def remote_tag_sha(tag: str) -> str | None:
+    """The commit the tag points at on GitHub right now, or None if unreadable."""
+    try:
+        r = subprocess.run(
+            ["git", "ls-remote", REPO, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return pick_tag_sha(r.stdout, tag) if r.returncode == 0 else None
+
+
+def clone(tag: str, dest: Path, expect_sha: str | None = None) -> str | None:
     """Checks out the ungoogled-chromium-windows repo at one tag.
 
     Shallow, and with its submodule, because the only thing wanted here
-    is that tag's patches and download list.
+    is that tag's patches and download list. Tags can be moved, so the
+    commit it lands on is returned, and refused if it is not expect_sha.
     """
-    if (dest / "build.py").exists():
+    if not (dest / "build.py").exists():
+        _clone(tag, dest)
+    else:
         print("already cloned:", dest)
-        return
+    sha = head_sha(dest)
+    if expect_sha and sha != expect_sha:
+        sys.exit(
+            f"refusing: {dest} is at commit {sha}, but tag {tag} was pinned at "
+            f"{expect_sha} when this bump began. The tag was moved or the clone changed."
+        )
+    print("tag commit:", sha)
+    return sha
+
+
+def _clone(tag: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     run(
         [
@@ -126,6 +187,38 @@ def assemble_rust_toolchain(source_tree: Path) -> None:
             check=True,
         )
     print("rust toolchain at", dst)
+
+
+def add_rustc_dev(source_tree: Path) -> None:
+    """build.py's "Add rustc-dev" step, which Crubit needs.
+
+    From 157 the download list carries rust-toolchain-x64-dev, the
+    rustc_private crates, and build.py copies its lib folders into the
+    merged toolchain. Missing them, Crubit stops on "can't find crate
+    rustc_middle". Same copy as build.py; a marker keeps a rerun cheap.
+    """
+    dev = source_tree / "third_party" / "rust-toolchain-x64-dev"
+    lib = source_tree / "third_party" / "rust-toolchain" / "lib"
+    marker = lib.parent / ".boring-rustc-dev"
+    if marker.exists() or not dev.is_dir():
+        return
+    for item in dev.glob("*/lib/*"):
+        shutil.copytree(item, lib / item.name, dirs_exist_ok=True)
+    marker.write_text("rustc-dev copied\n", encoding="utf-8")
+    print("rustc-dev crates added to", lib)
+
+
+def write_minibranch(source_tree: Path) -> None:
+    """build/util/MINIBRANCH, which ninja wants and clone.py never writes.
+
+    build.py runs the 'minibranch' DEPS hook by hand after a clone; a
+    tree without the file stops on the first ninja step.
+    """
+    out = source_tree / "build" / "util" / "MINIBRANCH"
+    lastchange = source_tree / "build" / "util" / "lastchange.py"
+    if out.exists() or not lastchange.exists():
+        return
+    run([sys.executable, str(lastchange), "--minibranch-out", str(out)])
 
 
 # clone.py writes the output folder into .gclient with str(path), which
@@ -332,6 +425,8 @@ def prepare(
     if patched.exists():
         print("already pruned, patched and substituted:", source_tree)
         assemble_rust_toolchain(source_tree)
+        add_rustc_dev(source_tree)
+        write_minibranch(source_tree)
         return
 
     if pruned.exists():
@@ -396,6 +491,8 @@ def prepare(
     patched.write_text("patched and substituted\n", encoding="utf-8")
 
     assemble_rust_toolchain(source_tree)
+    add_rustc_dev(source_tree)
+    write_minibranch(source_tree)
 
     version = (source_tree / "chrome" / "VERSION").read_text(encoding=ENCODING)
     print("\nstaged source is ready at", source_tree)
@@ -405,8 +502,11 @@ def prepare(
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tag", required=True, help="ungoogled-chromium-windows tag")
-    ap.add_argument("--dir", required=True, help="where to stage it, not E:\\ung")
+    ap.add_argument("--dir", required=True, help="where to stage it: a new folder")
     ap.add_argument("--clone-only", action="store_true")
+    ap.add_argument(
+        "--expect-sha", help="refuse unless the tag's checkout is on this commit"
+    )
     ap.add_argument(
         "--source",
         choices=("tarball", "clone"),
@@ -418,14 +518,15 @@ def main() -> None:
     args = ap.parse_args()
 
     dest = Path(args.dir).resolve()
-    if dest == LIVE_TREE or LIVE_TREE in dest.parents:
-        sys.exit("refusing to stage inside the tree that builds today")
+    built = built_tree_at(dest)
+    if built:
+        sys.exit(f"refusing to stage inside {built}: it holds a built browser")
 
     os.environ.setdefault("TMP", r"E:\tmp")
     os.environ.setdefault("TEMP", r"E:\tmp")
     Path(os.environ["TMP"]).mkdir(parents=True, exist_ok=True)
 
-    clone(args.tag, dest)
+    clone(args.tag, dest, args.expect_sha)
     if args.clone_only:
         return
     prepare(dest, args.disable_ssl_verification, args.source)
