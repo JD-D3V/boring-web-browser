@@ -24,6 +24,12 @@ Several short launches of scratch profiles, started straight from chrome.exe:
      bookmark_bar.show_on_all_tabs off it is hidden; on, the bar shows the
      bookmarks and All bookmarks; photographed light and dark beside the
      compiled screen 14.
+     All bookmarks' ribbon is the 14 DIP one drawn, and a folder's name
+     starts as far into its button as a site's.
+  6b. The tab strip, light and dark: the Shelf button's icon is in the middle
+     of its button; that button, the line after it, the lines between tabs
+     and the New tab button's plus share the tabs' own middle; the line has
+     8 DIP on each side; a tab's X is small and centred (strip_checks.py).
   7. An app window (--app=) and a pop-up (window.open with features): the
      taller toolbar margin is the tabbed window's only. The app window has
      its title bar and no toolbar band; the pop-up's slim address bar is
@@ -31,8 +37,8 @@ Several short launches of scratch profiles, started straight from chrome.exe:
 
 The hook writes what it saw to boring-toolbar-test.txt in the profile.
 Only DevTools, UI Automation and PrintWindow of our own windows; nothing is
-sent to the OS as input. Not checked here: sizes in pixels (compare the
-pictures), and Forget itself (smoke_forget.py).
+sent to the OS as input. Not checked here: the sizes of the toolbar's own
+buttons (compare the pictures), and Forget itself (smoke_forget.py).
 
     python smoke_toolbar.py [--out E:\\tmp\\cui-toolbar\\shots] [--captures FOLDER]
 
@@ -56,6 +62,7 @@ import time
 from pathlib import Path
 
 import page_checks
+import strip_checks
 from capture_native import frame_window, grab
 from drive import CHROME
 from smoke_local import Checks
@@ -76,6 +83,7 @@ UNPINNED_ROW = ["Protected", "Downloads", "accounts", "hairline", "menu"]
 # Buttons that come before the drawn row, or show only now and then.
 LEADING = {"BackForwardButton", "ReloadButton", "HomeButton", "ExtensionsToolbarButton", "BoringReaderButton"}
 BOOKMARKS = ["Mail", "Bank", "Council", "Recipes"]
+FOLDER = "Holiday"
 
 
 def read_report(profile, timeout=20):
@@ -208,9 +216,10 @@ def boring_pref(profile, key):
     return None
 
 
-def bookmarks_file(titles):
-    """A Bookmarks file: the titles on the bar, one page in Other bookmarks
-    (so the All bookmarks button has something to open)."""
+def bookmarks_file(titles, folder_title=None):
+    """A Bookmarks file: the titles on the bar, and a folder after them when
+    asked for; one page in Other bookmarks (so the All bookmarks button has
+    something to open)."""
 
     def url(i, title):
         return {"id": str(10 + i), "name": title, "type": "url", "url": f"https://{title.lower()}.example/", "date_added": "0"}
@@ -218,11 +227,14 @@ def bookmarks_file(titles):
     def folder(i, name, children):
         return {"id": str(i), "name": name, "type": "folder", "children": children, "date_added": "0", "date_modified": "0"}
 
+    on_bar = [url(i, t) for i, t in enumerate(titles)]
+    if folder_title:
+        on_bar.append(folder(40, folder_title, [url(31, "Ferry")]))
     return {
         "checksum": "",
         "version": 1,
         "roots": {
-            "bookmark_bar": folder(1, "Bookmarks bar", [url(i, t) for i, t in enumerate(titles)]),
+            "bookmark_bar": folder(1, "Bookmarks bar", on_bar),
             "other": folder(2, "Other bookmarks", [url(9, "Later")]),
             "synced": folder(3, "Mobile bookmarks", []),
         },
@@ -365,6 +377,10 @@ def main():
         if both:
             print("saved", both)
 
+    def read_window(name):
+        time.sleep(0.8)
+        return strip_checks.read_window(frame_window(CHROME, under=os.getpid()), out / f"{name}.png")
+
     def frame_names():
         with Window(frame_window(CHROME, under=os.getpid())) as w:
             return list(w.names())
@@ -489,9 +505,15 @@ def main():
         # 6. The bookmarks bar: on by default (ledger item 42), and its own
         # setting hides and shows it.
         marks = bookmarks_file(BOOKMARKS)
-        fresh = new_profile("bookmarks-default", bookmarks=marks)
+        fresh = new_profile("bookmarks-default", bookmarks=bookmarks_file(BOOKMARKS, FOLDER))
         start(fresh)
         names = frame_names()
+        bar = strip_checks.bookmark_facts(*read_window("bookmarks-folder"))
+        checks("All bookmarks' ribbon is 14 DIP as drawn, not the drawing's own 20",
+               bar["ribbon"] is not None and 9 <= bar["ribbon"] <= 13, str(bar))
+        checks("a folder's name starts where a site's does",
+               None not in (bar["site_name"], bar["folder_name"])
+               and abs(bar["site_name"] - bar["folder_name"]) <= 2, str(bar))
         checks("a new profile shows the bookmarks bar", all(any(n.startswith(t) for n in names) for t in BOOKMARKS), str(names))
         checks("the bar's right-hand button reads All bookmarks (screen C14)",
                "All bookmarks" in names and "All Bookmarks" not in names, str(names))
@@ -541,6 +563,18 @@ def main():
                     abs(m["bars"] - TOOLBAR_HEIGHT - BOOKMARKS_HEIGHT) <= 1,
                     str(m),
                 )
+            stop()
+
+        # 6b. The tab strip: one middle for everything in it. Four tabs, so
+        # at least two that are not open stand side by side with a line.
+        for theme, extra in (("light", []), ("dark", ["--force-dark-mode"])):
+            start(new_profile(f"strip-{theme}"), extra, urls=("about:blank",) * 4)
+            facts = strip_checks.strip_facts(*read_window(f"strip-{theme}"))
+            print(f"{theme} tab strip:", facts)
+            for key in ("toggle_icon", "shelf_line", "plus", "line_to_tab", "close", "lines"):
+                checks(f"{theme}: tab strip: {key} was found", bool(facts[key]), str(facts))
+            for what, holds in strip_checks.strip_ok(facts).items():
+                checks(f"{theme}: tab strip: {what}", holds, str(facts))
             stop()
 
         # 7. boring: fix-3b (ledger item 34). The taller toolbar margin is

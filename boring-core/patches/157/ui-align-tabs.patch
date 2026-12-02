@@ -1,0 +1,105 @@
+diff --git a/chrome/browser/ui/bookmarks/bookmark_utils.cc b/chrome/browser/ui/bookmarks/bookmark_utils.cc
+--- a/chrome/browser/ui/bookmarks/bookmark_utils.cc
++++ b/chrome/browser/ui/bookmarks/bookmark_utils.cc
+@@ -55,6 +55,7 @@
+ #include "ui/color/color_provider.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/color_utils.h"
++#include "ui/gfx/favicon_size.h"
+ #include "ui/gfx/image/image_skia.h"
+ #include "ui/gfx/image/image_skia_rep.h"
+ #include "ui/gfx/image/image_skia_source.h"
+@@ -395,7 +396,9 @@
+                     ? vector_icons::kFolderManagedFlippableIcon
+                     : vector_icons::kFolderManagedRefreshOldIcon);
+   }
+-  return ui::ImageModel::FromVectorIcon(*icon_id, color);
++  // boring: as big as the site icons it stands among, not the drawing's own
++  // 20, so a folder's name starts where a site's does.
++  return ui::ImageModel::FromVectorIcon(*icon_id, color, gfx::kFaviconSize);
+ }
+ #endif
+ 
+diff --git a/chrome/browser/ui/views/frame/browser_frame_view_win.cc b/chrome/browser/ui/views/frame/browser_frame_view_win.cc
+--- a/chrome/browser/ui/views/frame/browser_frame_view_win.cc
++++ b/chrome/browser/ui/views/frame/browser_frame_view_win.cc
+@@ -548,8 +548,18 @@
+   const auto toolbar_height =
+       GetClientFrameElementInfo().toolbar_minimum_height;
+   if (toolbar_height > 0) {
++    // boring: with side tabs the window buttons share a row with our 50 DIP
++    // toolbar. In a window that is not maximised they start 1 DIP down, which
++    // is the space above already: 1 + 50 + 1 is the same 52 DIP row as
++    // maximised, and the buttons and the toolbar's icons both have their
++    // middle at 26.
++    const int space_above =
++        !IsMaximized() && GetBrowserView()->ShouldDrawVerticalTabStrip()
++            ? WindowTopY()
++            : 0;
+     maximized_height =
+-        std::max(maximized_height, toolbar_height + kVerticalPadding);
++        std::max(maximized_height,
++                 toolbar_height + kVerticalPadding - space_above);
+   }
+   return maximized_height;
+ }
+diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
+--- a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
+@@ -620,7 +620,13 @@
+       GetLayoutConstant(LayoutConstant::kTabStripHeight) -
+       GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap) -
+       NewTabButton::kButtonSize.height();
+-  const int top_inset = extra_vertical_space / 2;
++  // boring: centred on the tab body, where the tabs' icons and titles are,
++  // and not on the strip with its 6 DIP above the tabs: (12 + 6) / 2 = 9, so
++  // the 28 DIP button is y 9 to 37 and its middle 23.
++  const int top_inset =
++      (extra_vertical_space +
++       GetLayoutConstant(LayoutConstant::kTabStripPadding)) /
++      2;
+   const int bottom_inset =
+       extra_vertical_space - top_inset +
+       GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap);
+diff --git a/chrome/browser/ui/views/tabs/tab/tab_close_button.cc b/chrome/browser/ui/views/tabs/tab/tab_close_button.cc
+--- a/chrome/browser/ui/views/tabs/tab/tab_close_button.cc
++++ b/chrome/browser/ui/views/tabs/tab/tab_close_button.cc
+@@ -62,6 +62,8 @@
+   views::InkDrop::Get(this)->SetVisibleOpacity(0.14f);
+ 
+   SetImageCentered(true);
++  // boring: across too, as the X is smaller than its slot (see UpdateIcon()).
++  SetHorizontalAlignment(gfx::ALIGN_CENTER);
+ 
+   // Disable animation so that the hover indicator shows up immediately to help
+   // avoid mis-clicks.
+@@ -210,18 +212,20 @@
+                          ? kCloseWeight500CustomIcon
+                          : kCloseTabChromeRefreshOldIcon;
+ 
++  // boring: our X fills more of its canvas than Chromium's, so it is drawn 2
++  // DIP smaller than its slot, 14 in 16: 1 DIP each side. The slot sets the
++  // press area, the hover circle and the X's place in the tab, and stays.
++  const int icon_size =
++      GetLayoutConstant(LayoutConstant::kTabCloseButtonSize) - 2;
+   SetImageModel(views::Button::STATE_NORMAL,
+-                ui::ImageModel::FromVectorIcon(
+-                    icon, colors_.foreground_color,
+-                    GetLayoutConstant(LayoutConstant::kTabCloseButtonSize)));
++                ui::ImageModel::FromVectorIcon(icon, colors_.foreground_color,
++                                               icon_size));
+   SetImageModel(views::Button::STATE_HOVERED,
+-                ui::ImageModel::FromVectorIcon(
+-                    icon, colors_.foreground_color,
+-                    GetLayoutConstant(LayoutConstant::kTabCloseButtonSize)));
++                ui::ImageModel::FromVectorIcon(icon, colors_.foreground_color,
++                                               icon_size));
+   SetImageModel(views::Button::STATE_PRESSED,
+-                ui::ImageModel::FromVectorIcon(
+-                    icon, colors_.foreground_color,
+-                    GetLayoutConstant(LayoutConstant::kTabCloseButtonSize)));
++                ui::ImageModel::FromVectorIcon(icon, colors_.foreground_color,
++                                               icon_size));
+ }
+ 
+ BEGIN_METADATA(TabCloseButton)

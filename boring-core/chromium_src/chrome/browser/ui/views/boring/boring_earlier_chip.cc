@@ -64,8 +64,10 @@ BoringEarlierChip::BoringEarlierChip(BrowserWindowInterface* browser)
   auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kHorizontal,
       gfx::Insets::VH(0, kSidePadding), kGap));
+  // As tall as the chip, so the words are centred on their capitals, as the
+  // tab titles are. A label only as tall as its line sits half a DIP low.
   layout->set_cross_axis_alignment(
-      views::BoxLayout::CrossAxisAlignment::kCenter);
+      views::BoxLayout::CrossAxisAlignment::kStretch);
 
   auto* image = AddChildView(std::make_unique<views::ImageView>());
   image->SetImage(ui::ImageModel::FromVectorIcon(
@@ -113,7 +115,9 @@ void BoringEarlierChip::ShowPopupFor(BrowserWindowInterface* browser) {
 }
 
 int BoringEarlierChip::LayoutWidth() const {
-  return GetVisible() ? GetPreferredSize().width() + kLeftMargin : 0;
+  return GetVisible()
+             ? kLeftMargin + GetPreferredSize().width() + kRightMargin
+             : 0;
 }
 
 gfx::Size BoringEarlierChip::CalculatePreferredSize(

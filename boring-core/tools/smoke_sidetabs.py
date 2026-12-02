@@ -73,6 +73,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import page_checks
+import strip_checks
 from capture_native import frame_window, grab
 from drive import CHROME, Browser
 from smoke_local import Checks
@@ -177,6 +178,13 @@ def rects_of(under):
             _call(element, 43, ctypes.addressof(r))  # get_CurrentBoundingRectangle
             out.append((text, (r.left, r.top, r.right, r.bottom)))
     return out
+
+
+def buttons_off(under, out, name):
+    """How far in DIP the Maximize or Restore mark is below the middle of
+    the toolbar's menu button, or None."""
+    hwnd = frame_window(CHROME, under=under)
+    return strip_checks.window_buttons_off(*strip_checks.read_window(hwnd, Path(out) / name))
 
 
 def first_rect(rects, wanted):
@@ -610,6 +618,10 @@ def run_main(port, out, captures, dark, checks, full):
                    got == want, f"right, bottom gap DIP {gaps}; page {page}; client {client}")
             if want == "sheet":
                 check_sheet(checks, f"{theme}, info bar", look_of(under, b), infobar=True, bar=True)
+            # The window buttons share the toolbar's row and its middle line.
+            off = buttons_off(under, out, f"sidetabs-buttons-{theme}.png")
+            checks(f"{theme}: the window buttons are on the toolbar icons' line",
+                   off is not None and abs(off) <= 0.75, f"{off} DIP lower")
             if not full:
                 return
             # 5. The toggle narrows the list and widens it again.
@@ -646,6 +658,9 @@ def run_main(port, out, captures, dark, checks, full):
                 time.sleep(1.0)
                 grab(frame_window(CHROME, under=under), str(Path(out) / f"sidetabs-maximised-{theme}.png"))
                 check_sheet(checks, "maximised", look_of(under, b), infobar=True, bar=True)
+                off = buttons_off(under, out, "sidetabs-buttons-maximised.png")
+                checks("maximised: the window buttons are on the toolbar icons' line",
+                       off is not None and abs(off) <= 0.75, f"{off} DIP lower")
             except RuntimeError as e:
                 checks("maximised: WebDriver could maximise the window", False, str(e)[:200])
             b._req("POST", f"/session/{b.sid}/window/rect",
