@@ -42,6 +42,7 @@ from pathlib import Path
 REPO = "https://github.com/ungoogled-software/ungoogled-chromium-windows"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
+
 def built_tree_at(path: Path) -> Path | None:
     """The folder, path or one of its parents, that holds a built browser.
 

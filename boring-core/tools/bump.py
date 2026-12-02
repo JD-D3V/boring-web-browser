@@ -1158,7 +1158,9 @@ class Bump:
         lock = getattr(self, "lock", None)
         if lock is None:
             raise NeedsHuman("bump.py does not hold the build lock to hand to ninja")
-        lock.hand_over(compile_owner, f"bump compile {self.state['tag']}", HANDOVER_LEASE)
+        lock.hand_over(
+            compile_owner, f"bump compile {self.state['tag']}", HANDOVER_LEASE
+        )
         self.lock = None
         with open(self.dir / "compile-launch.log", "a", encoding="utf-8") as out:
             proc = subprocess.Popen(

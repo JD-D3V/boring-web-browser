@@ -45,7 +45,9 @@ AGO_RE = re.compile(r", \d+ day\(s\) ago")
 CHECKED = "Last checked:"
 TAG_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)\.(\d+)-(\d+)(?:\.(\d+))?$")
 VERSION_RE = re.compile(r"\b(\d{2,4}\.\d+\.\d{3,5}\.\d+)\b")
-POST_URL_RE = re.compile(r"^https://chromereleases\.googleblog\.com/[A-Za-z0-9._~/%?=&-]*$")
+POST_URL_RE = re.compile(
+    r"^https://chromereleases\.googleblog\.com/[A-Za-z0-9._~/%?=&-]*$"
+)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MD_SPECIAL_RE = re.compile(r"([\\`*_{}\[\]()#+!|<>@~&])")
 
@@ -318,7 +320,11 @@ def ensure_label(repo, token, call=None):
             "POST",
             f"/repos/{repo}/labels",
             token,
-            {"name": LABEL, "color": "ededed", "description": "Upstream release watcher"},
+            {
+                "name": LABEL,
+                "color": "ededed",
+                "description": "Upstream release watcher",
+            },
         )
     except urllib.error.HTTPError as err:
         if err.code != 422:

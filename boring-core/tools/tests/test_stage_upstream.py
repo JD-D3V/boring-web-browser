@@ -118,7 +118,15 @@ class TagPinTest(unittest.TestCase):
         repo = Path(tmp) / "clone"
         repo.mkdir()
         (repo / "build.py").write_text("print('x')\n")
-        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t.invalid"]
+        git = [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t.invalid",
+        ]
         subprocess.run([*git, "init", "-q"], check=True)
         subprocess.run([*git, "add", "."], check=True)
         subprocess.run([*git, "commit", "-q", "-m", "x"], check=True)
@@ -140,7 +148,9 @@ class TagPinTest(unittest.TestCase):
             exe = Path(tmp) / "ung" / "build/src/out/Default/chrome.exe"
             exe.parent.mkdir(parents=True)
             exe.write_bytes(b"MZ")
-            self.assertEqual(built_tree_at(Path(tmp) / "ung"), (Path(tmp) / "ung").resolve())
+            self.assertEqual(
+                built_tree_at(Path(tmp) / "ung"), (Path(tmp) / "ung").resolve()
+            )
             self.assertIsNotNone(built_tree_at(Path(tmp) / "ung" / "inner"))
             self.assertIsNone(built_tree_at(Path(tmp) / "fresh"))
 

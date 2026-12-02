@@ -357,7 +357,9 @@ def test_args_gn_looks_up_only_plain_allowed_modules(ung, name):
 
     def spy(n):
         asked.append(n)
-        return types.SimpleNamespace(submodule_search_locations=[str(root / "site" / "clang")])
+        return types.SimpleNamespace(
+            submodule_search_locations=[str(root / "site" / "clang")]
+        )
 
     changed = BUILD_PY.replace("find_spec('clang')", f"find_spec({name!r})")
     with pytest.raises(bump.NeedsHuman, match="looks up module"):
@@ -383,7 +385,7 @@ def test_args_diff_ignores_only_the_machine_paths():
     new = (
         "is_official_build=true\nchrome_pgo_phase=0\n"
         'v8_metagen_libclang_so="E:/ung-160/y/libclang.dll"\n'
-        "v8_metagen_libclang_bindings_dir=\"C:/site\"\n"
+        'v8_metagen_libclang_bindings_dir="C:/site"\n'
     )
     assert bump.args_gn_diff(PREV_ARGS, new) == []
     flipped = new.replace("is_official_build=true", "is_official_build=false")
@@ -427,7 +429,9 @@ def pristine_bump(args_bump, tmp_path, monkeypatch):
 
     b, _prev, root, _ns = args_bump
     patch = tmp_path / "new.patch"
-    patch.write_text(NEW_FILE_PATCH + PATCH.replace("f.txt", "theirs.cc"), encoding="utf-8")
+    patch.write_text(
+        NEW_FILE_PATCH + PATCH.replace("f.txt", "theirs.cc"), encoding="utf-8"
+    )
     store = tmp_path / "store"
     store.mkdir()
     monkeypatch.setattr(b, "patches", lambda: [("new.patch", patch)])
@@ -464,7 +468,9 @@ def test_do_args_stops_for_a_changed_key_and_writes_nothing(args_bump, capsys):
         b.do_args()
     assert "CHANGED is_official_build: true -> false" in capsys.readouterr().out
     assert not (root / "build/src/out/Default/args.gn").exists()
-    assert "CHANGED is_official_build" in (root / "boring-bump/args-diff.txt").read_text()
+    assert (
+        "CHANGED is_official_build" in (root / "boring-bump/args-diff.txt").read_text()
+    )
 
 
 def test_do_args_goes_on_when_accepted_or_unchanged(args_bump):
@@ -569,7 +575,12 @@ def test_do_compile_hands_the_lock_over_before_the_job_launches(tmp_path, monkey
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", "")
     root = tmp_path / "ung-160"
     (root / "boring-bump").mkdir(parents=True)
-    state = {"major": 160, "prev": str(tmp_path / "p"), "source": "tarball", "tag": "160.0.1.2-1.1"}
+    state = {
+        "major": 160,
+        "prev": str(tmp_path / "p"),
+        "source": "tarball",
+        "tag": "160.0.1.2-1.1",
+    }
     b = bump.Bump(root, state, types.SimpleNamespace(vcvars="vcvars64.bat"))
     b.take_lock()
     seen = {}

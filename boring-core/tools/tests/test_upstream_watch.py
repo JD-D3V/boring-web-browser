@@ -177,9 +177,12 @@ def test_find_issue_ignores_a_marker_pasted_by_someone_else():
         {"number": 7, "body": uw.MARKER, "user": None},
     ]
     assert uw.find_issue(forged) is None
-    assert uw.find_issue(forged + [{"number": 8, "body": uw.MARKER, "user": BOT_USER}])[
-        "number"
-    ] == 8
+    assert (
+        uw.find_issue(forged + [{"number": 8, "body": uw.MARKER, "user": BOT_USER}])[
+            "number"
+        ]
+        == 8
+    )
 
 
 def test_a_new_day_with_the_same_news_is_not_an_edit():
@@ -198,7 +201,9 @@ def test_a_new_day_with_the_same_news_is_not_an_edit():
 
 def test_the_issue_is_found_by_label_across_pages():
     calls = []
-    others = [{"number": n, "body": "x", "user": {"login": "someone"}} for n in range(100)]
+    others = [
+        {"number": n, "body": "x", "user": {"login": "someone"}} for n in range(100)
+    ]
     mine = {"number": 500, "body": uw.MARKER, "user": BOT_USER}
 
     def call(method, path, token, payload=None):
@@ -212,7 +217,9 @@ def test_the_issue_is_found_by_label_across_pages():
     assert all("labels=upstream-watch" in c and "per_page=100" in c for c in calls)
 
 
-def test_main_labels_the_issue_it_opens_and_leaves_an_unchanged_one(tmp_path, monkeypatch):
+def test_main_labels_the_issue_it_opens_and_leaves_an_unchanged_one(
+    tmp_path, monkeypatch
+):
     cur = tmp_path / "UPSTREAM_VERSION"
     cur.write_text("157.0.8103.38-1.1\n", encoding="utf-8")
     sent = []
@@ -234,7 +241,12 @@ def test_main_labels_the_issue_it_opens_and_leaves_an_unchanged_one(tmp_path, mo
     assert any(s[1].endswith("/labels") for s in sent)
     # the next day: the bot's issue is there with the same news, so no write
     listing.append(
-        {"number": 9, "title": made[0][2]["title"], "body": made[0][2]["body"], "user": BOT_USER}
+        {
+            "number": 9,
+            "title": made[0][2]["title"],
+            "body": made[0][2]["body"],
+            "user": BOT_USER,
+        }
     )
     sent.clear()
     assert uw.main(["--repo", "o/r", "--current", str(cur)]) == 0
@@ -299,8 +311,7 @@ def test_feed_date_must_be_a_date(published):
 
 def test_markdown_in_text_is_escaped():
     assert (
-        uw.md_escape("a*b_c [d](e) @f <g> `h`")
-        == r"a\*b\_c \[d\]\(e\) \@f \<g\> \`h\`"
+        uw.md_escape("a*b_c [d](e) @f <g> `h`") == r"a\*b\_c \[d\]\(e\) \@f \<g\> \`h\`"
     )
 
 
