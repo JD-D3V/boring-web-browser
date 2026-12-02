@@ -333,10 +333,11 @@ void AddBoringColorMixer(ui::ColorProvider* provider,
   mixer[kColorTabDividerFrameInactive] = {p.line};
   // The side tab strip's buttons (new tab, tab search) are filled from
   // Chromium's header container, which comes from the seed colour and so
-  // stays indigo under another accent. A wash of the accent instead.
+  // stays indigo under another accent. A wash of the accent instead. The
+  // narrow list's plus is in the quiet ink, as the wide list's New tab row.
   mixer[kColorNewTabButtonCRBackgroundFrameActive] = {p.tint};
   mixer[kColorNewTabButtonCRBackgroundFrameInactive] = {p.tint};
-  mixer[kColorTabSearchButtonCRForegroundFrameActive] = {p.ink};
+  mixer[kColorTabSearchButtonCRForegroundFrameActive] = {p.muted};
   mixer[kColorTabSearchButtonCRForegroundFrameInactive] = {p.muted};
 
   // Toolbar controls.
@@ -405,6 +406,8 @@ void AddBoringColorMixer(ui::ColorProvider* provider,
   mixer[ui::kColorSysPrimaryContainer] = {p.tint};
   mixer[ui::kColorSysOnPrimaryContainer] = {p.ink};
   mixer[ui::kColorSysStateFocusRing] = {accent_ring};
+  // The keyboard ring of the New tab and Shelf buttons in the tab strips.
+  mixer[kColorNewTabButtonFocusRing] = {accent_ring};
   mixer[ui::kColorLinkForegroundDefault] = {accent_text};
   mixer[ui::kColorCheckboxForegroundChecked] = {p.accent};
 

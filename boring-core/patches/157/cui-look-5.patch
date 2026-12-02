@@ -46,18 +46,19 @@ diff --git a/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc b/chrom
 diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
-@@ -213,7 +213,9 @@
+@@ -219,7 +219,10 @@
          views::kFlexBehaviorKey,
          views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
                                   views::MaximumFlexSizeRule::kPreferred));
 -    collapse_icon_->SetVisible(!delegate_->IsGroupFocused());
 +    // boring: no arrow after "N tabs" (screen C09 draws none); pressing the
-+    // label still folds the group.
++    // label still folds the group. UpdateColors() shows it in the narrow
++    // list.
 +    collapse_icon_->SetVisible(false);
    }
  
-   // boring: in side tabs the heading row is the group's solid label, sized
-@@ -243,6 +245,9 @@
+   // boring: the label is semibold 12, over the page and in side tabs.
+@@ -252,6 +255,9 @@
      boring_count_label_->SetAutoColorReadabilityEnabled(false);
      boring_count_label_->SetHorizontalAlignment(gfx::ALIGN_RIGHT);
      boring_count_label_->SetEnabledColor(kColorBoringShelfHeading);
@@ -67,15 +68,6 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
      const gfx::FontList& count_font = boring_count_label_->font_list();
      boring_count_label_->SetFontList(
          count_font.DeriveWithSizeDelta(12 - count_font.GetFontSize()));
-@@ -736,7 +741,7 @@
- 
-   // Update collapse icon.
-   if (collapse_icon_) {
--    collapse_icon_->SetVisible(!delegate_->IsGroupFocused());
-+    collapse_icon_->SetVisible(false);  // boring: see the constructor.
-     collapse_icon_->SetImage(ui::ImageModel::FromVectorIcon(
-         tab_group_visual_data_.is_collapsed()
-             ? features::IsRoundedIconsEnabled()
 diff --git a/chrome/browser/ui/views/tabs/common/tab_view.cc b/chrome/browser/ui/views/tabs/common/tab_view.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
@@ -130,16 +122,16 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_view.cc b/chrome/browser/ui
 diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
 --- a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
 +++ b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
-@@ -25,6 +25,8 @@
+@@ -27,6 +27,8 @@
  #include "ui/gfx/scoped_canvas.h"
  #include "ui/views/view_utils.h"
  #include "ui/views/widget/widget.h"
 +#include "chrome/browser/ui/color/chrome_color_id.h"  // boring: pinned tiles
 +#include "ui/color/color_provider.h"  // boring: pinned tiles
  
- VerticalTabStyleViews::VerticalTabStyleViews(
-     std::unique_ptr<TabStyleViewDelegate> delegate)
-@@ -150,6 +152,24 @@
+ namespace {
+ // boring: whether a tab's leading edge meets its group's line. The wide
+@@ -176,6 +178,24 @@
    const float scale = canvas->UndoDeviceScaleFactor();
  
    canvas->ClipPath(fill_path, true);

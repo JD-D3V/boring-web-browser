@@ -88,6 +88,7 @@ compiled-icons.patch
 ui-align-icons.patch
 tab-groups.patch
 ui-align-tabs.patch
+ui-align-side.patch
 cui-toolbar.patch
 cui-menu.patch
 cui-settings.patch

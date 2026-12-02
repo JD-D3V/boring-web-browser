@@ -89,6 +89,9 @@ std::unique_ptr<views::LabelButton> MakeTextButton(
   button->SetMinSize(gfx::Size(0, 32));
   button->SetMaxSize(gfx::Size(0, 32));
   button->SetElideBehavior(gfx::NO_ELIDE);
+  // 8 beside the words, as drawn (screen C08), so in the side tabs list
+  // they start where the headings and the rows' icons do.
+  button->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(0, 8)));
   return button;
 }
 

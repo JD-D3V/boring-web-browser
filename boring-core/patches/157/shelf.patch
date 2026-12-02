@@ -278,7 +278,27 @@ diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.h b/
 diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-@@ -525,8 +525,11 @@
+@@ -314,6 +314,19 @@
+       break;
+   }
+ 
++  // boring: the Shelf meets the page in one square edge (screen C03), so
++  // no rounded, shadowed box round the page. The line under the toolbar or
++  // the bookmarks bar is the top container's, over both, so the Shelf and
++  // the page start at the same height under it.
++  if (has_side_panel && views().side_panel->IsBoringShelf()) {
++    info.shadow_box = false;
++    info.adjust_for_missing_separator = false;
++    if (would_have_separator && !is_fullscreen(layout_data_->window_state)) {
++      info.multi_contents_separator = false;
++      info.top_container_separator = true;
++    }
++  }
++
+   return info;
+ }
+ 
+@@ -525,8 +538,11 @@
          std::max(min_side_panel_width, preferred_side_panel_width);
  
      // Add additional padding.

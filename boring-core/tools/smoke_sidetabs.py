@@ -55,9 +55,17 @@ What it asserts (nothing is asserted that was not looked at):
      the side list with no tab in the top 40 DIP band, or the top row with
      no list, never both; no tab is lost; every tab but the open one is
      named once in UI Automation.
-Not checked here: the pinned grid (four tiles to a row; a tab cannot be
-pinned without input and no pin hook exists), the group heading row. The
-Earlier section is checked by smoke_earlier.py (scenario_side).
+ 12. Places and sizes (run_places, check_wide, check_narrow), with four
+     pinned tabs, a group of two and two loose tabs, from UI Automation
+     bounds and our window's own pixels. Wide: the tiles are one width and
+     end where the tab rows end; 8 DIP under Pinned, 6 under Open tabs and
+     the group's label, 18 between the sections; the label is 22 high; the
+     group's line is under the label's leading edge and touches its tabs;
+     no line under the Shelf button, which is filled with its icon on its
+     middle; the New tab row's plus and shortcut are level with its words.
+     Narrow: the group is a filled 32 by 26 chip with its arrow; New tab
+     stays at the foot, outlined, with its plus on its middle.
+The Earlier section is checked by smoke_earlier.py (scenario_side).
 
 Usage: python boring-core/tools/smoke_sidetabs.py [--out DIR] [--captures DIR]
 """
@@ -69,6 +77,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -351,6 +360,65 @@ def pixel(w, bgra, x, y):
 def near(a, b, tol=4):
     """Two RGB colours within `tol` on every channel. Pure."""
     return bool(a and b) and all(abs(p - q) <= tol for p, q in zip(a, b))
+
+
+def is_dip(px, dip, scale):
+    """A length of `px` pixels is `dip` DIP. The pixel and a half is for the
+    two edges, which round to whole pixels at 125 and 150 %. Pure."""
+    return abs(px - dip * scale) <= 1.5
+
+
+def solid_box(w, bgra, area, colour, run=8, tol=6):
+    """(left, top, right, bottom) of the block of `colour` in `area` (the same
+    four, in the bitmap): every row with `run` such pixels side by side, from
+    the first such row down to the last one before a row without, and from
+    their first to their last pixel of the colour. None when there is none.
+    Pure."""
+    left = top = right = bottom = None
+    for y in range(area[1], area[3]):
+        hits = [near(pixel(w, bgra, x, y), colour, tol) for x in range(area[0], area[2])]
+        together = best = 0
+        for hit in hits:
+            together = together + 1 if hit else 0
+            best = max(best, together)
+        if best < run:
+            if top is not None:
+                break
+            continue
+        first = area[0] + hits.index(True)
+        last = area[2] - 1 - hits[::-1].index(True)
+        top = y if top is None else top
+        bottom = y + 1
+        left = first if left is None else min(left, first)
+        right = last + 1 if right is None else max(right, last + 1)
+    return None if top is None else (left, top, right, bottom)
+
+
+def ink_box(w, bgra, area, tol=40):
+    """(left, top, right, bottom) of what is drawn in `area`: the pixels more
+    than `tol` away, on some channel, from the colour most of it has. None
+    when nothing is. Pure."""
+    pixels = {(x, y): pixel(w, bgra, x, y)
+              for y in range(area[1], area[3]) for x in range(area[0], area[2])}
+    if not pixels:
+        return None
+    ground = Counter(pixels.values()).most_common(1)[0][0]
+    drawn = [at for at, c in pixels.items() if not near(c, ground, tol)]
+    if not drawn:
+        return None
+    xs, ys = [x for x, _ in drawn], [y for _, y in drawn]
+    return (min(xs), min(ys), max(xs) + 1, max(ys) + 1)
+
+
+def off_middle(box, around):
+    """(right, down) pixels from the middle of `around` to the middle of
+    `box`. Pure."""
+    return ((box[0] + box[2] - around[0] - around[2]) / 2,
+            (box[1] + box[3] - around[1] - around[3]) / 2)
+
+
+def inset(box, px):
+    return (box[0] + px, box[1] + px, box[2] - px, box[3] - px)
 
 
 def sheet_facts(w, bgra, ox, oy, cw, ch, scale, page):
@@ -710,6 +778,34 @@ def row_and_list(under):
     return frame, [pixel(w, bgra, x, y) for x in xs]
 
 
+def gaps_along(w, bgra, y, start, end):
+    """(first, last) runs of the colour at `start` along row y from start to
+    end, in pixels: how far the frame goes right of the page before the side
+    panel begins, and how far it goes from the panel to the window's edge.
+    Pure."""
+    ground = pixel(w, bgra, start, y)
+    first = start
+    while first < end and near(pixel(w, bgra, first, y), ground):
+        first += 1
+    last = end
+    while last > first and near(pixel(w, bgra, last - 1, y), ground):
+        last -= 1
+    return first - start, end - last
+
+
+def panel_gaps(under, b):
+    """gaps_along half way down, in DIP, with the page painted magenta."""
+    b.run(PAINT_PAGE_JS)
+    time.sleep(0.8)
+    w, bgra, _rects, client, s = picture_of(under)
+    h = len(bgra) // (4 * w)
+    page = colour_box(w, h, bgra, MAGENTA)
+    if not page:
+        return None, None
+    first, last = gaps_along(w, bgra, (page[1] + page[3]) // 2, page[2] + 1, client[2])
+    return round((first + 1) / s, 1), round(last / s, 1)
+
+
 def run_sheet_plain(port, out, captures, dark, checks, bookmarks, extras=None):
     """The sheet with no info bar (no automation bar): the page alone, four
     rounded corners, the bookmarks bar shown or not. `extras` "panel":
@@ -755,6 +851,12 @@ def run_sheet_plain(port, out, captures, dark, checks, bookmarks, extras=None):
                        f"{f['corner_map']}; sheet {f['sheet']}")
                 checks("side panel: the page keeps 8 DIP of frame below it", 6 <= f["gaps"][1] <= 10,
                        f"gaps {f['gaps']}")
+                # One gap round the panel: from the page to the panel's own
+                # edge as from that to the window's edge (8 and its line).
+                between, after = panel_gaps(under, b)
+                checks("side panel: the gap before the panel is the gap after it",
+                       between is not None and 6 <= between <= 11 and abs(between - after) <= 2,
+                       f"{between} DIP before, {after} DIP after")
                 checks("side panel: no line above the page or beside the list",
                        not f["top_line"] and not f["left_line"], str(f["sheet"]))
             if extras != "inactive":
@@ -917,6 +1019,194 @@ def run_groups(checks):
             checks("groups: Open tabs sits between the group and the loose tabs",
                    heading_between(head, last_group_tab, first_loose),
                    f"heading {head}, City map {last_group_tab}, Local news {first_loose}")
+
+
+PLACES_JS = r"""
+// Four pinned tiles, a group of two, two loose tabs, then this page.
+window.scenePlaces = async () => {
+  await clear();
+  for (const id of await open(['Mail', 'Calendar', 'Bank', 'Recipes'])) {
+    await chrome.tabs.update(id, {pinned: true});
+  }
+  await group(await open(['Train times', 'Hotel booking']), 'Trip', 'cyan');
+  await open(['Local news', 'Weather']);
+  return finish();
+};
+"""
+# The Shelf button while the list is wide (kColorBoringShelfToggleOn, light).
+TOGGLE_ON = (0xD0, 0xCC, 0xC4)
+
+
+def check_wide(checks, w, bgra, rects, client, s, group_rgb):
+    """Places and sizes in the wide list. `rects`: names and boxes in the
+    bitmap; `client`: our client area in it; `s`: the scale. Pure apart from
+    `checks`."""
+    def box(start):
+        return first_rect(rects, lambda t: t.startswith(start))
+
+    tiles = [box(t) for t in ("Mail", "Calendar", "Bank", "Recipes")]
+    train, hotel = box("Train times"), box("Hotel booking")
+    news, weather = box("Local news"), box("Weather")
+    pinned = first_rect(rects, lambda t: t == PINNED_HEADING)
+    opened = first_rect(rects, lambda t: t == OPEN_HEADING)
+    toggle = first_rect(rects, lambda t: t == TOGGLE)
+    row = first_rect(rects, lambda t: t.lower() == NEW_TAB.lower())
+    found = {"tiles": all(tiles), "group": bool(train and hotel), "loose": bool(news and weather),
+             "headings": bool(pinned and opened), "toggle": bool(toggle), "New tab": bool(row)}
+    checks("places: every part of the list was found", all(found.values()), str(found))
+    if not all(found.values()):
+        return
+
+    # Pinned: one width, and the row ends where the tab rows end.
+    widths = [t[2] - t[0] for t in tiles]
+    checks("places: the pinned tiles are one width", max(widths) - min(widths) <= (0 if s == int(s) else 1),
+           str(widths))
+    checks("places: the pinned tiles end where the tab rows end", abs(tiles[3][2] - weather[2]) <= 1,
+           f"tiles {tiles[3][2]}, rows {weather[2]}")
+    for name, tile in zip(("Mail", "Calendar", "Bank", "Recipes"), tiles):
+        icon = ink_box(w, bgra, inset(tile, round(5 * s)))
+        off = off_middle(icon, tile) if icon else None
+        checks(f"places: the icon is on the middle of the {name} tile",
+               bool(off) and abs(off[0]) <= 1 and abs(off[1]) <= 1, f"off by {off} px")
+
+    # Rooms: 8 under Pinned, 6 under the label and Open tabs, 18 between
+    # sections. A heading's text line is the 20 at the top of its box.
+    label = solid_box(w, bgra, (toggle[0], tiles[0][3] + 1, weather[2], train[1]), group_rgb)
+    checks("places: the group's label was found", bool(label))
+    if not label:
+        return
+    for what, px, want in (
+        ("from the Pinned text to the tiles", tiles[0][1] - pinned[1] - 20 * s, 8),
+        ("from the tiles to the group's label", label[1] - tiles[0][3], 18),
+        ("from the label to its first tab", train[1] - label[3], 6),
+        ("from the group to Open tabs", opened[1] - hotel[3], 18),
+        ("from the Open tabs text to the first tab", news[1] - opened[1] - 20 * s, 6),
+        ("the label's height", label[3] - label[1], 22),
+    ):
+        checks(f"places: {what} is {want} DIP", is_dip(px, want, s), f"{px / s:.1f} DIP")
+
+    # The group's line: under the label's leading edge, against its tabs.
+    line = solid_box(w, bgra, (client[0], train[1] + 2, train[0] + 2, hotel[3] - 2), group_rgb, run=2)
+    checks("places: the group's line starts under its label", bool(line) and abs(line[0] - label[0]) <= 1,
+           f"line {line}, label {label}")
+    checks("places: the group's line touches its tabs", bool(line) and abs(line[2] - train[0]) <= 1,
+           f"line {line}, tab {train}")
+
+    # The Shelf button: filled, its icon on its middle, no line under it.
+    middle = (toggle[1] + toggle[3]) // 2
+    fill = pixel(w, bgra, toggle[0] + round(3 * s), middle)
+    checks("places: the Shelf button is filled while the list is wide", near(fill, TOGGLE_ON, 6), str(fill))
+    icon = ink_box(w, bgra, inset(toggle, round(4 * s)))
+    off = off_middle(icon, toggle) if icon else None
+    checks("places: its icon is on its middle", bool(off) and abs(off[0]) <= 1 and abs(off[1]) <= 1,
+           f"off by {off} px")
+    checks("places: its icon is drawn at 16, as over the tabs",
+           bool(icon) and (icon[2] - icon[0]) <= 14 * s, f"ink {icon}")
+    ground = pixel(w, bgra, client[0] + round(4 * s), middle)
+    x = (toggle[2] + weather[2]) // 2
+    lines = [y for y in range(toggle[3] + 1, pinned[1]) if not near(pixel(w, bgra, x, y), ground)]
+    checks("places: no line under the Shelf button", not lines, f"other pixels at y {lines[:3]}")
+
+    # The New tab row: 1 + 10 to the plus, its 15 and 10 to the words.
+    top, bottom = row[1] + round(4 * s), row[3] - round(4 * s)
+    words = row[0] + round(35 * s)
+    plus = ink_box(w, bgra, (row[0] + round(6 * s), top, words - round(3 * s), bottom), 70)
+    capital = ink_box(w, bgra, (words, top, words + round(10 * s), bottom), 70)
+    note = ink_box(w, bgra, (row[2] - round(45 * s), top, row[2] - round(8 * s), bottom), 70)
+    level = abs(off_middle(plus, capital)[1]) if plus and capital else None
+    checks("places: the New tab row's plus is level with its words", level is not None and level <= 0.75 * s,
+           f"plus {plus}, N {capital}")
+    # The plus of "Ctrl+T" and its letters stand on the line.
+    step = abs(note[3] - capital[3]) if note and capital else None
+    checks("places: its shortcut stands on the words' line", step is not None and step <= (0 if s == int(s) else 1),
+           f"Ctrl+T {note}, N {capital}")
+
+
+def check_narrow(checks, w, bgra, rects, client, s, group_rgb):
+    """The list narrowed to icons. As check_wide."""
+    button = first_rect(rects, lambda t: t.lower() == NEW_TAB.lower())
+    toggle = first_rect(rects, lambda t: t == TOGGLE)
+    checks("narrow: the Shelf and New tab buttons were found", bool(button and toggle))
+    if not (button and toggle):
+        return
+    # The group: a chip over the column of icons, not three dots.
+    chip = solid_box(w, bgra, (toggle[0] - 2, toggle[3], toggle[2] + 2, button[1]), group_rgb)
+    ok = bool(chip) and is_dip(chip[2] - chip[0], 32, s) and is_dip(chip[3] - chip[1], 26, s)
+    checks("narrow: the group is a filled chip, 32 by 26", ok, str(chip))
+    if chip:
+        arrow = ink_box(w, bgra, inset(chip, round(4 * s)))
+        off = off_middle(arrow, chip) if arrow else None
+        checks("narrow: the chip has its arrow on its middle", bool(off) and abs(off[0]) <= 1, f"{arrow} in {chip}")
+    # New tab: at the foot, where the wide row was, with its outline.
+    checks("narrow: New tab stays at the foot of the list", is_dip(client[3] - button[3], 12, s),
+           f"{(client[3] - button[3]) / s:.1f} DIP under it")
+    ground = pixel(w, bgra, client[0] + round(4 * s), (button[1] + button[3]) // 2)
+    middle = (button[1] + button[3]) // 2
+    edge = pixel(w, bgra, button[0], middle)
+    inside = pixel(w, bgra, button[0] + round(4 * s), middle)
+    checks("narrow: New tab has the row's outline and no fill",
+           not near(edge, ground, 40) and near(inside, ground), f"edge {edge}, inside {inside}, list {ground}")
+    plus = ink_box(w, bgra, inset(button, round(4 * s)))
+    off = off_middle(plus, button) if plus else None
+    checks("narrow: the plus is on the button's middle", bool(off) and abs(off[0]) <= 1 and abs(off[1]) <= 1,
+           f"off by {off} px")
+    fill = pixel(w, bgra, toggle[0] + round(3 * s), (toggle[1] + toggle[3]) // 2)
+    checks("narrow: the Shelf button is not filled", near(fill, ground), str(fill))
+
+
+def picture_of(under):
+    """(width, BGRA, names and boxes in it, client box in it, scale) of our
+    window, drawn by PrintWindow."""
+    import ctypes
+    from ctypes import wintypes
+
+    hwnd = frame_window(CHROME, under=under)
+    user32 = ctypes.windll.user32
+    rects = rects_of(under)
+    w, _h, bgra, wr = _print_window(hwnd)
+    rc = wintypes.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(rc))
+    origin = wintypes.POINT(0, 0)
+    user32.ClientToScreen(hwnd, ctypes.byref(origin))
+    scale = (user32.GetDpiForWindow(hwnd) or 96) / 96
+
+    def here(r):
+        return (r[0] - wr[0], r[1] - wr[1], r[2] - wr[0], r[3] - wr[1])
+
+    client = here((origin.x, origin.y, origin.x + rc.right, origin.y + rc.bottom))
+    return w, bgra, [(t, here(r)) for t, r in rects], client, scale
+
+
+def run_places(out, checks):
+    """12. Where things are and how big, wide and narrow (light)."""
+    import smoke_tabgroups as tg  # noqa: PLC0415
+
+    group_rgb = tg.group_colours()["cyan"][0]
+    with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
+        profile = Path(tmp) / "profile"
+        seed_profile(profile, True)
+        ext = Path(tmp) / "ext"
+        ext.mkdir()
+        tg.write_extension(ext)
+        run_js = ext / "run.js"
+        run_js.write_text(run_js.read_text(encoding="utf-8") + PLACES_JS, encoding="utf-8")
+        args = ["--window-size=1280,800", SRGB, "--load-extension=" + str(ext)]
+        with Browser(headful=True, user_data_dir=str(profile), args=args,
+                     keep_switches=["enable-automation"]) as b:
+            under = DRIVER_PID[0] = b.proc.pid
+            tg.run_page(b)
+            groups = tg.call(b, "scenePlaces")
+            checks("places: the Trip group was made",
+                   isinstance(groups, list) and len(groups) == 1 and groups[0].get("tabs") == 2, str(groups))
+            time.sleep(2.0)
+            grab(frame_window(CHROME, under=under), str(Path(out) / "places-wide.png"))
+            check_wide(checks, *picture_of(under), group_rgb)
+            press(under, TOGGLE)
+            checks("narrow: the list narrowed", bool(wait_for(lambda: width_taken(b) < LIST_WIDTH - 40, 8)),
+                   str(width_taken(b)))
+            time.sleep(1.5)
+            grab(frame_window(CHROME, under=under), str(Path(out) / "places-narrow.png"))
+            check_narrow(checks, *picture_of(under), group_rgb)
 
 
 LIVE_TITLES = ["Live1", "Live2", "Live3", "Live4"]
@@ -1128,6 +1418,8 @@ def main():
             run_private(port, args.out, checks)
         run_top_tabs(port, args.out, checks)
         run_groups(checks)
+        # 12. Places and sizes, wide and narrow.
+        run_places(args.out, checks)
         # 11. Ledger 60: side tabs replace the top row, at start and live.
         run_live_switch(port, args.out, checks)
         # 7. Private window shows a working window; an app window has no list.
