@@ -53,7 +53,7 @@ diff --git a/chrome/browser/resources/settings/settings_page/settings_section.cs
  }
  
  :host-context([settings-refresh-2026]) {
-@@ -31,26 +50,45 @@
+@@ -31,26 +50,54 @@
    }
  }
  
@@ -92,13 +92,22 @@ diff --git a/chrome/browser/resources/settings/settings_page/settings_section.cs
 +  padding-top: 0;
 +}
 +
-+:host(:not(:first-of-type)) #header .title {
-+  font-size: 1.2rem;
-+  font-weight: 600;
-+  letter-spacing: -0.02em;
-+  line-height: 1.3;
-+  margin-bottom: 12px;
-+  margin-top: 28px;
++/* A section after the first one in its page. A page that puts each part in
++ * an element of its own (Performance, Languages) sets the same flag on its
++ * later parts, since every section there is the first in its own root. */
++:host(:not(:first-of-type)) {
++  --boring-later-part: 1;
++}
++
++@container style(--boring-later-part: 1) {
++  #header .title {
++    font-size: 1.2rem;
++    font-weight: 600;
++    letter-spacing: -0.02em;
++    line-height: 1.3;
++    margin-bottom: 12px;
++    margin-top: 28px;
++  }
  }
  
  #feedback {
@@ -124,21 +133,42 @@ diff --git a/chrome/browser/resources/settings/settings_page/settings_subpage.cs
  }
  
  :host-context([settings-refresh-2026]) {
-@@ -97,6 +104,10 @@
+@@ -81,13 +88,15 @@
+ 
+ #title-icon,
+ #favicon {
+-  margin-inline-end: 12px;
++  /* boring: less the row's own gap, see #closeButton. */
++  margin-inline-end: calc(12px - var(--cr-row-gap, 0px));
+   margin-inline-start: 2px;
+ }
+ 
+ #closeButton {
+-  /* Centers the ripple on the icon with appropriate margin on right. */
+-  margin-inline-end: 10px;
++  /* Centers the ripple on the icon with appropriate margin on right.
++   * boring: the row's own gap is taken off, so 10px stay 10px. */
++  margin-inline-end: calc(10px - var(--cr-row-gap, 0px));
+   margin-inline-start: -10px;
+ }
+ 
+@@ -97,6 +106,12 @@
    /* Show ellipsis if title would overflow. */
    overflow: hidden;
    text-overflow: ellipsis;
 +  font-size: 24px;
 +  font-weight: 550;
 +  letter-spacing: -0.03em;
-+  line-height: 1.15;
++  /* 32.4px, what the letters need: overflow is hidden, and a lower line
++   * cuts the tails of g, y and p. The row is 40px high either way. */
++  line-height: 1.35;
  }
  
  h1 {
 diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/browser/resources/settings/settings_shared_lit.css
 --- a/chrome/browser/resources/settings/settings_shared_lit.css
 +++ b/chrome/browser/resources/settings/settings_shared_lit.css
-@@ -50,10 +50,15 @@ a[is=action-link] {
+@@ -50,15 +50,32 @@ a[is=action-link] {
  /* Use <h2> as the "sub-header" mentioned in the UX design docs. */
  h2 {
    align-items: center;
@@ -157,7 +187,24 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
    margin: 0;
    padding-bottom: 0;
    padding-top: 12px;
-@@ -103,6 +108,7 @@ iron-list[risk-selection] {
+ }
+ 
++/* boring: the same size whichever of the two classes a page uses. */
++h2.cr-title-text {
++  font-size: 1.2rem;
++}
++
++/* boring: a heading that is a row of its own has the next row's line right
++ * under it. 20px above and 14px below keep the words clear of that line. */
++.cr-row > h2 {
++  padding-bottom: 14px;
++  padding-top: 20px;
++}
++
+ cr-icon,
+ iron-icon {
+   flex-shrink: 0;  /* Prevent distortion of icons in cramped UI. */
+@@ -103,6 +120,7 @@ iron-list[risk-selection] {
  
  a[href] {
    color: var(--cr-link-color);
@@ -165,7 +212,40 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
  }
  
  /* For elements that are simple out-links but don't look like anchors. */
-@@ -209,10 +215,20 @@ cr-radio-group {
+@@ -140,6 +158,11 @@ cr-radio-group {
+   margin-top: 12px;  /* Align cr-button with <h2>. */
+ }
+ 
++/* boring: 20px above the heading less 14px below it, see .cr-row > h2. */
++.cr-row > h2 ~ .header-aligned-button {
++  margin-top: 6px;
++}
++
+ .link-wrapper {
+   align-items: center;
+   display: flex;
+@@ -157,6 +180,20 @@ cr-radio-group {
+   padding-inline-start: var(--cr-section-indent-padding);
+ }
+ 
++/* boring: the note an empty list shows stands under the heading, not where
++ * the list's rows would start: the first as a frame with nothing but words
++ * in it, the others as the only row. */
++.list-frame:not(:has(> *)) {
++  padding-inline-start: var(--cr-section-padding);
++}
++
++#noEmailsLabel,
++.list-frame > .list-item:is(.secondary, .cr-secondary-text):only-child,
++.list-frame > .list-item[id^='no'][id$='Label'] {
++  margin-inline-start: calc(
++      var(--cr-section-padding) - var(--cr-section-indent-padding));
++}
++
+ /* A list-item is intended to be contained within a list-frame. The list
+  * frame will set up the initial start margin. */
+ .list-item {
+@@ -209,10 +246,20 @@ cr-radio-group {
  }
  
  /* A settings-box is a horizontal row of text or controls within a
@@ -188,7 +268,7 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
    display: flex;
    min-height: var(--cr-section-min-height);
    padding: 0 var(--cr-section-padding);
-@@ -245,6 +261,7 @@ cr-radio-group {
+@@ -245,6 +292,7 @@ cr-radio-group {
   * with dbeam@ or dschuyler@ prior to changing it. */
  .settings-box.first,
  .settings-box.continuation {
@@ -196,17 +276,37 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
    border-top: none;
  }
  
-@@ -279,6 +296,9 @@ h2.first {
+@@ -279,6 +327,29 @@ h2.first {
  .secondary {
    color: var(--cr-secondary-text-color);
    font-weight: 400;
-+  font-size: 12px;
-+  margin-top: 5px;
++  /* The same as .cr-secondary-text has in the switch and link rows. */
++  font-size: 13px;
++  margin-top: 0;
 +  max-width: 430px;
++}
++
++/* A line that shares its row with a button takes the whole width, so the
++ * button stands at the row's end. It is a site list's heading
++ * (site_list.html): 5px, then 32px above the words and 12px below them,
++ * which the button makes up for with 5 + 32 - 12 = 25px. */
++.secondary.flex {
++  margin-top: 5px;
++  max-width: none;
++}
++
++.secondary.flex + .header-aligned-button {
++  margin-top: 25px;
++}
++
++/* A heading's own line box is only 20px high, so its second line keeps
++ * clear of it. */
++h2 + .secondary {
++  margin-top: 5px;
  }
  
  /* The |:empty| CSS selector only works when there is no whitespace.
-@@ -290,11 +310,36 @@ h2.first {
+@@ -290,11 +361,45 @@ h2.first {
    margin: 0;
  }
  
@@ -216,12 +316,20 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
 + * (e.g. the theme row). Styling the wrapper directly covers both: a bare
 + * text node inherits it, and a nested .secondary child keeps its own
 + * explicit color/size/weight below since that's a more specific
-+ * declaration on the element itself. */
++ * declaration on the element itself. .cr-row-text is the same thing on the
++ * System page, and a row that opens and closes is all label. */
 +.cr-padded-text,
-+.settings-box-text {
++.cr-row-text,
++.settings-box-text,
++cr-expand-button.cr-row {
 +  color: var(--cr-primary-text-color);
 +  font-size: var(--cr-row-title-font-size, 14px);
-+  font-weight: var(--cr-row-title-font-weight, 600);
++  font-weight: var(--cr-row-title-font-weight, 500);
++}
++
++.cr-padded-text .cr-secondary-text,
++cr-expand-button.cr-row .cr-secondary-text {
++  font-size: 13px;
 +}
 +
 +/* A .cr-row whose entire content is a bare i18n string (no element
@@ -229,8 +337,9 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
 + * "Side panel position", "Tab hover preview card"), not a two-line row.
 + * Give it the same row-title treatment. Fallback is inherit, a no-op, so
 + * this only changes anything where a caller sets the vars (chrome://
-+ * settings does, on settings-ui's :host). */
-+.cr-row:not(:has(> *)) {
++ * settings does, on settings-ui's :host). Only a div: a switch that is
++ * itself the row has no children either, and its second line is smaller. */
++div.cr-row:not(:has(> *)) {
 +  font-size: var(--cr-row-title-font-size, inherit);
 +  font-weight: var(--cr-row-title-font-weight, inherit);
 +}
@@ -244,10 +353,29 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
  }
  
  .settings-box .middle.two-line,
+@@ -350,6 +455,18 @@ iron-list,
+   margin: 0;
+ }
+ 
++/* boring: the arrow of a row that opens stands under the link rows' arrows:
++ * its button is 36px wide, theirs 32px and 8px past the row's end, so this
++ * one goes 10px past it. */
++cr-expand-button {
++  --cr-icon-button-margin-end: -10px;
++}
++
++/* boring: words beside one button need no line between the two. */
++.cr-row > .flex + .separator:has(+ cr-button, + controlled-button) {
++  display: none;
++}
++
+ .column-header {
+   color: var(--cr-secondary-text-color);
+   font-size: inherit;
 diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chrome/browser/resources/settings/settings_ui/settings_ui.css
 --- a/chrome/browser/resources/settings/settings_ui/settings_ui.css
 +++ b/chrome/browser/resources/settings/settings_ui/settings_ui.css
-@@ -16,13 +16,168 @@
+@@ -16,13 +16,177 @@
    display: flex;
    flex-direction: column;
    height: 100%;
@@ -264,11 +392,15 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +   * and passwords", in semibold with the 20px + 12px insets on each
 +   * side. */
 +  --settings-menu-width: 224px;
-+  /* Where the toolbar search field starts, so it lines up with the
-+   * page heading: the sidebar's border-box width plus 1px, the same
-+   * relation that was measured natively for the old 210px sidebar
-+   * (211px). Correct here if a native screenshot shows it off. */
-+  --settings-menu-content-width-estimate: 225px;
++  /* Where the page column starts in the space beside the sidebar: in
++   * the middle of what is left over, on a whole pixel, and against the
++   * sidebar when nothing is. #main and the toolbar's search field both
++   * use it. 100% is the same width for both: #container and the toolbar
++   * keep room for the same scroll bar. */
++  --settings-column-width: 780px;
++  --settings-column-start: round(down, max(0px,
++      (100% - var(--settings-menu-width) - var(--settings-column-width)) / 2),
++      1px);
 +  background: var(--boring-surface);
 +  color: var(--boring-ink);
 +
@@ -307,7 +439,7 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +  --cr-title-text-color: var(--boring-ink);
 +  --cr-link-color: var(--boring-accent);
 +  --cr-row-title-font-size: 14px;
-+  --cr-row-title-font-weight: 600;
++  --cr-row-title-font-weight: 500;
 +  --cr-title-text-font-weight: 600;
 +
 +  /* Row geometry (see settings_shared_lit.css / cr_shared_style_lit.css
@@ -331,6 +463,7 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +   * would otherwise re-center a narrower box inside #main's already-
 +   * correct content box). */
 +  --cr-centered-card-max-width: none;
++  --cr-centered-card-min-width: 0;
 +  --cr-centered-card-width-percentage: 1;
 +
 +  /* States. */
@@ -377,8 +510,12 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +  /* Selects (md-select / cr-select), via the md_select_lit.css hooks
 +   * plus the already-var()-driven border color. */
 +  --cr-md-select-background-color: var(--boring-paper);
-+  --cr-md-select-border-radius: 6px;
-+  --cr-md-select-max-width: 170px;
++  --cr-md-select-border-radius: 7px;
++  --cr-md-select-font-size: 13px;
++  --cr-md-select-font-weight: 500;
++  --cr-md-select-height: 32px;
++  /* 260px holds the longest choice, "Add custom DNS service provider". */
++  --cr-md-select-max-width: min(260px, 50vw);
 +  --md-select-width: auto;
 +  /* Field edges use the higher-contrast field token (3:1 or more
 +   * against the page in both themes); --boring-line is for dividers. */
@@ -389,17 +526,17 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +   * hooks plus the already-var()-driven background/text/icon colors.
 +   * No logo, no visible page name (the banner still has an accessible
 +   * name, via aria-label on the cr-toolbar element, not from
-+   * this text), and the search field left-aligned to start at the
-+   * same x as the page heading: sidebar (225px estimate, see
-+   * --settings-menu-content-width-estimate above) + 1px border + 48px
-+   * of settings-main's own inner padding. */
++   * this text), and the search field starts at the same x as the page
++   * heading: the sidebar, the space left of the column, and the 48px
++   * the words are in from the column's edge (#main's 28px plus the 20px
++   * every row and heading adds). */
 +  --cr-toolbar-background-color: var(--boring-surface);
 +  --cr-toolbar-border-bottom: 1px solid var(--boring-line);
 +  --cr-toolbar-foreground-color: var(--boring-ink);
 +  --cr-toolbar-header-display: none;
 +  --cr-toolbar-logo-display: none;
 +  --cr-toolbar-left-content-flex: 0 0 calc(
-+      var(--settings-menu-content-width-estimate) + 1px + 48px);
++      var(--settings-menu-width) + var(--settings-column-start) + 48px);
 +  --cr-toolbar-center-justify: flex-start;
 +  --cr-toolbar-field-width: 480px;
 +  --cr-toolbar-search-field-background: var(--boring-paper);
@@ -419,24 +556,28 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +   * --cr-centered-card-max-width/-width-percentage (now neutralized
 +   * to none/1 for the reasons noted above - calc(none / 1) would be
 +   * invalid). */
-+  --settings-main-basis: 780px;
++  --settings-main-basis: var(--settings-column-width);
  }
  
  :host-context([settings-refresh-2026]) {
-@@ -59,12 +214,6 @@ cr-toolbar:not([narrow]) {
-   --cr-toolbar-left-spacer-width: var(--settings-menu-width);
- }
+@@ -57,12 +221,10 @@ cr-toolbar {
  
+ cr-toolbar:not([narrow]) {
+   --cr-toolbar-left-spacer-width: var(--settings-menu-width);
+-}
+-
 -@media (prefers-color-scheme: light) {
 -  cr-toolbar {
 -    --iron-icon-fill-color: white;
 -  }
--}
--
++  /* The same room for a scroll bar as #container keeps, so that 100% in
++   * --settings-column-start is the same width in both. */
++  overflow: hidden;
++  scrollbar-gutter: stable;
+ }
+ 
  #container {
-   display: flex;
-   flex: 1;
-@@ -73,41 +222,111 @@ cr-toolbar:not([narrow]) {
+@@ -73,41 +235,134 @@ cr-toolbar:not([narrow]) {
    scrollbar-gutter: stable;
  }
  
@@ -461,6 +602,10 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +  border-inline-end: 1px solid var(--boring-line);
 +  box-sizing: border-box;
 +  flex: none;
++  /* A column, so the menu gets what the heading leaves of the height and
++   * the page has nothing of the sidebar's to scroll. */
++  display: flex;
++  flex-direction: column;
    height: 100%;
 +  min-width: var(--settings-menu-width);
 +  padding: 36px 20px;
@@ -481,24 +626,33 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +  margin: 0 12px 24px;
  }
  
++/* The entries always have the sidebar's full inside width, 20px from both
++ * of its edges. Beside them, in those 20px, are 4px on each side that the
++ * focus ring needs (2px wide, 2px away) and the 10px of the thin scroll
++ * bar, with and without the bar. */
  #left settings-menu {
+-  max-height: 100%;
++  box-sizing: border-box;
 +  display: block;
-   max-height: 100%;
++  flex: 0 1 auto;
++  margin-inline: -4px -14px;
++  min-height: 0;
    overflow: auto;
    overscroll-behavior: contain;
 -  width: var(--settings-menu-width);
++  padding-inline: 4px;
 +  scrollbar-color: var(--boring-line) transparent;
++  scrollbar-gutter: stable;
 +  scrollbar-width: thin;
-+  width: 100%;
  }
  
  #left[collapsed] settings-menu {
    width: 55px;
  }
  
-+/* Content sits directly next to the sidebar and is capped at the
-+ * boring browser content width; it is not centered in the remaining
-+ * window space with a matching #right spacer (see #right below).
++/* Content is capped at the boring browser content width and stands in the
++ * middle of the space beside the sidebar (--settings-column-start above;
++ * upstream's #right spacer is not used, see below).
 + * #main is the one element every route has - top-level pages,
 + * subpages and search results all render inside it - so its own
 + * 40px/28px padding is the page inset that actually reaches all of
@@ -509,20 +663,21 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
  #main {
 -  flex-basis: var(--settings-main-basis);
 +  box-sizing: border-box;
-+  flex: 0 1 780px;
-+  max-width: 780px;
++  flex: 0 1 var(--settings-column-width);
++  margin-inline-start: var(--settings-column-start);
++  max-width: var(--settings-column-width);
 +  min-width: 0;
 +  padding: 40px 28px;
++}
++
++#right {
++  display: none;
  }
  
 -/* The breakpoint of 980px was decided on by the rounded sum of
 - * var(--settings-main-basis), var(--settings-menu-width), and
 - * var(--cr-section-padding). */
 -@media (max-width: 980px) {
-+#right {
-+  display: none;
-+}
-+
 +/* The demo's narrow settings breakpoint (UI_V1_DEMO_CONTRACT.md), not
 + * upstream's 980px (which was sized for the centered-card layout this
 + * patch replaces). Padding matches the demo's narrow content padding
@@ -535,7 +690,10 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 + * #left stacks above #main instead of sitting beside it.
 + * settings_menu.css has its own narrow rule laying the nav out as a
 + * scrolling row of items; #left just needs to stop being a fixed-width
-+ * sticky sidebar column and become a full-width strip instead. */
++ * sticky sidebar column and become a full-width strip instead. The strip
++ * runs to the window's edge, so no room is kept for a scroll bar here.
++ * Its padding: the entries have 14px above (10px here, 4px in the row) and
++ * 14px below (4px in the row, then the row's 10px scroll bar). */
 +@media (max-width: 800px) {
    #main {
      min-width: auto;
@@ -547,6 +705,7 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +
 +  #container {
 +    flex-direction: column;
++    scrollbar-gutter: auto;
 +  }
 +
 +  #left {
@@ -554,9 +713,15 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +    border-inline-end: none;
 +    height: auto;
 +    min-width: 0;
-+    padding: 12px;
++    padding: 10px 8px 0;
 +    position: static;
 +    width: 100%;
++  }
++
++  #left settings-menu {
++    margin-inline: 0;
++    overflow: visible;
++    padding: 0;
 +  }
 +
 +  #sidebarHeading {
@@ -748,7 +913,14 @@ diff --git a/ui/webui/resources/cr_elements/cr_shared_style_lit.css b/ui/webui/r
  }
  
  .cr-separators > *:not([first]) {
-@@ -69,16 +83,28 @@
+@@ -64,21 +78,34 @@
+   height: inherit;
+   margin: 0 auto;
+   max-width: var(--cr-centered-card-max-width);
+-  min-width: 550px;
++  /* boring: a hook, so Settings can fit a narrow window. */
++  min-width: var(--cr-centered-card-min-width, 550px);
+   position: relative;
    width: calc(100% * var(--cr-centered-card-width-percentage));
  }
  
@@ -778,7 +950,19 @@ diff --git a/ui/webui/resources/cr_elements/cr_shared_style_lit.css b/ui/webui/r
    border-top: none;
  }
  
-@@ -110,7 +136,7 @@ cr-tooltip::part(tooltip) {
+@@ -86,6 +113,11 @@
+   padding-inline-start: 16px;
+ }
+ 
++/* boring: not on top of the row's own gap, where it has one. */
++.cr-row > .cr-row-gap {
++  padding-inline-start: max(0px, 16px - var(--cr-row-gap, 0px));
++}
++
+ .cr-button-gap {
+   margin-inline-start: 8px;
+ }
+@@ -110,7 +142,7 @@ cr-tooltip::part(tooltip) {
  .cr-title-text {
    color: var(--cr-title-text-color);
    font-size: 107.6923%; /* Go to 14px from 13px. */
@@ -787,7 +971,7 @@ diff --git a/ui/webui/resources/cr_elements/cr_shared_style_lit.css b/ui/webui/r
  }
  
  .cr-secondary-text {
-@@ -118,6 +144,17 @@ cr-tooltip::part(tooltip) {
+@@ -118,6 +150,17 @@ cr-tooltip::part(tooltip) {
    font-weight: 400;
  }
  
@@ -972,7 +1156,7 @@ diff --git a/ui/webui/resources/cr_elements/md_select_lit.css b/ui/webui/resourc
    --md-select-option-bg-color: white;
    --md-select-side-padding: 10px;
    --md-select-text-color: inherit;
-@@ -23,14 +23,14 @@
+@@ -23,14 +23,15 @@
    background-size: var(--md-arrow-width);
    border: solid 1px var(--color-combobox-container-outline,
        var(--cr-fallback-color-neutral-outline));
@@ -983,9 +1167,11 @@ diff --git a/ui/webui/resources/cr_elements/md_select_lit.css b/ui/webui/resourc
    cursor: pointer;
    font-family: inherit;
 -  font-size: 12px;
-+  font-size: var(--cr-md-select-font-size, 12px);
-   height: 36px;
+-  height: 36px;
 -  max-width: 100%;
++  font-size: var(--cr-md-select-font-size, 12px);
++  font-weight: var(--cr-md-select-font-weight, 400);
++  height: var(--cr-md-select-height, 36px);
 +  max-width: var(--cr-md-select-max-width, 100%);
    outline: none;
    padding-block-end: 0;

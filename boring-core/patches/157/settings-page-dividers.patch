@@ -264,7 +264,18 @@ diff --git a/chrome/browser/resources/settings/people_page/sync_page.css b/chrom
 diff --git a/chrome/browser/resources/settings/performance_page/tab_discard/exception_list.css b/chrome/browser/resources/settings/performance_page/tab_discard/exception_list.css
 --- a/chrome/browser/resources/settings/performance_page/tab_discard/exception_list.css
 +++ b/chrome/browser/resources/settings/performance_page/tab_discard/exception_list.css
-@@ -22,8 +22,19 @@
+@@ -17,13 +17,30 @@
+   padding-inline-start: var(--cr-section-indent-width);
+ }
+ 
++/* boring: the same indent as the other empty lists, whose note is put
++ * back under the heading in settings_shared_lit.css. */
++#noSitesAdded {
++  padding-inline-start: var(--cr-section-indent-padding);
++}
++
+ #outer {
+   display: flex;
    flex-direction: column;
  }
  
@@ -288,7 +299,17 @@ diff --git a/chrome/browser/resources/settings/performance_page/tab_discard/exce
 diff --git a/chrome/browser/resources/settings/search_page/search_engines_list.css b/chrome/browser/resources/settings/search_page/search_engines_list.css
 --- a/chrome/browser/resources/settings/search_page/search_engines_list.css
 +++ b/chrome/browser/resources/settings/search_page/search_engines_list.css
-@@ -39,8 +39,18 @@
+@@ -12,6 +12,9 @@
+ 
+ #headers {
+   display: flex;
++  /* boring: the entries below are rows with this gap, so the columns are
++   * only as wide here when the headings have it too. */
++  gap: var(--cr-row-gap, 0);
+   padding: 10px 0;
+ }
+ 
+@@ -39,8 +42,18 @@
    margin-inline-end: 40px;
  }
  
@@ -308,6 +329,14 @@ diff --git a/chrome/browser/resources/settings/search_page/search_engines_list.c
  }
  
  :host([fixed-height]) #container {
+@@ -62,5 +75,6 @@
+ }
+ 
+ .list-frame {
+-  padding-inline-start: var(--cr-controlled-by-spacing);
++  /* boring: the table starts where the page does. */
++  padding-inline-start: var(--cr-section-padding);
+ }
 diff --git a/chrome/browser/resources/settings/search_page/search_engines_page.css b/chrome/browser/resources/settings/search_page/search_engines_page.css
 --- a/chrome/browser/resources/settings/search_page/search_engines_page.css
 +++ b/chrome/browser/resources/settings/search_page/search_engines_page.css

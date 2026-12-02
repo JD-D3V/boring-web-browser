@@ -90,6 +90,7 @@ cui-toolbar.patch
 cui-menu.patch
 cui-settings.patch
 cui-old-colours.patch
+ui-align-settings.patch
 bar.patch
 accounts.patch
 passport.patch
