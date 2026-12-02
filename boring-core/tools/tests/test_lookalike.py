@@ -7,6 +7,11 @@ plain standard C++, so this compiles the real file, not a copy, into a
 small program with the Visual Studio compiler and asks it a table of
 questions. No Chromium tree and no browser.
 
+It also judges whole addresses: a brand put in front of another site's name
+(paypal.com.account-check.xyz, paypa1.secure-check.com). The tests split an
+address into the site and what is in front of it with the public suffix list
+in tools/data, the way the browser does with its own copy.
+
 Two kinds of case matter equally. The positives are what scammers register.
 The negatives are every ordinary site, and a warning that cries wolf on
 them gets turned off, so they are as much of the contract as the positives.
@@ -22,22 +27,27 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
-CORE = os.path.dirname(os.path.dirname(TESTS))
+TOOLS = os.path.dirname(TESTS)
+CORE = os.path.dirname(TOOLS)
 SCAM = os.path.join(CORE, "components", "boring", "scam")
+if TOOLS not in sys.path:
+    sys.path.insert(0, TOOLS)
+
+import get_scamlist  # noqa: E402
+import smoke_lookalike  # noqa: E402
+
 VCVARS = (
     r"C:\Program Files\Microsoft Visual Studio\2022\Community"
     r"\VC\Auxiliary\Build\vcvars64.bat"
 )
-# Chromium's own list of the 10,000 most visited sites. A real, unbiased
-# sample of ordinary addresses. Used when the build tree is here.
-TOP_DOMAINS = os.path.join(
-    "E:\\", "ung-154", "build", "src", "components", "url_formatter",
-    "spoof_checks", "top_domains", "domains.list",
-)  # fmt: skip
+# Chromium's own list of the most visited sites, the copy in tools/data. A
+# real, unbiased sample of ordinary addresses.
+TOP_DOMAINS = get_scamlist.TOP_DOMAINS_FILE
 
 # (address, the site it copies)
 HITS = [
@@ -88,6 +98,7 @@ CLEAN = [
     "paypal.me",
     "microsoft.com",
     "microsoft.ca",
+    "wal-mart.com",
     "google.co.uk",
     "amazon.co.uk",
     "amazon.de",
@@ -150,6 +161,275 @@ CLEAN = [
     "under_score.com",
     "a.b.c.d",
 ]
+
+
+# (address, the site it copies): a brand in front of another site's name.
+SUB_HITS = [
+    # The whole address, written out with dots.
+    ("paypal.com.account-check.xyz", "paypal.com"),
+    ("www.paypal.com.secure.account-check.xyz", "paypal.com"),
+    ("chase.com.online-banking.top", "chase.com"),
+    ("login.microsoftonline.com.auth-check.info", "microsoft.com"),
+    ("login.live.com.signin-check.info", "microsoft.com"),
+    ("www1.royalbank.com.client-area.info", "rbcroyalbank.com"),
+    ("amazon.co.uk.order-7781.shop", "amazon.com"),
+    ("barclays.co.uk.review.help", "barclays.co.uk"),
+    ("my-paypal.com.account-check.xyz", "paypal.com"),
+    ("canadapost-postescanada.ca.parcel-fee.com", "canadapost-postescanada.ca"),
+    ("steamcommunity.com.trade-offer.ru", "steampowered.com"),
+    # With a hyphen for the dot.
+    ("paypal-com.account-check.xyz", "paypal.com"),
+    ("www-scotiabank-com.client-area.info", "scotiabank.com"),
+    ("accounts-google-com.example-host.top", "google.com"),
+    ("www-booking-com.reservation-9.top", "booking.com"),
+    # Running into the site's own name at a hyphen.
+    ("royalbank.com-verify.info", "rbcroyalbank.com"),
+    ("chase.com-secure.net", "chase.com"),
+    ("www.barclays.co.uk-review.com", "barclays.co.uk"),
+    ("metamask.io-wallet.app", "metamask.io"),
+    # A misspelt copy, as a part of the name or a word of one.
+    ("paypa1.secure-check.com", "paypal.com"),
+    ("www.paypa1.secure-check.com", "paypal.com"),
+    ("login.micros0ft.example-host.net", "microsoft.com"),
+    ("arnazon-orders.example-host.net", "amazon.com"),
+    ("vvellsfargo.example-host.net", "wellsfargo.com"),
+    ("z00m.example-host.net", "zoom.us"),
+    # Spelt right, on a site named only with words for signing in.
+    ("www-paypal.secure-login.top", "paypal.com"),
+    ("paypal.account-verify.com", "paypal.com"),
+    ("paypal-login.secure-verification.net", "paypal.com"),
+    ("www.apple.verify-account.me", "apple.com"),
+    # On free hosting the tenant's name is the site.
+    ("paypal.com.verify-team.github.io", "paypal.com"),
+    ("paypa1.some-tenant.workers.dev", "paypal.com"),
+    # A name that only says gateway is no gateway.
+    ("paypal.com.proxy-login.top", "paypal.com"),
+    # The site's own name is asked first.
+    ("login.paypa1.com", "paypal.com"),
+]
+
+# Addresses that are real, or built the way real ones are.
+SUB_CLEAN = [
+    # The brands' own machines and other domains.
+    "www.paypal.com",
+    "accounts.google.com",
+    "login.microsoftonline.com",
+    "login.live.com",
+    "www1.royalbank.com",
+    "appleid.cdn-apple.com",
+    "c.paypal.com.paypal.ca",
+    "static.paypalobjects.com",
+    "www.amazon.co.uk",
+    "smile.amazon.com.au",
+    "amazon.com.be",
+    "www.ebay.com.hk",
+    "outlook.office365.com",
+    "contoso.sharepoint.com",
+    "secure-paypal.paypal-corp.com",
+    # A brand's name in front, as companies and platforms use it.
+    "apple.stackexchange.com",
+    "google.example.edu",
+    "amazon.jobs.example.org",
+    "paypal.github.io",
+    "target.bigshop.com",
+    "booking.seaside-hotel.com",
+    "booking-com.channel-manager.com",
+    "secure-hotel-booking.com.page-host.net",
+    "office.cityschool.org",
+    "chase.family-name.net",
+    "visa.consulate.org",
+    "www-nike.design-agency.com",
+    "zoom.us.example-company.com",
+    "microsoft-login.example-company.com",
+    "sso.example-company.com",
+    "paypal.customer-support.com",
+    "target.account-login.com",
+    "apple.account.com",
+    # Ordinary subdomains that join into a brand or read like one.
+    "drop-box.example.edu",
+    "best-buy.example-shop.com",
+    "face-book.example.edu",
+    "home-depot.example-city.org",
+    "stearn.example.edu",
+    "1cloud.example-host.net",
+    "550e8400-e29b-c1bc-a716-446655440000.example-host.net",
+    "learn.example.edu",
+    "modern.example-shop.com",
+    "evisa.com-pany.net",
+    "shoppaypal.example-shop.com",
+    "telegram.community.example.org",
+    # Services that put other sites' addresses in front of their own name.
+    "www-paypal-com.translate.goog",
+    "www-ebay-com.cdn.ampproject.org",
+    "www-amazon-com.turbopages.org",
+    "www.dropbox.com.mcas.ms",
+    "login.microsoftonline.com.us3.mcas.ms",
+    "www.dropbox.com.rproxy.goskope.com",
+    "github.com.ipaddress.com",
+    "www-linkedin-com.ezproxy.library.ubc.ca",
+    "www-linkedin-com.proxy.lib.sfu.ca",
+    "www-linkedin-com.proxy1.lib.uwo.ca",
+    "www.linkedin.com.libproxy.example.edu",
+    "www-amazon-com.ezproxy-prd.example.ac.uk",
+    "www-linkedin-com.example.idm.oclc.org",
+    "www-linkedin-com.eu1.proxy.openathens.net",
+    "www.apple.com.edgekey.net",
+    "www.apple.com.globalredir.akadns.net",
+    "img-prod-cms-rt-microsoft-com.akamaized.net",
+    # Not the shape of a name.
+    "under_score.example.com",
+    "xn--pypal-4ve.secure-login.top",
+]
+
+# Where companies keep a page of their own on someone else's site. Every
+# brand is tried in front of each.
+PARTNERS = [
+    "zendesk.com",
+    "freshdesk.com",
+    "my.salesforce.com",
+    "my.site.com",
+    "force.com",
+    "okta.com",
+    "auth0.com",
+    "onelogin.com",
+    "awsapps.com",
+    "atlassian.net",
+    "statuspage.io",
+    "service-now.com",
+    "myworkdayjobs.com",
+    "wd5.myworkdayjobs.com",
+    "greenhouse.io",
+    "sharepoint.com",
+    "onmicrosoft.com",
+    "qualtrics.com",
+    "stackexchange.com",
+    "fandom.com",
+    "wordpress.com",
+    "myshopify.com",
+    "cloudfront.net",
+    "p.rapidapi.com",
+    "rewardgateway.co.uk",
+]
+
+# Real hosts that carry a brand's name or address in front of another site's,
+# out of the 67,904 real hosts with a subdomain in the filter lists, the HSTS
+# preload list, DevTools' third party list and Chromium's own source. All of
+# them were run on 2026-12-01: the rules for what is in front of a name
+# flagged none that the browser did not already warn about.
+REAL_SAMPLE = [
+    "adobe-analytics-dc.belastingdienst.nl",
+    "adobe-ep.healthcare.gov",
+    "adobe-secure.cjone.com",
+    "adobe.autoscout24.se",
+    "adobe.com.ssl.d1.sc.omtrdc.net",
+    "adobe.demdex.net",
+    "adobe.dynamic.ca",
+    "aep-target.credit-suisse.com",
+    "alibaba.tanx.com",
+    "amazon-email.branch.rocks",
+    "amazon.com.be",
+    "amazon.wii-info.fr",
+    "apple.www.letv.com",
+    "bestbuy.7tiv.net",
+    "bestbuy.actonservice.com",
+    "blockchain.actonservice.com",
+    "booking.alps-resorts.com",
+    "booking.autoeurope.com",
+    "booking.autopartner.dk",
+    "booking.getwaitnot.com",
+    "booking.reederei-zingst.de",
+    "booking.rm.dk",
+    "booking.weisse-flotte.de",
+    "ct.ddc.venmo.com.fpc.datadome.co",
+    "data.discover.ringcentral.com",
+    "datadome.secure-hotel-booking.com.first-party-js.datadome.co",
+    "dd.qa.moneygram.com.first-party-js.datadome.co",
+    "ddbm2.paypal.com.first-party-js.datadome.co",
+    "discover.harvardbusiness.org",
+    "discover.parker.com",
+    "discover.tenplay.com.au",
+    "dm-target.thermofisher.com",
+    "email-adobe.branch.rocks",
+    "facebook.app.link",
+    "g.whatsapp.net.iberostar.com",
+    "github.github.com",
+    "google.aip.dev",
+    "h-microsoft.online-metrix.net",
+    "h-usps.online-metrix.net",
+    "homedepot.com.ssl.d2.sc.omtrdc.net",
+    "imgur-com.translate.goog",
+    "instagram.xx.fbcdn.net.iberostar.com",
+    "kraken.rambler.ru",
+    "messenger.upservice.io",
+    "metrics.adobe.nb.com",
+    "metrics.cbc.youtube.mercedes-benz.com",
+    "microsoft.eventionapp.com",
+    "origin-target.humana.com",
+    "outlook.office.com",
+    "paypal.com.first-party-js.datadome.co",
+    "reddit.musicplayer.io",
+    "rs-stripe.wsj.com",
+    "s-adobe.wacoal.jp",
+    "santander.rewardgateway.co.uk",
+    "scookies-adobe.kbc.be",
+    "shopify-gtm-suite.getelevar.com",
+    "shopify-webhooks.sailthru.com",
+    "shopify.privy.com",
+    "static-global-s-msn-com.akamaized.net",
+    "static.whatsapp.net.iberostar.com",
+    "target-omtrdc.deka.de",
+    "target-test.cisco.com",
+    "target.carrieres.pwc.fr",
+    "target.footlocker.co.uk",
+    "target.openbank.nl",
+    "target.questrade.com",
+    "target.swinburne.edu.au",
+    "techcrunch-com.translate.goog",
+    "tiktok.tray.com.br",
+    "twitch-tools.rootonline.de",
+    "verizon-branch.locationlabs.com",
+    "widget-yahoo.ofx.com",
+    "www-google-analytics.l.google.com",
+    "yahoo-jp.portal.connectedgamestore.com",
+    "youtube-player.sbtlab.io",
+    "youtube.videodeck.net",
+    "zelle.odencat.com",
+    "zoom.cnews.ru",
+    "zoom.zshu.net",
+]
+
+# Scam hosts with a subdomain, from the scam list as shipped, and the site
+# each copies. On 2026-12-01 the rules caught 15 of its 34,748 (it is mostly
+# Polish brands, which are not ours), 13 of them new. The second list is left
+# alone on purpose: a brand's name spelt right in front of a stranger's is
+# also how 384 of those 67,904 real hosts are built.
+SCAM_CAUGHT = [
+    ("b00king.page48372.shop", "booking.com"),
+    ("opensea.io.bid-listings.com", "opensea.io"),
+    ("pay.www.sber.avito.booking.com-id20341.info", "booking.com"),
+    ("sber.avito.pay.booking.com-id20341.info", "booking.com"),
+    ("store.sberbank.avito.avito.avito.booking.com-id3212341.info", "booking.com"),
+    ("store.yandex.avito.sber.booking.com-id3212341.info", "booking.com"),
+    ("www.sber.avito.avito.sberbank.booking.com-id90123.info", "booking.com"),
+    ("www.sberbank.www.avito.www.booking.com-id123251.info", "booking.com"),
+    ("store.pay.avito.avito.avito.b00king.com-id16313.info", "booking.com"),
+    ("www.yandex.avito.avito.b0oking.com-id16313.info", "booking.com"),
+]
+SCAM_MISSED = [
+    "booking.confirmation-id124.com",
+    "wise.binjaikia.shop",
+    "spotify-login-accounts.kremnickemedovniky.sk",
+    "ledger-update.gewingroup.com",
+    "amazon.prime-sub.com",
+]
+
+
+SUFFIXES = get_scamlist.load_public_suffixes()
+
+
+def site_of(host):
+    """The site's own name, the way the browser splits it."""
+    return get_scamlist.registrable_domain(host, *SUFFIXES)
 
 
 def run_probe(exe, names):
@@ -276,9 +556,6 @@ class LookalikeMatcher(unittest.TestCase):
         )
         self.assertEqual(wrong, [])
 
-        if not os.path.exists(TOP_DOMAINS):
-            print("look-alikes: the Chromium top-site list is not here; skipped")
-            return
         with open(TOP_DOMAINS, encoding="utf-8") as f:
             lines = f.read().splitlines()
         sites = [x.strip() for x in lines if x.strip() and not x.startswith("#")]
@@ -297,19 +574,245 @@ class LookalikeMatcher(unittest.TestCase):
         # lookalike_navigation_throttle.cc), so these would not warn anyway.
         self.assertEqual(flagged, [])
 
+    # --- a brand in front of another site's name ---------------------------
+
+    def ask_hosts(self, hosts):
+        """(brand or "", shows other sites, site the page names) per address."""
+        answers = self.ask([f"{h} {site_of(h)}" for h in hosts])
+        out = []
+        for answer in answers:
+            brand, shows, site = answer.split(" ")
+            out.append(
+                (brand.replace("-", "", brand == "-"), shows == "1", site.strip())
+            )
+        return out
+
+    def test_a_brand_in_front_of_another_site_is_caught(self):
+        answers = self.ask_hosts([h for h, _ in SUB_HITS])
+        for (host, want), (got, _, _) in zip(SUB_HITS, answers, strict=True):
+            with self.subTest(host=host):
+                self.assertEqual(got, want)
+
+    def test_real_shapes_are_left_alone(self):
+        for host, (got, _, _) in zip(SUB_CLEAN, self.ask_hosts(SUB_CLEAN), strict=True):
+            with self.subTest(host=host):
+                self.assertEqual(got, "")
+
+    def test_every_brand_on_every_partner_is_left_alone(self):
+        hosts = [f"{n}.{p}" for n, _ in brands() for p in PARTNERS]
+        hosts += [f"{n}-support.{p}" for n, _ in brands() for p in PARTNERS]
+        hosts += [f"www.{n}.{p}" for n, _ in brands() for p in PARTNERS]
+        wrong = [h for h, a in zip(hosts, self.ask_hosts(hosts), strict=True) if a[0]]
+        self.assertGreater(len(hosts), 7000)
+        self.assertEqual(wrong, [])
+
+    def test_every_brand_is_caught_in_front_of_a_stranger(self):
+        cases = []
+        for name, domain in brands():
+            if domain != "zoom.us":  # also how a company names Zoom in the US
+                cases.append((f"{domain}.sign-9.example-host.top", domain))
+                cases.append((f"www.{domain}-9.top", domain))
+            if domain.endswith(".com"):
+                label = domain.replace(".", "-")
+                cases.append((f"www-{label}.example-host.top", domain))
+            for spelled, swap in mutations(name):
+                if (spelled, swap) != ("stearn", "m->rn"):  # a surname
+                    cases.append((f"{spelled}.example-host.top", domain))
+        self.assertGreater(len(cases), 380)
+        answers = self.ask_hosts([h for h, _ in cases])
+        wrong = [
+            f"{h} -> {a[0] or 'nothing'}, want {want}"
+            for (h, want), a in zip(cases, answers, strict=True)
+            if a[0] != want
+        ]
+        self.assertEqual(wrong, [])
+
+    def test_the_real_hosts_sample_is_left_alone(self):
+        answers = self.ask_hosts(REAL_SAMPLE)
+        wrong = [h for h, a in zip(REAL_SAMPLE, answers, strict=True) if a[0]]
+        self.assertEqual(wrong, [])
+        # And not by luck of the sample: each carries something a looser rule
+        # would have flagged.
+        names = {n for n, _ in brands()}
+        loose = [h for h in REAL_SAMPLE if names & set(re.split(r"[.-]", h))]
+        self.assertGreater(len(loose), 70)
+
+    def test_the_scam_list_sample(self):
+        answers = self.ask_hosts([h for h, _ in SCAM_CAUGHT])
+        for (host, want), (got, _, _) in zip(SCAM_CAUGHT, answers, strict=True):
+            with self.subTest(host=host):
+                self.assertEqual(got, want)
+        # Misses known and accepted. If one of these starts to warn, the real
+        # sample has to be measured again first.
+        got = [a[0] for a in self.ask_hosts(SCAM_MISSED)]
+        self.assertEqual(got, [""] * len(SCAM_MISSED))
+
+    def test_the_smoke_asks_what_the_rules_answer(self):
+        # The browser check's own names, so a change here shows up there.
+        got = self.ask_hosts([h for h, _, _ in smoke_lookalike.SUB])
+        self.assertEqual(
+            [(brand, site) for brand, _, site in got],
+            [(real, site) for _, real, site in smoke_lookalike.SUB],
+        )
+        ordinary = smoke_lookalike.SUB_ORDINARY
+        got = self.ask_hosts(ordinary)
+        self.assertEqual([a[0] for a in got], [""] * len(ordinary))
+        # The last four are ones Chromium's rule would stop without us.
+        self.assertEqual([a[1] for a in got[-4:]], [True] * 4)
+        same, other, first = self.ask_hosts(
+            [
+                smoke_lookalike.SUB_SAME_SITE,
+                smoke_lookalike.SUB_OTHER_SITE,
+                smoke_lookalike.SUB[3][0],
+            ]
+        )
+        self.assertTrue(same[0] and other[0])
+        self.assertEqual(same[2], first[2])
+        self.assertNotEqual(other[2], first[2])
+
+    def test_services_that_show_other_sites(self):
+        yes = [
+            "www-paypal-com.translate.goog",
+            "www.dropbox.com.mcas.ms",
+            "www-linkedin-com.ezproxy.library.ubc.ca",
+            "www-linkedin-com.proxy1.lib.uwo.ca",
+            "github.com.ipaddress.com",
+        ]
+        no = [
+            # The service's own page, and names that only look like it.
+            "mcas.ms",
+            "paypal.com.fake-mcas.ms",
+            "paypal.com.mcas.ms.evil.top",
+            # The gateway word is the site's own name, or the first part.
+            "paypal.com.proxy-login.top",
+            "paypal.com.library.top",
+            "proxy.paypal.com.evil.top",
+            "paypal.com.proxypal.evil.top",
+            "www.paypal.com.account-check.xyz",
+        ]
+        self.assertEqual([a[1] for a in self.ask_hosts(yes)], [True] * len(yes))
+        self.assertEqual([a[1] for a in self.ask_hosts(no)], [False] * len(no))
+
+    def test_the_page_names_the_site_when_more_is_in_front(self):
+        cases = {
+            "paypal.com.account-check.xyz": "account-check.xyz",
+            "login.paypa1.com": "paypa1.com",
+            "paypal.com.verify-team.github.io": "verify-team.github.io",
+            "www.mail.paypa1.com": "paypa1.com",
+            # Here the address is the site's name already.
+            "paypa1.com": "-",
+            "www.paypa1.com": "-",
+            "paypa1-login.github.io": "-",
+        }
+        got = [a[2] for a in self.ask_hosts(list(cases))]
+        self.assertEqual(got, list(cases.values()))
+
+    def test_the_other_addresses_belong_to_listed_brands(self):
+        with open(os.path.join(SCAM, "lookalike_brands.cc"), encoding="utf-8") as f:
+            cc = f.read()
+        block = cc.split("kOtherAddresses[] = {", 1)[1].split("};", 1)[0]
+        pairs = re.findall(r'\{"([^"]+)", "([^"]+)"\}', block)
+        self.assertGreaterEqual(len(pairs), 9)
+        real = {d for _, d in brands()}
+        for address, domain in pairs:
+            with self.subTest(address=address):
+                self.assertIn(domain, real)
+                self.assertEqual(site_of(address), address)
+        # A brand's other address is its own site, whatever is in front.
+        hosts = [f"paypal.com.{a}" for a, _ in pairs] + [a for a, _ in pairs]
+        self.assertEqual({a[0] for a in self.ask_hosts(hosts)}, {""})
+
+
+def source(*parts):
+    with open(os.path.join(*parts), encoding="utf-8") as f:
+        return f.read()
+
 
 class ThrottleUsesPrivateRegistries(unittest.TestCase):
     """Pass 2, T1. The check sees the name on a hosting platform."""
 
     def test_domain_counts_private_registries(self):
-        with open(
-            os.path.join(SCAM, "lookalike_navigation_throttle.cc"), encoding="utf-8"
-        ) as f:
-            cc = f.read()
+        cc = source(SCAM, "lookalike_navigation_throttle.cc")
         self.assertIn("INCLUDE_PRIVATE_REGISTRIES", cc)
         self.assertIn("IsDomainAndRegistryATopDomain(domain)", cc)
-        self.assertIn("FindLookalikeBrand(domain)", cc)
+        self.assertIn("FindLookalikeBrandInAddress(host, domain)", cc)
         self.assertNotIn("IsTopDomain(url)", cc)
+
+
+class SubdomainCopiesInTheBrowser(unittest.TestCase):
+    """Ledger 18: the warning, the click-through, Forget and the Passport all
+    speak about the site, not about the name in front of it."""
+
+    def test_the_early_outs_come_before_every_rule(self):
+        cc = source(SCAM, "lookalike_navigation_throttle.cc")
+        find = cc.split("FindLookalike(const GURL& url) {", 1)[1].split("\n}\n", 1)[0]
+        first_rule = find.index("GetMatchingDomain(")
+        for early in (
+            "HostStringIsLocalhost(host)",
+            "IsHostnameNonUnique(host)",
+            "public_domain.empty()",
+            "IsSafeTLD(host)",
+            "IsDomainAndRegistryATopDomain(domain)",
+        ):
+            with self.subTest(early=early):
+                self.assertLess(find.index(early), first_rule)
+
+    def test_chromiums_embedding_rule_leaves_gateways_alone(self):
+        cc = source(SCAM, "lookalike_navigation_throttle.cc")
+        self.assertRegex(
+            cc,
+            r"kTargetEmbedding &&\s+!ShowsOtherSites\(host, domain\)\)",
+        )
+
+    def test_the_warning_and_the_click_through_use_the_site(self):
+        cc = source(SCAM, "lookalike_navigation_throttle.cc")
+        self.assertIn("IsLookalikeAllowed(context, found->domain)", cc)
+        self.assertRegex(
+            cc, r"Create\(\s+contents, url, found->safe_url, found->domain\)"
+        )
+        page = source(SCAM, "lookalike_blocking_page.cc")
+        self.assertIn("AllowLookalike(context_, domain_);", page)
+        self.assertIn("SiteBehindAddress(request_url().host(), domain_)", page)
+        words = re.sub(r'"\s*\n\s*"', "", page)
+        # Both wordings, and the one for an address names the site.
+        self.assertIn(
+            '", but it is a different site. Scammers copy names like this '
+            'to get logins and payments."',
+            words,
+        )
+        self.assertIn('", but it is a different site: " + site +', words)
+        self.assertIn('". If you know " + site + ", you can continue."', words)
+
+    def test_forget_this_site_clears_the_site_and_names_under_it(self):
+        page = source(SCAM, "lookalike_blocking_page.cc")
+        fn = page.split("void ForgetLookalike(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('domain == site || domain.ends_with("." + site)', fn)
+        self.assertIn("std::erase_if(allowed->domains, is_site_or_under)", fn)
+        self.assertIn("is_site_or_under(value.GetString())", fn)
+        # An empty site would match nothing and "." + "" anything with a dot.
+        self.assertLess(fn.index("site.empty()"), fn.index("ends_with"))
+
+    def test_the_passport_asks_the_same_rule(self):
+        cc = source(
+            CORE, "chromium_src", "chrome", "browser", "ui", "views", "boring",
+            "boring_passport_tab_helper.cc",
+        )  # fmt: skip
+        self.assertRegex(
+            cc,
+            r"FindLookalikeBrandInAddress\(\s+url\.host\(\), "
+            r"boring::GetBlockingSite\(url\)\)",
+        )
+        self.assertNotIn("FindLookalikeBrand(", cc)
+        engaged = cc.split("::OnEngagedSites(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("LookalikeUrlMatchType::kTargetEmbedding", engaged)
+        self.assertIn("!boring::ShowsOtherSites(", engaged)
+        # "a site you use" also for a brand found by its name.
+        self.assertIn("is_used(facts_.lookalike_of)", engaged)
+        # The brand is looked for first: the engaged sites may answer at once.
+        self.assertLess(
+            cc.index("FindLookalikeBrandInAddress("),
+            cc.index("service->EngagedSitesNeedUpdating()"),
+        )
 
 
 class AllowListIsWrittenAtOnce(unittest.TestCase):

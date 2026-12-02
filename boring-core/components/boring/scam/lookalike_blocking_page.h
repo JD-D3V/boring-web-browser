@@ -28,7 +28,8 @@ class LookalikeBlockingPage
 
   // `safe_url` is the real site, or empty when the address copies no one
   // site in particular (letters of other alphabets mixed to fool the eye).
-  // `domain` is the copy's eTLD+1, which "Continue anyway" lets through.
+  // `domain` is the copy's eTLD+1, which "Continue anyway" lets through, and
+  // which the page names when the address has more in front of it.
   static std::unique_ptr<LookalikeBlockingPage> Create(
       content::WebContents* web_contents,
       const GURL& request_url,
@@ -39,6 +40,7 @@ class LookalikeBlockingPage
       content::WebContents* web_contents,
       const GURL& request_url,
       const GURL& safe_url,
+      const std::string& domain,
       bool no_bypass,
       std::unique_ptr<
           security_interstitials::SecurityInterstitialControllerClient>
@@ -56,6 +58,7 @@ class LookalikeBlockingPage
 
  private:
   const GURL safe_url_;
+  const std::string domain_;
   const bool no_bypass_;
 };
 
@@ -69,9 +72,9 @@ void AllowLookalike(content::BrowserContext* context,
                     const std::string& domain);
 bool IsLookalikeAllowed(content::BrowserContext* context,
                         const std::string& domain);
-// Takes a remembered "Continue anyway" back, for "Forget this site".
-void ForgetLookalike(content::BrowserContext* context,
-                     const std::string& domain);
+// Takes a remembered "Continue anyway" back, for "Forget this site": the one
+// for `site` and any for a name under it.
+void ForgetLookalike(content::BrowserContext* context, const std::string& site);
 
 }  // namespace boring
 

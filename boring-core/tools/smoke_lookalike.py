@@ -15,6 +15,14 @@ Checked:
   look-alikes under free hosting names (paypa1-login.github.io, a copy of
     amazon under github.io, a copy of paypal under pages.dev) show the
     warning too, and ordinary names under the same names do not (ledger 77);
+  a brand in front of another site's name shows the warning, which also says
+    which site it really is (Release 4 ledger 18): the whole address with
+    dots, with hyphens and running into the site's own name, a misspelt copy,
+    and the name spelt right on a site named only with sign-in words. Beside
+    each, a name built nearly the same way opens with no warning, and so do
+    translated pages and library and company gateways;
+  "Continue anyway" there is for the site: another name in front of the same
+    site opens, the same name in front of another site still warns;
   example·com.com (fails Chromium's spoof checks, no real site to name)
     shows the warning with "Go back to safety";
   "Go to paypal.com" is the main action and goes to https://paypal.com/;
@@ -40,7 +48,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from drive import Browser
 from smoke_local import wait_for
-from smoke_scam import CONTINUE, VARIANTS, check_continue_behind_why, press_continue
+from smoke_scam import (
+    CONTINUE,
+    VARIANTS,
+    WHY_BUTTON,
+    check_continue_behind_why,
+    press_continue,
+)
 
 PAGE = b"<title>Ordinary page</title><p id=ok>ordinary page</p>"
 
@@ -72,6 +86,35 @@ HOSTED = [
 # http page there cannot load, and "no warning" would prove nothing.)
 HOSTED_ORDINARY = ["my-notes.github.io", "paypal.github.io", "ordinary-shop.github.io"]
 
+# A brand in front of another site's name: (address, what the warning must say
+# it copies, the site it must say this is). None of them is warned about by
+# Chromium's own rule, but for the last, which is one of Chromium's.
+SUB = [
+    ("scotiabank.com.account-check.net", "scotiabank.com", "account-check.net"),
+    ("www-scotiabank-com.client-area.net", "scotiabank.com", "client-area.net"),
+    ("royalbank.com-verify.info", "rbcroyalbank.com", "com-verify.info"),
+    ("paypa1.secure-check.com", "paypal.com", "secure-check.com"),
+    ("www-paypal.secure-login.net", "paypal.com", "secure-login.net"),
+    ("paypal.com.account-check.net", "paypal.com", "account-check.net"),
+]
+# Names built nearly the same way. The last four put a real site's address in
+# front of their own name on purpose.
+SUB_ORDINARY = [
+    "zoom.us.kitchen-answers.net",
+    "booking-com.channel-manager.net",
+    "best-buy.corner-shop.net",
+    "target.account-login.net",
+    "paypal.customer-support.net",
+    "apple.kitchen-answers.net",
+    "www-paypal-com.translate.goog",
+    "www.dropbox.com.mcas.ms",
+    "github.com.ipaddress.com",
+    "www-linkedin-com.ezproxy.library.city-university.net",
+]
+# After "Continue anyway" on SUB[3]: the same site, and another one.
+SUB_SAME_SITE = "scotiabank.com.secure-check.com"
+SUB_OTHER_SITE = "paypa1.other-check.net"
+
 ALL_HOSTS = [
     PLAIN[0],
     RN[0],
@@ -81,6 +124,10 @@ ALL_HOSTS = [
     *ORDINARY,
     *(h for h, _ in HOSTED),
     *HOSTED_ORDINARY,
+    *(h for h, _, _ in SUB),
+    *SUB_ORDINARY,
+    SUB_SAME_SITE,
+    SUB_OTHER_SITE,
 ]
 
 WARNED = (
@@ -237,12 +284,46 @@ def main():
                             f"{got[1]} != {accent}",
                         )
 
-                heard = [
-                    h
-                    for h in server.seen
-                    if h in (PLAIN[0], RN[0], CYRILLIC[0], EMBEDDED[0])
-                    or h in dict(HOSTED)
-                ]
+                # --- a brand in front of another site's name -------------
+                for host, real, site in SUB:
+                    open_url(b, url(host))
+                    shown = wait_for(b, WARNED)
+                    check(f"{host}: the warning shows", shown)
+                    body = text(b) if shown else ""
+                    check(
+                        f"{host}: it names {real}, and {site} as the site this is",
+                        f"This address looks like {real}, but it is a different "
+                        f"site: {site}." in body,
+                        body[:250].replace("\n", " | "),
+                    )
+                    check(f"{host}: it shows the address", host in body)
+                    check(
+                        f"{host}: Go to {real} is the main action",
+                        b.run(
+                            "var p = document.querySelector('button.primary');"
+                            " return p ? p.textContent.trim() : ''"
+                        )
+                        == f"Go to {real}",
+                    )
+                    b.run(f"var w = {WHY_BUTTON}; if (w) w.click();")
+                    check(
+                        f"{host}: Why says it is for a person who knows {site}",
+                        f"If you know {site}, you can continue." in text(b),
+                        text(b)[-300:].replace("\n", " | "),
+                    )
+                # A copy in the site's own name keeps the wording it had.
+                open_url(b, url(PLAIN[0]))
+                wait_for(b, WARNED)
+                check(
+                    f"{PLAIN[0]}: the wording for a site's own name is unchanged",
+                    f"This site's name looks like {PLAIN[1]}, but it is a different "
+                    "site. Scammers" in text(b),
+                    text(b)[:250].replace("\n", " | "),
+                )
+
+                warned = {PLAIN[0], RN[0], CYRILLIC[0], EMBEDDED[0], *dict(HOSTED)}
+                warned |= {h for h, _, _ in SUB}
+                heard = [h for h in server.seen if h in warned]
                 check("no request went to a warned site", not heard, repr(heard))
 
                 # Go to the real site. It does not exist here, so the page
@@ -299,7 +380,7 @@ def main():
                 )
 
                 # --- ordinary sites -------------------------------------
-                for host in [*ORDINARY, *HOSTED_ORDINARY]:
+                for host in [*ORDINARY, *HOSTED_ORDINARY, *SUB_ORDINARY]:
                     open_url(b, url(host))
                     loaded = wait_for(b, "!!document.getElementById('ok')", 10000)
                     check(
@@ -327,6 +408,30 @@ def main():
                     "a second visit has no warning",
                     wait_for(b, "!!document.getElementById('ok')", 10000)
                     and not b.run(f"return !!({WARNED})"),
+                )
+
+                # On a brand in front of another site's name, it is the site
+                # that was let through, not the name in front.
+                open_url(b, url(SUB[3][0]))
+                wait_for(b, WARNED)
+                press_continue(b)
+                check(
+                    f"{SUB[3][0]}: Continue anyway opens it",
+                    wait_for(b, "!!document.getElementById('ok')", 10000),
+                    b.current_url(),
+                )
+                open_url(b, url(SUB_SAME_SITE))
+                check(
+                    f"{SUB_SAME_SITE}: the same site has no second warning",
+                    wait_for(b, "!!document.getElementById('ok')", 10000)
+                    and not b.run(f"return !!({WARNED})"),
+                    text(b)[:150],
+                )
+                open_url(b, url(SUB_OTHER_SITE))
+                check(
+                    f"{SUB_OTHER_SITE}: another site still warns",
+                    wait_for(b, WARNED),
+                    text(b)[:150],
                 )
 
                 # --- the switches ---------------------------------------
@@ -364,6 +469,14 @@ def main():
                 check(
                     "no way past: the page says why",
                     "cannot be opened from this warning" in text(b),
+                )
+                # It wins over the Continue anyway of a moment ago.
+                open_url(b, url(SUB[3][0]))
+                shown = wait_for(b, WARNED)
+                check(
+                    f"no way past: {SUB[3][0]} warns again, with no Continue anyway",
+                    shown and not b.run(f"return !!({CONTINUE})"),
+                    text(b)[:150],
                 )
 
                 b.get("chrome://boring-protection")

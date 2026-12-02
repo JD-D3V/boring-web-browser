@@ -82,8 +82,13 @@ std::optional<Lookalike> FindLookalike(const GURL& url) {
           info, /*engaged_sites=*/{},
           base::BindRepeating([](const std::string&) { return false; }),
           /*config_proto=*/nullptr, &matched, &type)) {
+    // Not where a translator or a gateway puts the real site's address in
+    // front of its own name. Chromium has an allow list for real names this
+    // rule would stop, but it comes from Google's component updater and so
+    // never arrives here.
     if (type == lookalikes::LookalikeUrlMatchType::kSkeletonMatchTop500 ||
-        type == lookalikes::LookalikeUrlMatchType::kTargetEmbedding) {
+        (type == lookalikes::LookalikeUrlMatchType::kTargetEmbedding &&
+         !ShowsOtherSites(host, domain))) {
       return Lookalike{domain, RealSite(lookalikes::GetETLDPlusOne(matched))};
     }
   } else if (lookalikes::ShouldBlockBySpoofCheckResult(info)) {
@@ -91,8 +96,8 @@ std::optional<Lookalike> FindLookalike(const GURL& url) {
   }
 
   // Plain-letter copies such as paypa1.com, which Chromium does not warn
-  // about. See lookalike_brands.h.
-  const std::string brand = FindLookalikeBrand(domain);
+  // about, in the site's own name or in front of it. See lookalike_brands.h.
+  const std::string brand = FindLookalikeBrandInAddress(host, domain);
   if (!brand.empty()) {
     return Lookalike{domain, RealSite(brand)};
   }
