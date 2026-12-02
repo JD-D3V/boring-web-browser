@@ -86,7 +86,7 @@ class Patch(unittest.TestCase):
         self.assertIn("DeriveWithSizeDelta(12 - title_font.GetFontSize())", header)
         self.assertIn("gfx::Font::Weight::SEMIBOLD", header)
         # Side tabs: the same 10, and 1 above and below a 20 line.
-        look3 = (CORE / "patches/157/cui-look-3.patch").read_text(encoding="utf-8")
+        look3 = patch_file("cui-look-3.patch").read_text(encoding="utf-8")
         self.assertIn("views::CreateEmptyBorder(gfx::Insets::VH(1, 10))", look3)
         self.assertNotIn("VH(3, 10)", look3)
 

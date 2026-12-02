@@ -26,6 +26,7 @@ sys.path.insert(0, str(TOOLS))
 
 import check_package  # noqa: E402
 import get_chromium_web_store as cws  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
 
 WEBSTORE = CORE / "components" / "boring" / "webstore"
 EXTENSION = WEBSTORE / "chromium-web-store"
@@ -33,6 +34,7 @@ PATCHES = [
     CORE / "patches" / "package-boring-files.patch",
     CORE / "patches" / "153" / "package-boring-files.patch",
     CORE / "patches" / "154" / "package-boring-files.patch",
+    patch_file("package-boring-files.patch"),
 ]
 
 # The real key from the 1.5.5.4 manifest, which fixes the extension ID.

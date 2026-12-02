@@ -14,8 +14,10 @@ Usage:
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
-PATCH = CORE / "patches" / "tab-connected.patch"
+PATCH = patch_file("tab-connected.patch")
 SERIES = CORE / "patches" / "series"
 
 
@@ -49,13 +51,11 @@ class TabConnectedTest(unittest.TestCase):
 
     def test_only_the_horizontal_tab_style_file_changes(self):
         files = [
-            ln
+            ln.rsplit("/", 1)[1]
             for ln in PATCH.read_text(encoding="utf-8").splitlines()
             if ln.startswith("+++ ")
         ]
-        self.assertEqual(
-            files, ["+++ b/chrome/browser/ui/views/tabs/horizontal_tab_style_views.cc"]
-        )
+        self.assertEqual(files, ["horizontal_tab_style_views.cc"])
 
 
 if __name__ == "__main__":

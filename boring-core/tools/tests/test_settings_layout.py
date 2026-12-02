@@ -12,10 +12,11 @@ PATCHES = CORE / "patches"
 sys.path.insert(0, str(TOOLS))
 
 import smoke_settings_layout as layout  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
 
 
 def patch(name):
-    return (PATCHES / "157" / name).read_text(encoding="utf-8")
+    return patch_file(name).read_text(encoding="utf-8")
 
 
 def added(name, path):

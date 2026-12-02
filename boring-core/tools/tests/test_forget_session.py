@@ -21,6 +21,8 @@ CORE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CORE / "tools"))
 sys.path.insert(0, str(CORE / "tools" / "tests"))
 
+from newest_set import patch as patch_file  # noqa: E402
+
 FORGET = (
     CORE
     / "chromium_src"
@@ -32,8 +34,8 @@ FORGET = (
     / "boring_forget.cc"
 )
 PATCHES = CORE / "patches"
-FILES = PATCHES / "157" / "forget-files.patch"
-GROUPS = PATCHES / "157" / "forget-saved-groups.patch"
+FILES = patch_file("forget-files.patch")
+GROUPS = patch_file("forget-saved-groups.patch")
 
 
 def read(path):

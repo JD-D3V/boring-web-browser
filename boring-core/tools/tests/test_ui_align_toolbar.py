@@ -9,8 +9,9 @@ import re
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
-PATCHES = CORE / "patches" / "157"
 VIEWS = CORE / "chromium_src" / "chrome" / "browser" / "ui" / "views"
 
 
@@ -20,7 +21,7 @@ def text(*parts):
 
 def added(patch):
     """The lines a patch adds, without their mark."""
-    lines = (PATCHES / patch).read_text(encoding="utf-8").splitlines()
+    lines = patch_file(patch).read_text(encoding="utf-8").splitlines()
     return "\n".join(
         ln[1:] for ln in lines if ln.startswith("+") and not ln.startswith("+++")
     )
@@ -53,7 +54,7 @@ class PatchTests(unittest.TestCase):
         self.assertLess(at, names.index("shelf.patch"))
 
     def test_every_changed_file_is_marked(self):
-        patch = (PATCHES / "ui-align-toolbar.patch").read_text(encoding="utf-8")
+        patch = patch_file("ui-align-toolbar.patch").read_text(encoding="utf-8")
         for chunk in patch.split("diff --git ")[1:]:
             lines = [ln for ln in chunk.splitlines() if ln.startswith("+")]
             self.assertIn("boring:", "\n".join(lines[1:]), chunk.split(" ", 1)[0])
@@ -137,7 +138,7 @@ class FieldTests(unittest.TestCase):
             int(n)
             for n in re.search(
                 r"over the Bar's open results.*?return (\d+);.*?return (\d+);",
-                (PATCHES / "ui-align-toolbar.patch")
+                patch_file("ui-align-toolbar.patch")
                 .read_text(encoding="utf-8")
                 .replace("-      return 7;\n", "")
                 .replace("-      return 6;\n", ""),

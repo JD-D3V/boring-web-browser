@@ -15,9 +15,12 @@ import re
 import unittest
 from pathlib import Path
 
+from newest_set import NEWEST, SET
+
 CORE = Path(__file__).resolve().parents[2]
 SERIES = CORE / "patches" / "series"
 SETS = {
+    NEWEST: SET / "tab-chrome-sizes.patch",
     "154": CORE / "patches" / "tab-chrome-sizes.patch",
     "153": CORE / "patches" / "153" / "tab-chrome-sizes.patch",
 }
@@ -92,14 +95,14 @@ class TabChromeSizesTest(unittest.TestCase):
     def test_touches_only_the_three_style_files(self):
         for name, path in SETS.items():
             files = re.findall(
-                r"^\+\+\+ b/(\S+)", path.read_text(encoding="utf-8"), re.M
+                r"^\+\+\+ b/\S*/(\S+)", path.read_text(encoding="utf-8"), re.M
             )
             self.assertEqual(
                 sorted(files),
                 [
-                    "chrome/browser/ui/layout_constants.cc",
-                    "chrome/browser/ui/tabs/tab_style.cc",
-                    "chrome/browser/ui/views/tabs/horizontal_tab_style_views.cc",
+                    "horizontal_tab_style_views.cc",
+                    "layout_constants.cc",
+                    "tab_style.cc",
                 ],
                 name,
             )

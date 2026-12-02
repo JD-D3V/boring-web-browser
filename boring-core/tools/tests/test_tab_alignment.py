@@ -19,8 +19,8 @@ CORE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CORE / "tools"))
 
 import strip_checks as sc  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
 
-PATCHES = CORE / "patches" / "157"
 VIEWS = CORE / "chromium_src/chrome/browser/ui/views"
 # Chromium's layout constants (layout_constants.cc, tab_style.cc, as
 # tab-chrome-sizes.patch leaves them).
@@ -34,7 +34,7 @@ FOOT = 12
 
 
 def patch(name):
-    return (PATCHES / name).read_text(encoding="utf-8")
+    return patch_file(name).read_text(encoding="utf-8")
 
 
 def added(text):

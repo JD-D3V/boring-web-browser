@@ -14,6 +14,8 @@ import re
 import unittest
 from pathlib import Path
 
+from newest_set import NEWEST
+
 CORE = Path(__file__).resolve().parents[2]
 PAGE = CORE / "components" / "boring" / "newtab" / "newtab_ui.cc"
 MIXER = (
@@ -92,7 +94,7 @@ class PageThemeTest(unittest.TestCase):
     def test_settings_always_loads_the_theme_stylesheet(self):
         # Upstream only adds colors.css when a webui-refresh flag is on, which
         # it is not here, so --boring-* silently stayed on their fallbacks.
-        for sub in ("", "153/", "154/"):
+        for sub in ("", "153/", "154/", NEWEST):
             text = (CORE / "patches" / sub / "settings-restyle.patch").read_text(
                 encoding="utf-8"
             )

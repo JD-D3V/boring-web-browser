@@ -26,7 +26,7 @@ MIXER = (
     / "color"
     / "boring_color_mixer.cc"
 )
-FRAME_PATCH = CORE / "patches" / "frame-color.patch"
+FRAME_PATCH = patch_file("frame-color.patch")
 
 FIELDS = [
     "window",

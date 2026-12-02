@@ -423,8 +423,8 @@ class PlaceSumsTests(unittest.TestCase):
     """The numbers behind those places, at their source."""
 
     SIDE = PATCH.read_text(encoding="utf-8")
-    LOOK3 = (CORE / "patches/157/cui-look-3.patch").read_text(encoding="utf-8")
-    ALIGN = (CORE / "patches/157/ui-align-side.patch").read_text(encoding="utf-8")
+    LOOK3 = patch_file("cui-look-3.patch").read_text(encoding="utf-8")
+    ALIGN = patch_file("ui-align-side.patch").read_text(encoding="utf-8")
 
     def test_new_patch_is_small_and_marked(self):
         names = series()
@@ -479,7 +479,7 @@ class PlaceSumsTests(unittest.TestCase):
 
     def test_line_under_the_label_and_tabs_against_it(self):
         self.assertIn("kTabLeadingPadding = 11;", self.ALIGN)
-        groups = (CORE / "patches/157/tab-groups.patch").read_text(encoding="utf-8")
+        groups = patch_file("tab-groups.patch").read_text(encoding="utf-8")
         self.assertIn(
             "group_line_bounds.set_x(TabGroupView::kTabLeadingPadding -", groups
         )

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The right icon at the right size, where Chromium's code picks it: the
-Reading list rows (patches/157/ui-align-icons.patch), the address field on a
+Reading list rows (ui-align-icons.patch), the address field on a
 Do row of the Bar (bar.patch), and the logo of the list pages in dark.
 
 Offline. Which drawing a name stands for is test_icon_map.py's, and how it is
@@ -16,8 +16,10 @@ TOOLS = Path(__file__).resolve().parents[1]
 CORE = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 
-PATCH = CORE / "patches" / "157" / "ui-align-icons.patch"
-BAR = CORE / "patches" / "157" / "bar.patch"
+from newest_set import patch as patch_file  # noqa: E402
+
+PATCH = patch_file("ui-align-icons.patch")
+BAR = patch_file("bar.patch")
 LOGO = CORE / "chromium_src/ui/webui/resources/images/chrome_logo_dark.svg"
 MASTER = CORE / "branding/master/b-tile.svg"
 

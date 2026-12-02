@@ -16,6 +16,8 @@ import sys
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 TOOLS = CORE / "tools"
 PATCHES = CORE / "patches"
@@ -31,8 +33,7 @@ def read(path):
 
 
 def patch(name):
-    path = PATCHES / "157" / name
-    return read(path if path.exists() else PATCHES / name)
+    return read(patch_file(name))
 
 
 def added(text):

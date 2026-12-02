@@ -12,9 +12,11 @@ import re
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 REPO = CORE.parent
-PATCH = CORE / "patches" / "tab-mock-metrics.patch"
+PATCH = patch_file("tab-mock-metrics.patch")
 SERIES = CORE / "patches" / "series"
 MOCK = REPO / "design" / "v7" / "icons-dotted" / "src" / "template.html"
 

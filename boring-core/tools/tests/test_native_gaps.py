@@ -8,9 +8,11 @@ Usage:
 import unittest
 from pathlib import Path
 
+from newest_set import NEWEST
+
 CORE = Path(__file__).resolve().parents[2]
 PATCHES = CORE / "patches"
-SETS = ("", "153", "154")
+SETS = ("", "153", "154", NEWEST)
 
 
 def text(subdir, name):
@@ -47,7 +49,7 @@ class NativeGapsTest(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("box-shadow:0 0 0 3px var(--accent-soft)", mock)
         self.assertIn("location-bar-focus-glow.patch", text("", "series").split())
-        t = text("", "location-bar-focus-glow.patch")
+        t = text(NEWEST, "location-bar-focus-glow.patch")
         self.assertIn("SetHaloThickness(3.0f)", t)
         self.assertIn(
             "SetHaloInset(-3.0f)", t
@@ -74,7 +76,7 @@ class NativeGapsTest(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn(".menu button:hover svg{color:var(--accent)}", mock)
         self.assertIn("menu-icon-hover.patch", text("", "series").split())
-        for d in ("", "157"):
+        for d in ("", NEWEST):
             t = text(d, "menu-icon-hover.patch")
             self.assertIn(
                 "+            icon_color = GetColorProvider()->GetColor(ui::kColorSysPrimary);",

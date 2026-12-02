@@ -17,6 +17,8 @@ import sys
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 BORING = CORE / "components" / "boring"
 PATCHES = CORE / "patches"
@@ -109,7 +111,7 @@ class NativeLaunchPath(unittest.TestCase):
     """Item 62. The launch-from-native path asks the same delegate check."""
 
     def test_patch_asks_the_delegate_before_launching(self):
-        patch = read(PATCHES / "native-hosts-launch.patch")
+        patch = read(patch_file("native-hosts-launch.patch"))
         files = re.findall(r"^\+\+\+ b/(\S+)", patch, re.M)
         self.assertEqual(
             files,

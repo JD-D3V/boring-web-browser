@@ -37,6 +37,7 @@ import get_filterlists as gf  # noqa: E402
 import get_scamlist  # noqa: E402
 import publish_lists  # noqa: E402
 import test_ubo_lists  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
 
 LISTS = CORE / "components" / "boring" / "lists"
 VCVARS = (
@@ -491,7 +492,7 @@ class StagedLists(unittest.TestCase):
         self.assertIn("boring/sources.json", check_package.REQUIRED_PROTECTION)
 
     def test_the_package_lists_carry_the_file(self):
-        patch = read(CORE / "patches" / "157" / "package-boring-files.patch")
+        patch = read(patch_file("package-boring-files.patch"))
         self.assertIn(r"+boring\sources.json: %(VersionDir)s\boring" + "\\", patch)
         self.assertIn("+    'filename': 'boring/sources.json',", patch)
 

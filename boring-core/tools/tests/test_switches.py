@@ -106,13 +106,15 @@ class MigrationTest(unittest.TestCase):
         for path in (
             PATCHES / "chrome-browser-prefs.patch",
             PATCHES / "154" / "chrome-browser-prefs.patch",
+            patch_file("chrome-browser-prefs.patch"),
         ):
             text = read(path)
             self.assertIn(
                 "+  boring::MigrateObsoleteProfilePrefs(profile_prefs);", text
             )
             self.assertRegex(
-                text, r"BEGIN_MIGRATE_OBSOLETE_PROFILE_PREFS\n[^\n]*\n\+\n\+  // boring"
+                text,
+                r"BEGIN_MIGRATE_OBSOLETE_PROFILE_PREFS\n[^\n]*\n[+ ]\n\+  // boring",
             )
 
 
