@@ -212,35 +212,42 @@ diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc b
    if (tab_strip_action_container_) {
      children.emplace_back(tab_strip_action_container_.get());
    }
-@@ -379,6 +408,19 @@
+@@ -379,6 +408,22 @@
  
    if (combo_button_) {
      AdjustViewBoundsRect(combo_button_, leading_offset);
 +  }
 +
-+  // boring: the Shelf toggle sits 8 DIP in from the window edge, bottom
-+  // aligned 2 DIP up; the divider is 16 DIP tall, 8 DIP up, 8 DIP after.
++  // boring: the Shelf toggle sits 8 DIP in from the window edge and the
++  // divider 8 DIP after it, both centred on the tab body, the 34 DIP above
++  // the toolbar: 2 under the 30 high toggle, 9 under the 16 high divider.
 +  if (shelf_toggle_) {
++    const int tabs_bottom =
++        height() - GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap);
 +    shelf_toggle_->SetBoundsRect(gfx::Rect(
 +        gfx::Point(BoringShelfToggle::kLeadingPadding,
-+                   std::max(0, height() - 2 - BoringShelfToggle::kHeight)),
++                   std::max(0, tabs_bottom - 2 - BoringShelfToggle::kHeight)),
 +        shelf_toggle_->GetPreferredSize()));
 +    shelf_divider_->SetBoundsRect(gfx::Rect(
 +        BoringShelfToggle::kLeadingPadding + BoringShelfToggle::kWidth +
 +            BoringShelfToggle::kDividerGap,
-+        std::max(0, height() - 8 - 16), 1, 16));
++        std::max(0, tabs_bottom - 9 - 16), 1, 16));
    }
  
    views::View* button_to_paint_to_layer = new_tab_button_;
-@@ -729,6 +771,12 @@
+@@ -735,6 +780,16 @@
    }
  
    UpdateButtonBorders();
 +
-+  // boring: room for the Shelf toggle and its divider.
++  // boring: room for the Shelf toggle and its divider, up to the first tab's
++  // body: its 12 DIP foot is taken off, unless a leading button above has had
++  // it taken off already.
 +  if (shelf_toggle_) {
 +    tab_strip_left_margin =
-+        tab_strip_left_margin.value_or(0) + BoringShelfToggle::kLeadingWidth;
++        tab_strip_left_margin.value_or(
++            -TabStyle::Get()->GetBottomCornerRadius()) +
++        BoringShelfToggle::kLeadingWidth;
 +  }
  
    if (tab_strip_left_margin.has_value() || tab_strip_right_margin.has_value()) {

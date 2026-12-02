@@ -37,6 +37,9 @@ BoringShelfToggle::BoringShelfToggle(BrowserWindowInterface* browser)
                                              base::Unretained(this))),
       browser_(browser) {
   SetFocusBehavior(FocusBehavior::ALWAYS);
+  // An ImageButton puts its image in the top left corner unless told.
+  SetImageHorizontalAlignment(ALIGN_CENTER);
+  SetImageVerticalAlignment(ALIGN_MIDDLE);
   views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
                                                 kCornerRadius);
   views::FocusRing::Install(this);
