@@ -191,3 +191,48 @@ diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome
    SetBorder(views::CreateEmptyBorder(insets));
  }
  
+diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
+--- a/chrome/browser/ui/views/toolbar/BUILD.gn
++++ b/chrome/browser/ui/views/toolbar/BUILD.gn
+@@ -365,6 +365,7 @@
+     "//components/boring/accounts",
+     "//components/boring/adblock:browser",
+     "//components/boring/core",
++    "//components/boring/passport",  # boring: forget its registry answers
+     "//components/boring/performance",
+     "//components/boring/protection",
+     "//components/boring/reader",
+diff --git a/chrome/browser/browsing_data/BUILD.gn b/chrome/browser/browsing_data/BUILD.gn
+--- a/chrome/browser/browsing_data/BUILD.gn
++++ b/chrome/browser/browsing_data/BUILD.gn
+@@ -148,6 +148,7 @@
+     "//chrome/browser/ui/find_bar",
+     "//chrome/browser/webdata_services",
+     "//chrome/browser/webid",
++    "//components/boring/passport",  # boring: its answers go with history
+     "//components/browsing_data/content",
+     "//components/browsing_data/core",
+     "//components/commerce/core:feature_utils",
+diff --git a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
+--- a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
++++ b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
+@@ -102,6 +102,7 @@
+ #include "components/autofill/core/common/autofill_payments_features.h"
+ #include "components/autofill/core/common/autofill_prefs.h"
+ #include "components/bookmarks/browser/bookmark_model.h"
++#include "components/boring/passport/registry_answers.h"  // boring: passport
+ #include "components/browsing_data/content/browsing_data_helper.h"
+ #include "components/browsing_data/core/features.h"
+ #include "components/content_settings/core/browser/content_settings_registry.h"
+@@ -432,6 +433,11 @@
+           CreateTaskCompletionClosure(TracingDataType::kHistory),
+           &history_task_tracker_);
+     }
++    // boring: the Passport's registry answers name sites the person asked
++    // about, so they go with any history, whatever the range. Not left to the
++    // history service's observers: a range with no visit in it tells them
++    // nothing.
++    boring::passport::RegistryAnswers::Get(profile_)->ForgetAll();
+     if (ClipboardRecentContent::GetInstance())
+       ClipboardRecentContent::GetInstance()->SuppressClipboardContent();
+ 
