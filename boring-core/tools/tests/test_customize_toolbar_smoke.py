@@ -13,7 +13,7 @@ GOOD = {
     "quiet": "#5d5a54", "rowHeight": 36, "rowPad": "18px", "icon": [16, 16],
     "bar": [34, 20], "knob": 16, "offColor": "rgb(138, 134, 125)",
     "onColor": "rgb(79, 70, 229)", "accent": "#4f46e5", "visibleHrs": 0,
-    "sepTop": "1px",
+    "sepTop": "1px", "starts": [58, 58, 58],
     "panelBg": smoke.BAR["light"], "miniBg": smoke.FRAME["light"], "miniBase": smoke.BAR["light"], "miniGlyph": smoke.INK["light"],
 }  # fmt: skip
 # The panel and preview surfaces (item 27), in dark.
@@ -73,6 +73,15 @@ class StylesTest(unittest.TestCase):
             ({"headColor": "rgb(120, 116, 140)"}, "light: headings are our quiet ink"),
             ({"bar": [32.5, 20]}, "light: a switch is 34 by 20 with a 16 knob"),
             ({"rowHeight": None}, "light: rows are 36 high with 18 at the sides"),
+            # Release 3's sentence stood 16 to the right of the rows under it.
+            (
+                {"starts": [74, 58, 58]},
+                "light: the intro text starts where the headings and icons do",
+            ),
+            (
+                {"starts": [58, None, 58]},
+                "light: the intro text starts where the headings and icons do",
+            ),
         ):
             r = Recorder()
             smoke.check_styles(r, "light", {**GOOD, **bad})

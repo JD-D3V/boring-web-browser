@@ -436,6 +436,9 @@ void AddBoringColorMixer(ui::ColorProvider* provider,
     mixer[ui::kColorTextfieldOutline] = {p.edge};
     mixer[ui::kColorButtonBorder] = {p.edge};
     mixer[ui::kColorToggleButtonTrackOff] = {p.edge};
+    // A white knob on it, as on our pages: Chromium's own is a tone of the
+    // edge and all but disappears (1.2 to 1).
+    mixer[ui::kColorToggleButtonThumbOff] = {SK_ColorWHITE};
   }
 
   // Rows in our own popups (the search engine list) hover the same way as
@@ -611,6 +614,11 @@ void AddBoringColorMixer(ui::ColorProvider* provider,
   mixer[ui::kColorMenuItemForeground] = {p.ink};
   mixer[ui::kColorMenuItemForegroundSecondary] = {p.muted};
   mixer[ui::kColorMenuSeparator] = {p.line};
+  // The lines in dialogs and pop-ups, in the find bar and in the side panels
+  // too, which Chromium takes from the seed colour (lavender). Here, after the
+  // return above, so high contrast keeps the system's.
+  mixer[ui::kColorSeparator] = {p.line};
+  mixer[kColorSidePanelDivider] = {p.line};
   mixer[ui::kColorMenuIcon] = {p.ink};
   mixer[ui::kColorMenuItemBackgroundHighlighted] = {p.tint};
   mixer[ui::kColorMenuItemBackgroundSelected] = {p.tint};

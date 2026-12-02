@@ -142,6 +142,16 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
      case IDC_CONTENT_CONTEXT_RELOADFRAME:
        source_web_contents_->ReloadFocusedFrame();
        break;
+@@ -4838,6 +4940,9 @@ bool RenderViewContextMenu::AppendQRCodeGeneratorItem(
+ #if BUILDFLAG(IS_MAC)
+   draw_icon &= features::IsMenuSimplificationEnabled();
+ #endif
++  // boring: no icon, as on Mac. As the only one it pushed every other row's
++  // text 30 to the right.
++  draw_icon = false;
+   if (draw_icon) {
+     const gfx::VectorIcon* qr_code_icon = &kQrcodeGeneratorCustomIcon;
+     if (features::IsMenuSimplificationEnabled()) {
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.h b/chrome/browser/renderer_context_menu/render_view_context_menu.h
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.h
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.h

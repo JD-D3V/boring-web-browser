@@ -323,6 +323,12 @@ def button_look(state, theme, dark, outline, checks):
            bool(look) and not any(b.get("focused") for b in look.values()), str(look))
     checks(f"{theme}: the fact rows' hairline is the line token",
            state.get("line") == LINE_TOKEN[dark], str(state.get("line")))
+    checks(f"{theme}: the buttons are 36 high",
+           bool(look) and {b.get("height") for b in look.values()} == {36}, str(look))
+    # The icon's middle on the middle of the text's first line.
+    drops = [f.get("iconDrop") for f in state.get("facts", []) if f.get("icon") != "cal"]
+    checks(f"{theme}: the facts' icons are level with their text",
+           bool(drops) and set(drops) == {0}, str(drops))
 
 
 def shoot(out, name, screen, dark, folder, checks):
@@ -466,6 +472,8 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         look = {b.get("label"): b for b in state.get("buttonLook", [])}
         checks(f"{theme}: Leave this site is the one solid button",
                look.get("Leave this site", {}).get("solid") is True, str(look))
+        checks(f"{theme}: Leave this site and I know this site are equal halves",
+               {b.get("width") for b in look.values()} == {170}, str(look))
         shoot(out, "new", "C05", dark, captures, checks)
 
         # 4. Known by history.
@@ -667,6 +675,9 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         state = hook(b, "passportPopup") or {}
         checks("Forget asks first", state.get("question") == "Forget this site? You will be signed out of it.",
                str(state))
+        # As the buttons they take the place of, however tall the question is.
+        checks("the question's buttons are 36 high",
+               [b.get("height") for b in state.get("buttonLook", [])] == [36, 36], str(state.get("buttonLook")))
         hook(b, "pressButton", "Cancel")
         state = hook(b, "passportPopup") or {}
         checks("Cancel brings the buttons back",

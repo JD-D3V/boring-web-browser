@@ -7,7 +7,8 @@ For light and then dark, a new profile, the panel opened the way
 smoke_quick_buttons.py opens it, and its computed styles read over DevTools:
 
   - the cards are flat on the panel (no card fill, no corners);
-  - the intro text is 13px, the headings 11.5px semibold in the quiet ink;
+  - the intro text is 13px and starts where the headings and row icons do, the
+    headings are 11.5px semibold in the quiet ink;
   - a row is 36 high with 18 at the sides, its icon 16;
   - a switch's track is 34 by 20 with a 16 knob, off in the edge colour
     (the edge token: #8a867d light, #77756d dark), on in the accent;
@@ -77,6 +78,8 @@ STYLES = (
     "  miniGlyph: mini && getComputedStyle(mini).getPropertyValue('--color-sys-tertiary').trim(),"
     "  cardBg: card && card.backgroundColor, cardRadius: card && card.borderTopLeftRadius,"
     "  introSize: intro && intro.fontSize,"
+    "  starts: ['.intro-text', '.category-title', '.toggle-container'].map(q => { const e = r.querySelector(q);"
+    "    return e && e.getBoundingClientRect().left + parseFloat(getComputedStyle(e).paddingLeft); }),"
     "  headSize: head && head.fontSize, headWeight: head && head.fontWeight,"
     "  headColor: head && head.color, quiet: getComputedStyle(tb).getPropertyValue('--cr-secondary-text-color').trim(),"
     "  rowHeight: rowEl && rowEl.getBoundingClientRect().height,"
@@ -116,6 +119,8 @@ def check_styles(checks, scheme, s):
         return
     checks(f"{scheme}: the cards are flat", s["cardBg"] in ("rgba(0, 0, 0, 0)", "transparent") and s["cardRadius"] == "0px", f"{s['cardBg']} {s['cardRadius']}")
     checks(f"{scheme}: the intro text is 13px", s["introSize"] == "13px", str(s["introSize"]))
+    starts = s["starts"] or [None]
+    checks(f"{scheme}: the intro text starts where the headings and icons do", None not in starts and max(starts) - min(starts) <= 1, str(starts))
     checks(f"{scheme}: headings are 11.5px semibold", s["headSize"] == "11.5px" and s["headWeight"] == "600", f"{s['headSize']} {s['headWeight']}")
     checks(f"{scheme}: headings are our quiet ink", norm(s["headColor"]) == MUTED[scheme], f"{s['headColor']} {s['quiet']}")
     checks(f"{scheme}: rows are 36 high with 18 at the sides", near(s["rowHeight"], 36) and s["rowPad"] == "18px", f"{s['rowHeight']} {s['rowPad']}")
