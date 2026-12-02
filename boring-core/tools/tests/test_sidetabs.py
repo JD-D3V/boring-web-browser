@@ -296,7 +296,7 @@ class Drawing:
 
 class PlacesTests(unittest.TestCase):
     """The measures of smoke_sidetabs's check_wide and check_narrow, on drawings
-    with the sums the patches make: the toolbar row 53 high, then 8, 20, 8, tiles
+    with the sums the patches make: the toolbar row 52 high, then 8, 20, 8, tiles
     of 40, 18, a label of 22, 6, tabs of 32 and 2 between them."""
 
     CLIENT = (0, 0, 300, 800)
@@ -304,18 +304,18 @@ class PlacesTests(unittest.TestCase):
     def wide(self, **over):
         at = {
             "Show or hide the Shelf": (12, 10, 44, 42),
-            "Pinned": (12, 61, 236, 89),
-            "Mail": (12, 89, 62, 129),
-            "Calendar": (70, 89, 120, 129),
-            "Bank": (128, 89, 178, 129),
-            "Recipes": (186, 89, 236, 129),
-            "label": (20, 147, 61, 169),
-            "line": (20, 175, 23, 241),
-            "Train times": (23, 175, 236, 207),
-            "Hotel booking": (23, 209, 236, 241),
-            "Open tabs": (12, 259, 236, 285),
-            "Local news": (12, 285, 236, 317),
-            "Weather": (12, 319, 236, 351),
+            "Pinned": (12, 60, 236, 88),
+            "Mail": (12, 88, 62, 128),
+            "Calendar": (70, 88, 120, 128),
+            "Bank": (128, 88, 178, 128),
+            "Recipes": (186, 88, 236, 128),
+            "label": (20, 146, 61, 168),
+            "line": (20, 174, 23, 240),
+            "Train times": (23, 174, 236, 206),
+            "Hotel booking": (23, 208, 236, 240),
+            "Open tabs": (12, 258, 236, 284),
+            "Local news": (12, 284, 236, 316),
+            "Weather": (12, 318, 236, 350),
             "New tab": (12, 754, 236, 788),
             "shelf icon": (22, 21, 34, 31),
             "plus": (26, 767, 35, 776),
@@ -360,19 +360,19 @@ class PlacesTests(unittest.TestCase):
 
     def test_each_old_fault_is_caught(self):
         for what, over in (
-            ("tiles end where", {"Recipes": (183, 89, 233, 129)}),
-            ("Pinned text to the tiles", {"Pinned": (12, 65, 236, 89)}),
-            ("tiles to the group's label", {"label": (20, 141, 61, 163)}),
-            ("label's height", {"label": (20, 145, 61, 171)}),
-            ("label to its first tab", {"label": (20, 145, 61, 167)}),
-            ("group to Open tabs", {"Open tabs": (12, 257, 236, 283)}),
-            ("Open tabs text to the first", {"Open tabs": (12, 261, 236, 285)}),
-            ("line starts under its label", {"line": (15, 175, 18, 241)}),
-            ("line touches its tabs", {"line": (15, 175, 18, 241)}),
+            ("tiles end where", {"Recipes": (183, 88, 233, 128)}),
+            ("Pinned text to the tiles", {"Pinned": (12, 64, 236, 88)}),
+            ("tiles to the group's label", {"label": (20, 140, 61, 162)}),
+            ("label's height", {"label": (20, 144, 61, 170)}),
+            ("label to its first tab", {"label": (20, 144, 61, 166)}),
+            ("group to Open tabs", {"Open tabs": (12, 256, 236, 282)}),
+            ("Open tabs text to the first", {"Open tabs": (12, 260, 236, 284)}),
+            ("line starts under its label", {"line": (15, 174, 18, 240)}),
+            ("line touches its tabs", {"line": (15, 174, 18, 240)}),
             ("filled while the list is wide", {"fill": FRAME}),
             ("its icon is on its middle", {"shelf icon": (20, 21, 32, 31)}),
             ("drawn at 16", {"shelf icon": (20, 20, 36, 32)}),
-            ("no line under the Shelf", {"under the button": (12, 53, 236, 54)}),
+            ("no line under the Shelf", {"under the button": (12, 52, 236, 53)}),
             ("plus is level", {"plus": (26, 766, 35, 775)}),
             ("shortcut stands on", {"shortcut": (192, 766, 224, 775)}),
         ):
@@ -426,8 +426,10 @@ class PlaceSumsTests(unittest.TestCase):
 
     def test_new_patch_is_small_and_marked(self):
         names = series()
+        # Right after tab-groups.patch, but for the top tabs' own patch.
+        at = names.index("tab-groups.patch")
         self.assertEqual(
-            names[names.index("ui-align-side.patch") - 1], "tab-groups.patch"
+            names[at + 1 : at + 3], ["ui-align-tabs.patch", "ui-align-side.patch"]
         )
         for chunk in self.ALIGN.split("diff --git ")[1:]:
             self.assertIn("boring:", "\n".join(added_lines(chunk)), chunk[:80])

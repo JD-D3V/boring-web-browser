@@ -111,6 +111,13 @@ class MeetingTests(unittest.TestCase):
         self.assertGreater(self.picture(shadow=True)["shadow"], 0)
         self.assertFalse(self.picture(line=False)["line"])
 
+    def test_no_border_with_only_one_side(self):
+        # At 125% views::CreateSolidSidedBorder() also colours a strip on a
+        # side that was not asked for: here a faint line along the Shelf's foot.
+        for path in (CORE / "chromium_src").rglob("*.cc"):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("CreateSolidSidedBorder(", text, str(path))
+
     def test_no_box_round_the_page_while_the_shelf_shows(self):
         text = SHELF_PATCH.read_text(encoding="utf-8")
         at = text.index("has_side_panel && views().side_panel->IsBoringShelf()")
