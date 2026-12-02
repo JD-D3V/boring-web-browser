@@ -12,7 +12,9 @@ What it asserts (nothing is asserted that was not looked at):
      day: no tab closes, no "Boring Earlier Tabs" file, no chip.
   2. Switched on (pref seeded): background tabs move after the shortened
      day, the active tab stays, the file exists and parses, every entry is a
-     web address, the chip is named "Earlier N".
+     web address, the chip is named "Earlier N". The chip sits on the tabs'
+     own middle line, its word too, 8 DIP after the last tab and 4 before the
+     New tab button (strip_checks.py).
   3. Never moves: a tab with a leave-this-site handler, and a chrome:// tab,
      stay open while others move.
   4. Incognito: with the switch on, a private window records nothing (no
@@ -49,6 +51,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import page_checks
+import strip_checks
 from capture_native import frame_window, grab
 from drive import CHROME, Browser
 from smoke_local import Checks
@@ -313,6 +316,12 @@ def scenario_on(base, out, captures, checks):
             count = chip_count(names_of(DRIVER_PID[0]))
             checks("on: the chip is named Earlier and the count", count == len(entries),
                    f"chip {count}, file {len(entries)}")
+            facts = strip_checks.strip_facts(*strip_checks.read_window(
+                frame_window(CHROME, under=DRIVER_PID[0]), Path(out) / "earlier-chip.png"))
+            for key in ("chip", "chip_word", "tab_to_chip", "chip_to_plus"):
+                checks(f"on: the chip's place: {key} was found", facts[key] is not None, str(facts))
+            for what, holds in strip_checks.strip_ok(facts).items():
+                checks(f"on: tab strip: {what}", holds, str(facts))
             # The pop-up opened by --boring-open-earlier.
             wait_for(lambda: "Clear earlier tabs" in popup_names(pid), 10)
             names = popup_names(pid)

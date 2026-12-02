@@ -8,7 +8,8 @@ one file; no other address is reachable. UI Automation on our own window
 reads names and presses buttons; WebDriver reads the page's width.
 
 What it asserts (nothing is asserted that was not looked at):
-  1. The toggle: a control named "Show or hide the Shelf" in the tab strip.
+  1. The toggle: a control named "Show or hide the Shelf" in the tab strip,
+     its icon in the middle of the grey button it is while the Shelf is open.
   2. The Shelf opens: a pane named "The Shelf"; the page is narrower by
      about 248 DIP (window outer width minus the page's inner width).
   3. Sections: "Pinned" with a tile for every pinned site (names equal to
@@ -44,6 +45,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import page_checks
+import strip_checks
 from capture_native import frame_window, grab
 from drive import CHROME, Browser
 from smoke_local import Checks
@@ -184,6 +186,11 @@ def run_main(port, out, captures, dark, checks, full):
             wait_for(lambda: width_taken(b) >= SHELF_WIDTH, 6)
             state = shelf_state(names_of(frame_under), titles)
             checks(f"{theme}: toggle named {TOGGLE}", state["toggle"], str(state))
+            facts = strip_checks.strip_facts(*strip_checks.read_window(
+                frame_window(CHROME, under=frame_under), Path(out) / f"shelf-toggle-{theme}.png"))
+            off = facts["toggle_icon"]
+            checks(f"{theme}: the toggle's icon is in the middle of its button",
+                   bool(off) and max(abs(v) for v in off) <= 0.75, f"right, down DIP {off}")
             checks(f"{theme}: Pinned heading", state["pinned_heading"], str(state))
             checks(f"{theme}: a tile for every pinned site", state["tiles"] == titles, str(state))
             checks(f"{theme}: Earlier is off until item 16", not state["earlier_heading"], str(state))

@@ -7,6 +7,8 @@ What it checks, on top tabs and on Chromium's own side tabs, light and dark:
   light one);
 - a wash of the group colour behind every tab of the group, unbroken from
   the label to the last tab (no separators inside the group);
+- no short line stuck to the start of that wash: the tab before an open
+  group draws none (top tabs);
 - one 3 DIP line in the group colour under the whole group (top tabs), or
   down the side of it (side tabs);
 - all nine group colours, each with its label, wash and 3 DIP line.
@@ -42,6 +44,7 @@ from collections import Counter
 from pathlib import Path
 
 import page_checks
+import strip_checks
 
 TOOLS = Path(__file__).resolve().parent
 CORE = TOOLS.parent
@@ -410,8 +413,12 @@ def run_scene(name, extra, design, out, size, binary, captures=None):
             ]
             light_rgb, dark_rgb = palette["cyan"]
             g = dark_rgb if dark else light_rgb
-            found = top_group(shoot("top", design[0]), g, tint(g, dark), scale)
+            rows = shoot("top", design[0])
+            found = top_group(rows, g, tint(g, dark), scale)
             print(name, "top Trip", found)
+            # Local news, a tab that is not open, stands just before the group.
+            stub = strip_checks.band_stub(rows, tint(g, dark), scale)
+            results["top: no line stuck to the group's wash"] = stub is False
             for k, v in top_group_ok(found, scale, 300).items():
                 results["top: " + k] = v
 
