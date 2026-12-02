@@ -481,14 +481,41 @@ const head = one('#headerLine'), page = one('#container');
 if (!head) return null;
 const title = head.querySelector('h1'), field = head.querySelector('cr-search-field');
 const input = field && shown(field) ? field.shadowRoot.querySelector('#searchInput').shadowRoot.querySelector('#input-container') : null;
+// The middle of the title's capitals on its first line, where the eye has it.
+const pen = document.createElement('canvas').getContext('2d'), first = document.createRange();
+pen.font = getComputedStyle(title).font;
+const capital = pen.measureText('H');
+first.selectNodeContents(title);
+const line1 = first.getClientRects()[0];
+const caps = (line1.top + line1.bottom + capital.fontBoundingBoxAscent - capital.fontBoundingBoxDescent - capital.actualBoundingBoxAscent) / 2;
+const icon = input && box(field.shadowRoot.querySelector('#searchIcon'));
 const texts = all('.secondary, .label, #label, h2, .cr-padded-text').filter(e => e.closest('#headerLine') === null && e.textContent.trim() && box(e).l >= box(head).l && box(e).t > box(head).t + 20).map(e => words(e).t);
 return {
-  title: words(title).y, back: box(head.querySelector('#closeButton')).y, cut: title.scrollWidth - title.clientWidth,
+  title: words(title).y, caps, back: box(head.querySelector('#closeButton')).y, cut: title.scrollWidth - title.clientWidth,
   below: Math.min(...texts) - words(title).b, over: page.scrollHeight - page.clientHeight,
   shadow: getComputedStyle(one('#scrollableShadow') || document.body).opacity, forced: all('#scrollableShadow.force-on').length,
-  field: input && {y: box(input).y, h: input.offsetHeight, r: box(input).r, style: [getComputedStyle(input).borderTopWidth, getComputedStyle(input).borderTopLeftRadius]},
-  end: box(head).r - 20,
+  field: input && {y: box(input).y, h: input.offsetHeight, l: box(input).l, r: box(input).r, icon: icon.l + 4 - box(input).l, iconOff: icon.y - box(input).y,
+    words: box(input.querySelector('input')).l - box(input).l, style: [getComputedStyle(input).borderTopWidth, getComputedStyle(input).borderTopLeftRadius]},
+  start: box(head).l + 20, end: box(head).r - 20,
 };
+"""
+)
+LAST_LINE = (
+    HELP
+    + r"""
+// The words on the last line of every sentence of two lines or more.
+const got = [];
+for (const e of all('.secondary, .cr-secondary-text, #sub-label-text')) {
+  const n = [...e.childNodes].find(n => n.nodeType === 3 && n.textContent.trim().split(/\s+/).length > 3);
+  if (!n) continue;
+  const tops = [], r = document.createRange();
+  for (const m of n.textContent.matchAll(/\S+/g)) {
+    r.setStart(n, m.index); r.setEnd(n, m.index + m[0].length);
+    tops.push(Math.round(r.getBoundingClientRect().top));
+  }
+  if (tops[0] !== tops.at(-1)) got.push([tops.filter(t => t === tops.at(-1)).length, n.textContent.trim().slice(0, 40)]);
+}
+return got.length ? {least: Math.min(...got.map(g => g[0])), got} : null;
 """
 )
 MAIN_TITLE = HELP + "const t = one('#header .title'); return t ? words(t).y : null;"
@@ -527,6 +554,17 @@ def check_strip_after_resize(b, check):
                 c[0] >= c[2] - 0.6 and c[1] <= c[3] + 0.6,
                 c,
             )
+        # The same window, in two steps.
+        size(b, 760, 800)
+        time.sleep(0.4)
+        size(b, 500, 800)
+        time.sleep(0.6)
+        c = b.run(IN_VIEW)
+        check(
+            f"{route}, 760 made 500: the chosen entry is in view",
+            c[0] >= c[2] - 0.6 and c[1] <= c[3] + 0.6,
+            c,
+        )
 
 
 def check_subpages(b, check):
@@ -541,8 +579,8 @@ def check_subpages(b, check):
             continue
         check(
             f"{route}: the title is as high as a main page's, with its arrow",
-            near(g["title"], main_title, 1.6) and near(g["title"], g["back"], 1.1),
-            (g["title"], main_title, g["back"]),
+            near(g["title"], main_title, 1.6) and near(g["caps"], g["back"], 0.8),
+            (g["title"], main_title, g["caps"], g["back"]),
         )
         # 17 above a sentence, 34 above a row, which has 18 of its own.
         check(f"{route}: the page starts 14 to 40 under its title", 14 <= g["below"] <= 40, g["below"])
@@ -556,11 +594,20 @@ def check_subpages(b, check):
                 f and f["style"] == ["1px", "7px"] and f["h"] == 32 and near(f["y"], g["title"], 1.1) and near(f["r"], g["end"], 1.1),
                 f,
             )
-    for width, scale in ((500, 1), (1280, 1.5)):
+            check(
+                f"{route}: the field's icon is in it, 10 in and level, and the words 8 after it",
+                f and near(f["icon"], 10) and near(f["iconOff"], 0) and near(f["words"], 34),
+                f,
+            )
+    for route, width, scale in (("cookies", 500, 1), ("cookies", 1280, 1.5), ("searchEngines", 500, 1), ("searchEngines", 500, 1.5)):
         size(b, width, 800, scale)
-        open_page(b, "cookies")
+        open_page(b, route)
         g, _ = poll(b, SUBPAGE)
-        check(f"cookies, {width} wide at {scale:.0%}: the title is whole beside or over its search field", g and g["cut"] <= 0, g)
+        label = f"{route}, {width} wide at {scale:.0%}"
+        check(f"{label}: the title is whole beside or over its search field", g and g["cut"] <= 0, g)
+        check(f"{label}: the arrow is level with the title's first line", g and near(g["caps"], g["back"], 0.8), g)
+        if width == 500:
+            check(f"{label}: the field under the title starts with the page", g and g["field"] and near(g["field"]["l"], g["start"]), g)
 
 
 def check_the_rest(b, check):
@@ -583,9 +630,27 @@ def check_the_rest(b, check):
     open_page(b, "clearBrowserData")
     d, _ = poll(b, HELP + "const d = all('dialog[open]')[0]; return d ? [box(d).l, innerWidth - box(d).r] : null;")
     check("500 wide: the Delete browsing data dialog is in the window", d and min(d) >= 8 and near(d[0], d[1], 1.1), d)
-    open_page(b, "manageProfile")
-    g, _ = poll(b, HELP + "const c = all('.grid-container'); return c.length ? c.map(e => e.scrollWidth - e.clientWidth) : null;")
-    check("500 wide: the colours and pictures of Customize profile fit", g and max(g) <= 0, g)
+    for width, scale in ((621, 1), (500, 1), (431, 1), (500, 1.5)):
+        size(b, width, 800, scale)
+        open_page(b, "manageProfile")
+        g, _ = poll(b, HELP + "const c = all('.grid-container'); return c.length ? c.map(e => e.scrollWidth - e.clientWidth) : null;")
+        check(f"{width} wide at {scale:.0%}: the colours and pictures of Customize profile fit", g and max(g) <= 0, g)
+        g = b.run(HELP + "return [box(one('#nameInput')).r, box(one('.grid-container')).r];")
+        check(f"{width} wide at {scale:.0%}: the name field ends with the page", g[0] <= g[1] + 0.6, g)
+    # The dialog is open when the window is made narrow.
+    size(b, 1280, 800)
+    open_page(b, "clearBrowserData")
+    poll(b, HELP + "return one('.time-period-chip') ? 1 : null;")
+    for width, scale in ((500, 1), (500, 1.5)):
+        size(b, width, 800, scale)
+        time.sleep(0.6)
+        g = b.run(HELP + "const p = one('#timePicker.row'); return [p.scrollWidth - p.clientWidth, all('.time-period-chip').length];")
+        check(f"made {width} wide at {scale:.0%}: the dialog's times fit beside each other", g[0] <= 0 and g[1] >= 1, g)
+    for width, scale in ((1280, 1), (1280, 1.5), (760, 1)):
+        size(b, width, 1400, scale)
+        open_page(b, "performance")
+        g, _ = poll(b, LAST_LINE)
+        check(f"performance, {width} wide at {scale:.0%}: no sentence ends with one word on a line", g and g["least"] >= 2, g)
 
 
 def check_pages(b, check):

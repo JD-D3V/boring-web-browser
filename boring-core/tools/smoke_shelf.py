@@ -121,6 +121,7 @@ def meeting(w, bgra, page, page_rgb, scale):
       square: both of the page's leading corner pixels are the page's;
       shadow: how many of the Shelf's last 7 columns before its 1 DIP edge
       are not the Shelf's own colour, half way down;
+      edge: how many columns that edge has there, in the line's colour;
       line: a line lies right over the Shelf and goes on, at the same
       height and in the same colour, over the page (or its info bar), which
       starts right under it."""
@@ -143,7 +144,10 @@ def meeting(w, bgra, page, page_rgb, scale):
     page_x = left + (right - left) * 3 // 4
     line = (not near(over, bar) and near(at(w, bgra, page_x, y - 1), over)
             and not near(at(w, bgra, page_x, y), over))
-    return {"square": all(near(c, page_rgb) for c in corners), "shadow": len(shadow),
+    thick = 0
+    while thick < 9 and near(at(w, bgra, left - 1 - thick, half), over, 2):
+        thick += 1
+    return {"square": all(near(c, page_rgb) for c in corners), "shadow": len(shadow), "edge": thick,
             "line": line, "shelf_top": y, "over": over, "bar": bar}
 
 
@@ -193,13 +197,17 @@ def seed_profile(profile, downloads):
     (default / "Preferences").write_text(json.dumps(prefs), encoding="utf-8")
 
 
-def run_main(port, out, captures, dark, checks, full):
+def run_main(port, out, captures, dark, checks, full, scale=1.0):
     theme = "dark" if dark else "light"
+    if scale != 1:
+        theme += f" at {scale:.0%}"
     base = f"http://127.0.0.1:{port}"
     # Plain sRGB: the page is found by its exact colour.
     args = [SWITCH, "--window-size=1280,800", smoke_sidetabs.SRGB]
     if dark:
         args.append("--force-dark-mode")
+    if scale != 1:
+        args.append(f"--force-device-scale-factor={scale}")
     with tempfile.TemporaryDirectory(prefix="shelf-", dir=r"E:\tmp") as tmp:
         profile = Path(tmp) / "profile"
         downloads = Path(tmp) / "downloads"
@@ -251,20 +259,22 @@ def run_main(port, out, captures, dark, checks, full):
             else:
                 checks(f"{theme}: the download reached the test folder", False,
                        "the profile's download folder was not honoured; this step is not verified")
-            shoot(out, dark, captures, checks)
+            if scale == 1:
+                shoot(out, dark, captures, checks)
 
             # 3b. Where the Shelf meets the page, with the page painted magenta.
             b.get(base + "/")
             b.run(smoke_sidetabs.PAINT_PAGE_JS)
             time.sleep(1.0)
             smoke_sidetabs.draw_again(b)
-            w, bgra, _rects, _client, scale = smoke_sidetabs.picture_of(frame_under)
+            w, bgra, _rects, _client, drawn = smoke_sidetabs.picture_of(frame_under)
             page = smoke_sidetabs.colour_box(w, len(bgra) // (4 * w), bgra, smoke_sidetabs.MAGENTA)
             checks(f"{theme}: the page was found by its pixels", bool(page))
             if page:
-                m = meeting(w, bgra, page, smoke_sidetabs.MAGENTA, scale)
+                m = meeting(w, bgra, page, smoke_sidetabs.MAGENTA, drawn)
                 checks(f"{theme}: the page's corners beside the Shelf are square", m["square"], str(m))
                 checks(f"{theme}: no shadow on the Shelf's edge", m["shadow"] == 0, str(m))
+                checks(f"{theme}: the Shelf's edge is {int(scale)} pixel", m["edge"] == int(scale), str(m))
                 checks(f"{theme}: one line over the Shelf and the page, both start under it", m["line"], str(m))
             if not full:
                 return
@@ -348,6 +358,7 @@ def main():
     try:
         run_main(port, args.out, args.captures, False, checks, full=True)
         run_main(port, args.out, args.captures, True, checks, full=False)
+        run_main(port, args.out, args.captures, False, checks, full=False, scale=1.25)
         run_variant("private window", ["--incognito"], port, checks, True, False)
         run_variant("app window", [f"--app=http://127.0.0.1:{port}/"], port, checks, False, False)
     finally:

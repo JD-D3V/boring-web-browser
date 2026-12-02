@@ -39,8 +39,8 @@ Several short launches of scratch profiles, started straight from chrome.exe:
      button 32 high on one line with its icon, 20 in size, in its middle;
      Forget, Protected and (private window) Incognito with their words in
      boxes of one height, so on one line, and 10 either side; the hairline 1
-     by 18; the field's parts inside the field and 24 high, and Ctrl+K 8
-     from the star. Run on step 1's window, on one with an account
+     by 18; the field's parts inside the field and 24 high, the star's button
+     28, and Ctrl+K 10 from the star. Run on step 1's window, on one with an account
      (the 24 circle in a 32 button), on a private window, and on one 900 wide
      with side tabs, where Protected is down to its shield and nothing hangs
      over the field's end. The words' ink is read from the photographs of the
@@ -52,7 +52,9 @@ Several short launches of scratch profiles, started straight from chrome.exe:
      and the field shows the site, not https://. Wide again, all of it is back.
   10. The glow round the field has the field's corners, and at 125% nothing is
      drawn beside the round light of a button that is on (the Customize
-     button while its panel is open).
+     button while its panel is open). At 125% too the star is in the field's
+     middle, and the line under the toolbar is one pixel, over a page and over
+     the new tab page.
 
 The hook writes what it saw to boring-toolbar-test.txt in the profile.
 Only DevTools, UI Automation and PrintWindow of our own windows; nothing is
@@ -205,14 +207,18 @@ def check_row(checks, label, boxes, account=False):
     )
     tall = {c: b for c, b in parts if c != "LocationIconView"}
     checks(
-        f"{label}: the field's parts are 24 high, on its middle",
-        bool(tall) and all(b[3] == 24 and middle(b, 1) == y + h / 2 for b in tall.values()),
+        f"{label}: the field's parts are 24 high, the star's button 28, on its middle",
+        bool(tall)
+        and all(
+            b[3] == (28 if c == "PageActionContainerView" else 24) and middle(b, 1) == y + h / 2 for c, b in tall.items()
+        ),
         str(field),
     )
     star = tall.get("PageActionContainerView")
     hint = tall.get("Label")
     if star and hint:
-        checks(f"{label}: Ctrl+K stands 8 from the star", star[0] - hint[0] - hint[2] == 8, str(field))
+        # 4 of the 10 are in the star's button.
+        checks(f"{label}: Ctrl+K stands 10 from the star", star[0] - hint[0] - hint[2] == 6, str(field))
     return field
 
 
@@ -453,6 +459,35 @@ def check_lit_button(checks, label, picture):
                 run = 0
     least = 8 * scale
     checks(f"{label}: one button is lit, and nothing thin stands beside it", len(runs) == 2 and min(runs) >= least, str(runs))
+
+
+def check_whole_pixels(checks, label, picture, star=True):
+    """At 125% half pixels are rounded: the star's ink is in the field's middle
+    all the same, and the line under the toolbar is one pixel high."""
+    controls, rows, scale = picture
+    field = next((b for c, _, b in controls if c == "LocationBarView"), None)
+    if not field:
+        checks(f"{label}: the field was found", False, str([c[0] for c in controls][:30]))
+        return
+    if star:
+        box = next((b for c, _, b in controls if c == "PageActionView" and b[2] > b[0]), None)
+        ink = []
+        if box:
+            x0, y0, x1, y1 = (round(v) for v in box)
+            ground = rows[y0 + 1][x0 + 1]
+            ink = [y for y in range(y0, y1) if any(distance(rows[y][x], ground) > 60 for x in range(x0, x1))]
+        middle = (ink[0] + ink[-1] + 1) / 2 if ink else None
+        want = (field[1] + field[3]) / 2
+        checks(f"{label}: the star is in the field's middle", bool(ink) and abs(middle - want) <= 0.75, f"{middle} of {want}, {box}")
+    x = round(field[2]) - 2
+    y = round(field[3] + 4 * scale)
+    ground = rows[y][x]
+    end = min(len(rows) - 5, round(field[3] + 60 * scale))
+    top = next((n for n in range(y, end) if distance(rows[n][x], ground) > 8), None)
+    line = 0
+    while top is not None and line < 5 and distance(rows[top + line][x], rows[top][x]) <= 2:
+        line += 1
+    checks(f"{label}: the line under the toolbar is one pixel", line == 1, f"{line} from row {top}")
 
 
 def rect_of(element):
@@ -941,9 +976,14 @@ def main():
         else:
             checks("the address field was found", False)
         stop()
+        fine = new_profile("fine")
+        start(fine, ["--force-device-scale-factor=1.25"])
+        check_whole_pixels(checks, "125%, the new tab page", read_window("toolbar-fine"), star=False)
+        stop()
         for width in (1280, 1283):
             lit = new_profile(f"lit-{width}")
             start(lit, ["--force-device-scale-factor=1.25", f"--window-size={width},800"], page)
+            check_whole_pixels(checks, f"125%, {width} wide", read_window(f"toolbar-fine-{width}"))
             panel = open_picker(cdp)
             time.sleep(1.5)
             checks(f"125%, {width} wide: Customize toolbar opens", panel is not None)

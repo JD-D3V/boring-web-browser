@@ -180,6 +180,25 @@ ICON_OFF = r"""
   });
 """
 
+# The least room between a remove cross (its 1 px ring too) and any tile that is
+# not its own, ring too: they are apart sideways or above each other.
+CROSS_ROOM = r"""
+  var tiles = [...document.querySelectorAll('#shortcuts li')].filter(e => e.getClientRects().length);
+  var least = 99;
+  for (var li of tiles) {
+    var x = li.querySelector('.remove');
+    if (!x) continue;
+    var c = x.getBoundingClientRect();
+    for (var other of tiles) {
+      if (other === li) continue;
+      var t = other.firstElementChild.getBoundingClientRect();
+      least = Math.min(least, Math.max(t.left - c.right, c.left - t.right,
+                                       t.top - c.bottom, c.top - t.bottom) - 2);
+    }
+  }
+  return least;
+"""
+
 VISIBLE = (
     "(function(e){return !!e && e.getClientRects().length>0 && "
     "getComputedStyle(e).display!=='none'})"
@@ -421,6 +440,11 @@ def alignment_checks(b, checks):
         checks[f"0 to 8 sites: the first row is the column's width, the rest on its columns, Edit moves none{label}"] = not wrong
         if wrong:
             print("  rows:", json.dumps(wrong)[:600])
+        b.run("document.getElementById('edit').click()")
+        room = b.run(CROSS_ROOM)
+        print(f"  room round the remove crosses{label}:", room)
+        checks[f"in Edit every remove cross is 2 px or more from the other tiles{label}"] = 2 <= room < 99
+        b.run("document.getElementById('edit').click()")
     names = ("Personal", "Private mail", "Work", "Family", "Old mail", "Choir")
     for n, width in ((5, 760), (5, 520), (12, 1360), (12, 520)):
         resize(b, width, 900)

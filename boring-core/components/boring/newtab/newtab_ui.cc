@@ -181,11 +181,14 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
      cell goes, or the grid would keep its place and a gap. */
   .pinned:not(.editing) .remove,
   .pinned:not(.editing):not(.empty) .add-cell { display: none; }
-  .remove { position: absolute; top: -8px; right: -8px; width: 24px;
-            height: 24px; border-radius: 12px; display: grid;
+  /* 6 past the tile with its ring, of the 10 to the next one: never on the
+     tile beside or above. It is pressed 4 further out all round. */
+  .remove { position: absolute; top: -5px; right: -5px; width: 20px;
+            height: 20px; border-radius: 10px; display: grid;
             place-items: center; line-height: 1; color: var(--ink2);
             background: var(--surface); box-shadow: 0 0 0 1px var(--line);
             transition: transform 120ms ease-out; }
+  .remove::after { content: ""; position: absolute; inset: -4px; }
   .remove:active { transform: scale(0.92); }
   @media (hover: hover) { .remove:hover { color: var(--ink); } }
   .editor { display: grid; gap: 10px; padding: 16px 18px;

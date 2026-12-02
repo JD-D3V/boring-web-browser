@@ -12,7 +12,7 @@ from newest_set import patch as patch_file  # noqa: E402
 GOOD = {
     "cardBg": "rgba(0, 0, 0, 0)", "cardRadius": "0px", "introSize": "13px",
     "headSize": "11.5px", "headWeight": "600", "headColor": "rgb(93, 90, 84)",
-    "quiet": "#5d5a54", "rowHeight": 36, "rowPad": "8px", "left": 0, "ends": [332, 332], "icon": [16, 16],
+    "quiet": "#5d5a54", "rowHeight": 36, "rowPad": "8px", "left": 0, "ends": [332, 332], "rowEnd": 340, "arrowTop": 22, "icon": [16, 16],
     "bar": [34, 20], "knob": 16, "offColor": "rgb(138, 134, 125)",
     "onColor": "rgb(79, 70, 229)", "accent": "#4f46e5", "visibleHrs": 0,
     "sepTop": "1px", "starts": [58, 58, 58],
@@ -78,6 +78,13 @@ class StylesTest(unittest.TestCase):
             ({"rowPad": "18px"}, "light: rows are 36 high and start 8 in"),
             ({"ends": [334, 332]}, "light: the switches end with the Reset button"),
             ({"ends": [None, 332]}, "light: the switches end with the Reset button"),
+            # Both 2 from the scroll bar.
+            (
+                {"ends": [338, 338]},
+                "light: the switches end 8 before the scroll bar",
+            ),
+            ({"rowEnd": None}, "light: the switches end 8 before the scroll bar"),
+            ({"arrowTop": -4}, "light: the page starts at its top"),
             ({"preview": 1}, "light: no picture of another browser's toolbar"),
             (
                 {"reset": ["rgb(228, 226, 250)", "0px", "100px"]},

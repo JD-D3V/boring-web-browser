@@ -9,7 +9,9 @@ smoke_quick_buttons.py opens it, and its computed styles read over DevTools:
   - the cards are flat on the panel (no card fill, no corners);
   - the intro text is 13px and starts where the headings and row icons do, the
     headings are 11.5px semibold in the quiet ink;
-  - a row is 36 high with 18 at the sides, its icon 16;
+  - a row is 36 high with 8 at the sides, its icon 16, and its switch ends 8
+    before the scroll bar, where Reset ends;
+  - the page starts at its top, with the arrow's focus ring whole;
   - a switch's track is 34 by 20 with a 16 knob, off in the edge colour
     (the edge token: #8a867d light, #77756d dark), on in the accent;
   - the "Forget this session" row the toolbar patch added is there;
@@ -77,6 +79,8 @@ STYLES = (
     "  thumb: getComputedStyle(document.documentElement).getPropertyValue('--color-side-panel-scrollbar-thumb').trim(),"
     "  left: rowEl && edge(rowEl).left, wide: innerWidth,"
     "  ends: [edge(reset), edge(toggles[0])].map(e => e && e.right),"
+    "  rowEnd: rowEl && edge(rowEl).right,"
+    "  arrowTop: edge(r.querySelector('sp-heading').getBackButton()).top,"
     "  cardBg: card && card.backgroundColor, cardRadius: card && card.borderTopLeftRadius,"
     "  introSize: intro && intro.fontSize,"
     "  starts: ['.intro-text', '.category-title', '.toggle-container'].map(q => { const e = r.querySelector(q);"
@@ -127,6 +131,10 @@ def check_styles(checks, scheme, s):
     # The panel's own title starts 8 in from its left side too.
     checks(f"{scheme}: rows are 36 high and start 8 in", near(s["rowHeight"], 36) and s["rowPad"] == "8px" and near(s["left"], 0), f"{s['rowHeight']} {s['rowPad']} {s['left']}")
     checks(f"{scheme}: the switches end with the Reset button", None not in s["ends"] and near(s["ends"][0], s["ends"][1]), str(s["ends"]))
+    # A row ends where the scroll bar's room starts.
+    checks(f"{scheme}: the switches end 8 before the scroll bar", s["ends"][1] and near(s["rowEnd"], s["ends"][1] + 8), f"{s['rowEnd']} {s['ends']}")
+    # Scrolled at the start, the ring round the arrow was cut off.
+    checks(f"{scheme}: the page starts at its top", near(s["arrowTop"], 22), str(s["arrowTop"]))
     checks(f"{scheme}: row icons are 16", near(s["icon"], [16, 16]), str(s["icon"]))
     checks(f"{scheme}: a switch is 34 by 20 with a 16 knob", near(s["bar"], [34, 20]) and near(s["knob"], 16), f"{s['bar']} {s['knob']}")
     checks(f"{scheme}: an off switch is the edge colour", norm(s["offColor"]) == EDGE[scheme], str(s["offColor"]))

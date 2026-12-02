@@ -105,24 +105,25 @@ struct SavedRow {
   ShelfItem item;
 };
 
-// The Shelf's edge on the side next to the page: a 1 px line, as drawn, on
-// the pixels views::Separator would give it. Not a border with only one side:
-// at 125% that one also colours a strip along the Shelf's foot.
+// The Shelf's edge on the side next to the page: a 1 px line, as drawn, in
+// whole pixels: one at 125% and 150%, as the line under the toolbar has. Not a
+// border with only one side: at 125% that one also colours a strip along the
+// Shelf's foot.
 class ShelfEdge : public views::Border {
  public:
   ShelfEdge() { set_color(kColorBoringShelfEdge); }
 
   // views::Border:
   void Paint(const views::View& view, gfx::Canvas* canvas) override {
-    gfx::Rect line = view.GetLocalBounds();
-    if (!base::i18n::IsRTL()) {
-      line.set_x(line.right() - 1);
-    }
-    line.set_width(1);
     gfx::ScopedCanvas scoped(canvas);
     const float scale = canvas->UndoDeviceScaleFactor();
-    canvas->FillRect(gfx::ScaleToEnclosingRect(line, scale),
-                     color().ResolveToSkColor(view.GetColorProvider()));
+    gfx::Rect line = gfx::ScaleToEnclosingRect(view.GetLocalBounds(), scale);
+    const int width = std::max(1, static_cast<int>(scale));
+    if (!base::i18n::IsRTL()) {
+      line.set_x(line.right() - width);
+    }
+    line.set_width(width);
+    canvas->FillRect(line, color().ResolveToSkColor(view.GetColorProvider()));
   }
   gfx::Insets GetInsets() const override {
     return base::i18n::IsRTL() ? gfx::Insets::TLBR(0, 1, 0, 0)

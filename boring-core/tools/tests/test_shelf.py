@@ -80,7 +80,7 @@ class MeetingTests(unittest.TestCase):
     BAR, LINE = (255, 255, 255), (0xE2, 0xDF, 0xD9)
     OWN, PAGE = (0xF8, 0xF7, 0xF4), (255, 0, 255)
 
-    def picture(self, rounded=False, shadow=False, line=True):
+    def picture(self, rounded=False, shadow=False, line=True, edge=1):
         px = bytearray(bytes((*self.BAR[::-1], 255)) * (self.W * self.H))
 
         def fill(box, rgb):
@@ -93,7 +93,7 @@ class MeetingTests(unittest.TestCase):
         if line:
             fill((0, top - 1, self.W, top), self.LINE)
         fill((0, top if line else top - 1, 248, self.H), self.OWN)
-        fill((247, top, 248, self.H), self.LINE)
+        fill((248 - edge, top, 248, self.H), self.LINE)
         fill((248, top, self.W, self.H), self.PAGE)
         if shadow:
             fill((244, top, 247, self.H), (0xEB, 0xEA, 0xE8))
@@ -107,6 +107,8 @@ class MeetingTests(unittest.TestCase):
     def test_one_square_edge(self):
         m = self.picture()
         self.assertEqual((m["square"], m["shadow"], m["line"]), (True, 0, True), m)
+        self.assertEqual(m["edge"], 1, m)
+        self.assertEqual(self.picture(edge=2)["edge"], 2)
 
     def test_the_old_box_is_caught(self):
         self.assertFalse(self.picture(rounded=True)["square"])

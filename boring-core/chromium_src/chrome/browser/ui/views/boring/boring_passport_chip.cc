@@ -101,7 +101,7 @@ bool MayDropWord(Chip chip) {
 }
 
 // What LocationBarView::Layout() leaves free: 5 ahead of the chip, 8 either
-// side of the address and 12 after the last icon.
+// side of the address and 10 after the last icon's button.
 int FieldPaddings() {
   return GetLayoutConstant(
              LayoutConstant::kLocationBarLeadingDecorationEdgePadding) +
