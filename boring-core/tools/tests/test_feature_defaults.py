@@ -182,6 +182,11 @@ class FeatureDefaultsTest(unittest.TestCase):
                 "PdfInfoBar",  # 131, Q56
                 "DefaultBrowserChangedOsNotification",  # on from 158
                 "ReadAnythingOmniboxChip",  # on from 158
+                "ThreeDSecureTelemetry",  # on from 158
+                "CacheSharingForPervasiveResources",  # on from 158
+                "InstallElement",  # on from 158
+                "WebAppInstallation",  # on from 158
+                "SkiaGraphite",  # on from 158
             ],
         )
 
