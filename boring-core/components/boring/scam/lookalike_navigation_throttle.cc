@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "components/boring/core/boring_prefs.h"
 #include "components/boring/guards/guards_policy.h"
 #include "components/boring/scam/lookalike_blocking_page.h"
 #include "components/boring/scam/lookalike_brands.h"
@@ -28,8 +29,9 @@ namespace {
 
 // A site whose name copies another's, and the site it copies.
 struct Lookalike {
-  // The copy's eTLD+1: what "Continue anyway" lets through.
-  std::string domain;
+  // The copy's own site, from GetBlockingSite(): the one the page names,
+  // "Continue anyway" lets through and "Forget this site" takes back.
+  std::string site;
   // The real site, or empty when the name copies no one site.
   GURL safe_url;
 };
@@ -56,16 +58,18 @@ std::optional<Lookalike> FindLookalike(const GURL& url) {
   // The name a person can register, counting free hosting platforms such as
   // github.io and pages.dev as registries: "paypa1-login.github.io" is its
   // own name, not a page of github.io.
-  std::string domain = net::registry_controlled_domains::GetDomainAndRegistry(
-      host, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
-  if (domain.empty()) {
-    domain = public_domain;
-  }
+  const std::string domain =
+      net::registry_controlled_domains::GetDomainAndRegistry(
+          host, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
   // One of the 10,000 most visited sites, or under one: it is the real
   // thing, whatever it looks like.
-  if (url_formatter::IsDomainAndRegistryATopDomain(domain)) {
+  if (url_formatter::IsDomainAndRegistryATopDomain(
+          domain.empty() ? public_domain : domain)) {
     return std::nullopt;
   }
+  // That name, or the whole host where there is none: rnetamask.eth.limo is
+  // one person's, and eth.limo everyone's.
+  const std::string site = GetBlockingSite(url);
 
   // Chromium's own checks. No engaged sites (what this profile visits
   // most) and no safety tips file: nothing here depends on either. Of what
@@ -88,18 +92,18 @@ std::optional<Lookalike> FindLookalike(const GURL& url) {
     // never arrives here.
     if (type == lookalikes::LookalikeUrlMatchType::kSkeletonMatchTop500 ||
         (type == lookalikes::LookalikeUrlMatchType::kTargetEmbedding &&
-         !ShowsOtherSites(host, domain))) {
-      return Lookalike{domain, RealSite(lookalikes::GetETLDPlusOne(matched))};
+         !ShowsSite(host, site, matched))) {
+      return Lookalike{site, RealSite(lookalikes::GetETLDPlusOne(matched))};
     }
   } else if (lookalikes::ShouldBlockBySpoofCheckResult(info)) {
-    return Lookalike{domain, GURL()};
+    return Lookalike{site, GURL()};
   }
 
   // Plain-letter copies such as paypa1.com, which Chromium does not warn
   // about, in the site's own name or in front of it. See lookalike_brands.h.
-  const std::string brand = FindLookalikeBrandInAddress(host, domain);
+  const std::string brand = FindLookalikeBrandInAddress(host, site);
   if (!brand.empty()) {
-    return Lookalike{domain, RealSite(brand)};
+    return Lookalike{site, RealSite(brand)};
   }
   return std::nullopt;
 }
@@ -146,7 +150,7 @@ LookalikeNavigationThrottle::Check() {
   }
   const GURL& url = handle->GetURL();
   std::optional<Lookalike> found = FindLookalike(url);
-  if (!found || IsLookalikeAllowed(context, found->domain)) {
+  if (!found || IsLookalikeAllowed(context, found->site)) {
     return content::NavigationThrottle::PROCEED;
   }
   // A page being loaded ahead of time has no one to show a warning to.
@@ -155,7 +159,7 @@ LookalikeNavigationThrottle::Check() {
   }
 
   std::unique_ptr<LookalikeBlockingPage> page = LookalikeBlockingPage::Create(
-      contents, url, found->safe_url, found->domain);
+      contents, url, found->safe_url, found->site);
   std::string html = page->GetHTMLContents();
   security_interstitials::SecurityInterstitialTabHelper::AssociateBlockingPage(
       handle, std::move(page));

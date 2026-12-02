@@ -24,7 +24,8 @@ What it asserts:
      paypal.com.account-check.net, let through once ("Continue anyway", seeded
      in Preferences), the row names paypal.com, and "a site you use" once it
      is. Forget this site takes the click-through back: the warning page
-     returns, with the Blocked chip.
+     returns, with the Blocked chip. The same on rnetamask.eth.limo, where the
+     platform gives out whole names and the site is the full address.
   4. Known by history: two earlier visits, then "Known site", "A site you
      know", "3 times since <month>", Site settings and Forget this site.
   4a. Ledger 58: with the tab set to have first shown a site 5 days ago,
@@ -96,10 +97,10 @@ TEST_SWITCH = "--boring-passport-test"
 OPENSSL = r"C:\Program Files\Git\usr\bin\openssl.exe"
 NAMES = ["citylibrary.net", "parcel-redelivery.net", "royalpost.net", "rnyalpost.net", "plain.net",
          "selfmade.net", "jsoff-passport.net", "royalpost.net.parcel-fee.net",
-         "paypal.com.account-check.net"]
-# Release 4 ledger 18: a brand in front of this site's name is warned about, so
-# the profile has already let the site through, the way a person would have.
-LET_THROUGH = "account-check.net"
+         "paypal.com.account-check.net", "rnetamask.eth.limo"]
+# Release 4 ledger 18: copies of a brand on these sites are warned about, so
+# the profile has already let them through, the way a person would have.
+LET_THROUGH = ["account-check.net", "rnetamask.eth.limo"]
 # Ledger 59 (S-D7): a site where the person blocked JavaScript (seeded in
 # Preferences as a Site settings exception).
 JS_OFF_HOST = "jsoff-passport.net"
@@ -340,8 +341,30 @@ def seed_profile(profile, https=None):
     (folder / "Preferences").write_text(json.dumps(
         {"https_only_mode_enabled": False, "https_first_balanced_mode_enabled": False,
          "profile": content,
-         "boring": {"protection": {"lookalike_allowed_sites": [LET_THROUGH]}}}),
+         "boring": {"protection": {"lookalike_allowed_sites": LET_THROUGH}}}),
         encoding="utf-8")
+
+
+def forget_warns_again(b, checks, what):
+    """With the Passport open on a look-alike that was let through: Forget this
+    site (the known layout has the button) brings the warning back. The
+    click-through was for the site, and is gone."""
+    hook(b, "pressButton", "I know this site")
+    time.sleep(0.5)
+    popup(b)
+    hook(b, "pressButton", "Forget this site")
+    hook(b, "pressButton", "Forget")
+    deadline = time.monotonic() + 10
+    state = {}
+    while time.monotonic() < deadline:
+        state = hook(b, "passportState") or {}
+        if state.get("blockedPage") is True:
+            break
+        time.sleep(0.2)
+    checks(f"{what}: after Forget this site the warning is back", state.get("blockedPage") is True, str(state))
+    time.sleep(0.5)
+    chip = hook(b, "chipState") or {}
+    checks(f"{what}: after Forget this site the chip says Blocked", chip.get("text") == "Blocked", str(chip))
 
 
 def run_in(b_args, profile, base, out, captures, dark, checks, full):
@@ -558,24 +581,17 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         checks("subdomain look-alike: once you use the brand, the row says so",
                "It looks like paypal.com, a site you use, but it is not the same." in texts(state),
                str(texts(state)))
-        # Forget this site (the known layout has the button) brings the
-        # warning back: the click-through was for the site, and is gone.
-        hook(b, "pressButton", "I know this site")
-        time.sleep(0.5)
-        popup(b)
-        hook(b, "pressButton", "Forget this site")
-        hook(b, "pressButton", "Forget")
-        deadline = time.monotonic() + 10
-        state = {}
-        while time.monotonic() < deadline:
-            state = hook(b, "passportState") or {}
-            if state.get("blockedPage") is True:
-                break
-            time.sleep(0.2)
-        checks("Forget this site: the look-alike warning is back", state.get("blockedPage") is True, str(state))
-        time.sleep(0.5)
-        chip = hook(b, "chipState") or {}
-        checks("Forget this site: the chip says Blocked", chip.get("text") == "Blocked", str(chip))
+        forget_warns_again(b, checks, "subdomain look-alike")
+
+        # A name a platform gives out whole: its own site, full address and all.
+        whole = f"https://rnetamask.eth.limo:{https}/"
+        state = go(b, whole)
+        checks("whole name look-alike: the site that was let through opens",
+               state.get("activeUrl", "").startswith(whole) and state.get("blockedPage") is False, str(state))
+        state = popup(b)
+        checks("whole name look-alike: the row names the brand",
+               "It looks like metamask.io, but it is not the same." in texts(state), str(texts(state)))
+        forget_warns_again(b, checks, "whole name look-alike")
 
         go(b, f"https://rnyalpost.net:{https}/")
 

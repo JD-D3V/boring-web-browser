@@ -2,15 +2,17 @@
 // questions without a Chromium build. See test_lookalike.py.
 //
 // Reads one question per line from stdin and prints one answer line:
-//   DOMAIN        the real domain this registrable domain is dressed up as;
-//   HOST DOMAIN   the same for a whole address, then a space, then 1 if its
-//                 service shows other sites' addresses or 0, then a space,
-//                 then the site the warning page names beside it.
-// An answer that is empty prints as "-" in the second form.
+//   DOMAIN               the real domain this registrable domain is dressed
+//                        up as;
+//   HOST DOMAIN          the same for a whole address, then a space, then the
+//                        site the warning page names beside it. An answer
+//                        that is empty prints as "-";
+//   HOST DOMAIN ADDRESS  1 if a service in HOST shows the site at ADDRESS,
+//                        or 0.
 
 #include <iostream>
+#include <sstream>
 #include <string>
-#include <string_view>
 
 #include "components/boring/scam/lookalike_brands.h"
 
@@ -25,19 +27,20 @@ std::string OrDash(const std::string& text) {
 int main() {
   std::string line;
   while (std::getline(std::cin, line)) {
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
+    std::istringstream words(line);
+    std::string host;
+    std::string domain;
+    std::string address;
+    words >> host >> domain >> address;
+    if (domain.empty()) {
+      std::cout << boring::FindLookalikeBrand(host) << "\n";
+    } else if (address.empty()) {
+      std::cout << OrDash(boring::FindLookalikeBrandInAddress(host, domain))
+                << " " << OrDash(boring::SiteBehindAddress(host, domain))
+                << "\n";
+    } else {
+      std::cout << boring::ShowsSite(host, domain, address) << "\n";
     }
-    const size_t space = line.find(' ');
-    if (space == std::string::npos) {
-      std::cout << boring::FindLookalikeBrand(line) << "\n";
-      continue;
-    }
-    const std::string_view host = std::string_view(line).substr(0, space);
-    const std::string_view domain = std::string_view(line).substr(space + 1);
-    std::cout << OrDash(boring::FindLookalikeBrandInAddress(host, domain))
-              << " " << boring::ShowsOtherSites(host, domain) << " "
-              << OrDash(boring::SiteBehindAddress(host, domain)) << "\n";
   }
   return 0;
 }

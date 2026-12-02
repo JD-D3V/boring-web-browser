@@ -33,7 +33,8 @@ std::string FindLookalikeBrand(std::string_view registrable_domain);
 
 // The same question for a whole address: first the site's own name, as
 // above, then what stands in front of it. `host` is the full name in lower
-// case and `registrable_domain` its end, as above.
+// case and `registrable_domain` its end, as above, or all of it for a name
+// given out whole ("paypa1.user.fm", see GetBlockingSite()).
 //
 // Three things in front of another site's name count:
 //   the brand's whole address, written out with dots or hyphens
@@ -48,13 +49,17 @@ std::string FindLookalikeBrand(std::string_view registrable_domain);
 std::string FindLookalikeBrandInAddress(std::string_view host,
                                         std::string_view registrable_domain);
 
-// True for a service that puts other sites' whole addresses in front of its
-// own name on purpose, such as a translator or a company's or a library's
-// gateway ("www-paypal-com.translate.goog", "linkedin.com.mcas.ms",
-// "www-linkedin-com.ezproxy.library.ubc.ca"). An address written out there
-// is not a copy.
-bool ShowsOtherSites(std::string_view host,
-                     std::string_view registrable_domain);
+// True when `address` ("paypal.com") is written out in `host`, with dots or
+// hyphens, because a service there shows that site: a translator or a
+// company's or a library's gateway ("www-paypal-com.translate.goog",
+// "paypal.com.mcas.ms", "www-paypal-com.ezproxy.library.ubc.ca"). That is not
+// a copy. The service's name has to come after the address, so nothing is
+// shown at "www.lib.paypal.com.evil.top", and the address has to be all that
+// is shown: "www-paypal-com-evil-top.translate.goog" is the stranger's
+// www.paypal.com.evil.top. FindLookalikeBrandInAddress() asks this itself.
+bool ShowsSite(std::string_view host,
+               std::string_view registrable_domain,
+               std::string_view address);
 
 // The site to name beside `host` when what is in front of its name could
 // pass for the site itself: `registrable_domain`, or an empty string when

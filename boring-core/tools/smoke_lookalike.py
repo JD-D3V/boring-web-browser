@@ -20,7 +20,11 @@ Checked:
     dots, with hyphens and running into the site's own name, a misspelt copy,
     and the name spelt right on a site named only with sign-in words. Beside
     each, a name built nearly the same way opens with no warning, and so do
-    translated pages and library and company gateways;
+    translated pages and library and company gateways. A gateway's word in
+    front of the address, and a stranger's site translated, do warn;
+  on a platform that gives out whole names (*.eth.limo) the site is the full
+    address: the page does not name the platform, and "Continue anyway" is
+    kept for that one address, the next copy there still warns;
   "Continue anyway" there is for the site: another name in front of the same
     site opens, the same name in front of another site still warns;
   example·com.com (fails Chromium's spoof checks, no real site to name)
@@ -88,17 +92,32 @@ HOSTED_ORDINARY = ["my-notes.github.io", "paypal.github.io", "ordinary-shop.gith
 
 # A brand in front of another site's name: (address, what the warning must say
 # it copies, the site it must say this is). None of them is warned about by
-# Chromium's own rule, but for the last, which is one of Chromium's.
+# Chromium's own rule, but for the last two, which are Chromium's. A gateway's
+# word that comes before the address, as in two of them, is no gateway.
 SUB = [
     ("scotiabank.com.account-check.net", "scotiabank.com", "account-check.net"),
     ("www-scotiabank-com.client-area.net", "scotiabank.com", "client-area.net"),
     ("royalbank.com-verify.info", "rbcroyalbank.com", "com-verify.info"),
     ("paypa1.secure-check.com", "paypal.com", "secure-check.com"),
     ("www-paypal.secure-login.net", "paypal.com", "secure-login.net"),
+    ("a.proxy.scotiabank.com.parcel-fee.net", "scotiabank.com", "parcel-fee.net"),
     ("paypal.com.account-check.net", "paypal.com", "account-check.net"),
+    ("www.lib.paypal.com.parcel-fee.net", "paypal.com", "parcel-fee.net"),
 ]
-# Names built nearly the same way. The last four put a real site's address in
-# front of their own name on purpose.
+# Services that put a real site's address in front of their own name on
+# purpose: (address, the site shown there).
+SHOWN = [
+    ("www-paypal-com.translate.goog", "paypal.com"),
+    ("www.dropbox.com.mcas.ms", "dropbox.com"),
+    ("github.com.ipaddress.com", "github.com"),
+    ("www-linkedin-com.ezproxy.library.city-university.net", "linkedin.com"),
+]
+# The translated copy of www.paypal.com.parcel-fee.net, a stranger's site.
+TRANSLATED = [("www-paypal-com-parcel--fee-net.translate.goog", "paypal.com")]
+# Names a platform gives out whole (*.eth.limo in the public suffix list): the
+# site is the full address, never eth.limo, which thousands share.
+WHOLE = [("rnetamask.eth.limo", "metamask.io"), ("0pensea.eth.limo", "opensea.io")]
+# Names built nearly the same way as SUB.
 SUB_ORDINARY = [
     "zoom.us.kitchen-answers.net",
     "booking-com.channel-manager.net",
@@ -106,10 +125,7 @@ SUB_ORDINARY = [
     "target.account-login.net",
     "paypal.customer-support.net",
     "apple.kitchen-answers.net",
-    "www-paypal-com.translate.goog",
-    "www.dropbox.com.mcas.ms",
-    "github.com.ipaddress.com",
-    "www-linkedin-com.ezproxy.library.city-university.net",
+    *(h for h, _ in SHOWN),
 ]
 # After "Continue anyway" on SUB[3]: the same site, and another one.
 SUB_SAME_SITE = "scotiabank.com.secure-check.com"
@@ -126,6 +142,8 @@ ALL_HOSTS = [
     *HOSTED_ORDINARY,
     *(h for h, _, _ in SUB),
     *SUB_ORDINARY,
+    *(h for h, _ in TRANSLATED),
+    *(h for h, _ in WHOLE),
     SUB_SAME_SITE,
     SUB_OTHER_SITE,
 ]
@@ -219,6 +237,24 @@ def text(b):
     return b.run("return document.body ? document.body.innerText : ''")
 
 
+def let_through(profile, host, seconds=10):
+    """The sites "Continue anyway" is kept for in this profile's file, once
+    `host` is among them or the time is up."""
+    deadline = time.monotonic() + seconds
+    sites = []
+    while time.monotonic() < deadline and host not in sites:
+        time.sleep(0.3)
+        try:
+            with open(
+                os.path.join(profile, "Default", "Preferences"), encoding="utf-8"
+            ) as f:
+                protection = json.load(f).get("boring", {}).get("protection", {})
+            sites = protection.get("lookalike_allowed_sites", [])
+        except (OSError, ValueError):
+            pass  # being replaced at this moment
+    return sites
+
+
 def switch_is(b, element, want, seconds=5):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -251,7 +287,8 @@ def main():
             seed_profile(profile)
             with Browser(user_data_dir=profile, args=browser_args()) as b:
                 # --- the warnings ---------------------------------------
-                for host, real in (PLAIN, RN, CYRILLIC, EMBEDDED, *HOSTED):
+                own_name = (PLAIN, RN, CYRILLIC, EMBEDDED, *HOSTED, *TRANSLATED, *WHOLE)
+                for host, real in own_name:
                     open_url(b, url(host))
                     shown = wait_for(b, WARNED)
                     check(f"{host}: the warning shows", shown)
@@ -262,6 +299,14 @@ def main():
                         body[:200].replace("\n", " | "),
                     )
                     check(f"{host}: it shows the address", host in body)
+                    if (host, real) in (*HOSTED, *TRANSLATED, *WHOLE):
+                        # The whole address is the site: nothing shorter, such
+                        # as the platform's name, is called the site.
+                        check(
+                            f"{host}: it names no other site as this one",
+                            "it is a different site. Scammers" in body,
+                            body[:250].replace("\n", " | "),
+                        )
                     check(
                         f"{host}: Go to {real} is the main action",
                         bool(b.run(f"return !!({BUTTON % repr('Go to ' + real)})"))
@@ -321,8 +366,7 @@ def main():
                     text(b)[:250].replace("\n", " | "),
                 )
 
-                warned = {PLAIN[0], RN[0], CYRILLIC[0], EMBEDDED[0], *dict(HOSTED)}
-                warned |= {h for h, _, _ in SUB}
+                warned = {h for h, _ in own_name} | {h for h, _, _ in SUB}
                 heard = [h for h in server.seen if h in warned]
                 check("no request went to a warned site", not heard, repr(heard))
 
@@ -430,6 +474,30 @@ def main():
                 open_url(b, url(SUB_OTHER_SITE))
                 check(
                     f"{SUB_OTHER_SITE}: another site still warns",
+                    wait_for(b, WARNED),
+                    text(b)[:150],
+                )
+
+                # Where a platform gives out whole names, it is that one name.
+                copy, next_copy = (h for h, _ in WHOLE)
+                open_url(b, url(copy))
+                wait_for(b, WARNED)
+                press_continue(b)
+                check(
+                    f"{copy}: Continue anyway opens it",
+                    wait_for(b, "!!document.getElementById('ok')", 10000),
+                    b.current_url(),
+                )
+                # The key "Forget this site" looks for is the same one.
+                kept = let_through(profile, copy)
+                check(
+                    f"{copy}: it is kept for that address, not for the platform",
+                    copy in kept and copy.split(".", 1)[1] not in kept,
+                    repr(kept),
+                )
+                open_url(b, url(next_copy))
+                check(
+                    f"{next_copy}: the next copy on the same platform still warns",
                     wait_for(b, WARNED),
                     text(b)[:150],
                 )

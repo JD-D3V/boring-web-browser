@@ -58,14 +58,22 @@ constexpr std::string_view kAccountWords[] = {
 // hosting company, Stearn a surname, and c1bc four digits of a random id.
 constexpr std::string_view kOwnNames[] = {"1cloud", "c1bc", "stearn"};
 
-// Services that put another site's whole address in front of their own name
-// on purpose: "www-paypal-com.translate.goog" is PayPal's page, translated.
-// A stranger cannot simply take a name under these.
-constexpr std::string_view kShowsOtherSites[] = {
-    // Translators and page caches.
-    "ampproject.org",
+// Translators and page caches. They fold a site's whole address into the one
+// part in front of their own name, a hyphen for each dot and two for each
+// hyphen: "www-paypal-com.translate.goog" is PayPal's page, translated.
+// Every site on the web has such a name, a scam's copy of PayPal's address
+// too ("www-paypal-com-parcel--fee-net.translate.goog"), so an address there
+// is the one being shown only when nothing follows it in that part.
+constexpr std::string_view kFoldsAddresses[] = {
+    "cdn.ampproject.org",
     "translate.goog",
     "turbopages.org",
+};
+
+// Services that put another site's whole address in front of their own name
+// on purpose, often with names of their own in between:
+// "login.microsoftonline.com.us3.mcas.ms".
+constexpr std::string_view kShowsOtherSites[] = {
     // Company and library gateways (Microsoft, Netskope, OCLC).
     "goskope.com",
     "mcas.ms",
@@ -84,7 +92,9 @@ constexpr std::string_view kShowsOtherSites[] = {
 
 // What libraries and companies call the gateway that does the same on their
 // own name: "www-linkedin-com.ezproxy.library.ubc.ca". Compared with a
-// label's first word, its closing digits aside ("proxy1", "ezproxy-prd").
+// label's first word, its closing digits aside ("proxy1", "ezproxy-prd"),
+// and only after the address: in front of it ("www.lib.paypal.com.evil.top")
+// the word is part of the copy.
 constexpr std::string_view kGatewayLabels[] = {
     "ezproxy", "lib", "libproxy", "library", "proxy", "remotexs", "rproxy",
 };
@@ -198,10 +208,49 @@ bool AddressStartsAt(std::string_view host, size_t at, bool after_any_hyphen) {
   return after_any_hyphen || before == "www" || before.ends_with(".www");
 }
 
+// Whether the address written in `host` up to `end` is there because a
+// service or a gateway shows that site. Only what comes after the address
+// counts, up to the site's own name, which starts after the dot at `front`.
+// That name says nothing itself: anyone can register proxy-login.top.
+bool IsShownThere(std::string_view host, size_t front, size_t end) {
+  // Nothing more may follow in the address's own part of the name, but for
+  // the country of "www-amazon-com-au.translate.goog".
+  const size_t dot = host.find('.', end);
+  if (dot == std::string_view::npos ||
+      (dot != end && (host[end] != '-' || dot - end > 3))) {
+    return false;
+  }
+  const std::string_view after = host.substr(dot + 1);
+  if (Contains(kFoldsAddresses, after)) {
+    return true;
+  }
+  for (const std::string_view service : kShowsOtherSites) {
+    if (after.ends_with(service) &&
+        (after.size() == service.size() ||
+         after[after.size() - service.size() - 1] == '.')) {
+      return true;
+    }
+  }
+  if (front <= dot) {
+    return false;
+  }
+  for (std::string_view word : Split(after.substr(0, front - dot - 1), '.')) {
+    word = word.substr(0, word.find('-'));
+    while (!word.empty() && word.back() >= '0' && word.back() <= '9') {
+      word.remove_suffix(1);
+    }
+    if (Contains(kGatewayLabels, word)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Whether `address` is written out in `host` in front of the site's own
-// name, which starts after the dot at `front`. It may run into that name at
-// a hyphen ("royalbank.com-verify.top"), but not be all of its first part:
-// amazon.com.be is Amazon's own site, on a name called com.be.
+// name, which starts after the dot at `front`, and no service shows it there.
+// It may run into that name at a hyphen ("royalbank.com-verify.top"), but not
+// be all of its first part: amazon.com.be is Amazon's own site, on a name
+// called com.be.
 bool SpellsOut(std::string_view host,
                size_t front,
                std::string_view address,
@@ -209,7 +258,8 @@ bool SpellsOut(std::string_view host,
   for (size_t at = host.find(address); at < front;
        at = host.find(address, at + 1)) {
     const size_t end = at + address.size();
-    if (end >= host.size() || !AddressStartsAt(host, at, after_any_hyphen)) {
+    if (end >= host.size() || !AddressStartsAt(host, at, after_any_hyphen) ||
+        IsShownThere(host, front, end)) {
       continue;
     }
     if (host[end] == '-' || (host[end] == '.' && end <= front)) {
@@ -363,11 +413,9 @@ std::string FindLookalikeBrandInAddress(std::string_view host,
   }
 
   const std::string_view site_name = NameOf(registrable_domain);
-  if (!ShowsOtherSites(host, registrable_domain)) {
-    const std::string_view spelled = SpelledOutBrand(host, front, site_name);
-    if (!spelled.empty()) {
-      return std::string(spelled);
-    }
+  const std::string_view spelled = SpelledOutBrand(host, front, site_name);
+  if (!spelled.empty()) {
+    return std::string(spelled);
   }
   const std::vector<std::string_view> labels =
       Split(host.substr(0, front), '.');
@@ -378,32 +426,35 @@ std::string FindLookalikeBrandInAddress(std::string_view host,
   return std::string(BrandOnAccountWords(labels, site_name));
 }
 
-bool ShowsOtherSites(std::string_view host,
-                     std::string_view registrable_domain) {
-  for (const std::string_view service : kShowsOtherSites) {
-    if (host.ends_with(service) && host.size() > service.size() &&
-        host[host.size() - service.size() - 1] == '.') {
-      return true;
-    }
-  }
-  // A gateway's own label stands between the address it shows and the name
-  // of the site it belongs to. That name itself says nothing: anyone can
-  // register proxy-login.top.
-  if (!host.ends_with(registrable_domain)) {
+bool ShowsSite(std::string_view host,
+               std::string_view registrable_domain,
+               std::string_view address) {
+  if (address.empty()) {
     return false;
   }
-  host.remove_suffix(registrable_domain.size());
-  const std::vector<std::string_view> labels = Split(host, '.');
-  for (size_t i = 1; i < labels.size(); ++i) {
-    std::string_view word = labels[i].substr(0, labels[i].find('-'));
-    while (!word.empty() && word.back() >= '0' && word.back() <= '9') {
-      word.remove_suffix(1);
-    }
-    if (Contains(kGatewayLabels, word)) {
-      return true;
+  const size_t front =
+      host.ends_with(registrable_domain) &&
+              host.size() > registrable_domain.size()
+          ? host.size() - registrable_domain.size() - 1
+          : 0;
+  std::string hyphened(address);
+  std::replace(hyphened.begin(), hyphened.end(), '.', '-');
+  // Every place it is written in must be such a one:
+  // "paypal.com.proxy.paypal.com.evil.top" is a copy all the same.
+  bool found = false;
+  for (const std::string_view form : {address, std::string_view(hyphened)}) {
+    for (size_t at = host.find(form); at != std::string_view::npos;
+         at = host.find(form, at + 1)) {
+      if (!AddressStartsAt(host, at, /*after_any_hyphen=*/true)) {
+        continue;
+      }
+      if (!IsShownThere(host, front, at + form.size())) {
+        return false;
+      }
+      found = true;
     }
   }
-  return false;
+  return found;
 }
 
 std::string SiteBehindAddress(std::string_view host,

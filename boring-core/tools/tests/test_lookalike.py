@@ -202,8 +202,25 @@ SUB_HITS = [
     # On free hosting the tenant's name is the site.
     ("paypal.com.verify-team.github.io", "paypal.com"),
     ("paypa1.some-tenant.workers.dev", "paypal.com"),
-    # A name that only says gateway is no gateway.
+    # And where the platform gives the name out whole, the host is.
+    ("rnetamask.user.fm", "metamask.io"),
+    ("0pensea-login.user.fm", "opensea.io"),
+    # A name that only says gateway is no gateway, and neither is one that
+    # comes before the address or between two of them.
     ("paypal.com.proxy-login.top", "paypal.com"),
+    ("paypal.com.secure.proxy-login.top", "paypal.com"),
+    ("www.lib.paypal.com.evil.top", "paypal.com"),
+    ("www.lib.paypal.com.secure.evil.top", "paypal.com"),
+    ("login.proxy.paypal.com.evil.top", "paypal.com"),
+    ("secure.library.microsoft.com.parcel-fee.net", "microsoft.com"),
+    ("a.proxy.scotiabank.com.parcel-fee.net", "scotiabank.com"),
+    ("a.proxy.scotiabank-com.parcel-fee.net", "scotiabank.com"),
+    ("paypal.com.proxy.microsoft.com.evil.top", "microsoft.com"),
+    ("paypal.com.lib.paypal.com.evil.top", "paypal.com"),
+    # More of another name follows the address in the one part it is in.
+    ("www-paypal-com-parcel--fee-net.cdn.ampproject.org", "paypal.com"),
+    ("www-scotiabank-com-parcel--fee-net.turbopages.org", "scotiabank.com"),
+    ("www-paypal-com-parcel-fee.proxy.evil.top", "paypal.com"),
     # The site's own name is asked first.
     ("login.paypa1.com", "paypal.com"),
 ]
@@ -276,6 +293,11 @@ SUB_CLEAN = [
     "www.apple.com.edgekey.net",
     "www.apple.com.globalredir.akadns.net",
     "img-prod-cms-rt-microsoft-com.akamaized.net",
+    # The brand's own site for a country, through the same services.
+    "www-amazon-com-au.cdn.ampproject.org",
+    "www-amazon-com-au.ezproxy.library.ubc.ca",
+    "www.amazon.com.au.ezproxy.library.ubc.ca",
+    "www.amazon.com.au.us3.mcas.ms",
     # Not the shape of a name.
     "under_score.example.com",
     "xn--pypal-4ve.secure-login.top",
@@ -428,8 +450,9 @@ SUFFIXES = get_scamlist.load_public_suffixes()
 
 
 def site_of(host):
-    """The site's own name, the way the browser splits it."""
-    return get_scamlist.registrable_domain(host, *SUFFIXES)
+    """The site's own name, the way GetBlockingSite() splits it: the whole host
+    where the suffix list leaves no name of its own (*.user.fm)."""
+    return get_scamlist.registrable_domain(host, *SUFFIXES) or host
 
 
 def run_probe(exe, names):
@@ -577,24 +600,24 @@ class LookalikeMatcher(unittest.TestCase):
     # --- a brand in front of another site's name ---------------------------
 
     def ask_hosts(self, hosts):
-        """(brand or "", shows other sites, site the page names) per address."""
+        """(brand or "", site the page names or "-") per address."""
         answers = self.ask([f"{h} {site_of(h)}" for h in hosts])
-        out = []
-        for answer in answers:
-            brand, shows, site = answer.split(" ")
-            out.append(
-                (brand.replace("-", "", brand == "-"), shows == "1", site.strip())
-            )
-        return out
+        pairs = [a.split(" ") for a in answers]
+        return [("" if brand == "-" else brand, site) for brand, site in pairs]
+
+    def ask_shows(self, cases):
+        """Whether a service in the host shows the site at the address."""
+        answers = self.ask([f"{h} {site_of(h)} {address}" for h, address in cases])
+        return [a == "1" for a in answers]
 
     def test_a_brand_in_front_of_another_site_is_caught(self):
         answers = self.ask_hosts([h for h, _ in SUB_HITS])
-        for (host, want), (got, _, _) in zip(SUB_HITS, answers, strict=True):
+        for (host, want), (got, _) in zip(SUB_HITS, answers, strict=True):
             with self.subTest(host=host):
                 self.assertEqual(got, want)
 
     def test_real_shapes_are_left_alone(self):
-        for host, (got, _, _) in zip(SUB_CLEAN, self.ask_hosts(SUB_CLEAN), strict=True):
+        for host, (got, _) in zip(SUB_CLEAN, self.ask_hosts(SUB_CLEAN), strict=True):
             with self.subTest(host=host):
                 self.assertEqual(got, "")
 
@@ -639,7 +662,7 @@ class LookalikeMatcher(unittest.TestCase):
 
     def test_the_scam_list_sample(self):
         answers = self.ask_hosts([h for h, _ in SCAM_CAUGHT])
-        for (host, want), (got, _, _) in zip(SCAM_CAUGHT, answers, strict=True):
+        for (host, want), (got, _) in zip(SCAM_CAUGHT, answers, strict=True):
             with self.subTest(host=host):
                 self.assertEqual(got, want)
         # Misses known and accepted. If one of these starts to warn, the real
@@ -649,16 +672,21 @@ class LookalikeMatcher(unittest.TestCase):
 
     def test_the_smoke_asks_what_the_rules_answer(self):
         # The browser check's own names, so a change here shows up there.
-        got = self.ask_hosts([h for h, _, _ in smoke_lookalike.SUB])
         self.assertEqual(
-            [(brand, site) for brand, _, site in got],
+            self.ask_hosts([h for h, _, _ in smoke_lookalike.SUB]),
             [(real, site) for _, real, site in smoke_lookalike.SUB],
         )
         ordinary = smoke_lookalike.SUB_ORDINARY
         got = self.ask_hosts(ordinary)
         self.assertEqual([a[0] for a in got], [""] * len(ordinary))
-        # The last four are ones Chromium's rule would stop without us.
-        self.assertEqual([a[1] for a in got[-4:]], [True] * 4)
+        # Chromium's rule finds an address in each of these, and the throttle
+        # drops what it finds only where this says so.
+        shown = smoke_lookalike.SHOWN
+        self.assertEqual(self.ask_shows(shown), [True] * len(shown))
+        self.assertTrue({h for h, _ in shown} <= set(ordinary))
+        copies = [(h, real) for h, real, _ in smoke_lookalike.SUB]
+        copies += smoke_lookalike.TRANSLATED
+        self.assertEqual(self.ask_shows(copies), [False] * len(copies))
         same, other, first = self.ask_hosts(
             [
                 smoke_lookalike.SUB_SAME_SITE,
@@ -667,31 +695,74 @@ class LookalikeMatcher(unittest.TestCase):
             ]
         )
         self.assertTrue(same[0] and other[0])
-        self.assertEqual(same[2], first[2])
-        self.assertNotEqual(other[2], first[2])
+        self.assertEqual(same[1], first[1])
+        self.assertNotEqual(other[1], first[1])
+
+    def test_a_name_given_out_whole_is_the_site(self):
+        # eth.limo is newer than the suffix list in tools/data, so the site is
+        # given here as the browser's own list has it.
+        hosts = smoke_lookalike.WHOLE
+        self.assertEqual(
+            self.ask([f"{h} {h}" for h, _ in hosts]),
+            [f"{real} -" for _, real in hosts],
+        )
+        self.assertEqual(len({h.split(".", 1)[1] for h, _ in hosts}), 1)
+        self.assertEqual(site_of("rnetamask.user.fm"), "rnetamask.user.fm")
 
     def test_services_that_show_other_sites(self):
         yes = [
-            "www-paypal-com.translate.goog",
-            "www.dropbox.com.mcas.ms",
-            "www-linkedin-com.ezproxy.library.ubc.ca",
-            "www-linkedin-com.proxy1.lib.uwo.ca",
-            "github.com.ipaddress.com",
+            ("www-paypal-com.translate.goog", "paypal.com"),
+            ("my--paypal-com.translate.goog", "paypal.com"),
+            ("www-amazon-com-au.translate.goog", "amazon.com"),
+            ("www-amazon-co-uk.translate.goog", "amazon.co.uk"),
+            ("www-paypal-com.cdn.ampproject.org", "paypal.com"),
+            ("www-paypal-com.turbopages.org", "paypal.com"),
+            ("www.dropbox.com.mcas.ms", "dropbox.com"),
+            ("login.microsoftonline.com.us3.mcas.ms", "microsoftonline.com"),
+            ("www-linkedin-com.ezproxy.library.ubc.ca", "linkedin.com"),
+            ("www-linkedin-com.proxy1.lib.uwo.ca", "linkedin.com"),
+            ("www.linkedin.com.libproxy.example.edu", "www.linkedin.com"),
+            ("github.com.ipaddress.com", "github.com"),
         ]
         no = [
             # The service's own page, and names that only look like it.
-            "mcas.ms",
-            "paypal.com.fake-mcas.ms",
-            "paypal.com.mcas.ms.evil.top",
-            # The gateway word is the site's own name, or the first part.
-            "paypal.com.proxy-login.top",
-            "paypal.com.library.top",
-            "proxy.paypal.com.evil.top",
-            "paypal.com.proxypal.evil.top",
-            "www.paypal.com.account-check.xyz",
+            ("mcas.ms", "paypal.com"),
+            ("paypal.com.fake-mcas.ms", "paypal.com"),
+            ("paypal.com.mcas.ms.evil.top", "paypal.com"),
+            # The gateway word is the site's own name.
+            ("paypal.com.proxy-login.top", "paypal.com"),
+            ("paypal.com.library.top", "paypal.com"),
+            ("paypal.com.secure.library.top", "paypal.com"),
+            ("paypal.com.proxypal.evil.top", "paypal.com"),
+            # It comes before the address, as the first part or a later one.
+            ("proxy.paypal.com.evil.top", "paypal.com"),
+            ("www.lib.paypal.com.evil.top", "paypal.com"),
+            ("login.proxy.paypal.com.evil.top", "paypal.com"),
+            ("login.proxy.paypal-com.evil.top", "paypal.com"),
+            ("login.proxy.paypal.com.secure.evil.top", "paypal.com"),
+            ("paypal.com.lib.paypal.com.evil.top", "paypal.com"),
+            ("www.paypal.com.account-check.xyz", "paypal.com"),
+            # A stranger's site, translated: its own name folds in as well.
+            ("www-paypal-com-parcel-fee-net.translate.goog", "paypal.com"),
+            ("paypal-com-parcel--fee-net.translate.goog", "paypal.com"),
+            ("www-paypal-com-top.translate.goog", "paypal.com"),
+            ("www-paypal-com-parcel--fee-net.cdn.ampproject.org", "paypal.com"),
+            ("www-paypal-com-parcel--fee-net.turbopages.org", "paypal.com"),
+            ("www-paypal-com-my--paypal-com.translate.goog", "paypal.com"),
+            ("www-paypal-com-parcel-fee-net.akamaized.net", "paypal.com"),
+            ("www-paypal-com-notpaypal-com.translate.goog", "paypal.com"),
+            ("www.paypal.com.parcel-fee.net.translate.goog", "paypal.com"),
+            # Another address than the one written there, or a misspelt one.
+            ("www-paypal-com.translate.goog", "microsoft.com"),
+            ("www-paypa1-com.translate.goog", "paypal.com"),
         ]
-        self.assertEqual([a[1] for a in self.ask_hosts(yes)], [True] * len(yes))
-        self.assertEqual([a[1] for a in self.ask_hosts(no)], [False] * len(no))
+        self.assertEqual(
+            [c for c, shows in zip(yes, self.ask_shows(yes), strict=True) if not shows],
+            [],
+        )
+        self.assertEqual(
+            [c for c, shows in zip(no, self.ask_shows(no), strict=True) if shows], []
+        )
 
     def test_the_page_names_the_site_when_more_is_in_front(self):
         cases = {
@@ -703,8 +774,9 @@ class LookalikeMatcher(unittest.TestCase):
             "paypa1.com": "-",
             "www.paypa1.com": "-",
             "paypa1-login.github.io": "-",
+            "rnetamask.user.fm": "-",
         }
-        got = [a[2] for a in self.ask_hosts(list(cases))]
+        got = [a[1] for a in self.ask_hosts(list(cases))]
         self.assertEqual(got, list(cases.values()))
 
     def test_the_other_addresses_belong_to_listed_brands(self):
@@ -734,8 +806,14 @@ class ThrottleUsesPrivateRegistries(unittest.TestCase):
     def test_domain_counts_private_registries(self):
         cc = source(SCAM, "lookalike_navigation_throttle.cc")
         self.assertIn("INCLUDE_PRIVATE_REGISTRIES", cc)
-        self.assertIn("IsDomainAndRegistryATopDomain(domain)", cc)
-        self.assertIn("FindLookalikeBrandInAddress(host, domain)", cc)
+        # A platform that gives names out whole (*.eth.limo) leaves no such
+        # name: then the platform's decides, for this question only.
+        self.assertRegex(
+            cc,
+            r"IsDomainAndRegistryATopDomain\(\s*"
+            r"domain\.empty\(\) \? public_domain : domain\)",
+        )
+        self.assertIn("FindLookalikeBrandInAddress(host, site)", cc)
         self.assertNotIn("IsTopDomain(url)", cc)
 
 
@@ -752,7 +830,7 @@ class SubdomainCopiesInTheBrowser(unittest.TestCase):
             "IsHostnameNonUnique(host)",
             "public_domain.empty()",
             "IsSafeTLD(host)",
-            "IsDomainAndRegistryATopDomain(domain)",
+            "IsDomainAndRegistryATopDomain(",
         ):
             with self.subTest(early=early):
                 self.assertLess(find.index(early), first_rule)
@@ -761,14 +839,14 @@ class SubdomainCopiesInTheBrowser(unittest.TestCase):
         cc = source(SCAM, "lookalike_navigation_throttle.cc")
         self.assertRegex(
             cc,
-            r"kTargetEmbedding &&\s+!ShowsOtherSites\(host, domain\)\)",
+            r"kTargetEmbedding &&\s+!ShowsSite\(host, site, matched\)\)",
         )
 
     def test_the_warning_and_the_click_through_use_the_site(self):
         cc = source(SCAM, "lookalike_navigation_throttle.cc")
-        self.assertIn("IsLookalikeAllowed(context, found->domain)", cc)
+        self.assertIn("IsLookalikeAllowed(context, found->site)", cc)
         self.assertRegex(
-            cc, r"Create\(\s+contents, url, found->safe_url, found->domain\)"
+            cc, r"Create\(\s+contents, url, found->safe_url, found->site\)"
         )
         page = source(SCAM, "lookalike_blocking_page.cc")
         self.assertIn("AllowLookalike(context_, domain_);", page)
@@ -782,6 +860,38 @@ class SubdomainCopiesInTheBrowser(unittest.TestCase):
         )
         self.assertIn('", but it is a different site: " + site +', words)
         self.assertIn('". If you know " + site + ", you can continue."', words)
+
+    def test_the_throttle_and_forget_have_one_key(self):
+        """rnetamask.eth.limo: the suffix list leaves no registrable name, and
+        a fallback of the throttle's own ("eth.limo") let every other name on
+        the platform through, with nothing for Forget this site to find."""
+        cc = source(SCAM, "lookalike_navigation_throttle.cc")
+        find = cc.split("FindLookalike(const GURL& url) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertEqual(
+            re.findall(r"std::string site\b.*", find),
+            ["std::string site = GetBlockingSite(url);"],
+        )
+        # Every answer carries it, and no other name of the host.
+        answers = re.findall(r"return Lookalike\{(\w+),", find)
+        self.assertEqual(answers, ["site"] * 3)
+        # The platform's public name is asked about only, never handed on.
+        self.assertEqual(
+            len(re.findall(r"\bpublic_domain\b", find)), 3, "a new use of public_domain"
+        )
+        # Forget this site and the Passport's own question ask for the same.
+        views = os.path.join(CORE, "chromium_src", "chrome", "browser", "ui", "views")
+        bubble = source(views, "boring", "boring_passport_bubble.cc")
+        self.assertRegex(
+            bubble,
+            r"site = boring::GetBlockingSite\(url_\);(?s:.){0,400}?"
+            r"boring::ForgetSite\(",
+        )
+        shield = source(views, "toolbar", "boring_protection_button.cc")
+        self.assertIn("boring::GetBlockingSite(web_contents()->", shield)
+        prefs = source(CORE, "components", "boring", "core", "boring_prefs.cc")
+        key = prefs.split("std::string GetBlockingSite(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("INCLUDE_PRIVATE_REGISTRIES", key)
+        self.assertRegex(key, r"site\.empty\(\)\) \{\s+site = url\.HostNoBrackets\(\);")
 
     def test_forget_this_site_clears_the_site_and_names_under_it(self):
         page = source(SCAM, "lookalike_blocking_page.cc")
@@ -805,7 +915,11 @@ class SubdomainCopiesInTheBrowser(unittest.TestCase):
         self.assertNotIn("FindLookalikeBrand(", cc)
         engaged = cc.split("::OnEngagedSites(", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("LookalikeUrlMatchType::kTargetEmbedding", engaged)
-        self.assertIn("!boring::ShowsOtherSites(", engaged)
+        self.assertRegex(
+            engaged,
+            r"!boring::ShowsSite\(facts_\.url\.host\(\),\s+"
+            r"boring::GetBlockingSite\(facts_\.url\), matched\)",
+        )
         # "a site you use" also for a brand found by its name.
         self.assertIn("is_used(facts_.lookalike_of)", engaged)
         # The brand is looked for first: the engaged sites may answer at once.

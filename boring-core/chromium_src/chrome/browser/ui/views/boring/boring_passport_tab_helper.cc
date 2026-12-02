@@ -662,8 +662,8 @@ void BoringPassportTabHelper::OnEngagedSites(
        // The whole address of a site you use, or of a top site, in front of
        // another site's name ("royalpost.net.parcel-fee.com").
        (type == lookalikes::LookalikeUrlMatchType::kTargetEmbedding &&
-        !boring::ShowsOtherSites(facts_.url.host(),
-                                 boring::GetBlockingSite(facts_.url))))) {
+        !boring::ShowsSite(facts_.url.host(),
+                           boring::GetBlockingSite(facts_.url), matched)))) {
     facts_.lookalike = true;
     facts_.lookalike_of = lookalikes::GetETLDPlusOne(matched);
   }
