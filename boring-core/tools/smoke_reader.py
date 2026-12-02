@@ -5,7 +5,9 @@ Reader view used to need a command line switch. It should be on now.
 Opens an article through the reader URL and checks our own look is
 there: the reading time line, the Aa settings button, the page
 colours, and the short settle-in motion as the article opens (a plain
-fade with reduced motion).
+fade with reduced motion). The title, the text and the Aa button start and
+end on the same edges, and the Aa box is as high as what is in it, under
+its button.
 """
 
 import hashlib
@@ -36,6 +38,52 @@ def reader_url(url, title):
         }
     )
     return "chrome-distiller://" + host + "/?" + query
+
+
+# The column's edges, and the Aa box once it is open. Our own rules, so a
+# size that comes from the article never counts.
+COLUMN = """
+  var box = e => document.querySelector(e).getBoundingClientRect();
+  var content = box('#content'), title = box('#title-holder'), aa = box('#settings-toggle');
+  return {text: [content.left, content.right], title: [title.left, title.right], aa: [aa.right, aa.bottom]};
+"""
+AA_BOX = """
+  var one = s => document.querySelector(s), box = e => e.getBoundingClientRect();
+  var d = box(one('#settings-dialog')), s = box(one('#font-size-selection')), t = box(one('.tickmarks'));
+  var tick = [...document.querySelectorAll('.checkmark')].find(e => e.getClientRects().length);
+  var c = box(tick), k = box(tick.firstElementChild);
+  return {
+    top: d.top, right: d.right, height: d.height,
+    under: d.bottom - box(one('.label-container')).bottom,
+    heading: getComputedStyle(one('#settings-header h1')).fontSize,
+    dots: (t.top + t.bottom - s.top - s.bottom) / 2,
+    tick: [k.left - c.left, k.top - c.top, k.width, k.height],
+  };
+"""
+
+
+def check_column_and_box(b, failures):
+    edges = b.run(COLUMN)
+    print("column edges:", edges)
+    if any(abs(a - z) > 0.5 for a, z in zip(edges["text"], edges["title"])) or abs(
+        edges["aa"][0] - edges["text"][1]
+    ) > 0.5:
+        failures.append("the title, the text and the Aa button do not share their edges")
+    b.run("document.getElementById('settings-toggle').click()")
+    time.sleep(0.5)
+    got = b.run(AA_BOX)
+    print("Aa box:", got)
+    b.run("document.getElementById('close-settings-button').click()")
+    if got["height"] > 200 or not 8 <= got["under"] <= 20:
+        failures.append("the Aa box is higher than what is in it")
+    if abs(got["right"] - edges["aa"][0]) > 0.5 or not 0 < got["top"] - edges["aa"][1] <= 16:
+        failures.append("the Aa box does not open under its button")
+    if got["heading"] != "15px":
+        failures.append("the Aa box's heading has the article title's size")
+    if abs(got["dots"]) > 0.5:
+        failures.append("the size slider's dots are not on its line")
+    if [round(v) for v in got["tick"]] != [0, 0, 16, 16]:
+        failures.append("the tick is not in the middle of its circle")
 
 
 def main():
@@ -81,6 +129,8 @@ def main():
         print("page background:", body_bg)
         print("text column width:", width)
         print("entering motion:", motion)
+
+        check_column_and_box(b, failures)
 
         # The dark theme is picked from the Aa menu. The reader's own
         # script is out of reach from here, so press the menu's option the

@@ -19,6 +19,8 @@ Checked:
 
   - a page that loads an ad and a tracker shows, in the panel, how many
     were blocked and of which kinds, with the same total both ways
+  - the panel's lines start where its title does, and its switches are the
+    design's 34 by 20
   - "Turn off blocking for this site" lets the ad and tracker through,
     and it stays that way when the page is loaded again
   - "Settings for this site" opens the site's settings page
@@ -141,6 +143,13 @@ def accessible_name(element):
     finally:
         if name:
             oleaut32.SysFreeString(name)
+
+
+def rect_of(element):
+    """A control's box on the screen, in pixels: left, top, right, bottom."""
+    r = wintypes.RECT()
+    _call(element, 43, ctypes.addressof(r))  # get_CurrentBoundingRectangle
+    return r
 
 
 class Window:
@@ -282,6 +291,27 @@ def browser_windows(driver_pid):
 
     user32.EnumWindows(ENUMPROC(cb), 0)
     return found
+
+
+def panel_places(hwnd, title, switch):
+    """How far, in DIP, the label of `switch` starts after the panel's title, and
+    the switch's width and height. None when the switch has no label."""
+    scale = (user32.GetDpiForWindow(hwnd) or 96) / 96
+    with Window(hwnd) as w:
+        heading = rect_of(w.elements(lambda n: n == title)[-1])
+        # A switch and its label share a name: the label is the wide one.
+        both = [rect_of(e) for e in w.elements(lambda n: n == switch)]
+    both = sorted((r for r in both if r.right > r.left), key=lambda r: r.right - r.left)
+    if len(both) < 2:
+        return None
+    toggle, label = both[0], both[-1]
+    return {
+        "indent": round((label.left - heading.left) / scale, 1),
+        "switch": [
+            round((toggle.right - toggle.left) / scale, 1),
+            round((toggle.bottom - toggle.top) / scale, 1),
+        ],
+    }
 
 
 def foreground_is_ours(driver_pid):
@@ -595,6 +625,26 @@ def main():
                 # half-made one.
                 time.sleep(1.0)
                 shot(hwnd, "panel")
+                places = None
+                if hwnd:
+                    try:
+                        places = panel_places(
+                            hwnd, f"Blocking is on for {SITE}", "Aggressive blocking"
+                        )
+                    except (LookupError, OSError) as e:
+                        print(f"  could not measure the panel: {e!r}")
+                check(
+                    "the panel's lines start where its title does",
+                    bool(places) and abs(places["indent"]) <= 1,
+                    json.dumps(places),
+                )
+                check(
+                    "the switches are 34 by 20",
+                    bool(places)
+                    and abs(places["switch"][0] - 34) <= 1
+                    and abs(places["switch"][1] - 20) <= 1,
+                    json.dumps(places),
+                )
                 if hwnd:
                     with Window(hwnd) as w:
                         w.press(lambda n: n == "Turn off blocking for this site")

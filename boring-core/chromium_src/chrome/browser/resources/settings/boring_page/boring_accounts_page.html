@@ -24,23 +24,29 @@
       .footer {
         color: var(--boring-muted);
         font-size: 13px;
-        margin: 0 0 4px;
+        margin: 0 0 12px;
         padding-block-start: 4px;
         padding-inline: var(--cr-section-padding);
       }
 
       .footer {
         font-size: 12px;
+        margin-block-end: 4px;
         padding-block: 12px 14px;
       }
 
+      /* In by a margin, not a padding, so the line is as long as the words
+         and buttons, like every other line in Settings. .add too. In a
+         narrow window the buttons go under the name: the row is 56px high
+         with one line, 40px of button and 8px above and below. */
       .account {
         align-items: center;
         border-top: 1px solid var(--boring-line);
         display: flex;
-        gap: 12px;
-        min-height: 56px;
-        padding-inline: var(--cr-section-padding);
+        flex-wrap: wrap;
+        gap: 8px 12px;
+        margin-inline: var(--cr-section-padding);
+        padding-block: 8px;
       }
 
       .circle {
@@ -57,7 +63,7 @@
 
       .text {
         display: flex;
-        flex: 1;
+        flex: 1 1 120px;
         flex-direction: column;
         min-width: 0;
       }
@@ -81,9 +87,21 @@
         gap: 6px;
       }
 
+      .actions {
+        justify-content: flex-end;
+        margin-inline-start: auto;
+      }
+
       .rename {
         align-items: center;
         flex: 1;
+      }
+
+      /* No room is kept under the fields for a message: the rename row has
+         none, and the Other form shows its own below (#otherError). */
+      .rename cr-input,
+      .other cr-input {
+        --cr-input-error-display: none;
       }
 
       .rename cr-input {
@@ -96,7 +114,8 @@
         display: flex;
         flex-direction: column;
         gap: 8px;
-        padding: 12px var(--cr-section-padding) 14px;
+        margin-inline: var(--cr-section-padding);
+        padding: 12px 0 14px;
       }
 
       .add-label {
@@ -113,7 +132,8 @@
 
       .other {
         display: grid;
-        gap: 10px;
+        gap: 16px;
+        margin-block-start: 12px;
       }
 
       .error {
@@ -156,8 +176,9 @@
           <template is="dom-if"
               if="[[isRenaming_(item.id, renamingId_)]]" restamp>
             <div class="rename">
-              <cr-input id="renameInput" label="Name" value="{{renameValue_}}"
-                  maxlength="40" spellcheck="false"></cr-input>
+              <cr-input id="renameInput" aria-label="Name"
+                  value="{{renameValue_}}" maxlength="40" spellcheck="false">
+              </cr-input>
               <cr-button class="action-button" on-click="onRenameSave_">
                 Save
               </cr-button>

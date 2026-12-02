@@ -18,6 +18,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/views/boring/boring_forget.h"
 #include "components/boring/adblock/adblock_service.h"
 #include "components/boring/adblock/blocked_counts.h"
@@ -34,13 +35,17 @@
 #include "content/public/browser/web_contents.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/accessibility/ax_enums.mojom.h"
+#include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/text_utils.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/animation/ink_drop.h"
 #include "ui/views/border.h"
@@ -65,16 +70,76 @@ namespace {
 // enough and it stops as soon as there is an answer.
 constexpr base::TimeDelta kWhileLoading = base::Seconds(1);
 
-// The panel is one calm column.
+// The panel is one calm column. Every line starts 24 from the edge, where the
+// bubble's title does (INSETS_DIALOG, popover-shape.patch): 12 around the
+// rows, and 12 inside them for their hover.
 constexpr int kPanelWidth = 300;
+constexpr int kRowInset = 12;
+constexpr int kContentsInset = 24 - kRowInset;
+// The size of text in all our pop-ups: 13 on a 20 line.
+constexpr views::style::TextStyle kTextStyle = views::style::STYLE_BODY_3;
+// Buttons in our pop-ups, as drawn.
+constexpr int kButtonHeight = 36;
+
+// The compiled design's switch, as in Customize toolbar and unlike Chromium's
+// 26 by 16: a 34 by 20 track and a 16 knob, 2 from its edge on or off.
+constexpr gfx::Size kSwitchSize(34, 20);
+constexpr int kSwitchKnobInset = 2;
+
+// As drawn: 10 either side of the shield and its word, 7 between the two.
+constexpr int kSidePadding = 10;
+constexpr int kShieldWordGap = 7;
+
+// The word goes when the address field would come out narrower than this
+// beside it, the width under which the Bar's Ctrl+K hint goes too, and is
+// back once there is a little more, so that no width can make it flicker.
+// With side tabs in a 1280 wide window the field has 393, so the word stays
+// there with two more buttons in the row (34 each).
+constexpr int kFieldBesideWord = 320;
+constexpr int kFieldSlack = 8;
 
 // The shield from the approved icon set, drawn in the state's colour.
-constexpr int kShieldSize = 16;
-
 ui::ImageModel MakeShieldImageModel(const gfx::VectorIcon& icon,
-                                    ui::ColorId color_id) {
-  return ui::ImageModel::FromVectorIcon(icon, color_id, kShieldSize);
+                                    ui::ColorId color_id,
+                                    int size) {
+  return ui::ImageModel::FromVectorIcon(icon, color_id, size);
 }
+
+class PanelSwitch : public views::ToggleButton {
+  METADATA_HEADER(PanelSwitch, views::ToggleButton)
+
+ public:
+  explicit PanelSwitch(PressedCallback callback)
+      : views::ToggleButton(std::move(callback)) {
+    SetInnerBorderEnabled(false);
+  }
+
+  // views::ToggleButton:
+  gfx::Size CalculatePreferredSize(
+      const views::SizeBounds& available_size) const override {
+    return kSwitchSize;
+  }
+
+ protected:
+  // views::ToggleButton:
+  gfx::Rect GetTrackBounds() const override {
+    gfx::Rect track = GetContentsBounds();
+    track.ClampToCenteredSize(kSwitchSize);
+    return track;
+  }
+  gfx::Rect GetThumbBounds() const override {
+    gfx::Rect knob = GetTrackBounds();
+    knob.Inset(kSwitchKnobInset);
+    knob.Offset(static_cast<int>(GetAnimationProgress() *
+                                 (knob.width() - knob.height())),
+                0);
+    knob.set_width(knob.height());
+    return knob;
+  }
+};
+
+BEGIN_METADATA(PanelSwitch)
+END_METADATA
 
 // A plain row that acts, like a menu item: full width, left aligned,
 // hover and focus shown by the ink drop.
@@ -84,7 +149,8 @@ views::LabelButton* AddActionRow(views::View* parent,
   auto* row = parent->AddChildView(
       std::make_unique<views::LabelButton>(std::move(callback), text));
   row->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  row->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(8, 12)));
+  row->SetLabelStyle(kTextStyle);
+  row->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(6, kRowInset)));
   views::InkDrop::Get(row)->SetMode(views::InkDropHost::InkDropMode::ON);
   row->SetHasInkDropActionOnClick(true);
   views::InstallRoundRectHighlightPathGenerator(row, gfx::Insets(), 6);
@@ -99,14 +165,16 @@ views::ToggleButton* AddToggleRow(views::View* parent,
                                   views::Button::PressedCallback callback) {
   auto* row = parent->AddChildView(std::make_unique<views::View>());
   auto* layout = row->SetLayoutManager(std::make_unique<views::BoxLayout>(
-      views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(6, 12), 12));
+      views::BoxLayout::Orientation::kHorizontal,
+      gfx::Insets::VH(6, kRowInset), 12));
   layout->set_cross_axis_alignment(
       views::BoxLayout::CrossAxisAlignment::kCenter);
-  auto* label = row->AddChildView(std::make_unique<views::Label>(text));
+  auto* label = row->AddChildView(std::make_unique<views::Label>(
+      text, views::style::CONTEXT_LABEL, kTextStyle));
   label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   layout->SetFlexForView(label, 1);
-  auto* toggle = row->AddChildView(
-      std::make_unique<views::ToggleButton>(std::move(callback)));
+  auto* toggle =
+      row->AddChildView(std::make_unique<PanelSwitch>(std::move(callback)));
   toggle->SetIsOn(is_on);
   toggle->GetViewAccessibility().SetName(text);
   return toggle;
@@ -136,16 +204,17 @@ void AddBlockedSummary(views::View* parent, const boring::BlockedTotals& totals)
       }
     }
   }
-  auto add = [&](const std::u16string& text, int style) {
+  auto add = [&](const std::u16string& text, ui::ColorId color) {
     auto* label = parent->AddChildView(std::make_unique<views::Label>(
-        text, views::style::CONTEXT_LABEL, style));
+        text, views::style::CONTEXT_LABEL, kTextStyle));
+    label->SetEnabledColor(color);
     label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
     label->SetMultiLine(true);
-    label->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(2, 12)));
+    label->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(2, kRowInset)));
   };
-  add(headline, views::style::STYLE_PRIMARY);
+  add(headline, ui::kColorLabelForeground);
   if (!kinds.empty()) {
-    add(kinds, views::style::STYLE_SECONDARY);
+    add(kinds, ui::kColorLabelForegroundSecondary);
   }
   parent->AddChildView(std::make_unique<views::Separator>())
       ->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(4, 0)));
@@ -158,9 +227,11 @@ std::unique_ptr<views::View> MakeForgetConfirm(
     views::Button::PressedCallback cancel) {
   auto view = std::make_unique<views::View>();
   view->SetLayoutManager(std::make_unique<views::BoxLayout>(
-      views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(6, 12), 8));
+      views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(6, kRowInset),
+      8));
   auto* question = view->AddChildView(std::make_unique<views::Label>(
-      u"Forget this site? You will be signed out of it."));
+      u"Forget this site? You will be signed out of it.",
+      views::style::CONTEXT_LABEL, kTextStyle));
   question->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   question->SetMultiLine(true);
   auto* buttons = view->AddChildView(std::make_unique<views::View>());
@@ -173,6 +244,10 @@ std::unique_ptr<views::View> MakeForgetConfirm(
       ->AddChildView(
           std::make_unique<views::MdTextButton>(std::move(forget), u"Forget"))
       ->SetStyle(ui::ButtonStyle::kProminent);
+  for (views::View* button : buttons->children()) {
+    button->SetPreferredSize(
+        gfx::Size(button->GetPreferredSize().width(), kButtonHeight));
+  }
   return view;
 }
 
@@ -208,15 +283,10 @@ BoringProtectionButton::BoringProtectionButton(BrowserWindowInterface* browser)
                           base::Unretained(this)));
   FollowActiveTab();
 
-  // boring: the reference's Protection control is 10 DIP of horizontal
-  // padding around the shield and the word, 7 DIP between them, the shield
-  // first (a toolbar button puts its image last unless told otherwise),
-  // and 13px text at weight 500, as drawn, the weight of Forget beside it, not a generic toolbar button's sizing. Comes after
-  // UpdateState() because SetLabelSideSpacing() only adds space when
-  // there is already text to space away from, and this button always
-  // has some (see ReadState(): every branch leaves a non-empty label).
-  SetLayoutInsets(gfx::Insets::VH(0, 10));
-  SetLabelSideSpacing(7);
+  // boring: the shield first (a toolbar button puts its image last unless
+  // told otherwise), 7 DIP to the word, and 13px text at weight 500, as
+  // drawn, the weight of Forget beside it. The padding is UpdateState()'s.
+  SetImageLabelSpacing(kShieldWordGap);
   SetHorizontalAlignment(gfx::ALIGN_LEFT);
   const gfx::FontList& current_font = label()->font_list();
   label()->SetFontList(
@@ -252,6 +322,36 @@ bool BoringProtectionButton::HandleAccessibleAction(
     return true;
   }
   return ToolbarButton::HandleAccessibleAction(action_data);
+}
+
+void BoringProtectionButton::UpdateColorsAndInsets() {
+  ToolbarButton::UpdateColorsAndInsets();
+  // Chromium's puts the word back in its own colour at every new size.
+  if (word_color_) {
+    SetEnabledTextColors(*word_color_);
+  }
+}
+
+int BoringProtectionButton::WordWidth() const {
+  // With the word: 10, the icon, 7, the word, 10. Without: the round button.
+  return 2 * kSidePadding + GetIconSize() + kShieldWordGap +
+         gfx::GetStringWidth(word_, label()->font_list()) -
+         GetLayoutConstant(LayoutConstant::kToolbarButtonHeight);
+}
+
+void BoringProtectionButton::FitBesideField(int field_width) {
+  if (field_width <= 0) {
+    return;
+  }
+  // What the field has, or would have, beside the word. It gets exactly what
+  // the word gives up, so hiding it never brings it back.
+  const int beside_word = field_width - (word_hidden_ ? WordWidth() : 0);
+  const bool hide =
+      beside_word < kFieldBesideWord + (word_hidden_ ? kFieldSlack : 0);
+  if (word_hidden_ != hide) {
+    word_hidden_ = hide;
+    UpdateState();
+  }
 }
 
 void BoringProtectionButton::FollowActiveTab() {
@@ -349,7 +449,7 @@ void BoringProtectionButton::UpdateState() {
     label = u"Protected";
     // As drawn: the word in the toolbar's ink, the shield in the ok green
     // (kColorBoringOk, from cui-colours.patch).
-    color_id = kColorToolbarButtonText;
+    color_id = kColorToolbarText;
     icon_color_id = kColorBoringOk;
     SetTooltipText(u"Protection is on. Scam sites and ads are blocked.");
     accessible_name = u"Protection, on";
@@ -359,7 +459,9 @@ void BoringProtectionButton::UpdateState() {
     accessible_name = u"Protection, starting up";
   }
 
-  SetText(label);
+  word_ = label;
+  word_color_ = color_id;
+  SetText(word_hidden_ ? std::u16string() : word_);
   // After SetText(), which sets the accessible name to the label: the
   // label alone ("Protection") would not tell a screen reader the state.
   GetViewAccessibility().SetName(accessible_name);
@@ -368,7 +470,16 @@ void BoringProtectionButton::UpdateState() {
                 MakeShieldImageModel(state_ == State::kWorking
                                          ? kBoringProtectionOnIcon
                                          : kBoringProtectionIcon,
-                                     icon_color_id.value_or(color_id)));
+                                     icon_color_id.value_or(color_id),
+                                     GetIconSize()));
+  // As high as the row's other buttons, 6 + the 20 icon + 6, and without its
+  // word a round one like them. After the word the padding is 2 here and the
+  // 8 (half the corner of a 32 high button) ToolbarButton adds: 10 as before
+  // the shield.
+  const int above = ::GetLayoutInsets(TOOLBAR_BUTTON).top();
+  SetLayoutInsets(word_hidden_
+                      ? gfx::Insets(above)
+                      : gfx::Insets::TLBR(above, kSidePadding, above, 2));
 
   // Ask again only while there is nothing to report yet.
   if (state_ == State::kLoading) {
@@ -428,7 +539,8 @@ void BoringProtectionButton::ShowPanel() {
 
   auto contents = std::make_unique<views::View>();
   contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
-      views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(0, 8), 2));
+      views::BoxLayout::Orientation::kVertical,
+      gfx::Insets::VH(0, kContentsInset), 2));
 
   // boring: what was blocked here, so a broken page can be explained.
   if (!off) {

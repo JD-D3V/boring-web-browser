@@ -31,7 +31,6 @@
 namespace {
 
 // Sizes from the design (Window.dc.html, the side tabs "New tab" row).
-constexpr int kRadius = 8;
 constexpr int kSidePadding = 10;
 constexpr int kGap = 10;
 constexpr int kPlusSize = 15;
@@ -56,6 +55,9 @@ BoringNewTabRow::BoringNewTabRow(BrowserWindowInterface* browser)
   auto* plus = AddChildView(std::make_unique<views::ImageView>());
   plus->SetImage(ui::ImageModel::FromVectorIcon(
       kBoringPlusIcon, kColorBoringShelfHeading, kPlusSize));
+  // 1 above the 15 plus makes 16 in the 32 inside the ring, so its middle
+  // is on the middle of the words, as in the Shelf's rows (shelf_row.cc).
+  plus->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(1, 0, 0, 0)));
   plus->SetCanProcessEventsWithinSubtree(false);
 
   auto* label = AddChildView(std::make_unique<views::Label>(u"New tab"));
@@ -90,6 +92,9 @@ BoringNewTabRow::BoringNewTabRow(BrowserWindowInterface* browser)
     shortcut->SetCanProcessEventsWithinSubtree(false);
     shortcut->SetSubpixelRenderingEnabled(false);
     SetFont(shortcut, 12);
+    // On the words' baseline, as a Shelf row's note (shelf_row.cc).
+    shortcut->SetBorder(
+        views::CreateEmptyBorder(gfx::Insets::TLBR(2, 0, 0, 0)));
   }
 
   // The click runs the new tab action, the one the old button ran.

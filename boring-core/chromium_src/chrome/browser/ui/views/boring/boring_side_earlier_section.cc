@@ -27,6 +27,7 @@
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/border.h"
 #include "ui/views/controls/button/label_button.h"
+#include "ui/views/controls/focus_ring.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/controls/scroll_view.h"
 #include "ui/views/layout/box_layout.h"
@@ -36,8 +37,10 @@
 
 namespace {
 
-// Screen C09: 18 px between sections, 2 px between rows.
-constexpr int kGapAbove = 10;
+// Screen C09: 18 px between sections, 2 px between rows. The column the
+// section is in collapses margins, so this is the whole gap: the list's own
+// 8 below it does not add to it.
+constexpr int kGapAbove = 18;
 constexpr int kRowGap = 2;
 
 // The section of each window, so the Earlier commands can find it.
@@ -230,6 +233,12 @@ void BoringSideEarlierSection::Rebuild() {
             base::BindRepeating(&BoringSideEarlierSection::OnRow,
                                 base::Unretained(this), item.id),
             item.icon ? *item.icon : kBoringDocIcon, item.title, item.meta));
+    if (expanded_) {
+      // The box clips at the rows' edges, so the ring is drawn inside the
+      // row, 1 to 3 in, all four sides of it.
+      views::FocusRing::Get(row)->SetOutsetFocusRingDisabled(true);
+      views::FocusRing::Get(row)->SetHaloInset(1);
+    }
     if (!first_row_) {
       first_row_ = row;
     }

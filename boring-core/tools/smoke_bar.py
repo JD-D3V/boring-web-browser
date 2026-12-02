@@ -18,7 +18,9 @@ is sent to the OS as input; windows are placed off screen; every launch has
      same headers in order and the title as text, not markup, then the two
      key hints; its rows are 38px with 7px corners, the selected one on the
      sel token with the moon glyph and "Enter" (no other row says Enter),
-     and headers are 11.5px at 600. Its picture goes beside C06. The net log
+     and headers are 11.5px at 600. Each row's words stand on the middle of
+     its glyph, and the field's icon, words and "Esc to close" stand over the
+     rows' glyphs, words and hints. Its picture goes beside C06. The net log
      of the run holds no address but our own local server.
   2. Same profile: switching to the hostile tab from Open tabs keeps the
      tab count and the colour scheme.
@@ -113,6 +115,7 @@ POPUP_LOOK = r"""(() => {
   };
   walk(document);
   const look = {rows: [], header: null};
+  const pen = document.createElement('canvas').getContext('2d');
   for (const m of all.filter(e => e.localName === 'cr-searchbox-match')) {
     const box = m.shadowRoot.querySelector('.container');
     const icon = m.shadowRoot.querySelector('#icon');
@@ -126,6 +129,19 @@ POPUP_LOOK = r"""(() => {
         .filter(e => e && e.textContent.trim() &&
                 getComputedStyle(e).display !== 'none');
     const site = m.shadowRoot.querySelector('#primaryText[boring-site] > .dim');
+    // The middle of the title's capitals: a mark on its baseline, less half
+    // a capital. An Open tabs row lays its title out in a span of its own.
+    const words = m.shadowRoot.querySelector('#primaryText');
+    const line = words.hasAttribute('boring-site') ? words.firstElementChild : words;
+    const mark = document.createElement('span');
+    mark.style.cssText = 'display:inline-block;width:0;height:0';
+    line.appendChild(mark);
+    const baseline = mark.getBoundingClientRect().bottom;
+    mark.remove();
+    const font = getComputedStyle(line);
+    pen.font = `${font.fontWeight} ${font.fontSize} ${font.fontFamily}`;
+    const capitals = baseline - pen.measureText('H').actualBoundingBoxAscent / 2;
+    const glyph = icon.getBoundingClientRect();
     look.rows.push({
       selected: m.hasAttribute('selected'),
       height: box.getBoundingClientRect().height,
@@ -134,6 +150,9 @@ POPUP_LOOK = r"""(() => {
       mask: iconBox ? getComputedStyle(iconBox).webkitMaskImage : '',
       enter: !!enter && getComputedStyle(enter).display !== 'none',
       hintGap: hints.map(e => Math.round(right - e.getBoundingClientRect().right)),
+      glyphLeft: glyph.left,
+      wordsLeft: words.getBoundingClientRect().left,
+      wordsAbove: glyph.top + glyph.height / 2 - capitals,
       site: site ? {text: site.textContent,
                     width: site.getBoundingClientRect().width} : null,
     });
@@ -185,16 +204,19 @@ class PageServer(http.server.ThreadingHTTPServer):
 
 def parse_report(text):
     """{"rows": [(header, title, meta, selected)], "state": {label: {...}},
-    "after": {...}, "open": str}; None until the closing "end" line."""
+    "columns": {...}, "after": {...}, "open": str}; None until the closing
+    "end" line."""
     lines = text.splitlines()
     if "end" not in lines:
         return None
-    out = {"rows": [], "state": {}, "after": {}, "open": ""}
+    out = {"rows": [], "state": {}, "columns": {}, "after": {}, "open": ""}
     for line in lines:
         kind, _, rest = line.partition("\t")
         fields = rest.split("\t")
         if kind == "row" and len(fields) == 4:
             out["rows"].append((fields[0], fields[1], fields[2], fields[3] == "selected"))
+        elif kind == "columns":
+            out["columns"] = {k: int(v) for k, v in (f.split("=", 1) for f in fields)}
         elif kind == "state":
             out["state"][fields[0]] = dict(f.split("=", 1) for f in fields[1:] if "=" in f)
         elif kind == "after":
@@ -327,9 +349,11 @@ def main():
             grab(hwnd, str(out / f"bar-window-{name}.png"))
         return session
 
-    def check_look(session, dark):
+    def check_look(session, dark, columns):
         """Row height, corners, the selected row's sel colour, the header,
-        the moon glyph and "Enter" on the selected Do row only."""
+        the moon glyph and "Enter" on the selected Do row only; the words on
+        the middle of their glyph, and the rows' columns under the field's
+        own icon, words and hint (`columns`, from the hook)."""
         mode = "dark" if dark else "light"
         look = cdp.evaluate(session, POPUP_LOOK) or {"rows": [], "header": None}
         print(f"results look, {mode}:", look)
@@ -348,6 +372,16 @@ def main():
         checks(f"{mode}: every hint sits at its row's right end (10px inside)",
                all(all(g <= 12 for g in r["hintGap"]) for r in rows),
                str([r["hintGap"] for r in rows]))
+        checks(f"{mode}: every row's words stand on the middle of its glyph",
+               bool(rows) and all(abs(r["wordsAbove"]) <= 0.75 for r in rows),
+               str([round(r["wordsAbove"], 2) for r in rows]))
+        # The results page starts 6 DIP ahead of the field (the card's own
+        # padding), so its 16 and 44 are the field's 10 and 38.
+        under = {(round(r["glyphLeft"]) - 6, round(r["wordsLeft"]) - 6) for r in rows}
+        checks(f"{mode}: the field's icon and words stand over the rows' own",
+               under == {(columns.get("icon"), columns.get("text"))}, f"{under} {columns}")
+        checks(f"{mode}: Esc to close ends over the rows' hints, 10 in",
+               columns.get("hint") == 10 and {g for r in rows for g in r["hintGap"]} == {10}, str(columns))
         sites = [r["site"] for r in rows if r["site"]]
         checks(f"{mode}: an Open tabs row shows its site whole beside the title",
                # An empty list is a failure: nothing was checked. The dark
@@ -410,7 +444,7 @@ def main():
             checks("no text on the results page says Chrome", not bad, str(bad))
             checks("the results page shows both key hints under the rows",
                    all(f in seen["texts"] for f in FOOTER), str(seen["texts"][-4:]))
-            check_look(session, dark=False)
+            check_look(session, dark=False, columns=report["columns"])
         stop()
         hosts = net_log_hosts(net_log)
         print("hosts in the net log:", hosts)
@@ -507,7 +541,7 @@ def main():
         no_banned(rows, "dark")
         session = photograph("dark", dark=True)
         if session:
-            check_look(session, dark=True)
+            check_look(session, dark=True, columns=report["columns"])
         stop()
 
         # 6. Dusk is always dark: no dark or light row.

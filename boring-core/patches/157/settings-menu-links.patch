@@ -23,7 +23,7 @@ diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.css b
  }
  
  :host-context([settings-refresh-2026]) .cr-nav-menu-item {
-@@ -54,10 +69,15 @@
+@@ -54,36 +69,128 @@
  }
  
  #menu {
@@ -41,7 +41,16 @@ diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.css b
  }
  
  :host-context([settings-refresh-2026]) #menu {
-@@ -70,20 +90,98 @@
+   min-width: initial;
+ }
+ 
++/* boring: as high as the 14px line of the words, so this entry is as high
++   as the others, and 8px after them. */
+ #extensionsLink > .cr-icon {
++  --cr-icon-size: 14px;
+   height: var(--cr-icon-size);
+-  margin-inline-end: 14px;  /* 16px - 2px from margin for outline. */
++  margin-inline: 8px 0;
    width: var(--cr-icon-size);
  }
  
@@ -71,6 +80,8 @@ diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.css b
 +  padding-block-start: 11px;
 +  padding-inline-end: 12px;
 +  padding-inline-start: 12px;
++  /* Scrolled into view with its focus ring: 2px wide, 2px away. */
++  scroll-margin: 4px;
 +  white-space: nowrap;
 +  width: 100%;
 +}
@@ -112,7 +123,8 @@ diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.css b
 -  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
 +  border-bottom: 1px solid var(--boring-line);
    margin-bottom: 8px;
-   margin-top: 8px;
+-  margin-top: 8px;
++  margin-top: 3px;  /* 8px with the 5px under the entry above. */
  }
  
 -@media (prefers-color-scheme: dark) {
@@ -131,6 +143,9 @@ diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.css b
 +       actually scroll, instead of forcing the sidebar wider. */
 +    min-width: 0;
 +    overflow-x: auto;
++    /* Room for an entry's focus ring: 2px wide, 2px away. */
++    padding: 4px;
++    scrollbar-width: thin;
 +  }
 +
 +  .cr-nav-menu-item {
@@ -141,6 +156,7 @@ diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.css b
  
 -  .menu-separator {
 -    border-bottom: var(--cr-separator-line);  /* override */
++  .menu-separator,
 +  .nav-group {
 +    display: none;
    }

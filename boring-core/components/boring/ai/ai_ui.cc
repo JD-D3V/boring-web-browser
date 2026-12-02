@@ -51,6 +51,9 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     --warning-soft: light-dark(#fbebe4, #412f28);
   }
   * { box-sizing: border-box; }
+  /* The page gets longer and shorter as a service is chosen. The scroll
+     bar's room is kept on both sides, so the column never moves. */
+  html { scrollbar-gutter: stable both-edges; }
   body { font: 14px/1.6 "Segoe UI", system-ui, sans-serif; margin: 0;
          background: var(--surface); color: var(--ink);
          padding: 3em 1.5em; display: flex; justify-content: center; }
@@ -70,11 +73,16 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     border: 1px solid var(--field); background: var(--paper);
     color: var(--ink); border-radius: 6px; font: inherit; font-weight: normal;
     margin-top: 0.4em; padding: 0.6em 0.8em; width: 100%; height: 40px; }
-  .radio { align-items: flex-start; display: flex; gap: 0.7em;
-           margin: 0.8em 0; cursor: pointer; }
-  .radio input { margin-top: 0.3em; accent-color: var(--accent); }
-  .radio .what { font-weight: 600; font-size: 13px; }
+  /* The same rows as .check-row on the Protection page. */
+  .radio { align-items: center; display: flex; gap: 10px; margin: 12px 0;
+           font-size: 13px; cursor: pointer; }
+  .radio input { width: 18px; height: 18px; margin: 0; flex: none;
+                 accent-color: var(--accent); cursor: pointer; }
   .why { color: var(--muted); font-size: 0.85em; }
+  /* What ends a panel leaves the space under it to the panel's padding. */
+  .panel > .radio:last-child, .panel > .field-row:last-child,
+  .panel > .why { margin-bottom: 0; }
+  #forget-key { margin-top: 12px; }
   .warn-text { color: var(--warning); font-size: 12px; margin: 0.6em 0 0; }
   .saved { color: var(--accent); font-weight: 600; font-size: 13px;
            margin-inline-start: 1em; }
@@ -89,7 +97,8 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                  text-align: left; min-height: 0; }
   .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px;
              align-items: center; }
-  .information { padding: 16px 18px; background: var(--soft);
+  /* 22px: a panel's 21px (1.5em) and its 1px edge, so the words line up. */
+  .information { padding: 16px 22px; background: var(--soft);
                  border-radius: 8px; color: var(--ink); font-size: 13px;
                  line-height: 1.6; margin-top: 24px; }
   .warning-note { background: var(--warning-soft); }
@@ -117,7 +126,8 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                                border-radius: 9px; margin: 24px 0; }
   #ask .summary-destination p { margin: 8px 0 0; font-size: 13px; }
   #summary { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 16px; }
-  #summary-settings { margin-bottom: 1.5em; }
+  /* 12px, the gap between buttons in .actions above it. */
+  #summary-settings { margin: 12px 0 1.5em; }
   @media (prefers-reduced-motion: reduce) {
     .primary, .secondary, .text-button { transition: none; }
     .primary:active, .secondary:active, .text-button:active { transform: none; }
@@ -146,27 +156,27 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     <h2>Service</h2>
     <div class="radio">
       <input type="radio" name="provider" id="p-off" value="off">
-      <label for="p-off"><span class="what">Off</span></label>
+      <label for="p-off">Off</label>
     </div>
     <div class="radio">
       <input type="radio" name="provider" id="p-ollama" value="ollama">
-      <label for="p-ollama"><span class="what">Ollama on this computer</span></label>
+      <label for="p-ollama">Ollama on this computer</label>
     </div>
     <div class="radio">
       <input type="radio" name="provider" id="p-gemini" value="gemini">
-      <label for="p-gemini"><span class="what">Google Gemini</span></label>
+      <label for="p-gemini">Google Gemini</label>
     </div>
     <div class="radio">
       <input type="radio" name="provider" id="p-openai" value="openai">
-      <label for="p-openai"><span class="what">OpenAI</span></label>
+      <label for="p-openai">OpenAI</label>
     </div>
     <div class="radio">
       <input type="radio" name="provider" id="p-openrouter" value="openrouter">
-      <label for="p-openrouter"><span class="what">OpenRouter</span></label>
+      <label for="p-openrouter">OpenRouter</label>
     </div>
     <div class="radio">
       <input type="radio" name="provider" id="p-groq" value="groq">
-      <label for="p-groq"><span class="what">Groq</span></label>
+      <label for="p-groq">Groq</label>
     </div>
   </div>
 

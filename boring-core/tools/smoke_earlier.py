@@ -12,7 +12,9 @@ What it asserts (nothing is asserted that was not looked at):
      day: no tab closes, no "Boring Earlier Tabs" file, no chip.
   2. Switched on (pref seeded): background tabs move after the shortened
      day, the active tab stays, the file exists and parses, every entry is a
-     web address, the chip is named "Earlier N".
+     web address, the chip is named "Earlier N". The chip sits on the tabs'
+     own middle line, its word too, 8 DIP after the last tab and 4 before the
+     New tab button (strip_checks.py).
   3. Never moves: a tab with a leave-this-site handler, and a chrome:// tab,
      stay open while others move.
   4. Incognito: with the switch on, a private window records nothing (no
@@ -49,6 +51,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import page_checks
+import smoke_sidetabs
+import strip_checks
 from capture_native import frame_window, grab
 from drive import CHROME, Browser
 from smoke_local import Checks
@@ -313,6 +317,12 @@ def scenario_on(base, out, captures, checks):
             count = chip_count(names_of(DRIVER_PID[0]))
             checks("on: the chip is named Earlier and the count", count == len(entries),
                    f"chip {count}, file {len(entries)}")
+            facts = strip_checks.strip_facts(*strip_checks.read_window(
+                frame_window(CHROME, under=DRIVER_PID[0]), Path(out) / "earlier-chip.png"))
+            for key in ("chip", "chip_word", "tab_to_chip", "chip_to_plus"):
+                checks(f"on: the chip's place: {key} was found", facts[key] is not None, str(facts))
+            for what, holds in strip_checks.strip_ok(facts).items():
+                checks(f"on: tab strip: {what}", holds, str(facts))
             # The pop-up opened by --boring-open-earlier.
             wait_for(lambda: "Clear earlier tabs" in popup_names(pid), 10)
             names = popup_names(pid)
@@ -473,6 +483,43 @@ def side_section(names, titles):
     }
 
 
+def room_above(rects, heading, scale):
+    """DIP from the lowest row over `heading` in the side list to it: the named
+    controls at least 150 wide and no more than 34 high whose bottom is above
+    it, in its own column. None when there is none. Pure."""
+    over = [r[3] for _t, r in rects
+            if r[3] <= heading[1] and r[0] >= heading[0] - 2 and r[0] < heading[2]
+            and r[2] - r[0] >= 150 * scale and 20 * scale <= r[3] - r[1] <= 34 * scale]
+    return (heading[1] - max(over)) / scale if over else None
+
+
+def ring_sides(w, bgra, row, scale):
+    """The sides of `row` (left, top, right, bottom in the bitmap) that have a
+    line drawn within 4 DIP inside their edge, as a word: "top bottom left
+    right" for a whole ring. Pure."""
+    at, near = smoke_sidetabs.pixel, smoke_sidetabs.near
+    deep, clear = round(4 * scale), round(6 * scale)
+    x, y = row[0] + (row[2] - row[0]) * 6 // 10, (row[1] + row[3]) // 2
+    found = []
+    for side, line, ground in (
+        ("top", [(x, row[1] + d) for d in range(deep)], (x, row[1] + clear)),
+        ("bottom", [(x, row[3] - 1 - d) for d in range(deep)], (x, row[3] - 1 - clear)),
+        ("left", [(row[0] + d, y) for d in range(deep)], (row[0] + clear, y)),
+        ("right", [(row[2] - 1 - d, y) for d in range(deep)], (row[2] - 1 - clear, y)),
+    ):
+        under = at(w, bgra, *ground)
+        if any(not near(at(w, bgra, *p), under, 40) for p in line):
+            found.append(side)
+    return " ".join(found)
+
+
+def text_step(w, bgra, one, other):
+    """Pixels from the first ink in `one` to the first ink in `other`, across.
+    None when either is empty. Pure."""
+    a, b = (smoke_sidetabs.ink_box(w, bgra, box, 70) for box in (one, other))
+    return b[0] - a[0] if a and b else None
+
+
 def scenario_side(base, checks):
     """Side tabs on, Earlier on: a tab moves, the section shows its row,
     pressing the row reopens the tab and the row goes."""
@@ -499,6 +546,12 @@ def scenario_side(base, checks):
             if len(entries) > 1:
                 checks("side tabs: Show all N under the row", state["show_all"] == f"Show all {len(entries)}",
                        str(state["show_all"]))
+            # Screen C09: 18 between the sections.
+            _w, _bgra, rects, _client, scale = smoke_sidetabs.picture_of(pid)
+            heading = smoke_sidetabs.first_rect(rects, lambda t: t == "Earlier")
+            room = room_above(rects, heading, scale) if heading else None
+            checks("side tabs: Earlier is 18 DIP under the last tab", room is not None and abs(room - 18) <= 1.2,
+                   f"{room} DIP")
             if not state["rows"]:
                 checks("side tabs: a row to press", False)
                 return
@@ -562,6 +615,19 @@ def scenario_side_show_all(b, base, pid, profile, checks):
     checks("side tabs: the opened-out section ends with Clear earlier tabs", bool(has_clear))
     if not has_clear:
         return
+    # Show all puts the keyboard on the first row: its whole ring shows, and
+    # "Clear earlier tabs" starts where the heading does.
+    time.sleep(0.8)
+    w, bgra, rects, _client, scale = smoke_sidetabs.picture_of(pid)
+    first = smoke_sidetabs.first_rect(rects, lambda t: t == titles[0])
+    sides = ring_sides(w, bgra, first, scale) if first else None
+    checks("side tabs: the first row's keyboard ring has all four sides",
+           sides == "top bottom left right", f"{sides!r} of {first}")
+    heading = smoke_sidetabs.first_rect(rects, lambda t: t == "Earlier")
+    clear = smoke_sidetabs.first_rect(rects, lambda t: t == "Clear earlier tabs")
+    step = text_step(w, bgra, heading, clear) if heading and clear else None
+    checks("side tabs: Clear earlier tabs starts under the heading", step is not None and abs(step) <= 1,
+           f"{step} px")
     pressing(pid, lambda n: n == "Clear earlier tabs")
     asked = wait_for(lambda: any(n.startswith("Clear ") and "from Earlier?" in n for n in names_of(pid))
                      and "Clear" in names_of(pid), 10)

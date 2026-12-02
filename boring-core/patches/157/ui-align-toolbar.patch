@@ -1,0 +1,177 @@
+diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_constants.cc
+--- a/chrome/browser/ui/layout_constants.cc
++++ b/chrome/browser/ui/layout_constants.cc
+@@ -64,7 +64,9 @@
+     case LayoutConstant::kLocationBarElementPadding:
+       return touch_ui ? 3 : 2;
+     case LayoutConstant::kLocationBarPageInfoIconVerticalPadding:
+-      return touch_ui ? 3 : 5;
++      // boring: the field is 36 high, so 6, and what is in it is 24 high as
++      // it is wide. 5 made ovals of the round highlights.
++      return touch_ui ? 3 : 6;
+     case LayoutConstant::kLocationBarPageInfoIconLabelExtraTrailingPadding:
+       return 4;
+     case LayoutConstant::kLocationBarPageInfoIconDangerousLeadingPadding:
+@@ -75,10 +77,13 @@
+       return 5;
+     case LayoutConstant::kLocationBarLeadingDecorationInnerPadding:
+       return 8;
++    // boring: over the Bar's open results the field's icon and words stand
++    // on the rows' own (10 and 38 in): 5 + 1 + 4 in the icon's button, and
++    // 6 + the 24 button + 8 + 0.
+     case LayoutConstant::kLocationBarInputIconIndent:
+-      return 7;
++      return 1;
+     case LayoutConstant::kLocationBarInputTextIndent:
+-      return 6;
++      return 0;
+     case LayoutConstant::kLocationBarTrailingDecorationEdgePadding:
+       return touch_ui ? 3 : 12;
+     case LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding:
+@@ -138,12 +143,13 @@
+                       : kDefaultIconSizeChromeRefresh;
+     case LayoutConstant::kToolbarDividerCornerRadius:
+       return 1;
++    // boring: the hairline ahead of the menu, 1 by 18 as drawn.
+     case LayoutConstant::kToolbarDividerHeight:
+-      return touch_ui ? 20 : 16;
++      return touch_ui ? 20 : 18;
+     case LayoutConstant::kToolbarDividerSpacing:
+       return 9;
+     case LayoutConstant::kToolbarDividerWidth:
+-      return 2;
++      return 1;
+     case LayoutConstant::kToolbarElementPadding:
+       return touch_ui ? 0 : 4;
+     case LayoutConstant::kToolbarIconDefaultMargin:
+@@ -250,7 +256,8 @@
+       if (touch_ui) {
+         return GetLayoutInsets(TOOLBAR_BUTTON);
+       } else {
+-        return gfx::Insets::TLBR(7, 10, 7, 4);
++        // boring: 6 + the 20 icon + 6, as high as the row's other buttons.
++        return gfx::Insets::TLBR(6, 10, 6, 4);
+       }
+ 
+     case TOOLBAR_INTERIOR_MARGIN:
+diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
+--- a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
++++ b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
+@@ -160,7 +160,8 @@
+ bool animations_enabled = true;
+ 
+ // Thickness of the separator (|) in dips (density-independent pixels).
+-constexpr int kBookmarkBarSeparatorThickness = 2;
++// boring: 1, the weight of the toolbar's and the tab strip's hairlines.
++constexpr int kBookmarkBarSeparatorThickness = 1;
+ 
+ gfx::ImageSkia* GetImageSkiaNamed(int id) {
+   return ui::ResourceBundle::GetSharedInstance().GetImageSkiaNamed(id);
+@@ -366,9 +367,8 @@
+                                    border_insets.right(),
+                                gfx::kFaviconSize));
+ 
+-    SetBorder(views::CreateRoundedRectBorder(
+-        border_thickness, border_thickness, border_insets,
+-        kColorBookmarkBarSeparatorChromeRefresh));
++    // boring: Separator draws the 1 DIP line itself, on whole pixels.
++    SetBorder(views::CreateEmptyBorder(border_insets));
+   }
+ };
+ 
+diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -796,6 +796,12 @@
+   // of location bar child views changes (i.e. when there are multiple status
+   // indicators and a large security chip vs. just the location text).
+   int alt_width = leading_width + padding + trailing_width;
++  // boring: and the paddings Layout() puts round them and a short address, so
++  // the last icon is never drawn over the field's end. Not in a pop-up
++  // window, where the field is the whole row.
++  if (!is_popup_mode_) {
++    alt_width = PassportChip::FieldWidth(this, /*least=*/true);
++  }
+   int width = inset_width + std::max(omnibox_width, alt_width);
+ 
+   return gfx::Size(width, height);
+@@ -828,6 +834,10 @@
+   if (base::FeatureList::IsEnabled(features::kOmniboxResizingPrioritization)) {
+     preferred_width = std::max(preferred_width, min_width + omnibox_min_width);
+   }
++  // boring: what the field asks for before the row's other buttons get room.
++  preferred_width = std::max(
++      preferred_width,
++      inset_width + PassportChip::FieldWidth(this, /*least=*/false));
+ 
+   return gfx::Size(preferred_width, height);
+ }
+@@ -883,7 +893,8 @@
+   } else if (ShouldShowKeywordBubble()) {
+     // Otherwise, if in keyword mode, adjust indentation to align the icon and
+     // the text with the suggestion icons & texts.
+-    icon_left += 9; /*icon_indent_keyword_mode*/
++    // boring: 5 + 3 + 2 in the chip, over the rows' icons at 10.
++    icon_left += 3; /*icon_indent_keyword_mode*/
+     icon_left += omnibox_feature_configs::AdjustOmniboxIndent()
+                      .Get()
+                      .input_icon_indent_offset;
+diff --git a/chrome/browser/ui/views/location_bar/selected_keyword_view.cc b/chrome/browser/ui/views/location_bar/selected_keyword_view.cc
+--- a/chrome/browser/ui/views/location_bar/selected_keyword_view.cc
++++ b/chrome/browser/ui/views/location_bar/selected_keyword_view.cc
+@@ -211,7 +211,8 @@
+ 
+ int SelectedKeywordView::GetExtraInternalSpacing() const {
+   // Align the label text with the suggestion text.
+-  return 14;
++  // boring: at 38, so 12 after the icon (10 + 16): 4 of its own and these 8.
++  return 8;
+ }
+ 
+ void SelectedKeywordView::SetLabelForCurrentWidth() {
+diff --git a/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc b/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
+--- a/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
++++ b/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
+@@ -92,6 +92,11 @@
+   label()->SetSkipSubpixelRenderingOpacityCheck(true);
+   label()->layer()->SetFillsBoundsOpaquely(false);
+   label()->SetSubpixelRenderingEnabled(false);
++  // boring: Incognito in the type of Forget and Protected beside it, so the
++  // three words stand on one line at every scale.
++  const gfx::FontList& font = label()->font_list();
++  label()->SetFontList(font.DeriveWithSizeDelta(13 - font.GetFontSize())
++                           .DeriveWithWeight(gfx::Font::Weight::MEDIUM));
+ 
+   // With default (EASE_OUT) tween type.
+   slide_animation_.SetSlideDuration(base::Milliseconds(200));
+diff --git a/chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc b/chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc
+--- a/chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc
++++ b/chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc
+@@ -298,7 +298,10 @@
+ }
+ 
+ void PinnedActionToolbarButton::UpdateStatusIndicator() {
+-  if (action_engaged_ && is_icon_visible_) {
++  // boring: not under Downloads. Our arrow stands on a line of its own, and
++  // the marker made it two; the accent colour and the ring say it.
++  if (action_engaged_ && is_icon_visible_ &&
++      action_id_ != kActionShowDownloads) {
+     status_indicator_->Show();
+   } else {
+     status_indicator_->Hide();
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -1560,6 +1560,12 @@
+   // Call super implementation to ensure layout manager and child layouts
+   // happen.
+   LayoutSuperclass<AccessiblePaneView>(this);
++
++  // boring: in a short row Protected gives up its word for the address. A
++  // minimized window lays the row out in no width at all: nothing to go by.
++  if (boring_protection_ && location_bar_view_ && width() > 0) {
++    boring_protection_->FitBesideField(location_bar_view_->width());
++  }
+ }
+ 
+ void ToolbarView::OnThemeChanged() {

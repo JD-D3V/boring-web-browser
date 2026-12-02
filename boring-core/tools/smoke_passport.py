@@ -73,6 +73,12 @@ What it asserts:
      address. Then a private window: the same, with nothing on disk. Then
      with no test server: a registry name that leads to this machine is
      never connected to, and a test address that is not loopback is ignored.
+ 15. A narrow window (run_narrow, 900 wide with side tabs): the address comes
+     first. Known site and New to you are down to their dot, centred in a 27
+     wide chip, the word in the tooltip and the accessible name, and the dot
+     still opens the Passport; the address has 100 DIP or more and nothing in
+     the field passes its end. Blocked keeps its word. At 1280 every chip has
+     its word (steps 1, 4 and 13).
 Not checked here: the Scam list chip (after "Continue anyway"), and a real
 registry (nothing here leaves the machine).
 
@@ -317,6 +323,12 @@ def button_look(state, theme, dark, outline, checks):
            bool(look) and not any(b.get("focused") for b in look.values()), str(look))
     checks(f"{theme}: the fact rows' hairline is the line token",
            state.get("line") == LINE_TOKEN[dark], str(state.get("line")))
+    checks(f"{theme}: the buttons are 36 high",
+           bool(look) and {b.get("height") for b in look.values()} == {36}, str(look))
+    # The icon's middle on the middle of the text's first line.
+    drops = [f.get("iconDrop") for f in state.get("facts", []) if f.get("icon") != "cal"]
+    checks(f"{theme}: the facts' icons are level with their text",
+           bool(drops) and set(drops) == {0}, str(drops))
 
 
 def shoot(out, name, screen, dark, folder, checks):
@@ -333,6 +345,15 @@ def shoot(out, name, screen, dark, folder, checks):
                                     label=f"{screen.lower()}-{name}")
     if both:
         print("saved", both)
+
+
+def field_holds_all(checks, label, chip, word):
+    """The address field's parts fit in it, with or without the chip's word."""
+    checks(f"{label}: the chip {'has its word' if word else 'is down to its dot'}",
+           chip.get("wordShown") is word and (word or chip.get("width") == 27), str(chip))
+    checks(f"{label}: nothing in the field passes its end",
+           0 < chip.get("lastRight", 0) <= chip.get("fieldWidth", 0), str(chip))
+    checks(f"{label}: the address has room", chip.get("addressWidth", 0) >= 100, str(chip))
 
 
 def run(base, out, captures, dark, checks, full):
@@ -421,6 +442,7 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         checks(f"{theme}: new site chip is in the warn tone", chip.get("textColor") == "warn", str(chip))
         checks(f"{theme}: chip's accessible name is its word", chip.get("a11yName") == "New to you", str(chip))
         checks(f"{theme}: chip is drawn 28 high", chip.get("height") == 28, str(chip))
+        field_holds_all(checks, f"{theme}: new site", chip, word=True)
         if full:
             try:
                 with Window(frame_window(CHROME, under=our_pid())) as w:
@@ -450,12 +472,15 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         look = {b.get("label"): b for b in state.get("buttonLook", [])}
         checks(f"{theme}: Leave this site is the one solid button",
                look.get("Leave this site", {}).get("solid") is True, str(look))
+        checks(f"{theme}: Leave this site and I know this site are equal halves",
+               {b.get("width") for b in look.values()} == {170}, str(look))
         shoot(out, "new", "C05", dark, captures, checks)
 
         # 4. Known by history.
         go(b, f"https://citylibrary.net:{https}/")
         chip = hook(b, "chipState") or {}
         checks(f"{theme}: visited site chip says Known site", chip.get("text") == "Known site", str(chip))
+        field_holds_all(checks, f"{theme}: visited site", chip, word=True)
         state = popup(b)
         checks(f"{theme}: verdict A site you know", state.get("verdict") == "A site you know", str(state))
         first = datetime.date.today() - datetime.timedelta(days=30)
@@ -650,6 +675,9 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         state = hook(b, "passportPopup") or {}
         checks("Forget asks first", state.get("question") == "Forget this site? You will be signed out of it.",
                str(state))
+        # As the buttons they take the place of, however tall the question is.
+        checks("the question's buttons are 36 high",
+               [b.get("height") for b in state.get("buttonLook", [])] == [36, 36], str(state.get("buttonLook")))
         hook(b, "pressButton", "Cancel")
         state = hook(b, "passportPopup") or {}
         checks("Cancel brings the buttons back",
@@ -800,6 +828,7 @@ def run_warnings(base, checks):
         checks("scam warning page: chip says Blocked", chip.get("text") == "Blocked", str(chip))
         checks("scam warning page: chip is in the bad tone", chip.get("textColor") == "bad", str(chip))
         checks("scam warning page: chip is drawn 28 high", chip.get("height") == 28, str(chip))
+        field_holds_all(checks, "scam warning page", chip, word=True)
         popup(b)
         shown = hook(b, "passportPopup") or {}
         checks("scam warning page: no Passport pop-up of ours", not shown.get("open"), str(shown))
@@ -834,6 +863,51 @@ def run_warnings(base, checks):
                    str(state.get("activeUrl")))
             checks(f"{label}: no chip", chip.get("chip") == 0 and chip.get("layout") == 0, str(chip))
         hook(b, "closeTab")
+
+
+def run_narrow(base, checks):
+    """900 wide with side tabs open, where the star used to hang over the
+    field's end and the address was gone."""
+    https = base[0]
+    rules = ", ".join(f"MAP {n} 127.0.0.1" for n in NAMES + [SCAM_HOST]) + ", MAP * ~NOTFOUND"
+    with list_folder({"scamlist.txt": scam_list_text()}) as lists, \
+            tempfile.TemporaryDirectory(prefix="passport-", dir=r"E:\tmp") as profile:
+        folder = Path(profile) / "Default"
+        folder.mkdir(parents=True)
+        (folder / "Preferences").write_text(json.dumps({"vertical_tabs": {"enabled": True}}), encoding="utf-8")
+        with Browser(headful=True, user_data_dir=profile, args=[
+                TEST_SWITCH, f"--boring-list-dir={lists}", "--disable-boring-list-updates",
+                f"--host-resolver-rules={rules}", trust_flag(base), "--window-size=900,700"]) as b:
+            UNDER[0] = b.proc.pid  # chromedriver starts Chrome
+            b.get("chrome://boring-protection")
+            checks("narrow: the scam list loads", wait_for(
+                b, "document.body.innerText.includes('blocked before they open')", 20000))
+            checks("narrow: new tab page hook is ready", open_newtab(b))
+            for days in (30, 2):
+                hook(b, "addVisit", f"https://citylibrary.net:{https}/", days)
+            checks("narrow: test tab opens", (hook(b, "openTab", "about:blank") or {}).get("opened"))
+            for label, word, url in (("new site", "New to you", f"https://parcel-redelivery.net:{https}/track"),
+                                     ("visited site", "Known site", f"https://citylibrary.net:{https}/")):
+                go(b, url)
+                time.sleep(0.5)  # Protected's word has gone and the row has settled
+                chip = hook(b, "chipState") or {}
+                print(f"narrow, {label}:", chip)
+                field_holds_all(checks, f"narrow, {label}", chip, word=False)
+                checks(f"narrow, {label}: the dot says {word} to a screen reader and in its tooltip",
+                       chip.get("a11yName") == word and chip.get("tooltip") == word and chip.get("height") == 28,
+                       str(chip))
+                checks(f"narrow, {label}: the dot opens the Passport", popup(b).get("open"))
+                hook(b, "closePopup")
+            go(b, f"https://{SCAM_HOST}:{https}/")
+            time.sleep(1)
+            chip = hook(b, "chipState") or {}
+            print("narrow, scam warning page:", chip)
+            checks("narrow: the Blocked chip keeps its word",
+                   chip.get("text") == "Blocked" and chip.get("wordShown") is True, str(chip))
+            checks("narrow: and the address still shows inside the field",
+                   chip.get("addressWidth", 0) >= 48 and 0 < chip.get("lastRight", 0) <= chip.get("fieldWidth", 0),
+                   str(chip))
+            hook(b, "closeTab")
 
 
 def run_windows(base, checks):
@@ -1412,6 +1486,7 @@ def main():
             run(base, args.out, args.captures, False, checks, full=True)
             run(base, args.out, args.captures, True, checks, full=False)
             run_warnings(base, checks)
+            run_narrow(base, checks)
             run_windows(base, checks)
             run_registry(base, rdap, args.out, args.captures, checks)
         finally:

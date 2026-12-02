@@ -1,0 +1,205 @@
+diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
+--- a/chrome/browser/resources/settings/settings_menu/settings_menu.ts
++++ b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
+@@ -113,6 +113,11 @@
+       const anchorRoute = Router.getInstance().getRouteForPath(pathname);
+       if (anchorRoute && anchorRoute.contains(newRoute)) {
+         this.setSelectedPath_(pathname);
++        // boring: the entries scroll, in a narrow window sideways. Only they
++        // do ('container' is newer than TypeScript's list of these options).
++        anchors[i].scrollIntoView(
++            {block: 'nearest', inline: 'center', container: 'nearest'} as
++            ScrollIntoViewOptions);
+         return;
+       }
+     }
+diff --git a/chrome/browser/resources/settings/a11y_page/live_translate.css b/chrome/browser/resources/settings/a11y_page/live_translate.css
+--- a/chrome/browser/resources/settings/a11y_page/live_translate.css
++++ b/chrome/browser/resources/settings/a11y_page/live_translate.css
+@@ -13,6 +13,10 @@
+    left and right padding. */
+ .cr-row-with-template {
+   padding: 0;
++  /* boring: the line above keeps the length it has with the padding. */
++  background-position: top center;
++  background-size: calc(100% - 2 * var(--cr-section-padding))
++      var(--cr-separator-height);
+ }
+ 
+ /* Ensure the toggle button stretches the width of its container despite
+diff --git a/chrome/browser/resources/settings/autofill_page/category_reference_card.css b/chrome/browser/resources/settings/autofill_page/category_reference_card.css
+--- a/chrome/browser/resources/settings/autofill_page/category_reference_card.css
++++ b/chrome/browser/resources/settings/autofill_page/category_reference_card.css
+@@ -24,7 +24,8 @@
+ }
+ 
+ .chips-container {
+-  padding: 8px;
++  /* boring: in line with the words and the line above. */
++  padding: 12px var(--cr-section-padding);
+   display: grid;
+   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+   gap: 16px;
+diff --git a/chrome/browser/resources/settings/languages_page/languages_page.css b/chrome/browser/resources/settings/languages_page/languages_page.css
+--- a/chrome/browser/resources/settings/languages_page/languages_page.css
++++ b/chrome/browser/resources/settings/languages_page/languages_page.css
+@@ -38,8 +38,22 @@
+ }
+ 
+ #languagesSectionHeader {
++  /* boring: a row title like the others. */
++  font-size: var(--cr-row-title-font-size, inherit);
++  font-weight: var(--cr-row-title-font-weight, inherit);
+   padding-bottom: 12px;
+   padding-top: 12px;
++}
++
++/* boring: the line above it has this size too. */
++.explain-selected {
++  font-size: 13px;
++}
++
++/* boring: beside a block with the same 12px above and below, not beside a
++ * heading, so .header-aligned-button has nothing to make up for. */
++#addLanguages {
++  margin-top: 0;
+ }
+ 
+ <if expr="is_win">
+diff --git a/chrome/browser/resources/settings/languages_page/languages_page_index.css b/chrome/browser/resources/settings/languages_page/languages_page_index.css
+--- a/chrome/browser/resources/settings/languages_page/languages_page_index.css
++++ b/chrome/browser/resources/settings/languages_page/languages_page_index.css
+@@ -18,3 +18,9 @@
+ cr-view-manager [slot=view]:not(.closing) {
+   position: initial;
+ }
++
++/* boring: parts of this page, not pages. See settings_section.css. */
++#spellCheck,
++#translate {
++  --boring-later-part: 1;
++}
+diff --git a/chrome/browser/resources/settings/performance_page/performance_page_index.css b/chrome/browser/resources/settings/performance_page/performance_page_index.css
+--- a/chrome/browser/resources/settings/performance_page/performance_page_index.css
++++ b/chrome/browser/resources/settings/performance_page/performance_page_index.css
+@@ -18,3 +18,10 @@
+ cr-view-manager [slot=view]:not(.closing) {
+   position: initial;
+ }
++
++/* boring: parts of this page, not pages. See settings_section.css. */
++#battery,
++#memory,
++#speed {
++  --boring-later-part: 1;
++}
+diff --git a/chrome/browser/resources/settings/system_page/system_page.css b/chrome/browser/resources/settings/system_page/system_page.css
+--- a/chrome/browser/resources/settings/system_page/system_page.css
++++ b/chrome/browser/resources/settings/system_page/system_page.css
+@@ -14,6 +14,10 @@
+ }
+ 
+ #proxy-single-source-container {
++  /* boring: centred, and as high as a switch's row: 20px of words and the
++   * section's padding above and below. */
++  align-items: center;
+   display: flex;
+   flex: 1;
++  min-height: calc(20px + 2 * var(--cr-section-vertical-padding));
+ }
+diff --git a/chrome/browser/resources/settings/system_page/system_page.html.ts b/chrome/browser/resources/settings/system_page/system_page.html.ts
+--- a/chrome/browser/resources/settings/system_page/system_page.html.ts
++++ b/chrome/browser/resources/settings/system_page/system_page.html.ts
+@@ -17,9 +17,9 @@
+       pref-key="background_mode.enabled"
+       label="$i18n{backgroundAppsLabel}">
+   </settings-toggle-button>
+-  <div class="hr"></div>
+ </if>
+-  <settings-toggle-button id="hardwareAcceleration"
++  <!-- boring: an empty .hr draws nothing here, so the rows carry it. -->
++  <settings-toggle-button id="hardwareAcceleration" class="hr"
+       pref-key="hardware_acceleration_mode.enabled"
+       label="$i18n{hardwareAccelerationLabel}">
+     ${this.shouldShowRestart_() ? html`
+@@ -30,8 +30,7 @@
+   </settings-toggle-button>
+ <if expr="is_win">
+   ${this.showProcessIsolationSetting_ ? html`
+-    <div class="hr"></div>
+-    <settings-toggle-button id="isolationState"
++    <settings-toggle-button id="isolationState" class="hr"
+         pref-key="isolation_state.enabled"
+         label="$i18n{isolationStateLabel}"
+         sub-label="$i18n{isolationStateSubLabel}"
+diff --git a/chrome/browser/resources/settings/people_page/people_page.html.ts b/chrome/browser/resources/settings/people_page/people_page.html.ts
+--- a/chrome/browser/resources/settings/people_page/people_page.html.ts
++++ b/chrome/browser/resources/settings/people_page/people_page.html.ts
+@@ -39,7 +39,8 @@
+               <div class="flex cr-row-gap cr-padded-text text-elide">
+                 <span id="profile-name">${this.profileName_}</span>
+               </div>
+-              <cr-icon-button class="subpage-arrow"
++              <!-- boring: the link rows' arrow, not the filled one. -->
++              <cr-icon-button class="subpage-arrow" iron-icon="cr:chevron-right"
+                   aria-label="$i18n{editPerson}"
+                   aria-describedby="profile-name"
+                   aria-roledescription="$i18n{subpageArrowRoleDescription}">
+diff --git a/chrome/browser/resources/settings/privacy_page/security/secure_dns.css b/chrome/browser/resources/settings/privacy_page/security/secure_dns.css
+--- a/chrome/browser/resources/settings/privacy_page/security/secure_dns.css
++++ b/chrome/browser/resources/settings/privacy_page/security/secure_dns.css
+@@ -28,6 +28,9 @@
+ 
+ #resolverLabel {
+   flex: 1;
++  /* boring: a row title like the others. */
++  font-size: var(--cr-row-title-font-size, inherit);
++  font-weight: var(--cr-row-title-font-weight, inherit);
+ }
+ 
+ #privacyPolicy {
+diff --git a/chrome/browser/resources/settings/privacy_page/security/security_page.html b/chrome/browser/resources/settings/privacy_page/security/security_page.html
+--- a/chrome/browser/resources/settings/privacy_page/security/security_page.html
++++ b/chrome/browser/resources/settings/privacy_page/security/security_page.html
+@@ -57,7 +57,8 @@
+       ` : ''}
+     ` : ''}
+     ${this.enableHttpsFirstModeNewSettings_ && this.showSecureDnsSetting_ ? html`
+-      <settings-secure-dns class="hr" id="secureDnsSettingNew">
++      <!-- boring: its first row draws the line, as long as the others. -->
++      <settings-secure-dns id="secureDnsSettingNew">
+       </settings-secure-dns>
+     ` : ''}
+ <if expr="is_chromeos">
+diff --git a/chrome/browser/resources/settings/search_page/search_page.css b/chrome/browser/resources/settings/search_page/search_page.css
+--- a/chrome/browser/resources/settings/search_page/search_page.css
++++ b/chrome/browser/resources/settings/search_page/search_page.css
+@@ -18,11 +18,16 @@
+ 
+ .default-search-engine .cr-row {
+   --cr-section-min-height: 55px;
++  font-size: 13px;
++  font-weight: 400;
+   gap: 12px;
+   padding: 0;
+ }
+ 
+ .default-search-engine {
++  /* boring: its own words are a row title like the others. */
++  font-size: var(--cr-row-title-font-size, inherit);
++  font-weight: var(--cr-row-title-font-weight, inherit);
+   padding-top: var(--cr-section-vertical-padding);
+ }
+ 
+diff --git a/ui/webui/resources/cr_elements/cr_textarea/cr_textarea.css b/ui/webui/resources/cr_elements/cr_textarea/cr_textarea.css
+--- a/ui/webui/resources/cr_elements/cr_textarea/cr_textarea.css
++++ b/ui/webui/resources/cr_elements/cr_textarea/cr_textarea.css
+@@ -38,6 +38,8 @@
+ }
+ 
+ #footerContainer {
++  /* boring: .cr-row's line is a background in Settings. */
++  background-image: none;
+   border-top: 0;
+   /* Components that use the footer should set this to "flex". */
+   display: var(--cr-textarea-footer-display, none);

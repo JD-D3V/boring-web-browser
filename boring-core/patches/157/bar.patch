@@ -420,7 +420,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
  #include "chrome/browser/ui/layout_constants.h"
  #include "chrome/browser/ui/lens/lens_overlay_entry_point_controller.h"
-@@ -529,6 +530,16 @@
+@@ -529,6 +530,17 @@
    ai_mode_hint_label->SetVisible(false);
    ai_mode_hint_label_ = AddChildView(std::move(ai_mode_hint_label));
  
@@ -432,12 +432,13 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
 +      12 - boring_bar_hint->font_list().GetFontSize()));
 +  boring_bar_hint->SetEnabledColor(kColorOmniboxTextDimmed);
 +  boring_bar_hint->SetAutoColorReadabilityEnabled(false);
++  boring_bar_hint->SetElideBehavior(gfx::NO_ELIDE);  // whole or not at all
 +  boring_bar_hint_ = AddChildView(std::move(boring_bar_hint));
 +
    // Initialize the location entry. We do this to avoid a black flash which is
    // visible when the location entry has just been initialized.
    Update(nullptr);
-@@ -556,6 +567,9 @@
+@@ -556,6 +568,9 @@
              weak_factory_.GetWeakPtr()),
          base::Seconds(4));
    }
@@ -447,19 +448,25 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  bool LocationBarView::IsInitialized() const {
-@@ -969,6 +983,11 @@
+@@ -969,6 +984,17 @@
                    LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding)
              : trailing_decorations_edge_padding);
    }
-+  // boring: the Bar's hint sits left of the page's own icons, and gives
-+  // way when the field is too narrow for it and an address.
-+  boring_bar_hint_->SetVisible(width() >= 360);
-+  add_trailing_decoration(boring_bar_hint_, /*intra_item_padding=*/0,
-+                          /*edge_padding=*/trailing_decorations_edge_padding);
++  // boring: the Bar's hint sits 8 left of the page's own icons, and gives
++  // way (auto_collapse) when it and the whole address do not both fit. At
++  // the field's end it is 10 in, where the results' own hints end.
++  if (width() >= 320) {
++    trailing_decorations.AddDecoration(
++        vertical_padding, location_height, /*auto_collapse=*/true,
++        /*max_fraction=*/0, /*intra_item_padding=*/8, /*edge_padding=*/10,
++        boring_bar_hint_);
++  } else {
++    boring_bar_hint_->SetVisible(false);
++  }
    add_trailing_decoration(ai_mode_hint_label_, /*intra_item_padding=*/0,
                            /*edge_padding=*/trailing_decorations_edge_padding);
    for (ContentSettingImageView* view :
-@@ -2217,6 +2236,9 @@
+@@ -2217,6 +2243,9 @@
    // The AI mode page action should only be visible when the omnibox
    // is focused, so if there is a change in focus, refresh the icon.
    RefreshAiModePageAction();
@@ -469,7 +476,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  void LocationBarView::OpenOmniboxPopup(bool query_zps) {
-@@ -2239,6 +2261,14 @@
+@@ -2239,6 +2268,14 @@
    RefreshAiModePageAction();
  
    location_icon_view_->Update(false, false);
@@ -707,7 +714,7 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.ts b/ui/
 diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.css b/ui/webui/resources/cr_components/searchbox/searchbox_match.css
 --- a/ui/webui/resources/cr_components/searchbox/searchbox_match.css
 +++ b/ui/webui/resources/cr_components/searchbox/searchbox_match.css
-@@ -158,6 +158,87 @@
+@@ -158,6 +158,91 @@
    --color-searchbox-search-icon-background:
        var(--color-searchbox-results-dim-selected);
  }
@@ -745,13 +752,17 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.css b/ui
 +  display: none;
 +}
 +
-+/* .container outranks Chromium's own inline-block #suggestion rule below. */
++/* .container outranks Chromium's own inline-block #suggestion rule below.
++ * The words' baseline falls 22.5px down the 38px row and the capitals are 10
++ * high, so their middle is 17.5, 1.5 above the glyph's 19: down by that. */
 +:host([is-top-chrome-searchbox_]) .container #text-container > #suggestion {
 +  align-items: baseline;
 +  display: flex;
 +  flex: 1 1 auto;
 +  gap: 12px;
 +  min-width: 0;
++  position: relative;
++  top: 1.5px;
 +}
 +
 +:host([is-top-chrome-searchbox_]) #primaryText {
@@ -841,7 +852,24 @@ diff --git a/ui/webui/resources/cr_components/searchbox/icons/BUILD.gn b/ui/webu
 diff --git a/components/omnibox/browser/autocomplete_match.cc b/components/omnibox/browser/autocomplete_match.cc
 --- a/components/omnibox/browser/autocomplete_match.cc
 +++ b/components/omnibox/browser/autocomplete_match.cc
-@@ -764,6 +764,27 @@
+@@ -546,6 +546,16 @@
+                : omnibox::kBookmarkChromeRefreshOldIcon;
+   }
+ 
++  // boring: the Bar's Do and Settings rows are not a web page, so the field
++  // keeps the magnifier for them instead of the page globe. The rows draw
++  // their own glyph (searchbox_handler.cc).
++  if (type == Type::kNavsuggest && provider &&
++      provider->type() == AutocompleteProvider::Type::kBoringBar) {
++    return features::IsRoundedIconsEnabled()
++               ? vector_icons::kSearchIcon
++               : vector_icons::kSearchChromeRefreshOldIcon;
++  }
++
+   switch (type) {
+     case Type::kUrlWhatYouTyped:
+     case Type::kHistoryUrl:
+@@ -764,6 +774,27 @@
      }
      if (rich2 && !rich1) {
        return false;

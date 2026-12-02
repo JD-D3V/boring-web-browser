@@ -86,6 +86,10 @@ ShelfRow::ShelfRow(PressedCallback callback,
   auto* image = AddChildView(std::make_unique<views::ImageView>());
   image->SetImage(ui::ImageModel::FromVectorIcon(icon, kColorBoringShelfText,
                                                   kRowIcon));
+  // A 15 icon in an even row is put half a DIP high, and the title's
+  // capitals sit half a DIP low. With 1 above it the box is 16: 8 down in
+  // a 32 row and 9 in a 34 one, so the icon's middle is on the capitals'.
+  image->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(1, 0, 0, 0)));
   image->SetCanProcessEventsWithinSubtree(false);
 
   // The title is page text: a plain label, one line, elided at the end.
@@ -104,6 +108,10 @@ ShelfRow::ShelfRow(PressedCallback callback,
     meta_label->SetEnabledColor(kColorBoringShelfHeading);
     meta_label->SetCanProcessEventsWithinSubtree(false);
     SetFont(meta_label, 12, gfx::Font::Weight::NORMAL);
+    // Both lines are 20 high and centred, so the smaller text stands 1
+    // higher. 2 above it moves it 1 down, onto the title's baseline.
+    meta_label->SetBorder(
+        views::CreateEmptyBorder(gfx::Insets::TLBR(2, 0, 0, 0)));
   }
 
   SetPreferredSize(gfx::Size(0, height));

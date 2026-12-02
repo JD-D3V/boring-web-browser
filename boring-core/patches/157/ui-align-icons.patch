@@ -1,0 +1,33 @@
+diff --git a/chrome/browser/ui/toolbar/bookmark_sub_menu_model.cc b/chrome/browser/ui/toolbar/bookmark_sub_menu_model.cc
+--- a/chrome/browser/ui/toolbar/bookmark_sub_menu_model.cc
++++ b/chrome/browser/ui/toolbar/bookmark_sub_menu_model.cc
+@@ -105,9 +105,12 @@
+   AddSubMenuWithStringIdAndIcon(
+       AppMenuModel::kReadingListMenuPlaceholder, IDS_READING_LIST_MENU,
+       reading_list_sub_menu_model_.get(),
++      // boring: 16 like every other row; with no size it is drawn at the
++      // icon's own 20, and the whole menu's words move 4 to the side.
+       ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+                                          ? kListAltIcon
+-                                         : kReadingListOldIcon));
++                                         : kReadingListOldIcon,
++                                     ui::kColorMenuIcon, 16));
+   SetElementIdentifierAt(
+       GetIndexOfCommandId(AppMenuModel::kReadingListMenuPlaceholder).value(),
+       kReadingListMenuItem);
+diff --git a/chrome/browser/ui/toolbar/reading_list_sub_menu_model.cc b/chrome/browser/ui/toolbar/reading_list_sub_menu_model.cc
+--- a/chrome/browser/ui/toolbar/reading_list_sub_menu_model.cc
++++ b/chrome/browser/ui/toolbar/reading_list_sub_menu_model.cc
+@@ -22,9 +22,11 @@
+                                          : kReadLaterAddOldIcon));
+   AddItemWithStringIdAndIcon(
+       IDC_READING_LIST_MENU_SHOW_UI, IDS_READING_LIST_MENU_SHOW_UI,
++      // boring: 16 like the row above it, not the icon's own 20.
+       ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+                                          ? kListAltIcon
+-                                         : kReadingListOldIcon));
++                                         : kReadingListOldIcon,
++                                     ui::kColorMenuIcon, 16));
+   SetElementIdentifierAt(
+       GetIndexOfCommandId(IDC_READING_LIST_MENU_SHOW_UI).value(),
+       kReadingListMenuShowUI);

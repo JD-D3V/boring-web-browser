@@ -27,10 +27,10 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
  
    double vertical_tabs_top_corner() const {
      double top_corner = vertical_tab_strip_animation.top_corner;
-@@ -312,6 +324,18 @@
-       info.adjust_for_missing_separator =
-           info.shadow_box && would_have_separator;
-       break;
+@@ -325,6 +337,18 @@
+       info.multi_contents_separator = false;
+       info.top_container_separator = true;
+     }
 +  }
 +
 +  // boring: no line under the toolbar or the bookmarks bar above the sheet;
@@ -46,7 +46,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
    }
  
    return info;
-@@ -997,9 +1021,10 @@
+@@ -1010,9 +1034,10 @@
                     views().browser_view)) {
      gfx::Rect corner_bounds;
      const double top_corner = layout_data_->vertical_tabs_top_corner();
@@ -58,7 +58,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
  
      // The top corner is drawn when the tabstrip goes all the way to the top.
      if (top_corner_visible) {
-@@ -1020,9 +1045,10 @@
+@@ -1033,9 +1058,10 @@
                     views().browser_view)) {
      gfx::Rect corner_bounds;
      const double bottom_corner = layout_data_->vertical_tabs_bottom_corner();
@@ -70,7 +70,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
      if (bottom_corner_visible) {
        auto preferred =
            views().vertical_tab_strip_bottom_corner->GetPreferredSize();
-@@ -1085,7 +1111,10 @@
+@@ -1098,7 +1124,10 @@
      } else {
        main_background_bounds = params.visual_client_area;
      }
@@ -82,7 +82,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
      main_background_layout =
          &layout.AddChild(views().main_background_region, main_background_bounds,
                           main_background_visibility);
-@@ -1186,6 +1215,19 @@
+@@ -1199,6 +1228,28 @@
      top_container_layout.bounds =
          GetTopContainerBoundsInParent(top_container_local_bounds, params);
      params.SetTop(top_container_layout.bounds.bottom());
@@ -91,18 +91,27 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
 +  // boring: the sheet (info bars and page) stops 8 DIP short of the
 +  // window's trailing edge and its bottom, on the frame colour. Leading and
 +  // top stay 0: the list and the top container already give that room. The
-+  // toolbar row and the bookmarks bar keep the full width.
++  // toolbar row and the bookmarks bar keep the full width. (Layout is left
++  // to right here; the views mirror it, so trailing is right.)
 +  if (layout_data_->boring_sheet) {
 +    constexpr int kBoringSheetMargin = 8;
-+    const gfx::Insets sheet_insets = gfx::Insets::TLBR(
-+        0, base::i18n::IsRTL() ? kBoringSheetMargin : 0, kBoringSheetMargin,
-+        base::i18n::IsRTL() ? 0 : kBoringSheetMargin);
-+    params.Inset(sheet_insets);
-+    unclipped_contents_region.Inset(sheet_insets);
++    // A panel on the trailing side brings 8 and a line of its own, so the
++    // sheet's margin there goes as the panel comes in: 9 between them, as
++    // on the panel's other side.
++    const int trailing =
++        side_panel_leading
++            ? kBoringSheetMargin
++            : base::ClampRound((1.0 - side_panel_reveal_amount) *
++                               kBoringSheetMargin);
++    params.Inset(gfx::Insets::TLBR(0, 0, kBoringSheetMargin, trailing));
++    // While a panel moves this is the page's size without it.
++    unclipped_contents_region.Inset(gfx::Insets::TLBR(
++        0, 0, kBoringSheetMargin,
++        side_panel_is_animating ? kBoringSheetMargin : trailing));
    }
  
    // Lay out infobar container.
-@@ -1511,6 +1553,11 @@
+@@ -1524,6 +1575,11 @@
        IsParentedTo(views().horizontal_tab_strip_region_view,
                     views().top_container)) {
      background->SetPrimaryColor(ui::kColorFrameActive);
@@ -114,7 +123,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
    } else {
      background->SetPrimaryColor(CustomCornersBackground::ToolbarTheme());
    }
-@@ -1572,6 +1619,13 @@
+@@ -1585,6 +1641,13 @@
    layout_data_->organizer_panel_animation = CalculateOrganizerPanelAnimation();
    layout_data_->vertical_tab_strip_animation =
        CalculateVerticalTabStripAnimation();
@@ -128,7 +137,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
    layout_data_->separator_info = CalculateSeparatorInfo();
    layout_data_->side_panel_content_animation =
        CalculateSidePanelContentAnimation();
-@@ -1579,6 +1633,48 @@
+@@ -1592,6 +1655,48 @@
  
  void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      const BrowserLayoutParams& params) {
@@ -177,7 +186,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
    // If the window goes out of glass mode, these changes won't hurt anything.
    if (in_glass_mode()) {
      gfx::RoundedCornersF content_corners;
-@@ -1718,6 +1814,14 @@
+@@ -1731,6 +1836,14 @@
      }
      if (animation.expand_on_hover_width > 0.0) {
        vertical_tabs_outline.bottom = true;
@@ -192,7 +201,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
      }
      vertical_tabs_background->SetOutline(vertical_tabs_outline);
  
-@@ -1866,6 +1970,46 @@
+@@ -1879,6 +1992,46 @@
        break;
    }
    toolbar_background->SetCorners(toolbar_corners);
@@ -239,7 +248,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
  
    auto* const top_container_background =
        views().top_container->background()->AsA<CustomCornersBackground>();
-@@ -1995,6 +2139,13 @@
+@@ -2008,6 +2161,13 @@
      }
  
      main_background->SetCorners(main_background_corners);

@@ -4,6 +4,7 @@
 #define CHROME_BROWSER_UI_VIEWS_TOOLBAR_BORING_PROTECTION_BUTTON_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "base/callback_list.h"
@@ -15,6 +16,7 @@
 #include "components/prefs/pref_change_registrar.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/color/color_id.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
@@ -51,12 +53,22 @@ class BoringProtectionButton : public ToolbarButton,
 
   ~BoringProtectionButton() override;
 
+  // The toolbar's layout says how wide the address field came out. Short of
+  // room, the shield gives up its word before the address gives up anything:
+  // the state stays in the shield's shape and colour, the tooltip and the
+  // accessible name.
+  void FitBesideField(int field_width);
+
   // ToolbarButton:
   void OnThemeChanged() override;
   bool HandleAccessibleAction(const ui::AXActionData& action_data) override;
 
   // content::WebContentsObserver:
   void PrimaryPageChanged(content::Page& page) override;
+
+ protected:
+  // ToolbarButton:
+  void UpdateColorsAndInsets() override;
 
  private:
   // What the shield is currently saying.
@@ -71,6 +83,9 @@ class BoringProtectionButton : public ToolbarButton,
   // still loading it asks again shortly and stops once there is an
   // answer, because neither service has anything to subscribe to.
   void UpdateState();
+
+  // How much wider the button is with its word than without.
+  int WordWidth() const;
 
   State ReadState() const;
   void OnPressed(const ui::Event& event);
@@ -103,6 +118,10 @@ class BoringProtectionButton : public ToolbarButton,
 
   const raw_ptr<BrowserWindowInterface> browser_;
   State state_ = State::kLoading;
+  // The state's word and its colour; the word is hidden in a short row.
+  std::u16string word_;
+  std::optional<ui::ColorId> word_color_;
+  bool word_hidden_ = false;
   base::OneShotTimer while_loading_;
   base::CallbackListSubscription tab_changed_;
   // Repaints when a site is added or removed anywhere, the Protection

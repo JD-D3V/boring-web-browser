@@ -64,6 +64,7 @@
 #include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
+#include "ui/views/controls/separator.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/view.h"
 #include "ui/views/view_utils.h"
@@ -77,6 +78,8 @@ using boring::passport::Fact;
 constexpr int kWidth = 384;
 constexpr int kIconSize = 16;
 constexpr int kRowButtonHeight = 32;
+constexpr int kButtonHeight = 36;
+constexpr int kFactFontSize = 13;
 
 std::unique_ptr<BoringPassportBubble>& Current() {
   static base::NoDestructor<std::unique_ptr<BoringPassportBubble>> bubble;
@@ -98,6 +101,13 @@ std::unique_ptr<views::Label> MakeLabel(const std::u16string& text,
   label->SetEnabledColor(color);
   label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   return label;
+}
+
+// A hairline. Not a border with only a top side: at 125 and 150% that one
+// also colours a strip along the bottom.
+void AddRule(views::View* parent) {
+  parent->AddChildView(std::make_unique<views::Separator>())
+      ->SetColorId(kColorBoringPassportLine);
 }
 
 const gfx::VectorIcon& IconFor(Fact fact) {
@@ -466,19 +476,21 @@ std::unique_ptr<views::View> BoringPassportBubble::MakeContents() {
 
   // Buttons, or the Forget question in their place.
   button_row_ = contents->AddChildView(std::make_unique<views::View>());
-  button_row_->SetLayoutManager(std::make_unique<views::BoxLayout>(
-      views::BoxLayout::Orientation::kHorizontal, gfx::Insets::TLBR(14, 18, 16, 18),
-      8));
+  button_row_
+      ->SetLayoutManager(std::make_unique<views::BoxLayout>(
+          views::BoxLayout::Orientation::kHorizontal,
+          gfx::Insets::TLBR(14, 18, 16, 18), 8))
+      // The question runs to two lines; the buttons beside it keep their size.
+      ->set_cross_axis_alignment(views::BoxLayout::CrossAxisAlignment::kCenter);
   ShowButtons();
 
-  // Footer: what was blocked on this page.
+  // Footer: what was blocked on this page, under a line.
+  AddRule(contents.get());
   auto* footer = contents->AddChildView(MakeLabel(
       footer_, 12, gfx::Font::Weight::NORMAL, ui::kColorLabelForegroundSecondary));
   footer->SetMultiLine(true);
-  footer->SetBorder(views::CreatePaddedBorder(
-      views::CreateSolidSidedBorder(gfx::Insets::TLBR(1, 0, 0, 0),
-                                          kColorBoringPassportLine),
-      gfx::Insets::TLBR(11, 18, 10, 18)));
+  footer->SetBorder(
+      views::CreateEmptyBorder(gfx::Insets::TLBR(11, 18, 10, 18)));
   footer->SetBackground(
       views::CreateRoundedRectBackground(kColorBoringPassportFooter,
                                          gfx::RoundedCornersF(0, 0, 12, 12)));
@@ -497,9 +509,8 @@ void BoringPassportBubble::RedrawFacts() {
 
 void BoringPassportBubble::FillFacts() {
   for (const Row& row : rows_) {
+    AddRule(facts_view_);
     auto* line = facts_view_->AddChildView(std::make_unique<views::View>());
-    line->SetBorder(views::CreateSolidSidedBorder(
-        gfx::Insets::TLBR(1, 0, 0, 0), kColorBoringPassportLine));
     auto* layout = line->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kHorizontal, gfx::Insets::TLBR(9, 10, 9, 10),
         12));
@@ -546,9 +557,10 @@ void BoringPassportBubble::FillFacts() {
       note->SetMultiLine(true);
       continue;
     }
-    image->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(1, 0, 0, 0)));
-    auto* text = line->AddChildView(
-        MakeLabel(row.text, 14, gfx::Font::Weight::NORMAL, kColorOmniboxText));
+    // In the middle of the first line: the label's line is 20, the icon 16.
+    image->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(2, 0, 0, 0)));
+    auto* text = line->AddChildView(MakeLabel(
+        row.text, kFactFontSize, gfx::Font::Weight::NORMAL, kColorOmniboxText));
     text->SetMultiLine(true);
     layout->SetFlexForView(text, 1);
   }
@@ -564,8 +576,12 @@ void BoringPassportBubble::ShowButtons() {
         base::BindRepeating(&BoringPassportBubble::Press,
                             base::Unretained(this), label),
         label));
+    // The buttons that share the row ask for no width of their own, so they
+    // come out equal; Forget this site is as wide as its words.
+    const bool shares_row = label != boring::passport::kForgetThisSite;
     button->SetPreferredSize(
-        gfx::Size(button->GetPreferredSize().width(), 36));
+        gfx::Size(shares_row ? 1 : button->GetPreferredSize().width(),
+                  kButtonHeight));
     button->SetCornerRadius(8);
     if (label == boring::passport::kLeaveThisSite) {
       // The one solid button: the way out.
@@ -580,7 +596,7 @@ void BoringPassportBubble::ShowButtons() {
     } else {
       StyleOutline(button);
     }
-    if (label != boring::passport::kForgetThisSite) {
+    if (shares_row) {
       static_cast<views::BoxLayout*>(button_row_->GetLayoutManager())
           ->SetFlexForView(button, 1);
     }
@@ -595,8 +611,8 @@ void BoringPassportBubble::ShowQuestion() {
   asking_ = true;
   button_row_->RemoveAllChildViews();
   auto* question = button_row_->AddChildView(
-      MakeLabel(boring::passport::kForgetQuestion, 14, gfx::Font::Weight::NORMAL,
-                kColorOmniboxText));
+      MakeLabel(boring::passport::kForgetQuestion, kFactFontSize,
+                gfx::Font::Weight::NORMAL, kColorOmniboxText));
   question->SetMultiLine(true);
   static_cast<views::BoxLayout*>(button_row_->GetLayoutManager())
       ->SetFlexForView(question, 1);
@@ -609,6 +625,10 @@ void BoringPassportBubble::ShowQuestion() {
     if (std::u16string(label) == boring::passport::kForget) {
       button->SetStyle(ui::ButtonStyle::kProminent);
     }
+    // The size and corners of the buttons these take the place of.
+    button->SetPreferredSize(
+        gfx::Size(button->GetPreferredSize().width(), kButtonHeight));
+    button->SetCornerRadius(8);
   }
   widget_->GetRootView()->DeprecatedLayoutImmediately();
   delegate_->SizeToContents();
@@ -691,11 +711,22 @@ base::DictValue BoringPassportBubble::StateForTesting() const {
   out.Set("verdictTone", VerdictTone(layout_).second);
   out.Set("host", host_);
   base::ListValue facts;
-  for (const Row& row : rows_) {
-    facts.Append(base::DictValue()
-                     .Set("text", row.text)
-                     .Set("icon", row.icon)
-                     .Set("color", row.color));
+  for (size_t i = 0; i < rows_.size(); ++i) {
+    const Row& row = rows_[i];
+    auto fact = base::DictValue()
+                    .Set("text", row.text)
+                    .Set("icon", row.icon)
+                    .Set("color", row.color);
+    if (facts_view_ && row.button.empty()) {
+      // How far the icon's middle is under the middle of the first line of
+      // the text. A rule comes before each row.
+      const views::View* line = facts_view_->children()[2 * i + 1];
+      const views::View* icon = line->children()[0];
+      const auto* text = views::AsViewClass<views::Label>(line->children()[1]);
+      fact.Set("iconDrop", icon->y() + icon->GetContentsBounds().CenterPoint().y() -
+                               text->y() - text->GetLineHeight() / 2);
+    }
+    facts.Append(std::move(fact));
   }
   out.Set("facts", std::move(facts));
   out.Set("registry", RegistryStateForTesting());
@@ -732,7 +763,9 @@ base::DictValue BoringPassportBubble::StateForTesting() const {
               .Set("textInk", text == colors->GetColor(kColorOmniboxText))
               .Set("textQuiet",
                    text == colors->GetColor(ui::kColorLabelForegroundSecondary))
-              .Set("focused", button->HasFocus()));
+              .Set("focused", button->HasFocus())
+              .Set("width", button->width())
+              .Set("height", button->height()));
     }
     out.Set("buttonLook", std::move(looks));
     const SkColor line = colors->GetColor(kColorBoringPassportLine);
@@ -890,6 +923,22 @@ base::Value RunPassportTestCommand(content::WebContents* page,
     out.Set("visible", icon->GetVisible());
     out.Set("width", icon->width());
     out.Set("height", icon->height());
+    // Whether the word is drawn, and what else the field has: the address's
+    // width and where its last part ends, against the field's own width.
+    out.Set("wordShown", icon->ShouldShowLabel());
+    out.Set("tooltip", std::u16string(icon->GetTooltipText()));
+    out.Set("fieldWidth", bar->width());
+    int last = 0;
+    for (const views::View* child : bar->children()) {
+      if (!child->GetVisible() || child->GetClassName() == "FocusRing") {
+        continue;
+      }
+      last = std::max(last, child->bounds().right());
+      if (child->GetClassName() == "OmniboxViewViews") {
+        out.Set("addressWidth", child->width());
+      }
+    }
+    out.Set("lastRight", last);
     out.Set("expanded", BoringPassportBubble::IsShowingFor(icon));
     out.Set("securityLevel",
             static_cast<int>(bar->GetLocationBarModel()->GetSecurityLevel()));

@@ -1,0 +1,66 @@
+--- a/ui/views/controls/menu/menu_item_view.cc
++++ b/ui/views/controls/menu/menu_item_view.cc
+@@ -102,6 +102,14 @@ VerticalSeparator::VerticalSeparator() {
+ BEGIN_METADATA(VerticalSeparator)
+ END_METADATA
+ 
++// boring: how much higher than centred a row's text is drawn. A font has more
++// room above its letters than below them, so in a box of the font's own height
++// the capitals sit under the middle of the icon and the arrow beside them: by
++// 1.5 in the 13px menu font (baseline 15, capitals 9, height 18), so lift 1.
++int GetCapitalsLift(const gfx::FontList& font) {
++  return (2 * font.GetBaseline() - font.GetCapHeight() - font.GetHeight()) / 2;
++}
++
+ std::u16string GetBadgeString(ui::NewBadgeType new_badge_type) {
+   switch (new_badge_type) {
+     case ui::NewBadgeType::kNew:
+@@ -1284,8 +1292,10 @@ void MenuItemView::OnPaintImpl(gfx::Canvas* canvas, PaintMode mode) {
+   const int text_height = font_list.GetHeight();
+   const int total_text_height =
+       secondary_title().empty() ? text_height : text_height * 2;
++  // boring: a heading has no icon beside it and stays where it is.
+   const int top_margin =
+-      top_margin_val + (available_height - total_text_height) / 2;
++      top_margin_val + (available_height - total_text_height) / 2 -
++      (type_ == Type::kTitle ? 0 : GetCapitalsLift(font_list));
+ 
+   // Render the foreground.
+   const SubmenuView* const submenu = GetContainingSubmenu();
+@@ -1350,6 +1360,13 @@ void MenuItemView::PaintBackground(gfx::Canvas* canvas,
+     };
+     background_rrect.setRectRadii(gfx::RectToSkRect(bounds), radii);
+     canvas->sk_canvas()->drawRRect(background_rrect, flags);
++    // boring: at 125 and 150% two rows of one card share a half covered pixel,
++    // a faint line across the card. Fill the square ends again on whole
++    // pixels, 1 in from the sides, which keep their soft edge.
++    bounds.Inset(gfx::Insets::TLBR(background_info.top_radius, 1,
++                                   background_info.bottom_radius, 1));
++    flags.setAntiAlias(false);
++    canvas->sk_canvas()->drawRect(gfx::RectToSkRect(bounds), flags);
+   }
+   const auto& config = MenuConfig::instance();
+   if (type_ == Type::kHighlighted || is_alerted_ ||
+@@ -1506,7 +1523,10 @@ void MenuItemView::PaintMinorIconAndText(gfx::Canvas* canvas, SkColor color) {
+     render_text->SetText(minor_text);
+     render_text->SetFontList(GetFontList());
+     render_text->SetColor(color);
+-    render_text->SetDisplayRect(minor_text_bounds);
++    // boring: level with the title. The minor icon stays in the middle.
++    render_text->SetDisplayRect(
++        minor_text_bounds -
++        gfx::Vector2d(0, GetCapitalsLift(render_text->font_list())));
+     render_text->SetHorizontalAlignment(base::i18n::IsRTL() ? gfx::ALIGN_LEFT
+                                                             : gfx::ALIGN_RIGHT);
+     if (GetMinorTextIsUrl()) {
+@@ -1887,7 +1907,9 @@ void MenuItemView::UpdateSelectionBasedState(bool paint_as_selected) {
+               !icon_color_.has_value() ||
+               icon_color_.value() == ui::kColorMenuIcon;
+           if (is_default_icon) {
+-            icon_color = colors.icon_color;
++            // boring: a row you hover turns its icon accent, as in the
++            // approved mock. A row with its own icon colour keeps it.
++            icon_color = GetColorProvider()->GetColor(ui::kColorSysPrimary);
+           }
+         }
+       }
