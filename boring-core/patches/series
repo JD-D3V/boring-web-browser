@@ -85,6 +85,7 @@ toolbar-quick-buttons.patch
 app-menu-refresh.patch
 cui-colours.patch
 compiled-icons.patch
+ui-align-icons.patch
 tab-groups.patch
 cui-toolbar.patch
 cui-menu.patch

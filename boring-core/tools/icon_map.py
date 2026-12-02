@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Replace Chromium's vector icons with ours, by file name.
 
-ICON_MAP says which of our icons (ids in design/v7/icons-full/icons.svg)
+ICON_MAP says which of our icons (ids in design/v7/icons-dotted/icons.svg)
 stands in for which Chromium icons. Chromium has several files per idea:
 a rounded-icons name, an "_old" name, a touch name, and sometimes a copy
 in more than one directory. Which one a button draws depends on a flag,
 so every variant is replaced and the window looks the same either way.
 
 Files land under boring-core/chromium_src/<same path as in Chromium>, the
-way the existing three icon overrides do, and apply.py copies them in.
+way the existing three icon overrides do, and apply.py copies them in. The
+svg files in WEB_ICONS are the same drawings for the pages that cannot use
+a .icon file, the Bar's results first of all.
 
 Usage:
   python icon_map.py [tree_root]    # regenerate chromium_src icons
@@ -39,14 +41,15 @@ SKIP_DIRS = {"out", "third_party", "node_modules", "test", "tests"}
 # The c- ids are the compiled UI's set (2026-11-19): the master window's
 # I table, 24 grid, 2 px line, full ink. Each has an icon of ours named
 # after it, so new UI can draw any glyph the screens show, and takes over
-# the Chromium icons for the same idea. The b- ids are the older set; they
-# stay only where the compiled screens draw no glyph of their own (stop,
-# home, star, pin, audio, share, help and the like). Our b- ids with no
-# entry here (split-view, sleeping, vertical and horizontal tabs, zoom,
-# lock-open, reader, profile) have no Chromium counterpart worth
-# replacing. The warning icons stay Chromium's: they are filled, which
-# says "danger" more strongly than our outline, and a scam-safe browser
-# keeps the stronger cue.
+# the Chromium icons for the same idea. The b- ids here are the glyphs the
+# compiled screens do not draw (stop, home, star, pin, audio, share, help
+# and the like). Since 2026-12-02 they are drawn to the same rules, so a
+# row never mixes two weights; tests/test_icon_geometry.py holds them all
+# to it. A b- id with no entry here is the older dotted set, not used. One
+# idea has one drawing: a tab group is the folder, a person the account.
+# The warning icons stay Chromium's: they are filled, which says "danger"
+# more strongly than our outline, and a scam-safe browser keeps the
+# stronger cue.
 ICON_MAP = {
     "c-back": [
         "boring_back",
@@ -104,7 +107,6 @@ ICON_MAP = {
         "zoom_plus_chrome_refresh_old",
         "add_chrome_refresh_old",
     ],
-    "b-group": ["tab_group_old"],
     "c-lock": [
         "boring_lock",
         "lock",
@@ -119,7 +121,6 @@ ICON_MAP = {
         "search_menu_old",
         "find_in_page",
     ],
-    "b-page-info": ["tune"],
     "b-share": [
         "share",
         "share_chrome_refresh_old",
@@ -127,8 +128,9 @@ ICON_MAP = {
         "share_windows",
     ],
     "c-lang": ["boring_lang", "translate", "translate_old", "g_translate"],
-    # Settings is the sliders everywhere the screens show it.
-    "c-sliders": ["boring_sliders", "settings", "settings_menu_old"],
+    # Settings is the sliders everywhere the screens show it. tune, the
+    # site settings icon of Chromium's rounded set, is sliders already.
+    "c-sliders": ["boring_sliders", "settings", "settings_menu_old", "tune"],
     "c-clock": ["boring_clock", "history", "history_old"],
     "c-mark": [
         "boring_mark",
@@ -157,7 +159,6 @@ ICON_MAP = {
     "b-audio-muted": ["volume_off", "volume_off_chrome_refresh_old"],
     "b-pin": ["pin_old"],
     "c-zoom": ["boring_zoom", "zoom_in", "zoom_in_old"],
-    "b-profile": ["account_circle_chrome_refresh_old", "account_circle"],
     "c-key": ["boring_key", "password_manager_old", "password_manager"],
     "c-trash": ["boring_trash", "trash_can_refresh_old", "trash_can_old"],
     "b-cast": ["cast_chrome_refresh_old", "cast"],
@@ -169,6 +170,7 @@ ICON_MAP = {
     ],
     "c-exit": ["boring_exit", "exit_menu_old", "exit_to_app"],
     "b-tab-groups": ["saved_tab_group_bar_everything_old"],
+    # The plus without its upright, the other half of every zoom row.
     "b-minus": [
         "zoom_minus_menu_refresh_old",
         "zoom_minus_chrome_refresh_old",
@@ -198,18 +200,21 @@ ICON_MAP = {
         "keyboard_arrow_up",
     ],
     "c-code": ["boring_code", "developer_tools_old", "code"],
+    # The open book: the toolbar's reader button, reading mode, and the
+    # import row of the Bookmarks menu. c-book, closed, is a saved page.
+    "b-reader": ["menu_book", "menu_book_chrome_refresh_old"],
     # Glyphs of the compiled screens with nothing of Chromium's to replace:
     # Forget, the Shelf and its rows, the Passport's facts, the Bar's
     # actions, the accounts' links and the stand-ins for site icons.
     "c-erase": ["boring_erase"],
     "c-shelf": ["boring_shelf"],
     "c-tab": ["boring_tab"],
-    "c-folder": ["boring_folder"],
+    "c-folder": ["boring_folder", "tab_group_old"],
     "c-doc": ["boring_doc"],
     "c-eye": ["boring_eye"],
     "c-cal": ["boring_cal"],
     "c-twin": ["boring_twin"],
-    "c-card": ["boring_card"],
+    "c-card": ["boring_card", "credit_card", "credit_card_chrome_refresh_old"],
     "c-moon": ["boring_moon"],
     "c-mail": ["boring_mail"],
     "c-pin": ["boring_pin"],
@@ -221,9 +226,13 @@ ICON_MAP = {
     "c-fork": ["boring_fork"],
     "c-box": ["boring_box"],
     "c-train": ["boring_train"],
-    "c-qr": ["boring_qr"],
+    "c-qr": ["boring_qr", "qr_code", "qr_code_chrome_refresh_old"],
     "c-look": ["boring_look"],
-    "c-account": ["boring_account"],
+    "c-account": [
+        "boring_account",
+        "account_circle",
+        "account_circle_chrome_refresh_old",
+    ],
     "c-shield-alert": ["boring_shield_alert"],
 }
 
@@ -233,6 +242,22 @@ OURS_SUFFIXES = tuple(n + ".icon" for n in OURS)
 # The canvas our own icons declare: the toolbar's icon size, as the menu
 # and Protection icons always had. Callers name the size they draw.
 OURS_CANVAS = 20
+
+# The same drawings as svg files, for the pages that cannot use a .icon file:
+# the results under the address field. File name -> (our id, size it declares).
+# boring_bar_* are the Bar's own rows (bar.patch lists them in BUILD.gn);
+# search_cr23 and its _old twin are Chromium's magnifier for a search row,
+# which stood smaller and bolder than the one in the field right above it.
+WEB_ICON_DIR = "ui/webui/resources/cr_components/searchbox/icons"
+BAR_GLYPHS = (
+    *("clock", "down", "erase", "find", "moon", "plus", "print"),
+    *("priv", "sliders", "tab", "trash", "win", "zoom"),
+)
+WEB_ICONS = {
+    **{"boring_bar_" + n: ("c-" + n, 24) for n in BAR_GLYPHS},
+    "search_cr23": ("c-find", 16),
+    "search_cr23_old": ("c-find", 16),
+}
 
 
 def resolve(tree_root):
@@ -281,16 +306,45 @@ def flips_in_rtl(tree_root, rel):
 
 
 def original_canvas(tree_root, rel):
-    """The canvas size of Chromium's own icon, from the pristine store.
+    """The default size of Chromium's own icon, from the pristine store.
 
     The tree holds our replacements once apply.py has run, so the
     original has to come from the store apply.py keeps. Callers that draw
     an icon without naming a size get its canvas size, so ours keeps it.
+    A file may hold the same icon drawn for several sizes; the default is
+    the smallest (GetDefaultSizeOfVectorIcon takes the last of a list that
+    runs from large to small). Taking the first made the plus of the zoom
+    bubble 20 beside a minus of 16.
     """
     original = pristine.text(tree_root, rel)
-    m = re.search(r"CANVAS_DIMENSIONS,\s*(\d+)", original)
+    sizes = re.findall(r"CANVAS_DIMENSIONS,\s*(\d+)", original)
     # An icon with no CANVAS_DIMENSIONS is drawn on Chromium's 48 grid.
-    return int(m.group(1)) if m else REFERENCE_SIZE_DIP
+    return min(map(int, sizes)) if sizes else REFERENCE_SIZE_DIP
+
+
+def web_icon(symbol, size):
+    """One of our symbols as an svg file, black for use as a mask."""
+    head, body = symbol.split(">", 1)
+    style = re.search(r" viewBox=.*", head).group(0)
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}"'
+        + style.replace("currentColor", "#000")
+        + ">"
+        + body.replace("</symbol>", "</svg>\n")
+    )
+
+
+def generate_web(out_root):
+    """Write the svg files under out_root; returns the paths."""
+    symbols = _symbols()
+    written = []
+    for name, (sid, size) in WEB_ICONS.items():
+        dest = os.path.join(out_root, *WEB_ICON_DIR.split("/"), name + ".svg")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "w", encoding="utf-8", newline="\n") as f:
+            f.write(web_icon(symbols[sid], size))
+        written.append(dest)
+    return written
 
 
 def generate(tree_root, out_root):
@@ -415,5 +469,5 @@ def validate(paths, tree_root):
 if __name__ == "__main__":
     tree = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_TREE
     out = os.path.join(CORE, "chromium_src")
-    for p in generate(tree, out):
+    for p in generate(tree, out) + generate_web(out):
         print(os.path.relpath(p, REPO))

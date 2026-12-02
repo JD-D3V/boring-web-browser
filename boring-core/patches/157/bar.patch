@@ -841,7 +841,24 @@ diff --git a/ui/webui/resources/cr_components/searchbox/icons/BUILD.gn b/ui/webu
 diff --git a/components/omnibox/browser/autocomplete_match.cc b/components/omnibox/browser/autocomplete_match.cc
 --- a/components/omnibox/browser/autocomplete_match.cc
 +++ b/components/omnibox/browser/autocomplete_match.cc
-@@ -764,6 +764,27 @@
+@@ -546,6 +546,16 @@
+                : omnibox::kBookmarkChromeRefreshOldIcon;
+   }
+ 
++  // boring: the Bar's Do and Settings rows are not a web page, so the field
++  // keeps the magnifier for them instead of the page globe. The rows draw
++  // their own glyph (searchbox_handler.cc).
++  if (type == Type::kNavsuggest && provider &&
++      provider->type() == AutocompleteProvider::Type::kBoringBar) {
++    return features::IsRoundedIconsEnabled()
++               ? vector_icons::kSearchIcon
++               : vector_icons::kSearchChromeRefreshOldIcon;
++  }
++
+   switch (type) {
+     case Type::kUrlWhatYouTyped:
+     case Type::kHistoryUrl:
+@@ -764,6 +774,27 @@
      }
      if (rich2 && !rich1) {
        return false;
