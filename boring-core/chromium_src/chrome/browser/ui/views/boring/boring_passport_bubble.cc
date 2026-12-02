@@ -296,8 +296,11 @@ void BoringPassportBubble::FactsChangedFor(content::WebContents* contents) {
 // static
 void BoringPassportBubble::PageChangedFor(content::WebContents* contents) {
   BoringPassportBubble* bubble = Current().get();
+  // A pop-up that is closing has already stopped asking, and keeps its shape
+  // while it fades: Leave this site closes it and then changes the page.
   if (!bubble || !contents || bubble->contents_.get() != contents ||
-      bubble->registry_domain_.empty() || bubble->registry_answer_ ||
+      bubble->motion_.closing() || bubble->registry_domain_.empty() ||
+      bubble->registry_answer_ ||
       boring::passport::RegistryDomainFor(contents->GetLastCommittedURL()) ==
           bubble->registry_domain_) {
     return;

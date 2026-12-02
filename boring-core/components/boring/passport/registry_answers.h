@@ -26,11 +26,13 @@ namespace boring::passport {
 // is not needed twice. One per profile, owned by it.
 //
 // A list of names someone looked up is history, so it goes when history
-// does: any deletion the person makes (Clear browsing data, one entry on the
-// History page, Forget this session) empties all of it, and Forget this site
-// drops that name. An entry lasts 30 days at most. A normal profile keeps
-// them in its settings (prefs::kPassportRegistryDates); a private or guest
-// window only in memory, separate from the normal profile's.
+// does: any deletion the person makes empties all of it. Delete browsing
+// data and Forget this session, whatever the range, call ForgetAll from the
+// browsing data remover (passport.patch); one entry on the History page
+// comes through the observer here. Forget this site drops that name. An
+// entry lasts 30 days at most. A normal profile keeps them in its settings
+// (prefs::kPassportRegistryDates); a private or guest window only in memory,
+// separate from the normal profile's.
 class RegistryAnswers : public base::SupportsUserData::Data,
                         public history::HistoryServiceObserver {
  public:
@@ -45,6 +47,7 @@ class RegistryAnswers : public base::SupportsUserData::Data,
   // Follows the deletions of `history` from now on. Called for every tab
   // (boring_passport_tab_helper.cc), so it is in place before the person can
   // open anything that deletes history. Only the first call does anything.
+  // Not enough for a time range: one with no visit in it is not told.
   void WatchHistory(history::HistoryService* history);
 
   // An answer that still holds, if there is one.

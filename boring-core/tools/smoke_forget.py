@@ -160,16 +160,18 @@ return {host: location.host, loaded: performance.timeOrigin,
 """
 
 # What Settings' own "Delete browsing data" sends for the history of the
-# last hour (TimePeriod LAST_HOUR is 0): the browsing data remover, the
-# same history deletion Forget this session makes.
+# last hour (TimePeriod LAST_HOUR is 0), or of the period given as an
+# argument: the browsing data remover, the same history deletion Forget this
+# session makes.
 CLEAR_HISTORY_JS = """
 const done = arguments[arguments.length - 1];
+const period = arguments.length > 1 ? arguments[0] : 0;
 // Initialize first, as Settings' own dialog does: the handler answers
 // only a page it has allowed, and a clear sent before that crashes it.
 import('chrome://resources/js/cr.js')
   .then(m => m.sendWithPromise('initializeClearBrowsingData')
     .then(() => m.sendWithPromise('clearBrowsingData',
-                                  ['browser.clear_data.browsing_history'], 0)))
+                                  ['browser.clear_data.browsing_history'], period)))
   .then(() => done(true), e => done('error: ' + e));
 """
 

@@ -56,8 +56,11 @@ What it asserts:
      date in words; no date, 404, 429, 401, a timeout, a body over 64 KB, a
      reply that is not JSON, a hostile one; redirects to http, to an IP address
      and to another port refused, one to a registrar's server followed; the
-     answer kept for the next opening and gone with deleted history and
-     Forget this site; closing the pop-up or leaving the page mid-question;
+     answer kept for the next opening and gone with Forget this site, with
+     deleted history and with Forget this session, the last two also when no
+     visit is in the time they delete (a tab left open since before); closing
+     the pop-up or leaving the page mid-question; the pop-up keeping its rows
+     while Leave this site closes it;
      the button absent on a known site, an http page, a name under a private
      registry, an ending with no registry server, an intranet name and an IP
      address. Then a private window: the same, with nothing on disk. Then
@@ -89,10 +92,18 @@ from urllib.parse import parse_qs, urlparse
 import page_checks
 from capture_native import frame_window, grab
 from drive import CHROME, Browser
-from smoke_forget import CLEAR_HISTORY_JS
+from smoke_forget import (
+    CLEAR_HISTORY_JS,
+    DIALOG_TITLE,
+    MENU_ROW,
+    is_app_menu_button,
+    press,
+    watch_closing,
+    window_with,
+)
 from smoke_local import Checks, list_folder, wait_for
 from smoke_memory import close, launch
-from smoke_site_panel import Window, browser_windows
+from smoke_site_panel import Window, browser_windows, switch_to, window_handles
 
 # Who started the browser in hand: chromedriver (drive.Browser) or this script.
 UNDER = [None]
@@ -918,6 +929,61 @@ def press_and_wait(b, timeout=9.0):
     return (hook(b, "passportPopup") or {}), time.monotonic() - started
 
 
+def kept_dates(b):
+    """The answers in the profile's settings; None if the hook did not say."""
+    return (hook(b, "knownSites") or {}).get("registryDates")
+
+
+def dates_after_deletion(b, timeout=8.0):
+    """The kept answers, once there are none or the time is up."""
+    deadline = time.monotonic() + timeout
+    while kept_dates(b) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    return kept_dates(b)
+
+
+LAST_HOUR, ALL_TIME = 0, 4  # browsing_data::TimePeriod
+
+
+def clear_history(b, period):
+    """Settings' Delete browsing data, history only, from the driver's own
+    tab: the test tab stays open as it is. Whether Settings said it was done,
+    and the answers kept afterwards."""
+    b.get("chrome://settings/clearBrowserData")
+    time.sleep(1.5)
+    cleared = b.run_async(CLEAR_HISTORY_JS, [period])
+    open_newtab(b)
+    return cleared, dates_after_deletion(b)
+
+
+def forget_session(b):
+    """Forget this session from the app menu, pressed by UI Automation the way
+    smoke_forget.py does, then on in the one new tab it leaves. What went
+    wrong, or an empty string."""
+    before = set(window_handles(b))
+    frame = frame_window(CHROME, under=b.proc.pid)
+    try:
+        with Window(frame) as w:
+            w.press(is_app_menu_button)
+    except (LookupError, RuntimeError, OSError) as e:
+        return f"the app menu button could not be pressed: {e!r}"
+    menu, names = window_with(b, frame, lambda ns: MENU_ROW in ns)
+    if not menu:
+        return f"no row in the app menu: {names[:40]}"
+    press(menu, MENU_ROW)
+    dialog, names = window_with(b, frame, lambda ns: DIALOG_TITLE in ns and "Forget" in ns)
+    if not dialog:
+        return f"it did not ask: {names[:40]}"
+    time.sleep(0.8)
+    press(dialog, "Forget")
+    after = watch_closing(b, before)
+    if not after:
+        return "the old tabs did not close"
+    time.sleep(2)
+    switch_to(b, after[0])
+    return "" if open_newtab(b) else "no test hook in the new tab"
+
+
 def registry_args(base, rdap, *more):
     """Page names go to the page server, the registrar's and the real .net
     registry's to the stand-ins whatever the port, and everything else
@@ -1170,6 +1236,16 @@ def registry_main(b, https, http, rdap, out, captures, checks):
     checks("left mid-question: nothing was kept", state.get("registry", {}).get("state") == "offered",
            str(state.get("registry")))
 
+    # Leave this site closes the pop-up and then changes the page under it:
+    # while it fades it must not drop the row and shrink.
+    hook(b, "pressButton", "Leave this site")
+    rows, deadline = set(), time.monotonic() + 3
+    while (state := hook(b, "passportPopup") or {}).get("open") and time.monotonic() < deadline:
+        rows.add(state.get("registry", {}).get("state"))
+    print("rows seen while the pop-up closed:", rows)
+    checks("Leave this site: the pop-up closes", state.get("open") is False, str(state)[:300])
+    checks("Leave this site: it keeps its rows while it closes", rows <= {"offered"}, str(rows))
+
     # Where there is nothing to ask: no button, no line.
     for label, url in (("a known site", f"https://known-before.net:{https}/"),
                        ("an http page", f"http://plain.net:{http}/"),
@@ -1206,17 +1282,9 @@ def registry_main(b, https, http, rdap, out, captures, checks):
     checks("Forget this site: its answer is gone, the others stay",
            "six-days.net" not in dates and "old-name.net" in dates, str(dates))
 
-    # Deleted history (what Forget this session does too) empties the rest.
-    b.get("chrome://settings/clearBrowserData")
-    time.sleep(1.5)
-    cleared = b.run_async(CLEAR_HISTORY_JS)
-    open_newtab(b)
-    deadline = time.monotonic() + 8
-    while time.monotonic() < deadline and (hook(b, "knownSites") or {}).get("registryDates"):
-        time.sleep(0.2)
-    checks("deleted history: no answer is left", cleared is True
-           and (hook(b, "knownSites") or {}).get("registryDates") == {}, f"{cleared} {hook(b, 'knownSites')}")
-    # One more, so that there is something to find in the profile afterwards.
+    # Deleted history empties the rest.
+    cleared, dates = clear_history(b, LAST_HOUR)
+    checks("deleted history: no answer is left", cleared is True and dates == {}, f"{cleared} {dates}")
     before = len(asked("old-name.net"))
     go(b, f"https://old-name.net:{https}/")
     state = popup(b)
@@ -1224,6 +1292,32 @@ def registry_main(b, https, http, rdap, out, captures, checks):
            str(state.get("registry")))
     press_and_wait(b)
     checks("deleted history: and asks again", len(asked("old-name.net")) == before + 1, str(asked("old-name.net")))
+
+    # All history deleted with that tab left open, and the question asked
+    # again without loading a page: from here on no visit is in any range, and
+    # Chromium's history service tells nobody of such a deletion. Delete
+    # browsing data and Forget this session must empty the answers all the same.
+    cleared, dates = clear_history(b, ALL_TIME)
+    checks("all history deleted: no answer is left", cleared is True and dates == {}, f"{cleared} {dates}")
+    for label, delete in (("Delete browsing data", lambda: clear_history(b, LAST_HOUR)),
+                          ("Forget this session", lambda: (forget_session(b) or True, dates_after_deletion(b)))):
+        popup(b)
+        state, _ = press_and_wait(b)
+        dates = kept_dates(b) or {}
+        checks(f"{label}, no visit to delete: an answer is kept before it", set(dates) == {"old-name.net"},
+               f"{dates} {state.get('registry')}")
+        hook(b, "closePopup")
+        time.sleep(0.5)
+        cleared, dates = delete()
+        checks(f"{label}, no visit to delete: no answer is left", cleared is True and dates == {}, f"{cleared} {dates}")
+
+    # One more, so that there is something to find in the profile afterwards.
+    checks("registry: test tab opens again", (hook(b, "openTab", "about:blank") or {}).get("opened"))
+    go(b, f"https://old-name.net:{https}/")
+    popup(b)
+    press_and_wait(b)
+    checks("after Forget this session: the button asks again", set(kept_dates(b) or {}) == {"old-name.net"},
+           str(kept_dates(b)))
     hook(b, "closePopup")
     hook(b, "closeTab")
 

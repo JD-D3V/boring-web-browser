@@ -44,6 +44,14 @@ def function(body, name):
     return body[: body.index("\n}\n")]
 
 
+def patch_part(rel):
+    """What passport.patch changes in the Chromium file `rel`."""
+    body = text(PATCH).replace("\r\n", "\n")
+    start = body.index(f"diff --git a/{rel} b/{rel}\n")
+    end = body.find("\ndiff --git ", start)
+    return body[start:] if end < 0 else body[start : end + 1]
+
+
 class RegistrySourceTest(unittest.TestCase):
     """Item 15: "Check registration date"."""
 
@@ -191,6 +199,13 @@ class RegistrySourceTest(unittest.TestCase):
         self.assertIn("weak_factory_.GetWeakPtr()", press)
         changed = function(self.bubble, "void BoringPassportBubble::PageChangedFor(")
         self.assertIn("registry_check_.reset();", changed)
+        # Leave this site closes the pop-up and then changes the page: what a
+        # tab has to say is not drawn into a pop-up that is fading out.
+        for name in ("PageChangedFor(", "FactsChangedFor("):
+            body = function(self.bubble, f"void BoringPassportBubble::{name}")
+            guard = body[: body.index("return;")]
+            self.assertIn("bubble->motion_.closing() ||", guard, name)
+            self.assertIn("RedrawFacts();", body[len(guard) :], name)
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
         page = function(helper, "void BoringPassportTabHelper::PrimaryPageChanged(")
         self.assertIn("BoringPassportBubble::PageChangedFor(web_contents());", page)
@@ -234,6 +249,29 @@ class RegistrySourceTest(unittest.TestCase):
         )
         # Forget this session deletes history, which empties the rest.
         self.assertIn("kSiteData | remover::DATA_TYPE_HISTORY", forget)
+        self.assertIn("->Start(since, kSessionData, nullptr);", forget)
+
+    def test_deleted_history_empties_the_answers_whatever_the_range(self):
+        # The history service tells its observers nothing of a range that held
+        # no visit (a tab left open since before, the question asked later),
+        # so the browsing data remover, which Delete browsing data and Forget
+        # this session both use, empties the answers itself: right after it
+        # deletes the history, in the same block, under no condition.
+        folder = "chrome/browser/browsing_data/"
+        remover = patch_part(folder + "chrome_browsing_data_remover_delegate.cc")
+        self.assertRegex(
+            remover,
+            r"\(TracingDataType::kHistory\),\n"
+            r" +&history_task_tracker_\);\n"
+            r"     \}\n"
+            r"(\+    //[^\n]*\n)+"
+            r"\+    boring::passport::RegistryAnswers::Get\(profile_\)"
+            r"->ForgetAll\(\);\n"
+            r"     if \(ClipboardRecentContent::",
+        )
+        self.assertIn(
+            '+    "//components/boring/passport",', patch_part(folder + "BUILD.gn")
+        )
 
     def test_private_windows_write_nothing(self):
         self.assertIn("in_memory_(context->IsOffTheRecord())", self.answers)
