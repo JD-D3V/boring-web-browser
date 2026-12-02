@@ -6,6 +6,8 @@ static_library("lists") {
     "list_paths.h",
     "list_updater.cc",
     "list_updater.h",
+    "list_versions.cc",
+    "list_versions.h",
   ]
   deps = [
     "//base",

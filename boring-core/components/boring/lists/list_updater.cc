@@ -20,13 +20,13 @@
 #include "base/json/json_reader.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
-#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "components/boring/core/boring_capabilities.h"
 #include "components/boring/core/boring_prefs.h"
+#include "components/boring/lists/list_versions.h"
 #include "components/prefs/pref_service.h"
 #include "crypto/keypair.h"
 #include "crypto/sha2.h"
@@ -80,12 +80,10 @@ constexpr char kDisableSwitch[] = "disable-boring-list-updates";
 // had to wait a week for the real schedule to come round.
 constexpr char kCheckNowSwitch[] = "boring-check-lists-now";
 
-// A file whose timestamp is when we last looked and whose contents are
-// what we saw. One plain file rather than a state format, so there is
-// nothing that can drift out of step with the lists.
-constexpr base::FilePath::CharType kMarkerFile[] =
-    FILE_PATH_LITERAL("last-check");
-constexpr std::string_view kMarkerVersionKey = "version";
+// Lines of the marker file beside its version, see GetListMarkerPath().
+// The rest are one per downloaded list, its name in the manifest and its
+// version, which is how GetListPath() tells whether the shipped copy is
+// newer.
 constexpr std::string_view kMarkerDegradedKey = "degraded";
 constexpr std::string_view kMarkerOutcomeKey = "outcome";
 
@@ -155,35 +153,6 @@ std::string HashOfFile(const base::FilePath& path) {
     return std::string();
   }
   return HashOfString(data);
-}
-
-base::FilePath MarkerPath() {
-  const base::FilePath dir = GetDownloadedListDir();
-  return dir.empty() ? base::FilePath() : dir.Append(kMarkerFile);
-}
-
-// What the marker file says, empty when there is none.
-std::string ReadMarker() {
-  std::string text;
-  const base::FilePath path = MarkerPath();
-  if (path.empty() || !base::ReadFileToStringWithMaxSize(path, &text, 1024)) {
-    return std::string();
-  }
-  return text;
-}
-
-// One "key=value" line from the marker file, empty when it is absent.
-// Whole lines, not a search through the text: searching would let one
-// key's name be found inside another's.
-std::string MarkerValue(std::string_view text, std::string_view key) {
-  for (std::string_view line : base::SplitStringPiece(
-           text, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
-    if (line.size() > key.size() && line.starts_with(key) &&
-        line[key.size()] == '=') {
-      return std::string(line.substr(key.size() + 1));
-    }
-  }
-  return std::string();
 }
 
 // The name a key goes by, so a manifest can say which one signed it.
@@ -428,26 +397,38 @@ ListUpdater::Local ListUpdater::LookAtWhatWeHave() {
   // While the lists actually in use are still fresh there is nothing to
   // ask about. A missing list has no time at all, which counts as the
   // most urgent case rather than the freshest.
-  const base::Time filters_at = GetWrittenAt(GetListPath(ListKind::kFilters));
-  const base::Time scam_at = kScamBlockingAvailable
-                                 ? GetWrittenAt(GetListPath(ListKind::kScam))
-                                 : filters_at;
+  const base::Time filters_at = GetListFreshAt(ListKind::kFilters);
+  const base::Time scam_at =
+      kScamBlockingAvailable ? GetListFreshAt(ListKind::kScam) : filters_at;
   if (!ignore_schedule && !filters_at.is_null() && !scam_at.is_null() &&
       now - std::min(filters_at, scam_at) < kFreshEnough) {
     return local;
   }
 
   // Past that, look no more than once a day.
-  const base::Time checked = GetWrittenAt(MarkerPath());
+  const base::Time checked = GetWrittenAt(GetListMarkerPath());
   if (!ignore_schedule && !checked.is_null() &&
       now - checked < kCheckInterval) {
     return local;
   }
 
   local.worth_asking = true;
-  const std::string marker = ReadMarker();
+  local.shipped_version = GetShippedListVersion();
+  const std::string marker = ReadListMarker();
   base::StringToInt(MarkerValue(marker, kMarkerVersionKey), &local.version);
   local.degraded = MarkerValue(marker, kMarkerDegradedKey) == "1";
+  const auto hold = [&local, &marker](const std::string& name,
+                                      const base::FilePath& path) {
+    std::string sha256 = HashOfFile(path);
+    if (sha256.empty()) {
+      return;
+    }
+    local.held_sha256[name] = std::move(sha256);
+    if (const std::optional<int> version =
+            DownloadedListVersion(marker, name)) {
+      local.held_version[name] = *version;
+    }
+  };
   for (ListKind kind : kAllListKinds) {
     if (kind == ListKind::kScam && !kScamBlockingAvailable) {
       continue;
@@ -458,10 +439,7 @@ ListUpdater::Local ListUpdater::LookAtWhatWeHave() {
       base::DeleteFile(GetDownloadedListPath(kind));
       continue;
     }
-    std::string sha256 = HashOfFile(GetDownloadedListPath(kind));
-    if (!sha256.empty()) {
-      local.held_sha256[ListFileName(kind)] = std::move(sha256);
-    }
+    hold(ListFileName(kind), GetDownloadedListPath(kind));
   }
   // The regional lists and their index, by their names in the manifest.
   const base::FilePath regional = GetDownloadedListDir().Append(kRegionalDir);
@@ -476,10 +454,7 @@ ListUpdater::Local ListUpdater::LookAtWhatWeHave() {
     if (!target || target->BaseName() != path.BaseName()) {
       continue;  // Not a file a download would have put here.
     }
-    std::string sha256 = HashOfFile(path);
-    if (!sha256.empty()) {
-      local.held_sha256[name] = std::move(sha256);
-    }
+    hold(name, path);
   }
   return local;
 }
@@ -558,6 +533,23 @@ void ListUpdater::ApplyManifest() {
     FinishWith(kOutcomeStale);
     return;
   }
+  // Nor is anything taken that is not newer than what shipped with the
+  // browser. A fresh install has applied no manifest at all, so without this
+  // the first one it saw would replace newer lists with older ones.
+  if (*version <= local_.shipped_version) {
+    FinishWith(kOutcomeStale);
+    return;
+  }
+  // A number far past today is a mistake, whoever signed it. Taking it would
+  // refuse every real one after it, and the lists of the next browser update
+  // too.
+  if (!IsRealListVersion(
+          *version,
+          ListDayNumber(base::Time::Now().InMillisecondsSinceUnixEpoch() /
+                        1000))) {
+    FinishWith(kOutcomeManifest);
+    return;
+  }
   version_ = *version;
   // The publisher says so when it built a bundle without one of its
   // sources. Passed on as it stands, so nothing downstream has to
@@ -593,7 +585,9 @@ void ListUpdater::ApplyManifest() {
     const auto have = local_.held_sha256.find(*name);
     if (have != local_.held_sha256.end() &&
         base::EqualsCaseInsensitiveASCII(have->second, *sha256)) {
-      continue;  // Already holding exactly this one.
+      // Already holding exactly this one, which makes it this version too.
+      local_.held_version[*name] = version_;
+      continue;
     }
     wanted_.push_back(
         {*name, std::move(*target), base::ToLowerASCII(*sha256), *size});
@@ -692,33 +686,49 @@ void ListUpdater::OnListSaved(bool saved) {
     FinishWith(kOutcomeContent);
     return;
   }
+  local_.held_version[wanted_[next_].name] = version_;
   ++next_;
   FetchNextList();
 }
 
 // static
-void ListUpdater::RecordCheck(int version, bool degraded, std::string outcome) {
+void ListUpdater::RecordCheck(int version,
+                              bool degraded,
+                              std::string outcome,
+                              base::flat_map<std::string, int> held_version) {
   const base::FilePath dir = GetDownloadedListDir();
   if (dir.empty() || !base::CreateDirectory(dir)) {
     return;
   }
-  const std::string text = base::StrCat(
+  std::string text = base::StrCat(
       {"# The time on this file is when the browser last looked for newer "
        "lists.\n",
        kMarkerVersionKey, "=", base::NumberToString(version), "\n",
        kMarkerDegradedKey, "=", degraded ? "1" : "0", "\n", kMarkerOutcomeKey,
        "=", outcome, "\n"});
-  base::WriteFile(dir.Append(kMarkerFile), text);
+  for (const auto& [name, list_version] : held_version) {
+    base::StrAppend(&text,
+                    {name, "=", base::NumberToString(list_version), "\n"});
+  }
+  // Into place in one step, like the lists: this file decides which copy of
+  // a list is read, and half of it would lose the versions on record.
+  const base::FilePath path = GetListMarkerPath();
+  const base::FilePath part = path.AddExtensionASCII(".part");
+  if (!base::WriteFile(part, text) || !base::ReplaceFile(part, path, nullptr)) {
+    base::DeleteFile(part);
+    // Written down somehow, or a host that is down is asked on every tab.
+    base::WriteFile(path, text);
+  }
 }
 
 // static
 ListUpdater::Status ListUpdater::ReadStatus() {
   Status status;
-  const base::FilePath path = MarkerPath();
+  const base::FilePath path = GetListMarkerPath();
   if (path.empty()) {
     return status;
   }
-  const std::string text = ReadMarker();
+  const std::string text = ReadListMarker();
   if (text.empty()) {
     return status;
   }
@@ -751,7 +761,8 @@ void ListUpdater::Finish() {
         base::BindOnce(&ListUpdater::RecordCheck,
                        all_saved_ ? version_ : local_.version,
                        all_saved_ ? degraded_ : local_.degraded,
-                       outcome_.empty() ? std::string(kOutcomeOk) : outcome_));
+                       outcome_.empty() ? std::string(kOutcomeOk) : outcome_,
+                       std::move(local_.held_version)));
   }
   loader_.reset();
   factory_.reset();

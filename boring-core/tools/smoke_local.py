@@ -5,12 +5,12 @@ Each of those tests serves its own pages from 127.0.0.1 and hands the
 browser its own filter lists, so what is checked is the engine and the
 injection rather than whatever the real lists say this week.
 
-Lists: every file in a --boring-list-dir folder that is newer than the
-one shipped beside chrome.dll wins (GetListPath in
-components/boring/lists/list_paths.cc). The test lists are written
-when the test starts, so they are always the newer ones, and each test
-writes easylist.txt, ubo.txt and cookies.txt so none of the real ones
-is in play. resources.json is the exception: the real one that shipped
+Lists: a --boring-list-dir folder with no last-check file in it has lists
+with no version, so every file there that is newer than the one shipped
+beside chrome.dll wins (GetListPath in components/boring/lists/
+list_paths.cc). The test lists are written when the test starts, so they
+are always the newer ones, and each test writes easylist.txt, ubo.txt and
+cookies.txt so none of the real ones is in play. resources.json is the exception: the real one that shipped
 is the thing under test, so it is left in place and required.
 
 Pages: several names under .localhost, all mapped to 127.0.0.1 with
