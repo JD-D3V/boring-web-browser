@@ -94,6 +94,7 @@ CHECKS = [
     ("scam warning page as drawn", "smoke_warning_page.py"),
     # boring: cui-settings
     ("Settings, Appearance as drawn", "smoke_settings_appearance.py"),
+    ("Settings: the column, lines, titles and arrows", "smoke_settings_layout.py"),
     # boring: cui-bar
     ("the Bar: grouped results, Ctrl+K, Do rows", "smoke_bar.py"),
     # boring: end cui-bar

@@ -210,7 +210,7 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.h
          </settings-toggle-button>
        </div>
      ` : ''}
-+    <settings-toggle-button id="earlierTabsToggle"
++    <settings-toggle-button id="earlierTabsToggle" class="hr"
 +        pref-key="boring.earlier.enabled"
 +        label="Earlier tabs"
 +        sub-label="Move tabs you have not used for a day to Earlier. They are kept for 30 days.">
