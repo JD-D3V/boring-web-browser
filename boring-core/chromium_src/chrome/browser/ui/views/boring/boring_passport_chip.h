@@ -26,6 +26,14 @@ class PassportChip {
   static boring::passport::Chip LayoutFor(const LocationIconView* icon);
 
   static bool Applies(const LocationIconView* icon);
+  // In a narrow field the address comes first: Known site and New to you
+  // drop to their dot when the address beside the word would be cut short.
+  // Blocked and Scam list always keep their word.
+  static bool ShowsWord(const LocationIconView* icon);
+  // What the address field needs on this page, the paddings round its parts
+  // counted: the least it can do with (the chip at its smallest and a short
+  // address), or what it asks for (the chip's word and a whole short one).
+  static int FieldWidth(const LocationBarView* bar, bool least);
   // Empty where no chip applies, so Chromium's text is used.
   static std::u16string Text(const LocationIconView* icon);
   static std::optional<SkColor> Foreground(const LocationIconView* icon);
@@ -41,6 +49,8 @@ class PassportChip {
   static std::optional<ui::ImageModel> Dot(const LocationIconView* icon);
   // After Chromium's: a button named by the chip, that opens a dialog.
   static void UpdateAccessibility(LocationIconView* icon);
+  // After Chromium's: a chip down to its dot says its word in the tooltip.
+  static void UpdateTooltip(LocationIconView* icon);
 
   static LocationBarView* BarFor(const LocationIconView* icon);
 };

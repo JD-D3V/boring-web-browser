@@ -227,17 +227,21 @@ diff --git a/chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc b/c
  #include "ui/gfx/geometry/insets.h"
  #include "ui/views/accessibility/view_accessibility.h"
  #include "ui/views/controls/button/button.h"
-@@ -123,6 +124,19 @@ PinnedActionToolbarButton::PinnedActionToolbarButton(
+@@ -123,6 +124,23 @@
    GetViewAccessibility().SetRole(ax::mojom::Role::kToggleButton);
    GetViewAccessibility().SetCheckedState(ax::mojom::CheckedState::kFalse);
  
 +  // boring: Forget carries its word beside the icon, as drawn, with the
-+  // padding, gap and type of the Protection button next to it. The text
-+  // goes in first: the side spacing only applies to a button with text.
++  // padding, gap and type of the Protection button next to it: as high as
++  // the row's other buttons (6 + the 20 icon + 6), 10 ahead of the icon, 7
++  // to the word and 10 after it, the 2 here and the 8 (half the corner of a
++  // 32 high button) that ToolbarButton puts beside a word.
 +  if (action_id == kActionBoringForgetSession) {
 +    SetText(u"Forget");
-+    SetLayoutInsets(gfx::Insets::VH(0, 10));
-+    SetLabelSideSpacing(7);
++    SetHorizontalAlignment(gfx::ALIGN_LEFT);
++    const int above = ::GetLayoutInsets(TOOLBAR_BUTTON).top();
++    SetLayoutInsets(gfx::Insets::TLBR(above, 10, above, 2));
++    SetImageLabelSpacing(7);
 +    const gfx::FontList& font = label()->font_list();
 +    label()->SetFontList(font.DeriveWithSizeDelta(13 - font.GetFontSize())
 +                             .DeriveWithWeight(gfx::Font::Weight::MEDIUM));

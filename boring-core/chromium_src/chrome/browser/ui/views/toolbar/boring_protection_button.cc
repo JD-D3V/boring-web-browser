@@ -18,6 +18,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/views/boring/boring_forget.h"
 #include "components/boring/adblock/adblock_service.h"
 #include "components/boring/adblock/blocked_counts.h"
@@ -41,6 +42,7 @@
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/text_utils.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/animation/ink_drop.h"
 #include "ui/views/border.h"
@@ -68,12 +70,21 @@ constexpr base::TimeDelta kWhileLoading = base::Seconds(1);
 // The panel is one calm column.
 constexpr int kPanelWidth = 300;
 
-// The shield from the approved icon set, drawn in the state's colour.
-constexpr int kShieldSize = 16;
+// As drawn: 10 either side of the shield and its word, 7 between the two.
+constexpr int kSidePadding = 10;
+constexpr int kShieldWordGap = 7;
 
+// The word goes when the address field would come out narrower than this
+// beside it (the width the Bar's Ctrl+K hint needs), and is back once there
+// is a little more, so that no width can make it flicker.
+constexpr int kFieldBesideWord = 360;
+constexpr int kFieldSlack = 8;
+
+// The shield from the approved icon set, drawn in the state's colour.
 ui::ImageModel MakeShieldImageModel(const gfx::VectorIcon& icon,
-                                    ui::ColorId color_id) {
-  return ui::ImageModel::FromVectorIcon(icon, color_id, kShieldSize);
+                                    ui::ColorId color_id,
+                                    int size) {
+  return ui::ImageModel::FromVectorIcon(icon, color_id, size);
 }
 
 // A plain row that acts, like a menu item: full width, left aligned,
@@ -208,15 +219,10 @@ BoringProtectionButton::BoringProtectionButton(BrowserWindowInterface* browser)
                           base::Unretained(this)));
   FollowActiveTab();
 
-  // boring: the reference's Protection control is 10 DIP of horizontal
-  // padding around the shield and the word, 7 DIP between them, the shield
-  // first (a toolbar button puts its image last unless told otherwise),
-  // and 13px text at weight 500, as drawn, the weight of Forget beside it, not a generic toolbar button's sizing. Comes after
-  // UpdateState() because SetLabelSideSpacing() only adds space when
-  // there is already text to space away from, and this button always
-  // has some (see ReadState(): every branch leaves a non-empty label).
-  SetLayoutInsets(gfx::Insets::VH(0, 10));
-  SetLabelSideSpacing(7);
+  // boring: the shield first (a toolbar button puts its image last unless
+  // told otherwise), 7 DIP to the word, and 13px text at weight 500, as
+  // drawn, the weight of Forget beside it. The padding is UpdateState()'s.
+  SetImageLabelSpacing(kShieldWordGap);
   SetHorizontalAlignment(gfx::ALIGN_LEFT);
   const gfx::FontList& current_font = label()->font_list();
   label()->SetFontList(
@@ -252,6 +258,36 @@ bool BoringProtectionButton::HandleAccessibleAction(
     return true;
   }
   return ToolbarButton::HandleAccessibleAction(action_data);
+}
+
+void BoringProtectionButton::UpdateColorsAndInsets() {
+  ToolbarButton::UpdateColorsAndInsets();
+  // Chromium's puts the word back in its own colour at every new size.
+  if (word_color_) {
+    SetEnabledTextColors(*word_color_);
+  }
+}
+
+int BoringProtectionButton::WordWidth() const {
+  // With the word: 10, the icon, 7, the word, 10. Without: the round button.
+  return 2 * kSidePadding + GetIconSize() + kShieldWordGap +
+         gfx::GetStringWidth(word_, label()->font_list()) -
+         GetLayoutConstant(LayoutConstant::kToolbarButtonHeight);
+}
+
+void BoringProtectionButton::FitBesideField(int field_width) {
+  if (field_width <= 0) {
+    return;
+  }
+  // What the field has, or would have, beside the word. It gets exactly what
+  // the word gives up, so hiding it never brings it back.
+  const int beside_word = field_width - (word_hidden_ ? WordWidth() : 0);
+  const bool hide =
+      beside_word < kFieldBesideWord + (word_hidden_ ? kFieldSlack : 0);
+  if (word_hidden_ != hide) {
+    word_hidden_ = hide;
+    UpdateState();
+  }
 }
 
 void BoringProtectionButton::FollowActiveTab() {
@@ -349,7 +385,7 @@ void BoringProtectionButton::UpdateState() {
     label = u"Protected";
     // As drawn: the word in the toolbar's ink, the shield in the ok green
     // (kColorBoringOk, from cui-colours.patch).
-    color_id = kColorToolbarButtonText;
+    color_id = kColorToolbarText;
     icon_color_id = kColorBoringOk;
     SetTooltipText(u"Protection is on. Scam sites and ads are blocked.");
     accessible_name = u"Protection, on";
@@ -359,7 +395,9 @@ void BoringProtectionButton::UpdateState() {
     accessible_name = u"Protection, starting up";
   }
 
-  SetText(label);
+  word_ = label;
+  word_color_ = color_id;
+  SetText(word_hidden_ ? std::u16string() : word_);
   // After SetText(), which sets the accessible name to the label: the
   // label alone ("Protection") would not tell a screen reader the state.
   GetViewAccessibility().SetName(accessible_name);
@@ -368,7 +406,16 @@ void BoringProtectionButton::UpdateState() {
                 MakeShieldImageModel(state_ == State::kWorking
                                          ? kBoringProtectionOnIcon
                                          : kBoringProtectionIcon,
-                                     icon_color_id.value_or(color_id)));
+                                     icon_color_id.value_or(color_id),
+                                     GetIconSize()));
+  // As high as the row's other buttons, 6 + the 20 icon + 6, and without its
+  // word a round one like them. After the word the padding is 2 here and the
+  // 8 (half the corner of a 32 high button) ToolbarButton adds: 10 as before
+  // the shield.
+  const int above = ::GetLayoutInsets(TOOLBAR_BUTTON).top();
+  SetLayoutInsets(word_hidden_
+                      ? gfx::Insets(above)
+                      : gfx::Insets::TLBR(above, kSidePadding, above, 2));
 
   // Ask again only while there is nothing to report yet.
   if (state_ == State::kLoading) {
