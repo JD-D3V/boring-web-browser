@@ -65,25 +65,66 @@ PROFILE = _scratch_profile()
 SYNCHRONIZE = 0x00100000
 
 
+class ProcessEntry(ctypes.Structure):
+    """PROCESSENTRY32W."""
+
+    _fields_ = [
+        ("size", ctypes.c_uint32),
+        ("usage", ctypes.c_uint32),
+        ("pid", ctypes.c_uint32),
+        ("heap", ctypes.c_size_t),
+        ("module", ctypes.c_uint32),
+        ("threads", ctypes.c_uint32),
+        ("parent", ctypes.c_uint32),
+        ("priority", ctypes.c_int32),
+        ("flags", ctypes.c_uint32),
+        ("name", ctypes.c_wchar * 260),
+    ]
+
+
+def children_of(pid):
+    """The numbers of the processes that process `pid` started."""
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)
+    if snapshot in (None, ctypes.c_void_p(-1).value):
+        return []
+    found = []
+    entry = ProcessEntry(size=ctypes.sizeof(ProcessEntry))
+    more = kernel32.Process32FirstW(ctypes.c_void_p(snapshot), ctypes.byref(entry))
+    while more:
+        if entry.parent == pid:
+            found.append(entry.pid)
+        more = kernel32.Process32NextW(ctypes.c_void_p(snapshot), ctypes.byref(entry))
+    kernel32.CloseHandle(ctypes.c_void_p(snapshot))
+    return found
+
+
 @contextlib.contextmanager
 def wait_for_exit(pid, seconds=20):
-    """Around closing a browser: comes back once its process `pid` has ended,
-    or after `seconds`. chromedriver answers before that, and the profile the
-    test removes next still has files open then (chrome_debug.log), more so on
-    a busy machine. The process is opened first, so its number cannot have
-    passed to another one by the time we wait."""
-    kernel32 = getattr(ctypes, "windll", None) and ctypes.windll.kernel32
-    handle = 0
-    if pid and kernel32:
+    """Around closing a browser: comes back once its process `pid` and the
+    ones it started have ended, or after `seconds`. chromedriver answers before
+    that, and the profile the test removes next still has files open then
+    (chrome_debug.log, in all of them), more so on a busy machine. The
+    processes are opened first, so a number cannot have passed to another one
+    by the time we wait."""
+    handles = []
+    if pid and hasattr(ctypes, "windll"):
+        kernel32 = ctypes.windll.kernel32
         kernel32.OpenProcess.restype = ctypes.c_void_p
-        handle = kernel32.OpenProcess(SYNCHRONIZE, False, int(pid))
+        for one in [int(pid), *children_of(int(pid))]:
+            handle = kernel32.OpenProcess(SYNCHRONIZE, False, one)
+            if handle:
+                handles.append(ctypes.c_void_p(handle))
     try:
         yield
-        if handle:
-            kernel32.WaitForSingleObject(ctypes.c_void_p(handle), int(seconds * 1000))
+        deadline = time.monotonic() + seconds
+        for handle in handles:
+            left = max(0, deadline - time.monotonic())
+            kernel32.WaitForSingleObject(handle, int(left * 1000))
     finally:
-        if handle:
-            kernel32.CloseHandle(ctypes.c_void_p(handle))
+        for handle in handles:
+            kernel32.CloseHandle(handle)
 
 
 # Far enough left and up that no window lands on any real monitor.
