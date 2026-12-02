@@ -451,25 +451,31 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  bool LocationBarView::IsInitialized() const {
-@@ -949,6 +964,17 @@ void LocationBarView::Layout(PassKey) {
+@@ -949,6 +964,23 @@ void LocationBarView::Layout(PassKey) {
                    LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding)
              : trailing_decorations_edge_padding);
    }
 +  // boring: the Bar's hint sits 8 left of the page's own icons, and gives
 +  // way (auto_collapse) when it and the whole address do not both fit. At
-+  // the field's end it is 10 in, where the results' own hints end.
++  // the field's end it is 10 in, where the results' own hints end. The
++  // icons' container is there without an icon too: 0 wide, its padding taken.
 +  if (width() >= 320) {
++    constexpr int kAtTheEnd = 10;
++    const bool page_icons =
++        page_action_container_ &&
++        page_action_container_->GetPreferredSize().width() > 0;
 +    trailing_decorations.AddDecoration(
 +        vertical_padding, location_height, /*auto_collapse=*/true,
-+        /*max_fraction=*/0, /*intra_item_padding=*/8, /*edge_padding=*/10,
-+        boring_bar_hint_);
++        /*max_fraction=*/0, /*intra_item_padding=*/
++        page_icons ? 8 : kAtTheEnd - trailing_decorations_edge_padding,
++        /*edge_padding=*/kAtTheEnd, boring_bar_hint_);
 +  } else {
 +    boring_bar_hint_->SetVisible(false);
 +  }
    add_trailing_decoration(ai_mode_hint_label_, /*intra_item_padding=*/0,
                            /*edge_padding=*/trailing_decorations_edge_padding);
    for (ContentSettingImageView* view :
-@@ -2189,6 +2215,9 @@ void LocationBarView::OnOmniboxFocused() {
+@@ -2189,6 +2221,9 @@ void LocationBarView::OnOmniboxFocused() {
    // The AI mode page action should only be visible when the omnibox
    // is focused, so if there is a change in focus, refresh the icon.
    RefreshAiModePageAction();
@@ -479,7 +485,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  void LocationBarView::OpenOmniboxPopup(bool query_zps) {
-@@ -2211,6 +2240,14 @@ void LocationBarView::OnOmniboxBlurred() {
+@@ -2211,6 +2246,14 @@ void LocationBarView::OnOmniboxBlurred() {
    RefreshAiModePageAction();
  
    location_icon_view_->Update(false, false);
