@@ -187,6 +187,8 @@ class FeatureDefaultsTest(unittest.TestCase):
                 "InstallElement",  # on from 158
                 "WebAppInstallation",  # on from 158
                 "SkiaGraphite",  # on from 158
+                "LensOverlay",  # dead with Google chosen, 157 had it too
+                "AimEnabled",  # the same
             ],
         )
 

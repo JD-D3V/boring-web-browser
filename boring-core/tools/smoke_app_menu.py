@@ -14,7 +14,9 @@ with --boring-open-app-menu=keys has the browser send key events to its own
 open menu (Down, Up, Left, Right, End, Enter) and checks what each selected.
 Two more launches have it send its menu mouse events the same way: a click on
 Settings, and the mouse held since the menu button and let go on Settings.
-Sends no mouse or keys to the desktop.
+With Google chosen as the search engine the menu has the same entries, and a
+page's right-click menu has none of Google's (DevTools sends that press to the
+page). Sends no mouse or keys to the desktop.
 
     python smoke_app_menu.py                           # wired: window pass 1e, smoke_all
     python smoke_app_menu.py --save before.json        # on the old build
@@ -51,6 +53,7 @@ import page_checks
 from capture_native import frame_window
 from capture_search_menu import grab_raw, window_rect
 from drive import CHROME, Browser
+from net_audit import choose_engine
 from smoke_site_panel import COLLAPSE, Window, browser_windows, rect_of
 from smoke_siteoff import _call
 
@@ -107,6 +110,9 @@ SUBMENUS = [
 # Page the Reading mode press runs on: a menu row is only a command, so the
 # check is that the reading side panel opens.
 ARTICLE = "data:text/html,<title>t</title><h1>Hello</h1><p>" + "word " * 300 + "</p>"
+# What Chromium adds to both menus when the search engine is Google: rows that
+# send the page to it. "Search Google for ..." on selected words is not one.
+GOOGLES = re.compile(r"\blens\b|image search|gemini|\bai\b|ask google", re.IGNORECASE)
 # UIA_MenuItemControlTypeId.
 MENU_ITEM = 50011
 # A row that opens a submenu is 1 DIP taller than its neighbours; a row with
@@ -640,6 +646,45 @@ def mouse_opens_settings(args, step):
     return f"mouse {step}: letting go on Settings opened no Settings page"
 
 
+def menus_with_google(args):
+    """What is wrong with the two menus when the search engine is Google."""
+    with tempfile.TemporaryDirectory(
+        prefix="app-menu-google-", dir=os.environ.get("TMP") or None
+    ) as profile:
+        choose_engine(profile, "Google")
+        with Browser(user_data_dir=profile, args=args, headful=True) as b:
+            b.get(ARTICLE)
+            frame = frame_window(CHROME, under=b.proc.pid)
+            menu, top = open_menu(b, frame)
+            with contextlib.suppress(LookupError, RuntimeError, OSError):
+                with Window(frame) as w:
+                    w.press(is_app_menu_button, COLLAPSE)
+            for kind in ("mousePressed", "mouseReleased"):
+                press = {"type": kind, "x": 400, "y": 30, "button": "right"}
+                b._req(
+                    "POST",
+                    f"/session/{b.sid}/goog/cdp/execute",
+                    {
+                        "cmd": "Input.dispatchMouseEvent",
+                        "params": {**press, "clickCount": 1},
+                    },
+                )
+            _, page = window_names(
+                b, frame, lambda ns: any(n.startswith("View page source") for n in ns)
+            )
+    print("with Google, the page's menu:", page)
+    problems = []
+    if top != LAYOUT:
+        extra = [n for n in top if n not in LAYOUT] or top
+        problems.append(f"with Google as the search engine the menu has {extra}")
+    if not page:
+        problems.append("the page's right-click menu did not open")
+    google = [n for n in page if GOOGLES.search(n)]
+    if google:
+        problems.append(f"with Google as the search engine a page's menu has {google}")
+    return problems
+
+
 def compare(before, after):
     problems = []
     gone = sorted(set(before["top"]) - set(after["top"]))
@@ -697,6 +742,7 @@ def main():
         pressed.append(press_forget(b, frame))
     steps, settings = walk_keys(args)
     pressed += [mouse_opens_settings(args, step) for step in MOUSE_STEPS]
+    pressed += menus_with_google(args)
 
     print("top level:", menu["top"])
     print("keys:", steps)

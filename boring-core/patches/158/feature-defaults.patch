@@ -1,7 +1,7 @@
 diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/browser/metrics/chrome_feature_list_creator.cc
 --- a/chrome/browser/metrics/chrome_feature_list_creator.cc
 +++ b/chrome/browser/metrics/chrome_feature_list_creator.cc
-@@ -58,6 +58,116 @@
+@@ -58,6 +58,122 @@
  #include "chromeos/ash/components/dbus/dbus_thread_manager.h"
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
@@ -46,6 +46,10 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
 +// hang on the same switch), a page offering to install a web app, its own or
 +// another site's, and the new way of drawing with the graphics card, which
 +// is young on Windows and which nobody could switch off for our users.
++// With Google chosen as the search engine: "Search this tab with Image Search"
++// in the page's menu and the main menu, which sends a picture of the page to a
++// server this build has no address for, and the question whether AI Mode may
++// be shown, asked of the same missing server at every start.
 +constexpr const char* kBoringDefaultOffFeatures[] = {
 +    "ExtensionsPinnedByDefault",
 +    "IPH_VerticalTabsExpandOnHoverFeature",
@@ -60,6 +64,8 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
 +    "InstallElement",
 +    "WebAppInstallation",
 +    "SkiaGraphite",
++    "LensOverlay",
++    "AimEnabled",
 +};
 +
 +// "*Name<Trial:param/value" -> "Name".
@@ -118,7 +124,7 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
  // static
  ChromeFeatureListCreator* ChromeFeatureListCreator::GetInstance() {
    static base::NoDestructor<ChromeFeatureListCreator> instance;
-@@ -219,6 +329,7 @@ void ChromeFeatureListCreator::ConvertFlagsToSwitches() {
+@@ -219,6 +335,7 @@ void ChromeFeatureListCreator::ConvertFlagsToSwitches() {
    about_flags::ConvertFlagsToSwitches(&flags_storage,
                                        base::CommandLine::ForCurrentProcess(),
                                        flags_ui::kAddSentinels);
