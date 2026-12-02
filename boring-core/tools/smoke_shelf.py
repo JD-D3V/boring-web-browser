@@ -271,10 +271,11 @@ def run_main(port, out, captures, dark, checks, full, scale=1.0):
             page = smoke_sidetabs.colour_box(w, len(bgra) // (4 * w), bgra, smoke_sidetabs.MAGENTA)
             checks(f"{theme}: the page was found by its pixels", bool(page))
             if page:
-                m = meeting(w, bgra, page, smoke_sidetabs.MAGENTA, drawn)
+                # The monitor's scaling, unless this start has its own.
+                m = meeting(w, bgra, page, smoke_sidetabs.MAGENTA, drawn if scale == 1 else scale)
                 checks(f"{theme}: the page's corners beside the Shelf are square", m["square"], str(m))
                 checks(f"{theme}: no shadow on the Shelf's edge", m["shadow"] == 0, str(m))
-                checks(f"{theme}: the Shelf's edge is {int(scale)} pixel", m["edge"] == int(scale), str(m))
+                checks(f"{theme}: the Shelf's edge is in whole pixels", m["edge"] == int(drawn if scale == 1 else scale), str(m))
                 checks(f"{theme}: one line over the Shelf and the page, both start under it", m["line"], str(m))
             if not full:
                 return
