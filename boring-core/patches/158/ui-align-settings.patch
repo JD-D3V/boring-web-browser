@@ -1,20 +1,59 @@
 diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
 --- a/chrome/browser/resources/settings/settings_menu/settings_menu.ts
 +++ b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
-@@ -113,6 +113,13 @@
+@@ -95,6 +95,37 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
+   private metricsBrowserProxy_: MetricsBrowserProxy =
+       MetricsBrowserProxyImpl.getInstance();
+ 
++  // boring: the entry of the page that is open. It is brought back into view
++  // when the list gets another width: the window's own, or the page has a
++  // scroll bar now and the strip (settings_menu.css) is that much shorter.
++  private openEntry_: HTMLElement|null = null;
++  private listWidth_: number = 0;
++  private listSize_: ResizeObserver = new ResizeObserver(entries => {
++    const width = entries.at(-1)!.contentRect.width;
++    if (width !== this.listWidth_) {
++      this.listWidth_ = width;
++      this.showOpenEntry_();
++    }
++  });
++
++  override connectedCallback() {
++    super.connectedCallback();
++    this.updateComplete.then(() => this.listSize_.observe(this.$.menu));
++  }
++
++  override disconnectedCallback() {
++    super.disconnectedCallback();
++    this.listSize_.disconnect();
++  }
++
++  // boring: the entries scroll, in a narrow window sideways. Only they do
++  // ('container' is newer than TypeScript's list of these options).
++  private showOpenEntry_() {
++    this.openEntry_?.scrollIntoView(
++        {block: 'nearest', inline: 'center', container: 'nearest'} as
++        ScrollIntoViewOptions);
++  }
++
+   protected shouldHideMenuItem_(visibility: boolean|object|undefined): boolean {
+     return visibility === false;
+   }
+@@ -113,10 +144,14 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
        const anchorRoute = Router.getInstance().getRouteForPath(pathname);
        if (anchorRoute && anchorRoute.contains(newRoute)) {
          this.setSelectedPath_(pathname);
-+        // boring: the entries scroll, in a narrow window sideways. Only they
-+        // do ('container' is newer than TypeScript's list of these options),
-+        // and after the menu has marked the entry: its words get wider.
-+        this.$.menu.updateComplete.then(
-+            () => anchors[i].scrollIntoView(
-+                {block: 'nearest', inline: 'center', container: 'nearest'} as
-+                ScrollIntoViewOptions));
++        // boring: after the menu has marked the entry: its words get wider.
++        this.openEntry_ = anchors[i]!;
++        this.$.menu.updateComplete.then(() => this.showOpenEntry_());
          return;
        }
      }
+ 
++    this.openEntry_ = null;
+     this.setSelectedPath_('');  // Nothing is selected.
+   }
+ 
 diff --git a/chrome/browser/resources/settings/a11y_page/live_translate.css b/chrome/browser/resources/settings/a11y_page/live_translate.css
 --- a/chrome/browser/resources/settings/a11y_page/live_translate.css
 +++ b/chrome/browser/resources/settings/a11y_page/live_translate.css
