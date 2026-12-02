@@ -2,8 +2,10 @@
 
 #include "chrome/browser/ui/views/boring/boring_passport_chip.h"
 
+#include "base/i18n/rtl.h"
 #include "cc/paint/paint_flags.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/views/boring/boring_passport_bubble.h"
 #include "chrome/browser/ui/views/boring/boring_passport_tab_helper.h"
 #include "chrome/browser/ui/views/chrome_typography.h"
@@ -19,6 +21,7 @@
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/image/canvas_image_source.h"
+#include "ui/gfx/text_utils.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/background.h"
 #include "ui/views/painter.h"
@@ -41,26 +44,74 @@ constexpr int kChipFontSize = 13;
 // Chromium puts 4px between the icon and the label; the dot's image carries
 // the rest, as clear space on its right.
 constexpr int kDotGapShare = kChipGap - 4;
+// The dot alone, 10 either side of it: 27 wide.
+constexpr int kDotChipWidth = 2 * kChipPadding + kDotSize;
+// The address beside the chip: the least the field is ever given, what it
+// asks for, and what it must have left for the chip to keep its word (a
+// short site's whole name).
+constexpr int kLeastAddress = 48;
+constexpr int kWantedAddress = 120;
+constexpr int kAddressBesideWord = 100;
 
-// The chip's dot: a 7px circle in the tone's colour, with clear space to its
-// right so the gap to the word is the drawn 7px.
+// The chip's dot: a 7px circle in the tone's colour, with clear space on the
+// word's side so the gap to the word is the drawn 7px. The image is 8 high,
+// so it starts 10 down the 28 high chip; the circle's middle is then 14 down,
+// the chip's own, or 14.5 beside a word, where the word's capitals are.
 class DotSource : public gfx::CanvasImageSource {
  public:
-  explicit DotSource(SkColor color)
-      : gfx::CanvasImageSource(gfx::Size(kDotSize + kDotGapShare, kDotSize)),
-        color_(color) {}
+  DotSource(SkColor color, bool beside_word)
+      : gfx::CanvasImageSource(
+            gfx::Size(kDotSize + kDotGapShare, kDotSize + 1)),
+        color_(color),
+        beside_word_(beside_word) {}
 
   void Draw(gfx::Canvas* canvas) override {
+    constexpr float kRadius = kDotSize / 2.f;
     cc::PaintFlags flags;
     flags.setAntiAlias(true);
     flags.setColor(color_);
-    canvas->DrawCircle(gfx::PointF(kDotSize / 2.f, kDotSize / 2.f),
-                       kDotSize / 2.f, flags);
+    canvas->DrawCircle(
+        gfx::PointF(base::i18n::IsRTL() ? size().width() - kRadius : kRadius,
+                    beside_word_ ? 4.5f : 4.f),
+        kRadius, flags);
   }
 
  private:
   const SkColor color_;
+  const bool beside_word_;
 };
+
+// The word's type: 13px semibold.
+gfx::FontList ChipFont() {
+  const gfx::FontList& base = views::TypographyProvider::Get().GetFont(
+      CONTEXT_OMNIBOX_PRIMARY, views::style::STYLE_PRIMARY);
+  return base.DeriveWithSizeDelta(kChipFontSize - base.GetFontSize())
+      .DeriveWithWeight(gfx::Font::Weight::SEMIBOLD);
+}
+
+// The whole chip, its word included.
+int WordChipWidth(Chip chip) {
+  return kDotChipWidth + kChipGap +
+         gfx::GetStringWidth(boring::passport::ChipText(chip), ChipFont());
+}
+
+// Blocked and Scam list are warnings: a dot does not say them.
+bool MayDropWord(Chip chip) {
+  return chip == Chip::kKnown || chip == Chip::kNewToYou;
+}
+
+// What LocationBarView::Layout() leaves free: 5 ahead of the chip, 8 either
+// side of the address and 12 after the last icon.
+int FieldPaddings() {
+  return GetLayoutConstant(
+             LayoutConstant::kLocationBarLeadingDecorationEdgePadding) +
+         GetLayoutConstant(
+             LayoutConstant::kLocationBarLeadingDecorationInnerPadding) +
+         GetLayoutConstant(
+             LayoutConstant::kLocationBarTrailingDecorationInnerPadding) +
+         GetLayoutConstant(
+             LayoutConstant::kLocationBarTrailingDecorationEdgePadding);
+}
 
 struct Tone {
   ui::ColorId text;
@@ -134,6 +185,33 @@ bool PassportChip::Applies(const LocationIconView* icon) {
 }
 
 // static
+bool PassportChip::ShowsWord(const LocationIconView* icon) {
+  const Chip chip = ChipFor(icon);
+  if (!MayDropWord(chip)) {
+    return chip != Chip::kNone;
+  }
+  const LocationBarView* bar = BarFor(icon);
+  return bar && bar->width() - FieldPaddings() -
+                        bar->GetMinimumTrailingWidth() - WordChipWidth(chip) >=
+                    kAddressBesideWord;
+}
+
+// static
+int PassportChip::FieldWidth(const LocationBarView* bar, bool least) {
+  // Worked out from the chip, not from whether its word shows now: the width
+  // the field is given decides that, so it must not depend on it.
+  const Chip chip = ChipFor(bar->location_icon_view_);
+  int leading = 0;
+  if (chip == Chip::kNone) {
+    leading = bar->GetMinimumLeadingWidth();
+  } else {
+    leading = least && MayDropWord(chip) ? kDotChipWidth : WordChipWidth(chip);
+  }
+  return FieldPaddings() + leading + bar->GetMinimumTrailingWidth() +
+         (least ? kLeastAddress : kWantedAddress);
+}
+
+// static
 std::u16string PassportChip::Text(const LocationIconView* icon) {
   return boring::passport::ChipText(ChipFor(icon));
 }
@@ -153,13 +231,11 @@ void PassportChip::StyleBackground(LocationIconView* icon,
   const Chip chip = ChipFor(icon);
   // The word's weight and size: the chip's where one applies, the address
   // field's own text style otherwise. Set only on a change.
-  const gfx::FontList& base = views::TypographyProvider::Get().GetFont(
-      CONTEXT_OMNIBOX_PRIMARY, views::style::STYLE_PRIMARY);
   const gfx::FontList want =
       chip == Chip::kNone
-          ? base
-          : base.DeriveWithSizeDelta(kChipFontSize - base.GetFontSize())
-                .DeriveWithWeight(gfx::Font::Weight::SEMIBOLD);
+          ? views::TypographyProvider::Get().GetFont(
+                CONTEXT_OMNIBOX_PRIMARY, views::style::STYLE_PRIMARY)
+          : ChipFont();
   if (font.GetFontSize() != want.GetFontSize() ||
       font.GetFontWeight() != want.GetFontWeight()) {
     icon->SetFontList(want);
@@ -194,7 +270,10 @@ void PassportChip::AdjustInsets(const LocationIconView* icon,
                                 gfx::Insets* insets) {
   // Before the icon has a parent there is no tab and so no chip.
   if (icon->parent() && Applies(icon)) {
-    *insets = gfx::Insets::VH(0, kChipPadding);
+    // The clear space in the dot's image is part of the 10 after a lone dot.
+    *insets = gfx::Insets::TLBR(
+        0, kChipPadding, 0,
+        ShowsWord(icon) ? kChipPadding : kChipPadding - kDotGapShare);
   }
 }
 
@@ -207,7 +286,7 @@ std::optional<ui::ImageModel> PassportChip::Dot(const LocationIconView* icon) {
   }
   return ui::ImageModel::FromImageSkia(
       gfx::CanvasImageSource::MakeImageSkia<DotSource>(
-          colors->GetColor(ToneFor(chip).dot)));
+          colors->GetColor(ToneFor(chip).dot), ShowsWord(icon)));
 }
 
 // static
@@ -226,5 +305,12 @@ void PassportChip::UpdateAccessibility(LocationIconView* icon) {
     a11y.SetIsExpanded();
   } else {
     a11y.SetIsCollapsed();
+  }
+}
+
+// static
+void PassportChip::UpdateTooltip(LocationIconView* icon) {
+  if (Applies(icon) && !ShowsWord(icon)) {
+    icon->SetTooltipText(Text(icon));
   }
 }

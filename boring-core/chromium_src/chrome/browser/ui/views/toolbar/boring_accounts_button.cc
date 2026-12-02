@@ -23,6 +23,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "components/boring/accounts/accounts_store.h"
@@ -75,7 +76,6 @@ constexpr int kPanelWidth = 360;
 constexpr int kPanelCorner = 12;
 constexpr int kButtonCircle = 24;
 constexpr int kButtonInitialSize = 12;
-constexpr int kGlyphSize = 18;
 constexpr int kRowCircle = 32;
 constexpr int kRowInitialSize = 13;
 constexpr int kLinkButton = 30;
@@ -330,10 +330,16 @@ bool BoringAccountsButton::HandleAccessibleAction(
 void BoringAccountsButton::PaintInitial() {
   const std::vector<Account> accounts = boring::accounts::GetAccounts(
       *browser_->GetProfile()->GetPrefs());
+  // The button keeps the row's size whichever it shows, the row's 20 glyph
+  // (6 round it) or the 24 circle (4 round it).
+  const int image_size = accounts.empty() ? GetIconSize() : kButtonCircle;
+  SetLayoutInsets(gfx::Insets(
+      (GetLayoutConstant(LayoutConstant::kToolbarButtonHeight) - image_size) /
+      2));
   if (accounts.empty()) {
     SetImageModel(views::Button::STATE_NORMAL,
                   ui::ImageModel::FromVectorIcon(
-                      kBoringAccountIcon, kColorToolbarButtonIcon, kGlyphSize));
+                      kBoringAccountIcon, kColorToolbarButtonIcon, image_size));
     return;
   }
   SetImageModel(views::Button::STATE_NORMAL,

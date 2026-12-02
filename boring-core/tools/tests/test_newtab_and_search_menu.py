@@ -5,6 +5,7 @@ Usage:
   python -m unittest boring-core/tools/tests/test_newtab_and_search_menu.py -v
 """
 
+import re
 import unittest
 from pathlib import Path
 
@@ -123,7 +124,30 @@ class SearchMenuLookTest(unittest.TestCase):
         )
 
     def test_the_bubble_corners_match_the_main_menu(self):
-        self.assertIn("delegate_->set_corner_radius(14);", read(MENU))
+        self.assertIn("delegate_->set_corner_radius(12);", read(MENU))
+        self.assertIn(
+            "+  corner_radius = 12;", read(CORE / "patches" / "menu-style.patch")
+        )
+
+    def test_the_default_rows_highlight_is_the_whole_row(self):
+        # The word used to stand beside the button, so the bar stopped short.
+        text = read(MENU)
+        row = text[text.index("    if (row.is_default) {\n      // The button") :]
+        row = row[: row.index("    } else {")]
+        self.assertIn("std::make_unique<views::FillLayout>()", row)
+        self.assertIn("label->SetCanProcessEventsWithinSubtree(false);", row)
+        self.assertIn("label->SetHorizontalAlignment(gfx::ALIGN_RIGHT);", row)
+
+    def test_everything_keeps_24_to_the_panels_edges(self):
+        text = read(MENU)
+        inset = {
+            name: int(re.search(rf"constexpr int {name} = (\d+);", text).group(1))
+            for name in ("kContentsInset", "kRowInset", "kButtonInset")
+        }
+        self.assertEqual(sum(inset.values()), 24)
+        # One size of text, as in the other pop-ups.
+        self.assertIn("kTextStyle = views::style::STYLE_BODY_3;", text)
+        self.assertEqual(text.count("SetLabelStyle(kTextStyle)"), 3)
 
     def test_the_redundant_tooltip_is_gone(self):
         self.assertNotIn('SetTooltipText(u"Search with "', read(MENU))

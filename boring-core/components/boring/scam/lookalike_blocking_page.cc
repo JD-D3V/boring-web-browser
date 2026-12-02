@@ -10,6 +10,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/supports_user_data.h"
 #include "components/boring/core/boring_prefs.h"
+#include "components/boring/scam/lookalike_brands.h"
 #include "components/boring/scam/warning_page.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
@@ -139,13 +140,21 @@ void AllowLookalike(content::BrowserContext* context,
 }
 
 void ForgetLookalike(content::BrowserContext* context,
-                     const std::string& domain) {
+                     const std::string& site) {
+  if (site.empty()) {
+    return;
+  }
+  const auto is_site_or_under = [&site](const std::string& domain) {
+    return domain == site || domain.ends_with("." + site);
+  };
   if (AllowedDomains* allowed = GetAllowedDomains(context, /*create=*/false)) {
-    allowed->domains.erase(domain);
+    std::erase_if(allowed->domains, is_site_or_under);
   }
   if (PrefService* prefs = RememberingPrefs(context)) {
     ScopedListPrefUpdate update(prefs, prefs::kLookalikeAllowedSites);
-    update->EraseValue(base::Value(domain));
+    update->EraseIf([&](const base::Value& value) {
+      return value.is_string() && is_site_or_under(value.GetString());
+    });
     prefs->CommitPendingWrite();
   }
 }
@@ -182,7 +191,7 @@ std::unique_ptr<LookalikeBlockingPage> LookalikeBlockingPage::Create(
       user_prefs::UserPrefs::Get(web_contents->GetBrowserContext());
   const bool no_bypass = prefs && prefs->GetBoolean(prefs::kNoScamBypass);
   return std::make_unique<LookalikeBlockingPage>(
-      web_contents, request_url, safe_url, no_bypass,
+      web_contents, request_url, safe_url, domain, no_bypass,
       std::make_unique<LookalikeControllerClient>(web_contents, request_url,
                                                   safe_url, domain, prefs));
 }
@@ -191,6 +200,7 @@ LookalikeBlockingPage::LookalikeBlockingPage(
     content::WebContents* web_contents,
     const GURL& request_url,
     const GURL& safe_url,
+    const std::string& domain,
     bool no_bypass,
     std::unique_ptr<
         security_interstitials::SecurityInterstitialControllerClient>
@@ -199,6 +209,7 @@ LookalikeBlockingPage::LookalikeBlockingPage(
                                                        request_url,
                                                        std::move(controller)),
       safe_url_(safe_url),
+      domain_(domain),
       no_bypass_(no_bypass) {}
 
 LookalikeBlockingPage::~LookalikeBlockingPage() = default;
@@ -212,13 +223,24 @@ std::string LookalikeBlockingPage::GetHTMLContents() {
       "this warning.";
   if (safe_url_.is_valid()) {
     const std::string real(safe_url_.host());
+    const std::string site = SiteBehindAddress(request_url().host(), domain_);
     text.heading = "This is not " + real + ".";
-    text.what = "This site's name looks like " + real +
-                ", but it is a different site. Scammers copy names like this "
-                "to get logins and payments.";
     text.main_button = "Go to " + real;
-    text.why = "Its name is built to look like " + real +
-               ". If you know this site, you can continue.";
+    if (site.empty()) {
+      text.what = "This site's name looks like " + real +
+                  ", but it is a different site. Scammers copy names like this "
+                  "to get logins and payments.";
+      text.why = "Its name is built to look like " + real +
+                 ". If you know this site, you can continue.";
+    } else {
+      // With more in front than "www.", the name people read first is not
+      // the site's, so the page says which site this is.
+      text.what = "This address looks like " + real +
+                  ", but it is a different site: " + site +
+                  ". Scammers copy names like this to get logins and payments.";
+      text.why = "This address is built to look like " + real +
+                 ". If you know " + site + ", you can continue.";
+    }
   } else {
     text.heading = "This address may be copying another site.";
     text.what =

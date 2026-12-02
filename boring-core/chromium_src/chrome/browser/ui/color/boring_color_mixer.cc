@@ -333,10 +333,11 @@ void AddBoringColorMixer(ui::ColorProvider* provider,
   mixer[kColorTabDividerFrameInactive] = {p.line};
   // The side tab strip's buttons (new tab, tab search) are filled from
   // Chromium's header container, which comes from the seed colour and so
-  // stays indigo under another accent. A wash of the accent instead.
+  // stays indigo under another accent. A wash of the accent instead. The
+  // narrow list's plus is in the quiet ink, as the wide list's New tab row.
   mixer[kColorNewTabButtonCRBackgroundFrameActive] = {p.tint};
   mixer[kColorNewTabButtonCRBackgroundFrameInactive] = {p.tint};
-  mixer[kColorTabSearchButtonCRForegroundFrameActive] = {p.ink};
+  mixer[kColorTabSearchButtonCRForegroundFrameActive] = {p.muted};
   mixer[kColorTabSearchButtonCRForegroundFrameInactive] = {p.muted};
 
   // Toolbar controls.
@@ -405,6 +406,8 @@ void AddBoringColorMixer(ui::ColorProvider* provider,
   mixer[ui::kColorSysPrimaryContainer] = {p.tint};
   mixer[ui::kColorSysOnPrimaryContainer] = {p.ink};
   mixer[ui::kColorSysStateFocusRing] = {accent_ring};
+  // The keyboard ring of the New tab and Shelf buttons in the tab strips.
+  mixer[kColorNewTabButtonFocusRing] = {accent_ring};
   mixer[ui::kColorLinkForegroundDefault] = {accent_text};
   mixer[ui::kColorCheckboxForegroundChecked] = {p.accent};
 
@@ -433,6 +436,9 @@ void AddBoringColorMixer(ui::ColorProvider* provider,
     mixer[ui::kColorTextfieldOutline] = {p.edge};
     mixer[ui::kColorButtonBorder] = {p.edge};
     mixer[ui::kColorToggleButtonTrackOff] = {p.edge};
+    // A white knob on it, as on our pages: Chromium's own is a tone of the
+    // edge and all but disappears (1.2 to 1).
+    mixer[ui::kColorToggleButtonThumbOff] = {SK_ColorWHITE};
   }
 
   // Rows in our own popups (the search engine list) hover the same way as
@@ -608,6 +614,11 @@ void AddBoringColorMixer(ui::ColorProvider* provider,
   mixer[ui::kColorMenuItemForeground] = {p.ink};
   mixer[ui::kColorMenuItemForegroundSecondary] = {p.muted};
   mixer[ui::kColorMenuSeparator] = {p.line};
+  // The lines in dialogs and pop-ups, in the find bar and in the side panels
+  // too, which Chromium takes from the seed colour (lavender). Here, after the
+  // return above, so high contrast keeps the system's.
+  mixer[ui::kColorSeparator] = {p.line};
+  mixer[kColorSidePanelDivider] = {p.line};
   mixer[ui::kColorMenuIcon] = {p.ink};
   mixer[ui::kColorMenuItemBackgroundHighlighted] = {p.tint};
   mixer[ui::kColorMenuItemBackgroundSelected] = {p.tint};

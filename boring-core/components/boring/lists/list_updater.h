@@ -45,6 +45,11 @@ namespace boring {
 // small manifest is read at most once a day, and a list is downloaded
 // only when its hash says it actually changed.
 //
+// Nothing older than the lists that shipped with the browser is ever
+// downloaded: a manifest has to be newer than those as well as newer than
+// the last one applied. Which copy is used is GetListPath()'s answer, by
+// the same versions.
+//
 // What a download may carry: filter lists only (EasyList, uBO's lists,
 // the cookie list, the Aggressive lists and the regional lists with
 // their index). Scriptlets and $redirect resources are code that runs
@@ -72,7 +77,8 @@ class ListUpdater {
     // sources. The lists are real but thinner than usual.
     bool degraded = false;
     // One word for how the last check ended: ok, network, signature,
-    // manifest, content or stale. Empty when none has finished.
+    // manifest, content or stale (nothing newer than the lists already
+    // here). Empty when none has finished.
     std::string outcome;
   };
 
@@ -123,8 +129,13 @@ class ListUpdater {
     // a list we hold none of has no entry. A list whose hash already
     // matches the manifest is not fetched.
     base::flat_map<std::string, std::string> held_sha256;
+    // Version of each of those, by the same name, as far as it is known.
+    // Kept up as lists are saved, then written down.
+    base::flat_map<std::string, int> held_version;
     // Manifest version the last check applied, 0 when there was none.
     int version = 0;
+    // Version of the lists that shipped with the browser, 0 when unknown.
+    int shipped_version = 0;
     // Whether that bundle was a degraded one. Carried forward when a
     // check fails, so the recorded state keeps describing the lists
     // actually on disk rather than quietly calling them complete.
@@ -154,8 +165,12 @@ class ListUpdater {
                        std::string sha256,
                        int64_t size,
                        std::string body);
-  // Notes that a check happened, which version it saw and how it went.
-  static void RecordCheck(int version, bool degraded, std::string outcome);
+  // Notes that a check happened, which version it saw, how it went and the
+  // version of each downloaded list.
+  static void RecordCheck(int version,
+                          bool degraded,
+                          std::string outcome,
+                          base::flat_map<std::string, int> held_version);
 
   void OnLookedAtDisk(Local local);
   void OnManifest(std::optional<std::string> body);

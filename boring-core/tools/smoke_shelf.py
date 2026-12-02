@@ -8,12 +8,17 @@ one file; no other address is reachable. UI Automation on our own window
 reads names and presses buttons; WebDriver reads the page's width.
 
 What it asserts (nothing is asserted that was not looked at):
-  1. The toggle: a control named "Show or hide the Shelf" in the tab strip.
+  1. The toggle: a control named "Show or hide the Shelf" in the tab strip,
+     its icon in the middle of the grey button it is while the Shelf is open.
   2. The Shelf opens: a pane named "The Shelf"; the page is narrower by
      about 248 DIP (window outer width minus the page's inner width).
   3. Sections: "Pinned" with a tile for every pinned site (names equal to
      their titles), and, after a file is downloaded, "Saved and downloaded"
      with the file's name.
+  3b. The Shelf meets the page in one straight edge: the page's leading
+     corners are square, no shadow falls on the Shelf's edge, and the line
+     under the toolbar or the bookmarks bar runs over both, so they start
+     at the same height (light and dark).
   4. Pressing the toggle closes it (pane gone, page width back) and again
      opens it.
   5. Pressing a pinned tile opens that site in a new tab (WebDriver window
@@ -44,6 +49,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import page_checks
+import smoke_sidetabs
+import strip_checks
 from capture_native import frame_window, grab
 from drive import CHROME, Browser
 from smoke_local import Checks
@@ -107,6 +114,39 @@ def width_taken(b):
     return outer - inner
 
 
+def meeting(w, bgra, page, page_rgb, scale):
+    """How the Shelf meets the page, in one PrintWindow bitmap of our window
+    with top tabs. `page`: the page's box (left, top, right, bottom) in it;
+    `page_rgb`: its colour. Pure, so it is tested without a browser. Keys:
+      square: both of the page's leading corner pixels are the page's;
+      shadow: how many of the Shelf's last 7 columns before its 1 DIP edge
+      are not the Shelf's own colour, half way down;
+      line: a line lies right over the Shelf and goes on, at the same
+      height and in the same colour, over the page (or its info bar), which
+      starts right under it."""
+    left, top, right, bottom = page
+    at = smoke_sidetabs.pixel
+    near = smoke_sidetabs.near
+    corners = [at(w, bgra, left, top), at(w, bgra, left, bottom - 1)]
+    half = (top + bottom) // 2
+    # 4 DIP in from the window's edge: the Shelf's padding, nothing in it.
+    shelf_x = left - round((SHELF_WIDTH - 4) * scale)
+    own = at(w, bgra, shelf_x, half)
+    edge = max(1, round(scale)) + 1
+    shadow = [x for x in range(left - edge - 7, left - edge)
+              if not near(at(w, bgra, x, half), own, 1)]
+    y = bottom - round(20 * scale)
+    while y > 0 and near(at(w, bgra, shelf_x, y - 1), own, 2):
+        y -= 1
+    over = at(w, bgra, shelf_x, y - 1)
+    bar = at(w, bgra, shelf_x, y - 1 - round(2 * scale))
+    page_x = left + (right - left) * 3 // 4
+    line = (not near(over, bar) and near(at(w, bgra, page_x, y - 1), over)
+            and not near(at(w, bgra, page_x, y), over))
+    return {"square": all(near(c, page_rgb) for c in corners), "shadow": len(shadow),
+            "line": line, "shelf_top": y, "over": over, "bar": bar}
+
+
 def names_of(under):
     with Window(frame_window(CHROME, under=under)) as w:
         return w.names()
@@ -156,7 +196,8 @@ def seed_profile(profile, downloads):
 def run_main(port, out, captures, dark, checks, full):
     theme = "dark" if dark else "light"
     base = f"http://127.0.0.1:{port}"
-    args = [SWITCH, "--window-size=1280,800"]
+    # Plain sRGB: the page is found by its exact colour.
+    args = [SWITCH, "--window-size=1280,800", smoke_sidetabs.SRGB]
     if dark:
         args.append("--force-dark-mode")
     with tempfile.TemporaryDirectory(prefix="shelf-", dir=r"E:\tmp") as tmp:
@@ -184,6 +225,11 @@ def run_main(port, out, captures, dark, checks, full):
             wait_for(lambda: width_taken(b) >= SHELF_WIDTH, 6)
             state = shelf_state(names_of(frame_under), titles)
             checks(f"{theme}: toggle named {TOGGLE}", state["toggle"], str(state))
+            facts = strip_checks.strip_facts(*strip_checks.read_window(
+                frame_window(CHROME, under=frame_under), Path(out) / f"shelf-toggle-{theme}.png"))
+            off = facts["toggle_icon"]
+            checks(f"{theme}: the toggle's icon is in the middle of its button",
+                   bool(off) and max(abs(v) for v in off) <= 0.75, f"right, down DIP {off}")
             checks(f"{theme}: Pinned heading", state["pinned_heading"], str(state))
             checks(f"{theme}: a tile for every pinned site", state["tiles"] == titles, str(state))
             checks(f"{theme}: Earlier is off until item 16", not state["earlier_heading"], str(state))
@@ -205,6 +251,19 @@ def run_main(port, out, captures, dark, checks, full):
                 checks(f"{theme}: the download reached the test folder", False,
                        "the profile's download folder was not honoured; this step is not verified")
             shoot(out, dark, captures, checks)
+
+            # 3b. Where the Shelf meets the page, with the page painted magenta.
+            b.get(base + "/")
+            b.run(smoke_sidetabs.PAINT_PAGE_JS)
+            time.sleep(1.0)
+            w, bgra, _rects, _client, scale = smoke_sidetabs.picture_of(frame_under)
+            page = smoke_sidetabs.colour_box(w, len(bgra) // (4 * w), bgra, smoke_sidetabs.MAGENTA)
+            checks(f"{theme}: the page was found by its pixels", bool(page))
+            if page:
+                m = meeting(w, bgra, page, smoke_sidetabs.MAGENTA, scale)
+                checks(f"{theme}: the page's corners beside the Shelf are square", m["square"], str(m))
+                checks(f"{theme}: no shadow on the Shelf's edge", m["shadow"] == 0, str(m))
+                checks(f"{theme}: one line over the Shelf and the page, both start under it", m["line"], str(m))
             if not full:
                 return
 

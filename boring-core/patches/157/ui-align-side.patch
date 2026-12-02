@@ -1,0 +1,59 @@
+diff --git a/chrome/browser/ui/views/tabs/common/tab_group_line_view.cc b/chrome/browser/ui/views/tabs/common/tab_group_line_view.cc
+--- a/chrome/browser/ui/views/tabs/common/tab_group_line_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_group_line_view.cc
+@@ -70,9 +70,13 @@
+   flags.setStyle(cc::PaintFlags::kFill_Style);
+ 
+   SkRRect rrect;
+-  SkVector radii[4] = {
+-      SkVector(0, 0), SkVector(kGroupLineCornerRadius, kGroupLineCornerRadius),
+-      SkVector(kGroupLineCornerRadius, kGroupLineCornerRadius), SkVector(0, 0)};
++  // boring: square in the wide list, where the tabs' wash meets the line
++  // (tab_group_view_layout.cc); the narrow list's line stands alone.
++  const int radius = bounds().right() == TabGroupView::kTabLeadingPadding
++                         ? 0
++                         : kGroupLineCornerRadius;
++  SkVector radii[4] = {SkVector(0, 0), SkVector(radius, radius),
++                       SkVector(radius, radius), SkVector(0, 0)};
+   gfx::Rect local_bounds = GetLocalBounds();
+   rrect.setRectRadii(
+       SkRect::MakeXYWH(local_bounds.x(), local_bounds.y(), local_bounds.width(),
+diff --git a/chrome/browser/ui/views/tabs/common/tab_group_view.h b/chrome/browser/ui/views/tabs/common/tab_group_view.h
+--- a/chrome/browser/ui/views/tabs/common/tab_group_view.h
++++ b/chrome/browser/ui/views/tabs/common/tab_group_view.h
+@@ -36,7 +36,9 @@
+   METADATA_HEADER(TabGroupView, TabCollectionZOrderManager)
+ 
+  public:
+-  static constexpr int kTabLeadingPadding = 10;
++  // boring: 11, the 8 the group's label is in and its 3 wide line, so the
++  // tabs start where the line ends (screen 9).
++  static constexpr int kTabLeadingPadding = 11;
+ 
+   explicit TabGroupView(TabCollectionNode* collection_node);
+   TabGroupView(const TabGroupView&) = delete;
+diff --git a/chrome/browser/ui/views/tabs/vertical/top_container_button.cc b/chrome/browser/ui/views/tabs/vertical/top_container_button.cc
+--- a/chrome/browser/ui/views/tabs/vertical/top_container_button.cc
++++ b/chrome/browser/ui/views/tabs/vertical/top_container_button.cc
+@@ -43,6 +43,9 @@
+ TopContainerButton::TopContainerButton() {
+   views::FocusRing::Get(this)->SetColorId(kColorNewTabButtonFocusRing);
+   ConfigureInkDrop(this);
++  // boring: the icon on the button's middle. The default insets leave 20,
++  // and a 16 icon put at their leading edge is 2 off the middle.
++  SetHorizontalAlignment(gfx::ALIGN_CENTER);
+   SetPaintToLayer();
+   layer()->SetFillsBoundsOpaquely(false);
+ }
+@@ -92,6 +95,11 @@
+ }
+ 
+ ui::ColorId TopContainerButton::GetForegroundColor() const {
++  // boring: the Shelf button while the list is wide is filled, and its
++  // icon is in the ink, as the one over the tabs (screen 9).
++  if (background()) {
++    return kColorBoringShelfText;
++  }
+   return GetWidget() && GetWidget()->ShouldPaintAsActive()
+              ? kColorTabForegroundInactiveFrameActive
+              : kColorTabForegroundInactiveFrameInactive;

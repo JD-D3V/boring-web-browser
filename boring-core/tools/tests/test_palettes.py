@@ -661,6 +661,7 @@ class AccentTest(unittest.TestCase):
         for name in (
             "ui::kColorFocusableBorderFocused",
             "ui::kColorSysStateFocusRing",
+            "kColorNewTabButtonFocusRing",
             "kColorOmniboxResultsIconSelected",
         ):
             self.assertRegex(src, rf"mixer\[{name}\]\s*=\s*\{{accent_ring\}}")

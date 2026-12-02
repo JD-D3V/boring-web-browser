@@ -27,8 +27,11 @@ class BoringEarlierChip : public views::Button,
 
  public:
   static constexpr int kHeight = 26;
-  // The space left of the chip and under it, as drawn (margin 0 0 4 8).
-  static constexpr int kLeftMargin = 8;
+  // The space round the chip, as drawn: 8 from the last tab's edge, 4 to the
+  // New tab button, 4 under it. The row starts the chip and the button 6
+  // (kTabStripPadding) after that edge by itself, so 2 makes the 8.
+  static constexpr int kLeftMargin = 2;
+  static constexpr int kRightMargin = 4;
   static constexpr int kBottomMargin = 4;
 
   explicit BoringEarlierChip(BrowserWindowInterface* browser);
@@ -36,8 +39,8 @@ class BoringEarlierChip : public views::Button,
   BoringEarlierChip& operator=(const BoringEarlierChip&) = delete;
   ~BoringEarlierChip() override;
 
-  // The room the chip takes in the tab strip row: its width and the left
-  // margin, or 0 while it is hidden.
+  // The room the chip takes in the tab strip row: its width and the margins
+  // on both sides, or 0 while it is hidden.
   int LayoutWidth() const;
 
   // Opens the pop-up of the chip in this window, when it has one showing.

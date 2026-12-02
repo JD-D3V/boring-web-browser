@@ -98,14 +98,16 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   [hidden] { display: none !important; }
   button { font: inherit; color: inherit; border: 0; background: none;
            padding: 0; cursor: pointer; text-align: start; }
-  /* The account chips (Accounts, below). */
-  .top { align-self: stretch; height: 56px; flex: none; display: flex;
-         align-items: center; justify-content: flex-end; gap: 6px;
-         padding: 0 20px; }
+  /* The account chips (Accounts, below). One row is 56px as drawn: 11 above
+     and below a 34px chip. Chips that do not fit start another row. */
+  .top { align-self: stretch; min-height: 56px; flex: none; display: flex;
+         flex-wrap: wrap; align-items: center; justify-content: flex-end;
+         gap: 6px; padding: 11px 20px; }
   /* boring: Accounts. A chip per account, as drawn (PageNewTab), then Add
      account. The circle colours are set from the script. */
   .chip { height: 34px; display: flex; align-items: center; gap: 9px;
-          padding: 0 12px 0 5px; border-radius: 17px; min-width: 0;
+          padding: 0 12px 0 5px; border-radius: 17px; flex: none;
+          max-width: 100%;
           background: var(--surface); box-shadow: inset 0 0 0 1px var(--line);
           color: var(--ink); text-decoration: none; white-space: nowrap;
           transition: background-color 150ms ease-out,
@@ -115,9 +117,12 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .chip-mark { width: 24px; height: 24px; flex: none; display: grid;
                place-items: center; border-radius: 12px; font-size: 12px;
                font-weight: 600; color: var(--solid-ink); }
-  .chip .name { font-weight: 500; max-width: 160px; overflow: hidden;
-                text-overflow: ellipsis; }
-  .chip .provider { color: var(--ink2); }
+  /* Only a chip wider than the page is cut: first the name, then the
+     company or address. */
+  .chip .name { font-weight: 500; max-width: 160px; flex-shrink: 99;
+                overflow: hidden; text-overflow: ellipsis; }
+  .chip .provider { color: var(--ink2); overflow: hidden;
+                    text-overflow: ellipsis; }
   .chip.add { gap: 6px; padding: 0 12px; background: transparent;
               color: var(--ink2); box-shadow: inset 0 0 0 1px var(--edge); }
   @media (prefers-reduced-motion: reduce) {
@@ -136,9 +141,12 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .label { margin: 0; font-size: 12.5px; font-weight: 500; color: var(--ink2); }
   .edit { font-size: 12.5px; color: var(--ink2); border-radius: 5px; }
   @media (hover: hover) { .edit:hover { color: var(--ink); } }
-  .shortcuts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* Four to a row, three 10px gaps between them. A row with fewer tiles
+     stands in the middle, like everything else on the page. */
+  .shortcuts { display: flex; flex-wrap: wrap; justify-content: center;
                gap: 10px; margin: 0; padding: 0; list-style: none; }
-  .shortcuts li { position: relative; min-width: 0; }
+  .shortcuts li { position: relative; flex: none;
+                  width: calc((100% - 30px) / 4); }
   /* Tiles arrive once per page load, a few ms apart. */
   @keyframes tile-in { from { opacity: 0; transform: translateY(6px); } }
   @keyframes tile-fade { from { opacity: 0; } }
@@ -147,7 +155,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .shortcut { width: 100%; height: 52px; display: flex; align-items: center;
               gap: 12px; padding: 0 12px; border-radius: 9px;
               text-decoration: none; color: var(--ink);
-              background: var(--surface); box-shadow: inset 0 0 0 1px var(--edge);
+              background: var(--surface); box-shadow: 0 0 0 1px var(--edge);
               transition: background-color 150ms ease-out,
                           transform 120ms ease-out; }
   .shortcut:active { transform: scale(0.98); }
@@ -158,12 +166,12 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                    font-size: 13px; font-weight: 600; }
   .shortcut .name { min-width: 0; overflow: hidden; text-overflow: ellipsis;
                     white-space: nowrap; font-weight: 500; }
-  .shortcut.add { color: var(--ink2); background: transparent;
-                  box-shadow: inset 0 0 0 1px var(--edge); }
+  .shortcut.add { color: var(--ink2); background: transparent; }
   /* Remove and Add a site show while editing; Add a site also shows when
-     there is nothing pinned, so the grid is never an empty box. */
+     there is nothing pinned, so the grid is never an empty box. Its whole
+     cell goes, or the row would keep its width and a gap. */
   .pinned:not(.editing) .remove,
-  .pinned:not(.editing):not(.empty) .shortcut.add { display: none; }
+  .pinned:not(.editing):not(.empty) .add-cell { display: none; }
   .remove { position: absolute; top: -8px; right: -8px; width: 24px;
             height: 24px; border-radius: 12px; display: grid;
             place-items: center; line-height: 1; color: var(--ink2);
@@ -212,7 +220,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .protection.off svg { color: var(--bad); }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (max-width: 560px) {
-    .shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .shortcuts li { width: calc((100% - 10px) / 2); }
   }
   @media (prefers-reduced-motion: reduce) {
     .shortcut, .remove, .primary, .secondary { transition: none; }
@@ -294,6 +302,8 @@ function glyph(d, size) {
   svg.append(path);
   return svg;
 }
+var PLUS_ICON = 'M12 5v14M5 12h14';
+var CROSS_ICON = 'M6.5 6.5l11 11M17.5 6.5l-11 11';
 
 var shortcutCount = 0;
 var tilesShown = false;
@@ -316,8 +326,9 @@ function showShortcuts(list) {
     a.append(node('span', 'shortcut-mark', (name || '?').charAt(0).toUpperCase()),
              node('span', 'name', name));
     a.setAttribute('aria-label', name);
-    var remove = node('button', 'remove', '×');
+    var remove = node('button', 'remove');
     remove.type = 'button';
+    remove.append(glyph(CROSS_ICON, 14));
     remove.setAttribute('aria-label', 'Remove ' + name);
     remove.addEventListener('click', function() {
       chrome.send('removeShortcut', [index]);
@@ -326,13 +337,14 @@ function showShortcuts(list) {
     ul.append(li);
   });
   if (list.length < 8) {
-    var li = node('li');
+    var li = node('li', 'add-cell');
     li.style.setProperty('--i', list.length);
     var add = node('button', 'shortcut add');
     add.type = 'button';
     add.id = 'add-open';
-    add.append(node('span', 'shortcut-mark', '+'),
-               node('span', 'name', 'Add a site'));
+    var mark = node('span', 'shortcut-mark');
+    mark.append(glyph(PLUS_ICON, 14));
+    add.append(mark, node('span', 'name', 'Add a site'));
     add.addEventListener('click', openForm);
     li.append(add);
     ul.append(li);
@@ -449,7 +461,6 @@ var ACCOUNT_COLOURS = [
   'var(--color-tab-group-tab-strip-frame-active-purple, light-dark(#6b45b8, #c3a6f5))',
   'var(--color-tab-group-tab-strip-frame-active-orange, light-dark(#9c4700, #f5a35c))'
 ];
-var PLUS_ICON = 'M12 5v14M5 12h14';
 window.loadAccounts = function(list) {
   var row = el('accounts');
   row.replaceChildren();

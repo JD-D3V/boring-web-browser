@@ -8,14 +8,27 @@ place, regional lists and their index included, that a resources file
 offered by the bundle is ignored, that a bundle whose hash does not
 match is refused, and that the page says how old the lists are.
 
+Then the floor: lists no newer than the ones the browser under test shipped
+with are refused and not downloaded, newer ones are taken and used, and a
+download from before the shipped lists is not used, whatever the file times
+say. Every version served here is counted from the shipped lists' own, read
+from boring\\sources.json in the build, so the build needs lists staged by
+get_filterlists.py and get_scamlist.py.
+
+And the age the page gives lists that shipped: the days since they were
+made, not since their files were written, which in a package is weeks before.
+
 Nothing outside the temporary folders is touched: --boring-list-dir
 keeps the downloads away from the lists this machine really browses
-with.
+with. The one exception is the file times of three of the build's own
+lists, which are changed for the length of one step and put back.
 
 Usage: python smoke_lists.py
 """
 
 import base64
+import contextlib
+import datetime
 import hashlib
 import json
 import os
@@ -29,7 +42,17 @@ from functools import partial
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 
+import drive
+import get_filterlists
 from drive import Browser
+from smoke_local import (
+    HTML,
+    TEST_SITE,
+    Pages,
+    browser_args,
+    hidden_expr,
+    wait_for,
+)
 
 OUT = Path(__file__).resolve().parents[2] / "artifacts/ui-implemented"
 
@@ -43,6 +66,17 @@ SCAM = "# pretend scam blocklist\nboring-lists-test.invalid\n"
 REGIONAL = "! pretend regional list\n||regional-smoke-test.invalid^\n"
 REGIONAL_INDEX = '[{"id": "de", "title": "Pretend German list", "locales": ["de"]}]\n'
 AGGRESSIVE = "! pretend annoyances list\n##.pretend-annoyance\n"
+# Hides one element on the test site, so a page can tell which copy of
+# easylist.txt is in use. No real list has a rule for it.
+FLOOR_FILTERS = (
+    "[Adblock Plus 2.0]\n"
+    "! Title: boring lists floor smoke test\n"
+    f"{TEST_SITE}##.boring-floor-probe\n"
+)
+FLOOR_PAGE = (
+    "<!doctype html><meta charset=utf-8><title>floor</title>"
+    '<p class="boring-floor-probe">probe</p><p>keep</p>'
+)
 # Served on purpose: scriptlets are code, and they change only with a
 # signed browser update. A bundle offering them must be ignored.
 RESOURCES = "[]\n"
@@ -52,11 +86,16 @@ def serve(directory):
     """Starts a web server on a spare port and returns it with its address."""
     handler = partial(QuietHandler, directory=str(directory))
     server = HTTPServer(("127.0.0.1", 0), handler)
+    server.asked = []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_port}/"
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        self.server.asked.append(self.path.lstrip("/"))
+        super().do_GET()
+
     def log_message(self, fmt, *args):
         pass
 
@@ -203,9 +242,10 @@ def marker_time(downloads):
 
 
 def check_again(work, name, downloads, key, version, filters):
-    """Serves a signed bundle of this version and runs one more check against
-    the downloads folder a bundle has already been put in. Returns the
-    marker's text once the check is in."""
+    """Serves a signed bundle of this version and runs one check against a
+    downloads folder, one a bundle has already been put in or a new one.
+    Returns the marker's text once the check is in, and the files asked
+    for."""
     served = work / name
     served.mkdir()
     write_bundle(served, version=version, key=key, filters=filters)
@@ -230,7 +270,210 @@ def check_again(work, name, downloads, key, version, filters):
             time.sleep(1.5)
     finally:
         server.shutdown()
-    return (downloads / "last-check").read_text()
+    marker = downloads / "last-check"
+    return marker.read_text() if marker.exists() else "", set(server.asked)
+
+
+def shipped_versions():
+    """The version of each list the browser under test shipped with."""
+    path = Path(drive.OUT) / "boring" / "sources.json"
+    try:
+        lists = json.loads(path.read_text(encoding="utf-8"))["lists"]
+    except (OSError, ValueError, KeyError):
+        return {}
+    return {
+        name: entry["version"]
+        for name, entry in lists.items()
+        if isinstance(entry, dict) and isinstance(entry.get("version"), int)
+    }
+
+
+def list_files(downloads):
+    """The lists in a downloads folder: every file but the marker and the
+    engine's cache."""
+    return [
+        p
+        for p in downloads.rglob("*")
+        if p.is_file() and p.name != "last-check" and "engine-cache" not in p.parts
+    ]
+
+
+def copies_in_use(work, name, downloads):
+    """Starts the browser on a downloads folder, with updates off, and says
+    which copy it uses: (of easylist.txt, of the regional index), each
+    "downloaded" or "shipped", or what was seen instead."""
+    pages = Pages({"/": (FLOOR_PAGE, HTML)})
+    try:
+        with Browser(
+            user_data_dir=str(work / ("profile-" + name)),
+            args=browser_args(downloads),
+        ) as b:
+            b.get("chrome://boring-protection")
+            # An engine that has not loaded hides nothing either.
+            ready = wait_for(
+                b, "document.getElementById('ads-state').textContent === 'On'", 25000
+            )
+            wait_for(b, "document.querySelector('#regional-lists label')", 10000)
+            titles = b.run(
+                "return [...document.querySelectorAll('#regional-lists label')]"
+                ".map(l => l.textContent.trim())"
+            )
+            b.get(pages.url(TEST_SITE))
+            drawn = b.run("return !!document.querySelector('.boring-floor-probe')")
+            hidden = wait_for(b, hidden_expr(".boring-floor-probe"), 5000)
+    finally:
+        pages.close()
+    filters = "downloaded" if hidden else "shipped"
+    if not ready or not drawn:
+        filters = f"engine ready: {ready}, page drawn: {drawn}"
+    if titles == ["Pretend German list"]:
+        regional = "downloaded"
+    elif "EasyList Germany" in titles:
+        regional = "shipped"
+    else:
+        regional = f"titles: {titles}"
+    return filters, regional
+
+
+@contextlib.contextmanager
+def written_days_ago(paths, days):
+    """Gives these files a time this many days back, then their own again."""
+    times = [(p, p.stat().st_atime_ns, p.stat().st_mtime_ns) for p in paths]
+    then = time.time() - days * 86400
+    try:
+        for path in paths:
+            os.utime(path, (then, then))
+        yield
+    finally:
+        for path, accessed, written in times:
+            os.utime(path, ns=(accessed, written))
+
+
+def age_shown(days):
+    """What the Protection page says about lists this old: badge and text."""
+    badge = "Old" if days > 14 else "Current"
+    text = {0: "Updated today.", 1: "Updated yesterday."}
+    return badge, text.get(days, f"Updated {days} days ago.")
+
+
+def check_shipped_age(work, versions):
+    """With no download in use, the page counts from the day the shipped
+    lists were made. Returns (passed, what was seen and wanted)."""
+    # As in a package: every file has the time of the Chromium commit, weeks
+    # before the lists in it were fetched. In a build folder the two agree, so
+    # without this the step could not tell them apart.
+    boring = Path(drive.OUT) / "boring"
+    lists = [boring / n for n in ("easylist.txt", "ubo.txt", "scamlist.txt")]
+    # The newer of the two ad lists or the scam list, whichever is older.
+    made = min(
+        max(versions["easylist.txt"], versions.get("ubo.txt", 0)),
+        versions["scamlist.txt"],
+    )
+
+    def age():
+        today = datetime.datetime.now(datetime.UTC).date()
+        return max(0, get_filterlists.version_for(today) - made)
+
+    downloads = work / "downloads-age"
+    downloads.mkdir()
+    before = age()
+    file_days = before + 24
+    with (
+        written_days_ago(lists, file_days),
+        Browser(
+            user_data_dir=str(work / "profile-age"), args=browser_args(downloads)
+        ) as b,
+    ):
+        b.get("chrome://boring-protection")
+        wait_for(
+            b,
+            "document.getElementById('ads-state').textContent === 'On' && "
+            "document.getElementById('lists-state').textContent !== 'Unknown'",
+            25000,
+        )
+        badge = b.run("return document.getElementById('lists-state').textContent")
+        text = b.run("return document.getElementById('lists-age').textContent")
+    # Either day is right for a run that went across midnight.
+    ok = any(
+        badge == wanted and text.startswith(words)
+        for wanted, words in (age_shown(before), age_shown(age()))
+    )
+    return ok, (
+        f"{badge!r} {text!r}, wanted {age_shown(before)} for lists in files "
+        f"from {file_days} days ago"
+    )
+
+
+def check_floor(work, key, versions):
+    """Lists older than the shipped ones are never downloaded or used."""
+    checks = {}
+    shipped = max(versions.values())
+
+    def check(name, ok, detail=""):
+        checks[name] = ok
+        if not ok:
+            print(f"  {name}: {detail}")
+
+    asked_for_nothing_more = {"lists.json", "lists.json.sig"}
+    for name, version, what, outcome in (
+        ("older", shipped - 5, "lists from before the shipped ones", "stale"),
+        ("same-day", shipped, "lists of the same day as the shipped ones", "stale"),
+        ("far-off", shipped + 5000, "lists from years ahead", "manifest"),
+    ):
+        downloads = work / ("downloads-" + name)
+        marker, asked = check_again(work, name, downloads, key, version, FLOOR_FILTERS)
+        check(
+            f"{what} are refused",
+            f"outcome={outcome}" in marker and "version=0" in marker.splitlines(),
+            marker,
+        )
+        check(
+            f"{what} are not downloaded",
+            asked == asked_for_nothing_more and not list_files(downloads),
+            f"{sorted(asked)} {list_files(downloads)}",
+        )
+
+    # One day newer than the shipped lists: taken, and used.
+    downloads = work / "downloads-floor"
+    marker, _ = check_again(work, "floor", downloads, key, shipped + 1, FLOOR_FILTERS)
+    lines = marker.splitlines()
+    check(
+        "lists a day newer than the shipped ones are taken",
+        all(
+            f"{name}={shipped + 1}" in lines
+            for name in ("version", "easylist.txt", "regional-index.json")
+        ),
+        marker,
+    )
+    # An unpacker can give the shipped files any time, so the downloaded ones
+    # get one from long before them.
+    for path in list_files(downloads):
+        os.utime(path, (1_000_000_000, 1_000_000_000))
+    used = copies_in_use(work, "floor-newer", downloads)
+    check(
+        "newer downloaded lists are used although their files look older",
+        used == ("downloaded", "downloaded"),
+        used,
+    )
+
+    # Now the browser is updated to one with lists a day newer than the
+    # download. The build's own lists cannot be changed here, so the download
+    # is made that much older instead, in the file the browser wrote. The two
+    # lists looked at may have been staged on different days.
+    older = min(versions["easylist.txt"], versions["regional/index.json"]) - 1
+    path = downloads / "last-check"
+    path.write_bytes(
+        path.read_bytes().replace(b"=%d\n" % (shipped + 1), b"=%d\n" % older)
+    )
+    for path in list_files(downloads):
+        os.utime(path)
+    used = copies_in_use(work, "floor-older", downloads)
+    check(
+        "the shipped lists are used over an older download with newer files",
+        used == ("shipped", "shipped"),
+        used,
+    )
+    return checks
 
 
 def run_check(feed_url, downloads, profile, key, screenshot=None):
@@ -272,6 +515,18 @@ def main():
         )
         return 1
 
+    versions = shipped_versions()
+    missing = {"easylist.txt", "scamlist.txt", "regional/index.json"} - set(versions)
+    if missing:
+        print(
+            f"FAIL: the build's lists have no version ({', '.join(sorted(missing))} in "
+            f"{drive.OUT}\\boring\\sources.json). Run get_filterlists.py and "
+            "get_scamlist.py with BORING_OUT set to the build"
+        )
+        return 1
+    # Newer than what shipped, so the steps below are about something else.
+    first = max(versions.values()) + 10
+
     with tempfile.TemporaryDirectory(prefix="lists-") as work:
         work = Path(work)
         key = TestKey(work)
@@ -279,7 +534,7 @@ def main():
         # A bundle that is what it says it is.
         good = work / "good"
         good.mkdir()
-        write_bundle(good, version=900, key=key)
+        write_bundle(good, version=first, key=key)
         server, feed_url = serve(good)
         downloads = work / "downloads-good"
         profile = work / "profile-good"
@@ -317,7 +572,7 @@ def main():
         checks["the check is written down"] = (downloads / "last-check").exists()
         checks["the version is written down"] = (
             downloads / "last-check"
-        ).exists() and "version=900" in (downloads / "last-check").read_text()
+        ).exists() and f"version={first}" in (downloads / "last-check").read_text()
         checks["nothing half written is left behind"] = not list(
             downloads.glob("*.part")
         )
@@ -331,7 +586,7 @@ def main():
         # The next number is taken.
         downloads = work / "downloads-good"
         replay = "! same version, other list" + NL + "||replayed.invalid^" + NL
-        marker = check_again(work, "same-version", downloads, key, 900, replay)
+        marker, _ = check_again(work, "same-version", downloads, key, first, replay)
         checks["a signed manifest of the same version is refused"] = (
             "outcome=stale" in marker
         )
@@ -339,22 +594,29 @@ def main():
             downloads / "easylist.txt"
         ).read_text() == FILTERS
         checks["and the version on record is still the old one"] = (
-            "version=900" in marker
+            f"version={first}" in marker
         )
         newer = "! next version" + NL + "||next-version.invalid^" + NL
-        marker = check_again(work, "next-version", downloads, key, 901, newer)
+        marker, _ = check_again(work, "next-version", downloads, key, first + 1, newer)
         checks["a signed manifest of the next version is taken"] = (
-            "version=901" in marker and "outcome=ok" in marker
+            f"version={first + 1}" in marker and "outcome=ok" in marker
         )
         checks["and its list replaces the old one"] = (
             downloads / "easylist.txt"
         ).read_text() == newer
 
+        checks.update(check_floor(work, key, versions))
+
+        name = "lists that shipped are as old as the day they were made"
+        checks[name], seen = check_shipped_age(work, versions)
+        if not checks[name]:
+            print(f"  {name}: {seen}")
+
         # A bundle whose hash does not match what arrived. This is the
         # one that matters: a list nobody can vouch for must not be used.
         bad = work / "bad"
         bad.mkdir()
-        write_bundle(bad, version=901, break_hash=True, key=key)
+        write_bundle(bad, version=first + 1, break_hash=True, key=key)
         server, feed_url = serve(bad)
         downloads = work / "downloads-bad"
         profile = work / "profile-bad"
@@ -377,7 +639,7 @@ def main():
         # the release host can write matching hashes too.
         unsigned = work / "unsigned"
         unsigned.mkdir()
-        write_bundle(unsigned, version=902, key=key, sign=False)
+        write_bundle(unsigned, version=first + 2, key=key, sign=False)
         server, feed_url = serve(unsigned)
         downloads = work / "downloads-unsigned"
         profile = work / "profile-unsigned"
@@ -401,7 +663,7 @@ def main():
         other_key_dir = work / "other-key"
         other_key_dir.mkdir()
         other = TestKey(other_key_dir)
-        write_bundle(wrong, version=903, key=other)
+        write_bundle(wrong, version=first + 3, key=other)
         server, feed_url = serve(wrong)
         downloads = work / "downloads-wrong"
         profile = work / "profile-wrong"

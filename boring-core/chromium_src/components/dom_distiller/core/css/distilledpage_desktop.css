@@ -349,9 +349,10 @@ body.serif { font-family: var(--boring-serif); }
 body.sans-serif { font-family: var(--boring-sans); }
 body.monospace { font-family: ui-monospace, Consolas, monospace; }
 
-/* A comfortable measure: a bit wider than stock, still book-like. */
+/* A comfortable measure: a bit wider than stock, still book-like. 40em is
+ * 38em of text and 1em at each side, for the title and the Aa button too. */
 #main-content {
-  width: 42em;
+  width: 40em;
   max-width: 94%;
   box-sizing: border-box;
   padding: 0 1em 4em;
@@ -376,9 +377,11 @@ body.monospace { font-family: ui-monospace, Consolas, monospace; }
   margin: 0.4em 0 0;
 }
 
-/* Body text */
+/* Body text. No side margin of its own, so it starts and ends where the
+ * title and the Aa button do. */
 #content {
   font-size: 1.06em;
+  margin-inline: 0;
 }
 
 #content p {
@@ -405,6 +408,16 @@ body.monospace { font-family: ui-monospace, Consolas, monospace; }
 #content pre, #content code {
   font-family: ui-monospace, Consolas, monospace;
   font-size: 0.92em;
+}
+
+/* The size slider is 12px high with its 2px line 5px down, so the dots start
+ * 7px above its end. As a block, or the page's line height moves it. */
+#font-size-selection {
+  display: block;
+}
+
+.tickmarks {
+  margin-top: -7px;
 }
 
 /* Page colors. The sepia option is warm, the dark option is easy on
@@ -441,12 +454,28 @@ body.sepia #content a { color: #7a5c1e; }
   padding: 3px 10px;
 }
 
+/* As high as what is in it, and 12px under the Aa button, which ends 44px
+ * down the page. Its right edge is the button's, which is the text column's:
+ * half of what 608px of text leaves, or the 3% and 16px beside a narrower
+ * column, as long as a 320px box keeps 12px on its left. */
 #settings-dialog {
   border-radius: 12px;
+  bottom: auto;
   font-family: var(--boring-sans);
-  height: auto;
-  max-width: calc(100vw - 24px);
+  height: fit-content;
+  line-height: 20px;
+  margin-block: 56px 0;
+  margin-inline: auto
+      max(12px, min(3% + 16px, 100% - 332px), (100% - 608px) / 2);
+  max-width: calc(100% - 24px);
   padding-top: 24px;
+}
+
+/* The article title's size is for the article. */
+#main-content #settings-header h1 {
+  font-size: 15px;
+  line-height: inherit;
+  margin: 0;
 }
 
 body.dark #settings-dialog {
@@ -475,7 +504,7 @@ body.dark select#font-family-selection {
   background-color: white;
   border-radius: 50%;
   color: rgb(26, 115, 232);
-  display: inline-block;
+  display: block;
   font-size: 13px;
   height: 16px;
   line-height: 16px;

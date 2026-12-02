@@ -45,7 +45,9 @@ The manifest looks like this:
     }
 
 The version only ever goes up, so an older bundle served from a cache
-can never talk a browser into going backwards.
+can never talk a browser into going backwards. It is the day the bundle
+was built, and the lists inside the browser carry theirs, so the browser
+also refuses a bundle that is not newer than the lists it shipped with.
 
 Beside it sits lists.json.sig, an ECDSA P-256 signature over the exact
 bytes of lists.json. Hashes in the manifest catch a file that arrived
@@ -101,14 +103,11 @@ from get_filterlists import (
     parse_filter_list,
     regional_index,
     utc_stamp,
+    version_for,
 )
 from get_scamlist import NOTICE_NAME as SCAM_NOTICE_NAME
 from get_scamlist import build_scam_list, count_real_hosts
 from get_scamlist import notice_text as scam_notice_text
-
-# The version is days since this date, which keeps it going up on its
-# own without anything having to remember the last one.
-VERSION_EPOCH = datetime.date(2026, 1, 1)
 
 MANIFEST_NAME = "lists.json"
 SIGNATURE_NAME = "lists.json.sig"
@@ -208,10 +207,6 @@ FILTER_POLICY = Policy(
 
 class RefusedError(Exception):
     """The bundle is not safe to publish. The previous one stays put."""
-
-
-def version_for(day: datetime.date) -> int:
-    return (day - VERSION_EPOCH).days
 
 
 # Every other list is published whole or not at all, like the build
@@ -857,7 +852,8 @@ def parse_args(argv: list[str] | None = None):
         "--version",
         type=int,
         default=None,
-        help="manifest version; defaults to days since 2026-01-01",
+        help="manifest version; defaults to days since 2026-01-01. The "
+        "browser refuses one more than a year past today",
     )
     ap.add_argument("--sign-key", default=None, help="path to the signing key PEM")
     ap.add_argument(

@@ -338,6 +338,22 @@ class PassportWordsTest(unittest.TestCase):
         (rows,) = self.ask(f"facts {SCAM} 1 1 1 1")
         self.assertEqual(rows, "scam;visits;twin;card;")
 
+    def test_registration_date_is_offered_last_on_a_new_secure_site_only(self):
+        new, everything, not_secure, known, scam, blocked, none = self.ask(
+            f"facts {NEW} 0 0 1 0 1",
+            f"facts {NEW} 1 1 1 1 1",
+            f"facts {NEW} 0 0 0 0 1",
+            f"facts {KNOWN} 1 1 1 1 1",
+            f"facts {SCAM} 1 1 1 1 1",
+            f"facts {BLOCKED} 0 0 1 0 1",
+            f"facts {NONE} 0 0 1 0 1",
+        )
+        self.assertEqual(new, "visits;registry;")
+        self.assertEqual(everything, "visits;twin;card;password;registry;")
+        self.assertEqual(not_secure, "visits;connection;")
+        for rows in (known, scam, blocked, none):
+            self.assertNotIn("registry", rows)
+
     def test_blocked_and_none_have_no_rows(self):
         self.assertEqual(
             self.ask(f"facts {BLOCKED} 1 1 0 1", f"facts {NONE} 1 1 0 1"), ["", ""]

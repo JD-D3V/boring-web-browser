@@ -152,6 +152,14 @@
       "sha256": "d3dec47b589729ee699def1dd6616c19fbfad940431efa749b40dac98333fd87"
     },
     {
+      "path": "chromium_src/ui/webui/resources/images/chrome_logo_dark.svg",
+      "chromium_dest": "ui/webui/resources/images/chrome_logo_dark.svg",
+      "use": "toolbar logo of History, Downloads, Bookmarks and Extensions in dark (cr_toolbar, cr_drawer), the tile master at 24",
+      "size": "64x64 viewBox",
+      "bytes": 1092,
+      "sha256": "c2d2d1ade03c0e9d63f6aad724cff4094d79af451c586ccbfa97260c47c6c2dc"
+    },
+    {
       "path": "chromium_src/components/omnibox/browser/vector_icons/product_chrome_refresh_old.icon",
       "chromium_dest": "components/omnibox/browser/vector_icons/product_chrome_refresh_old.icon",
       "use": "omnibox::kProductChromeRefreshOldIcon: location chip for chrome:// pages (rounded icons off, our default), app menu Set as default, infobars, omnibox actions/pedals, chrome:// suggestions",

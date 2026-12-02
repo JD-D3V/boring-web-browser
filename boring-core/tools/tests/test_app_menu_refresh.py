@@ -163,7 +163,7 @@ def build_body(text):
     return text[start : text.index("\n}\n", start)]
 
 
-def apply_patch(text, reverse=False):
+def apply_patch(text, reverse=False, patch=PATCH):
     """`text` (an app_menu_model.cc) with the patch's hunks for it applied,
     or undone, in a scratch repository of its own."""
     with tempfile.TemporaryDirectory(prefix="app-menu-parity-") as tmp:
@@ -174,8 +174,33 @@ def apply_patch(text, reverse=False):
         args = ["git", "apply", "--include=" + MODEL_PATH]
         if reverse:
             args.append("--reverse")
-        subprocess.run([*args, str(PATCH)], cwd=tmp, check=True, capture_output=True)
+        subprocess.run([*args, str(patch)], cwd=tmp, check=True, capture_output=True)
         return path.read_text(encoding="utf-8")
+
+
+def undo_patch(text):
+    """`text` with the patch undone: as it is now or, when the tree still holds
+    an earlier version of it, as that commit had it."""
+    try:
+        return apply_patch(text, reverse=True)
+    except subprocess.CalledProcessError:
+        pass
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(REPO), *args], check=True, capture_output=True
+        ).stdout
+
+    name = PATCH.relative_to(REPO).as_posix()
+    with tempfile.TemporaryDirectory(prefix="app-menu-older-") as tmp:
+        older = Path(tmp) / PATCH.name
+        for commit in git("log", "--format=%H", "-n", "20", "--", name).split():
+            older.write_bytes(git("show", f"{commit.decode()}:{name}"))
+            try:
+                return apply_patch(text, reverse=True, patch=older)
+            except subprocess.CalledProcessError:
+                continue
+    raise AssertionError(f"{MODEL} holds no version of {PATCH.name}; run apply.py")
 
 
 # The compiled design's menu (screen C07). LookTest checks the constants
@@ -395,7 +420,8 @@ class ParityTest(unittest.TestCase):
             raise unittest.SkipTest(f"no tree at {SRC}")
         text = MODEL.read_text(encoding="utf-8")
         if "IDC_BORING_APP_MENU_TILES" in text:
-            cls.before, cls.after = apply_patch(text, reverse=True), text
+            cls.before = undo_patch(text)
+            cls.after = apply_patch(cls.before)
         else:
             try:
                 cls.before, cls.after = text, apply_patch(text)

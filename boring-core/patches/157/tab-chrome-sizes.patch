@@ -95,6 +95,19 @@
  }
  
  int TabStyle::GetTabOverlap() const {
+@@ -145,9 +120,10 @@
+ }
+
+ gfx::Insets TabStyle::GetSeparatorMargins() const {
++  // boring: nothing below. The line is centred on the tab body (34 DIP from
++  // y 6), as the icon and the title are, and not on the whole 40 DIP strip.
+   return gfx::Insets::TLBR(GetLayoutConstant(LayoutConstant::kTabStripPadding),
+-                           kSeparatorHorizontalMargin,
+-                           GetLayoutConstant(LayoutConstant::kTabStripPadding),
++                           kSeparatorHorizontalMargin, 0,
+                            kSeparatorHorizontalMargin);
+ }
+
 --- a/chrome/browser/ui/layout_constants.cc
 +++ b/chrome/browser/ui/layout_constants.cc
 @@ -100,11 +100,7 @@

@@ -114,16 +114,20 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                  white-space: nowrap; }
   .state-value.warn { color: var(--warning); }
   .state-value.loading { color: var(--muted); }
-  .conn-part > h3 { font-size: 14px; font-weight: 600; margin: 4px 0 0; }
-  .conn-part > h4 { font-size: 12px; font-weight: 600; margin: 14px 0 0;
+  /* 24px before a part, 10px between its words and the line of its first
+     row, so a heading stands by what it names. */
+  .conn-part > h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
+  .conn-part > h4 { font-size: 12px; font-weight: 600; margin: 24px 0 10px;
                     color: var(--muted); }
-  .conn-part > p.muted { margin: 4px 0 0; }
-  #connections-lists { margin-top: 12px; }
+  .conn-part > p.muted { margin: 4px 0 10px; }
+  .conn-part > :has(+ p.muted) { margin-bottom: 0; }
+  .conn-part > h4 + p.muted, #apps-empty { font-size: 12px; }
   #connections-lists .setting-row { cursor: auto; }
   #connections-lists .setting-row strong { overflow-wrap: anywhere; }
   .add-list { padding: 16px 0; border-top: 1px solid var(--line); }
   .add-list label strong { font-size: 14px; font-weight: 600; }
-  .add-list p { font-size: 12px; margin: 5px 0 0; color: var(--muted); }
+  .add-list p { font-size: 12px; margin: 5px 0 0; color: var(--muted);
+                max-width: 430px; }
   .add-list .actions { margin-top: 10px; display: flex; gap: 10px; }
   .add-list input[type="text"] { flex: 1; min-width: 0; padding: 8px 12px;
                       border: 1px solid var(--field); border-radius: 8px;
@@ -148,13 +152,18 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .conn-host { font-weight: 400; color: var(--muted); font-size: 12px;
                margin-inline-start: 8px; overflow-wrap: anywhere; }
   .conn-note { font-weight: 550; }
-  .state-row p { font-size: 12px; margin: 6px 0 0; color: var(--muted); }
+  .state-row p { font-size: 12px; margin: 6px 0 0; color: var(--muted);
+                 max-width: 430px; }
   .setting-row { display: flex; gap: 20px; justify-content: space-between;
                  align-items: center; border-top: 1px solid var(--line);
                  padding: 16px 0; cursor: pointer; }
   .setting-row strong { font-size: 14px; font-weight: 600; display: block; }
   .setting-row p { font-size: 12px; margin: 5px 0 0; color: var(--muted);
                    max-width: 430px; }
+  /* A line with nothing to say yet takes no room, or the row's words would
+     stand above the middle of its switch. It stays in the page, because a
+     status line has to be there before it speaks. */
+  .setting-row p:empty, .add-list p:empty, .filters p:empty { margin: 0; }
   /* A 40x24 switch, drawn from the real checkbox so its checked,
      disabled and keyboard behaviour stay the browser's own. */
   .switch { appearance: none; position: relative; flex: none; margin: 0;
@@ -224,6 +233,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                      accent-color: var(--accent); cursor: pointer; }
   h2.section { font-size: 1.3em; font-weight: 550; letter-spacing: -0.02em;
                margin: 2em 0 0.2em; }
+  h2.section + .setting-row { margin-top: 10px; }
   .choice { border: none; border-top: 1px solid var(--line); margin: 0;
             padding: 16px 0; min-width: 0; }
   .choice legend { float: left; width: 100%; padding: 0; font-size: 14px;
@@ -231,6 +241,13 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .choice > label { clear: both; }
   .check-row input[type="radio"] { border-radius: 50%; }
   .choice:disabled .check-row { opacity: 0.55; cursor: not-allowed; }
+  /* The last .check-row ends with 6px of its own: 10 and 6 are the 16 every
+     row has. */
+  .regional, .choice { padding-bottom: 10px; }
+  /* The question under No way past scam warnings: 16px from its row to it,
+     16px from it to the next line, and 16px inside, above and below. */
+  #confirm-off { margin: 0 0 16px; }
+  #confirm-text { margin: 0; }
   .filters label strong { font-size: 14px; font-weight: 600; }
   .filters textarea { display: block; width: 100%; margin-top: 10px;
                       min-height: 8em; resize: vertical; padding: 10px 12px;
@@ -938,7 +955,8 @@ function showApps(apps, ai, passwords) {
           remove.addEventListener('click', function() {
             chrome.send('removeApp', [app.id]);
           });
-          built.controls.append(remove);
+          // Before the switch, so every switch ends its row.
+          built.controls.prepend(remove);
         }
         box.append(built.row);
       });
@@ -962,8 +980,8 @@ function showApps(apps, ai, passwords) {
     addGroup('AI', 'ai');
     var aiBuilt = appRow('ai-assistant', 'AI assistant', ai.host,
         [ai.label], true);
-    aiBuilt.controls.append(appLink('chrome://boring-ai',
-                                   ai.on ? 'Change' : 'Set up'));
+    aiBuilt.controls.prepend(appLink('chrome://boring-ai',
+                                     ai.on ? 'Change' : 'Set up'));
     aiBuilt.check.addEventListener('change', function(e) {
       if (!e.target.checked) {
         chrome.send('setAiOff', []);
@@ -1621,10 +1639,12 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   // How many days old the oldest list in use is, or -1 when that
-  // cannot be told. This is the timestamp on the files actually in
-  // use, not anything the browser wrote down about them, so the page
-  // cannot claim the lists are fresher than they are. The scam list
-  // only counts when this build ships one.
+  // cannot be told. Both services answer for the copies they actually
+  // loaded, so the page cannot claim the lists are fresher than they
+  // are. A copy that shipped counts from the day it was made, which is
+  // written beside it, and one that was downloaded from its file time:
+  // see GetListMadeAt(). The scam list only counts when this build
+  // ships one.
   static int ListAgeInDays(const AdblockService* ads, const ScamService* scam) {
     const base::Time ads_at = ads->list_time();
     if (ads_at.is_null()) {

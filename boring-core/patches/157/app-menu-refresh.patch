@@ -89,7 +89,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
  
    if (!browser_->GetProfile()->IsGuestSession()) {
      sub_menus_.push_back(
-@@ -2131,14 +2132,19 @@
+@@ -2131,14 +2132,18 @@
                                          : kTrashCanRefreshOldIcon);
    SetElementIdentifierAt(GetIndexOfCommandId(IDC_CLEAR_BROWSING_DATA).value(),
                           kClearBrowsingDataMenuItem);
@@ -102,7 +102,6 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
 +  AddTitle(u"Page");
    CreateZoomMenu();
 -  AddSeparator(ui::NORMAL_SEPARATOR);
-+  AddSeparator(ui::SPACING_SEPARATOR);
  
    AddItemWithStringIdAndVectorIcon(
        this, IDC_PRINT, IDS_PRINT,
@@ -112,7 +111,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
  
    if (glic::GlicEnabling::IsEnabledForProfile(browser_->GetProfile())) {
      AddItemWithStringIdAndVectorIcon(this, IDC_OPEN_GLIC,
-@@ -2230,6 +2236,8 @@
+@@ -2230,6 +2235,8 @@
  
    AddItemWithStringIdAndVectorIcon(this, IDC_SHOW_TRANSLATE, IDS_SHOW_TRANSLATE,
                                     vector_icons::kGTranslateIcon);
@@ -121,7 +120,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
  
    CreateFindAndEditSubMenu();
  
-@@ -2269,7 +2277,23 @@
+@@ -2269,7 +2276,23 @@
    SetElementIdentifierAt(GetIndexOfCommandId(kMoreToolsMenuPlaceholder).value(),
                           kMoreToolsMenuItem);
  
@@ -146,7 +145,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
  // The help submenu is only displayed on official Chrome builds. As the
  // 'About' item has been moved to this submenu, it's reinstated here for
  // Chromium builds.
-@@ -2291,35 +2315,12 @@
+@@ -2291,35 +2314,12 @@
  #endif
  #endif
  
@@ -184,7 +183,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
      AddItemWithIcon(
          IDC_SHOW_MANAGEMENT_PAGE,
          GetManagedUiMenuItemLabel(browser_->GetProfile()),
-@@ -2338,6 +2339,16 @@
+@@ -2338,6 +2338,16 @@
  #endif  // BUILDFLAG(IS_LINUX)
    }
  #endif  // !BUILDFLAG(IS_CHROMEOS)

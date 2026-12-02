@@ -18,12 +18,15 @@ class ActionViewController;
 // The "New tab" row at the foot of the side tabs list (screen C09): 34 px
 // high, a 1 px ring, a plus, the label, and the shortcut on the right. It
 // runs Chromium's own new tab action, so it opens a tab exactly as the old
-// button did. Shown when the list is wide; the narrow list keeps the button.
+// button did. Shown when the list is wide; the narrow list shows Chromium's
+// button in its place, with the same ring and plus.
 class BoringNewTabRow : public views::Button {
   METADATA_HEADER(BoringNewTabRow, views::Button)
 
  public:
   static constexpr int kHeight = 34;
+  // The narrow list's button has the same corners.
+  static constexpr int kRadius = 8;
 
   explicit BoringNewTabRow(BrowserWindowInterface* browser);
   BoringNewTabRow(const BoringNewTabRow&) = delete;

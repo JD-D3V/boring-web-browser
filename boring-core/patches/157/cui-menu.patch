@@ -1,6 +1,6 @@
 --- a/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.css
 +++ b/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.css
-@@ -143,3 +143,96 @@
+@@ -143,3 +143,97 @@
    margin-bottom: 8px;
    padding: 16px;
  }
@@ -23,7 +23,8 @@
 +.intro-text {
 +  font-size: 13px;
 +  line-height: 20px;
-+  padding: 14px 18px 6px;
++  /* The card around it has 16 of the 18 the rows below start at. */
++  padding: 14px 2px 6px;
 +  text-align: start;
 +}
 +

@@ -86,6 +86,8 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   registry->RegisterListPref(prefs::kLookalikeAllowedSites);
   // boring: cui-passport. No sync flag, like the list above.
   registry->RegisterListPref(prefs::kPassportKnownSites);
+  // boring: r4 passport-registry. No sync flag either.
+  registry->RegisterDictionaryPref(prefs::kPassportRegistryDates);
   // boring: cui-earlier. Off until the person switches it on.
   registry->RegisterBooleanPref(prefs::kEarlierEnabled, false);
   // Sponsored results are removed out of the box. Turning this off in

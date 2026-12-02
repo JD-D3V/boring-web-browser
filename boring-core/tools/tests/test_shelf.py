@@ -73,6 +73,66 @@ class ShelfStateTests(unittest.TestCase):
         self.assertFalse(smoke_shelf.shelf_state(self.NAMES, [])["file"])
 
 
+class MeetingTests(unittest.TestCase):
+    """Where the Shelf meets the page: smoke_shelf.meeting on a drawing."""
+
+    W, H = 600, 400
+    BAR, LINE = (255, 255, 255), (0xE2, 0xDF, 0xD9)
+    OWN, PAGE = (0xF8, 0xF7, 0xF4), (255, 0, 255)
+
+    def picture(self, rounded=False, shadow=False, line=True):
+        px = bytearray(bytes((*self.BAR[::-1], 255)) * (self.W * self.H))
+
+        def fill(box, rgb):
+            row = bytes((*rgb[::-1], 255)) * (box[2] - box[0])
+            for y in range(box[1], box[3]):
+                at = (y * self.W + box[0]) * 4
+                px[at : at + len(row)] = row
+
+        top = 123
+        if line:
+            fill((0, top - 1, self.W, top), self.LINE)
+        fill((0, top if line else top - 1, 248, self.H), self.OWN)
+        fill((247, top, 248, self.H), self.LINE)
+        fill((248, top, self.W, self.H), self.PAGE)
+        if shadow:
+            fill((244, top, 247, self.H), (0xEB, 0xEA, 0xE8))
+        if rounded:
+            fill((248, top, 252, top + 4), self.BAR)
+            fill((248, self.H - 4, 252, self.H), self.BAR)
+        return smoke_shelf.meeting(
+            self.W, bytes(px), (248, top, self.W, self.H), self.PAGE, 1.0
+        )
+
+    def test_one_square_edge(self):
+        m = self.picture()
+        self.assertEqual((m["square"], m["shadow"], m["line"]), (True, 0, True), m)
+
+    def test_the_old_box_is_caught(self):
+        self.assertFalse(self.picture(rounded=True)["square"])
+        self.assertGreater(self.picture(shadow=True)["shadow"], 0)
+        self.assertFalse(self.picture(line=False)["line"])
+
+    def test_no_border_with_only_one_side(self):
+        # At 125% views::CreateSolidSidedBorder() also colours a strip on a
+        # side that was not asked for: here a faint line along the Shelf's foot.
+        for path in (CORE / "chromium_src").rglob("*.cc"):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("CreateSolidSidedBorder(", text, str(path))
+
+    def test_no_box_round_the_page_while_the_shelf_shows(self):
+        text = SHELF_PATCH.read_text(encoding="utf-8")
+        at = text.index("has_side_panel && views().side_panel->IsBoringShelf()")
+        rule = text[at : at + 500]
+        for line in (
+            "info.shadow_box = false;",
+            "info.adjust_for_missing_separator = false;",
+            "info.multi_contents_separator = false;",
+            "info.top_container_separator = true;",
+        ):
+            self.assertIn(line, rule)
+
+
 class PatchTests(unittest.TestCase):
     def test_shelf_patch_follows_passport_and_precedes_side_tabs(self):
         names = series()

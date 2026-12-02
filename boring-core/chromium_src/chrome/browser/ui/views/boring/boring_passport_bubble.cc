@@ -33,6 +33,8 @@
 #include "components/boring/adblock/blocked_counts.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/passport/passport_test.h"
+#include "components/boring/passport/registry_answers.h"
+#include "components/boring/passport/registry_check.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/omnibox/browser/location_bar_model.h"
@@ -62,6 +64,7 @@
 #include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
+#include "ui/views/controls/separator.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/view.h"
 #include "ui/views/view_utils.h"
@@ -74,6 +77,9 @@ using boring::passport::Fact;
 
 constexpr int kWidth = 384;
 constexpr int kIconSize = 16;
+constexpr int kRowButtonHeight = 32;
+constexpr int kButtonHeight = 36;
+constexpr int kFactFontSize = 13;
 
 std::unique_ptr<BoringPassportBubble>& Current() {
   static base::NoDestructor<std::unique_ptr<BoringPassportBubble>> bubble;
@@ -97,6 +103,13 @@ std::unique_ptr<views::Label> MakeLabel(const std::u16string& text,
   return label;
 }
 
+// A hairline. Not a border with only a top side: at 125 and 150% that one
+// also colours a strip along the bottom.
+void AddRule(views::View* parent) {
+  parent->AddChildView(std::make_unique<views::Separator>())
+      ->SetColorId(kColorBoringPassportLine);
+}
+
 const gfx::VectorIcon& IconFor(Fact fact) {
   switch (fact) {
     case Fact::kScamList:
@@ -111,6 +124,8 @@ const gfx::VectorIcon& IconFor(Fact fact) {
       return kBoringLockIcon;
     case Fact::kPassword:
       return kBoringKeyIcon;
+    case Fact::kRegistry:
+      return kBoringCalIcon;
   }
   return kBoringEyeIcon;
 }
@@ -129,6 +144,8 @@ const char* IconName(Fact fact) {
       return "lock";
     case Fact::kPassword:
       return "key";
+    case Fact::kRegistry:
+      return "cal";
   }
   return "";
 }
@@ -144,14 +161,13 @@ std::pair<ui::ColorId, const char*> VerdictTone(Chip layout) {
   return {kColorBoringPassportBad, "bad"};
 }
 
-// Our words are English (inline literals, like the rest of the Passport),
-// so the month is too.
-std::u16string MonthName(int month) {
-  static constexpr const char16_t* kMonths[] = {
-      u"January", u"February", u"March",     u"April",
-      u"May",     u"June",     u"July",      u"August",
-      u"September", u"October", u"November", u"December"};
-  return month >= 1 && month <= 12 ? kMonths[month - 1] : u"";
+// Site settings, I know this site, Check registration date: an outline
+// button as drawn, ink text and a 1px edge on the pop-up's own surface.
+void StyleOutline(views::MdTextButton* button) {
+  button->SetStyle(ui::ButtonStyle::kDefault);
+  button->SetBgColorIdOverride(ui::kColorBubbleBackground);
+  button->SetStrokeColorIdOverride(kColorBoringEdge);
+  button->SetEnabledTextColors(kColorOmniboxText);
 }
 
 bool ConnectionPrivate(content::WebContents* contents) {
@@ -181,6 +197,15 @@ BoringPassportBubble::BoringPassportBubble(LocationIconView* icon,
   // (IDN spoof checks included). Never the page's title or any page text.
   host_ = url_formatter::FormatUrlForSecurityDisplay(
       url_, url_formatter::SchemeDisplay::OMIT_HTTP_AND_HTTPS);
+  registry_domain_ = boring::passport::RegistryDomainFor(url_);
+  if (!registry_domain_.empty()) {
+    // From our own list of endings, in the script people read it in.
+    registry_ending_ = url_formatter::IDNToUnicode(
+        boring::passport::EndingOf(registry_domain_));
+    registry_answer_ =
+        boring::passport::RegistryAnswers::Get(contents->GetBrowserContext())
+            ->Find(registry_domain_);
+  }
   rows_ = MakeRows(contents);
 
   const boring::BlockedTotals totals = boring::BlockedCounts::Get(url_);
@@ -206,6 +231,7 @@ std::vector<BoringPassportBubble::Row> BoringPassportBubble::MakeRows(
   in.asks_card = same_page && facts.asks_card;
   in.connection_private = ConnectionPrivate(contents);
   in.saved_password = same_page && facts.saved_password;
+  in.registry = !registry_domain_.empty();
   for (Fact fact : boring::passport::FactsFor(layout_, in)) {
     Row row{std::u16string(), IconName(fact), "ink2"};
     switch (fact) {
@@ -227,7 +253,7 @@ std::vector<BoringPassportBubble::Row> BoringPassportBubble::MakeRows(
             same_page ? facts.visits_total : 0, first.year, today, now.year,
             facts.first_visit.is_null()
                 ? std::u16string()
-                : MonthName(first.month));
+                : boring::passport::MonthName(first.month));
         break;
       }
       case Fact::kTwin:
@@ -248,6 +274,9 @@ std::vector<BoringPassportBubble::Row> BoringPassportBubble::MakeRows(
         break;
       case Fact::kPassword:
         row.text = boring::passport::PasswordFact();
+        break;
+      case Fact::kRegistry:
+        row = RegistryRow();
         break;
     }
     rows.push_back(std::move(row));
@@ -271,10 +300,98 @@ void BoringPassportBubble::FactsChangedFor(content::WebContents* contents) {
     return;
   }
   bubble->rows_ = std::move(rows);
-  bubble->facts_view_->RemoveAllChildViews();
-  bubble->FillFacts();
-  bubble->widget_->GetRootView()->DeprecatedLayoutImmediately();
-  bubble->delegate_->SizeToContents();
+  bubble->RedrawFacts();
+}
+
+// static
+void BoringPassportBubble::PageChangedFor(content::WebContents* contents) {
+  BoringPassportBubble* bubble = Current().get();
+  // A pop-up that is closing has already stopped asking, and keeps its shape
+  // while it fades: Leave this site closes it and then changes the page.
+  if (!bubble || !contents || bubble->contents_.get() != contents ||
+      bubble->motion_.closing() || bubble->registry_domain_.empty() ||
+      bubble->registry_answer_ ||
+      boring::passport::RegistryDomainFor(contents->GetLastCommittedURL()) ==
+          bubble->registry_domain_) {
+    return;
+  }
+  // The tab shows another site now: the question about this one stops, and
+  // is no longer offered. The other facts stay as they were read.
+  bubble->registry_check_.reset();
+  bubble->registry_domain_.clear();
+  std::erase_if(bubble->rows_, [](const Row& row) {
+    return row.icon == IconName(Fact::kRegistry);
+  });
+  bubble->RedrawFacts();
+}
+
+BoringPassportBubble::Row BoringPassportBubble::RegistryRow() const {
+  Row row{std::u16string(), IconName(Fact::kRegistry), "ink2"};
+  if (registry_answer_) {
+    const int64_t now =
+        (base::Time::Now() - base::Time::UnixEpoch()).InSeconds();
+    row.text = boring::passport::RegistryFact(*registry_answer_, now,
+                                              registry_ending_);
+    if (boring::passport::IsRecent(*registry_answer_, now)) {
+      row.color = "warnDot";
+    }
+  } else if (registry_check_) {
+    row.text = boring::passport::kCheckingRegistry;
+  } else {
+    row.text = boring::passport::RegistryNote(registry_ending_);
+    row.button = boring::passport::kCheckRegistrationDate;
+  }
+  return row;
+}
+
+void BoringPassportBubble::RegistryChanged() {
+  for (Row& row : rows_) {
+    if (row.icon == IconName(Fact::kRegistry)) {
+      row = RegistryRow();
+    }
+  }
+  RedrawFacts();
+}
+
+// The button's press: the one place that sends anything, and only the name
+// RegistryDomainFor gave for the page the Passport was opened on.
+void BoringPassportBubble::CheckRegistry() {
+  content::WebContents* contents = contents_.get();
+  if (registry_domain_.empty() || registry_check_ || registry_answer_ ||
+      motion_.closing()) {
+    return;
+  }
+  // The tab must still show that site.
+  if (!contents ||
+      boring::passport::RegistryDomainFor(contents->GetLastCommittedURL()) !=
+          registry_domain_) {
+    Close();
+    return;
+  }
+  const int epoch =
+      boring::passport::RegistryAnswers::Get(contents->GetBrowserContext())
+          ->epoch();
+  registry_check_ = std::make_unique<boring::passport::RegistryCheck>();
+  registry_check_->Start(
+      contents->GetBrowserContext(), registry_domain_,
+      base::BindOnce(&BoringPassportBubble::OnRegistryAnswer,
+                     weak_factory_.GetWeakPtr(), epoch));
+  RegistryChanged();
+}
+
+void BoringPassportBubble::OnRegistryAnswer(
+    int epoch,
+    const boring::passport::RegistryAnswer& answer) {
+  registry_answer_ = answer;
+  registry_check_.reset();
+  if (content::WebContents* contents = contents_.get()) {
+    boring::passport::RegistryAnswers::Get(contents->GetBrowserContext())
+        ->Keep(registry_domain_, *registry_answer_, epoch);
+  }
+  RegistryChanged();
+  if (facts_view_) {
+    facts_view_->GetViewAccessibility().AnnouncePolitely(RegistryRow().text);
+  }
 }
 
 BoringPassportBubble::~BoringPassportBubble() = default;
@@ -359,30 +476,41 @@ std::unique_ptr<views::View> BoringPassportBubble::MakeContents() {
 
   // Buttons, or the Forget question in their place.
   button_row_ = contents->AddChildView(std::make_unique<views::View>());
-  button_row_->SetLayoutManager(std::make_unique<views::BoxLayout>(
-      views::BoxLayout::Orientation::kHorizontal, gfx::Insets::TLBR(14, 18, 16, 18),
-      8));
+  button_row_
+      ->SetLayoutManager(std::make_unique<views::BoxLayout>(
+          views::BoxLayout::Orientation::kHorizontal,
+          gfx::Insets::TLBR(14, 18, 16, 18), 8))
+      // The question runs to two lines; the buttons beside it keep their size.
+      ->set_cross_axis_alignment(views::BoxLayout::CrossAxisAlignment::kCenter);
   ShowButtons();
 
-  // Footer: what was blocked on this page.
+  // Footer: what was blocked on this page, under a line.
+  AddRule(contents.get());
   auto* footer = contents->AddChildView(MakeLabel(
       footer_, 12, gfx::Font::Weight::NORMAL, ui::kColorLabelForegroundSecondary));
   footer->SetMultiLine(true);
-  footer->SetBorder(views::CreatePaddedBorder(
-      views::CreateSolidSidedBorder(gfx::Insets::TLBR(1, 0, 0, 0),
-                                          kColorBoringPassportLine),
-      gfx::Insets::TLBR(11, 18, 10, 18)));
+  footer->SetBorder(
+      views::CreateEmptyBorder(gfx::Insets::TLBR(11, 18, 10, 18)));
   footer->SetBackground(
       views::CreateRoundedRectBackground(kColorBoringPassportFooter,
                                          gfx::RoundedCornersF(0, 0, 12, 12)));
   return contents;
 }
 
+void BoringPassportBubble::RedrawFacts() {
+  if (!widget_ || !facts_view_) {
+    return;
+  }
+  facts_view_->RemoveAllChildViews();
+  FillFacts();
+  widget_->GetRootView()->DeprecatedLayoutImmediately();
+  delegate_->SizeToContents();
+}
+
 void BoringPassportBubble::FillFacts() {
   for (const Row& row : rows_) {
+    AddRule(facts_view_);
     auto* line = facts_view_->AddChildView(std::make_unique<views::View>());
-    line->SetBorder(views::CreateSolidSidedBorder(
-        gfx::Insets::TLBR(1, 0, 0, 0), kColorBoringPassportLine));
     auto* layout = line->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kHorizontal, gfx::Insets::TLBR(9, 10, 9, 10),
         12));
@@ -394,16 +522,45 @@ void BoringPassportBubble::FillFacts() {
                                   : ui::kColorLabelForegroundSecondary;
     Fact fact = Fact::kVisits;
     for (Fact f : {Fact::kScamList, Fact::kVisits, Fact::kTwin, Fact::kCard,
-                   Fact::kConnection, Fact::kPassword}) {
+                   Fact::kConnection, Fact::kPassword, Fact::kRegistry}) {
       if (row.icon == IconName(f)) {
         fact = f;
       }
     }
     auto* image = line->AddChildView(std::make_unique<views::ImageView>(
         ui::ImageModel::FromVectorIcon(IconFor(fact), color, kIconSize)));
-    image->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(1, 0, 0, 0)));
-    auto* text = line->AddChildView(
-        MakeLabel(row.text, 14, gfx::Font::Weight::NORMAL, kColorOmniboxText));
+    if (!row.button.empty()) {
+      // The icon in the middle of the button, what it does underneath.
+      image->SetBorder(views::CreateEmptyBorder(
+          gfx::Insets::TLBR((kRowButtonHeight - kIconSize) / 2, 0, 0, 0)));
+      auto* column = line->AddChildView(std::make_unique<views::View>());
+      column->SetLayoutManager(std::make_unique<views::BoxLayout>(
+          views::BoxLayout::Orientation::kVertical, gfx::Insets(), 6));
+      layout->SetFlexForView(column, 1);
+      // In a line of its own, so it is as wide as its words.
+      auto* button_line = column->AddChildView(std::make_unique<views::View>());
+      button_line->SetLayoutManager(std::make_unique<views::BoxLayout>(
+          views::BoxLayout::Orientation::kHorizontal));
+      auto* button =
+          button_line->AddChildView(std::make_unique<views::MdTextButton>(
+              base::BindRepeating(&BoringPassportBubble::CheckRegistry,
+                                  base::Unretained(this)),
+              row.button));
+      button->SetPreferredSize(
+          gfx::Size(button->GetPreferredSize().width(), kRowButtonHeight));
+      button->SetCornerRadius(8);
+      StyleOutline(button);
+      button->GetViewAccessibility().SetDescription(row.text);
+      auto* note = column->AddChildView(
+          MakeLabel(row.text, 12, gfx::Font::Weight::NORMAL,
+                    ui::kColorLabelForegroundSecondary));
+      note->SetMultiLine(true);
+      continue;
+    }
+    // In the middle of the first line: the label's line is 20, the icon 16.
+    image->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(2, 0, 0, 0)));
+    auto* text = line->AddChildView(MakeLabel(
+        row.text, kFactFontSize, gfx::Font::Weight::NORMAL, kColorOmniboxText));
     text->SetMultiLine(true);
     layout->SetFlexForView(text, 1);
   }
@@ -419,8 +576,12 @@ void BoringPassportBubble::ShowButtons() {
         base::BindRepeating(&BoringPassportBubble::Press,
                             base::Unretained(this), label),
         label));
+    // The buttons that share the row ask for no width of their own, so they
+    // come out equal; Forget this site is as wide as its words.
+    const bool shares_row = label != boring::passport::kForgetThisSite;
     button->SetPreferredSize(
-        gfx::Size(button->GetPreferredSize().width(), 36));
+        gfx::Size(shares_row ? 1 : button->GetPreferredSize().width(),
+                  kButtonHeight));
     button->SetCornerRadius(8);
     if (label == boring::passport::kLeaveThisSite) {
       // The one solid button: the way out.
@@ -433,14 +594,9 @@ void BoringPassportBubble::ShowButtons() {
       button->SetBgColorIdOverride(ui::kColorBubbleBackground);
       button->SetEnabledTextColors(ui::kColorLabelForegroundSecondary);
     } else {
-      // Site settings, I know this site: an outline button as drawn, ink
-      // text and a 1px edge on the pop-up's own surface.
-      button->SetStyle(ui::ButtonStyle::kDefault);
-      button->SetBgColorIdOverride(ui::kColorBubbleBackground);
-      button->SetStrokeColorIdOverride(kColorBoringEdge);
-      button->SetEnabledTextColors(kColorOmniboxText);
+      StyleOutline(button);
     }
-    if (label != boring::passport::kForgetThisSite) {
+    if (shares_row) {
       static_cast<views::BoxLayout*>(button_row_->GetLayoutManager())
           ->SetFlexForView(button, 1);
     }
@@ -455,8 +611,8 @@ void BoringPassportBubble::ShowQuestion() {
   asking_ = true;
   button_row_->RemoveAllChildViews();
   auto* question = button_row_->AddChildView(
-      MakeLabel(boring::passport::kForgetQuestion, 14, gfx::Font::Weight::NORMAL,
-                kColorOmniboxText));
+      MakeLabel(boring::passport::kForgetQuestion, kFactFontSize,
+                gfx::Font::Weight::NORMAL, kColorOmniboxText));
   question->SetMultiLine(true);
   static_cast<views::BoxLayout*>(button_row_->GetLayoutManager())
       ->SetFlexForView(question, 1);
@@ -469,6 +625,10 @@ void BoringPassportBubble::ShowQuestion() {
     if (std::u16string(label) == boring::passport::kForget) {
       button->SetStyle(ui::ButtonStyle::kProminent);
     }
+    // The size and corners of the buttons these take the place of.
+    button->SetPreferredSize(
+        gfx::Size(button->GetPreferredSize().width(), kButtonHeight));
+    button->SetCornerRadius(8);
   }
   widget_->GetRootView()->DeprecatedLayoutImmediately();
   delegate_->SizeToContents();
@@ -524,6 +684,7 @@ void BoringPassportBubble::Close() {
 
 void BoringPassportBubble::OnCloseRequested(
     views::Widget::ClosedReason reason) {
+  registry_check_.reset();  // Nobody waits for the answer any more.
   motion_.Close(base::BindOnce(&BoringPassportBubble::OnClosed,
                                weak_factory_.GetWeakPtr()));
 }
@@ -531,6 +692,7 @@ void BoringPassportBubble::OnCloseRequested(
 void BoringPassportBubble::OnClosed() {
   views::View* icon = icon_.view();
   motion_.Detach();
+  facts_view_ = nullptr;
   button_row_ = nullptr;
   widget_.reset();
   delegate_.reset();
@@ -549,13 +711,25 @@ base::DictValue BoringPassportBubble::StateForTesting() const {
   out.Set("verdictTone", VerdictTone(layout_).second);
   out.Set("host", host_);
   base::ListValue facts;
-  for (const Row& row : rows_) {
-    facts.Append(base::DictValue()
-                     .Set("text", row.text)
-                     .Set("icon", row.icon)
-                     .Set("color", row.color));
+  for (size_t i = 0; i < rows_.size(); ++i) {
+    const Row& row = rows_[i];
+    auto fact = base::DictValue()
+                    .Set("text", row.text)
+                    .Set("icon", row.icon)
+                    .Set("color", row.color);
+    if (facts_view_ && row.button.empty()) {
+      // How far the icon's middle is under the middle of the first line of
+      // the text. A rule comes before each row.
+      const views::View* line = facts_view_->children()[2 * i + 1];
+      const views::View* icon = line->children()[0];
+      const auto* text = views::AsViewClass<views::Label>(line->children()[1]);
+      fact.Set("iconDrop", icon->y() + icon->GetContentsBounds().CenterPoint().y() -
+                               text->y() - text->GetLineHeight() / 2);
+    }
+    facts.Append(std::move(fact));
   }
   out.Set("facts", std::move(facts));
+  out.Set("registry", RegistryStateForTesting());
   base::ListValue buttons;
   if (asking_) {
     buttons.Append(boring::passport::kCancel);
@@ -589,7 +763,9 @@ base::DictValue BoringPassportBubble::StateForTesting() const {
               .Set("textInk", text == colors->GetColor(kColorOmniboxText))
               .Set("textQuiet",
                    text == colors->GetColor(ui::kColorLabelForegroundSecondary))
-              .Set("focused", button->HasFocus()));
+              .Set("focused", button->HasFocus())
+              .Set("width", button->width())
+              .Set("height", button->height()));
     }
     out.Set("buttonLook", std::move(looks));
     const SkColor line = colors->GetColor(kColorBoringPassportLine);
@@ -604,7 +780,47 @@ base::DictValue BoringPassportBubble::StateForTesting() const {
   return out;
 }
 
+base::DictValue BoringPassportBubble::RegistryStateForTesting() const {
+  base::DictValue out;
+  const auto row = std::ranges::find(
+      rows_, std::string(IconName(Fact::kRegistry)), &Row::icon);
+  if (row == rows_.end()) {
+    out.Set("state", "absent");
+    return out;
+  }
+  out.Set("state", registry_answer_  ? "answered"
+                   : registry_check_ ? "checking"
+                                     : "offered");
+  out.Set("domain", registry_domain_);
+  out.Set("text", row->text);
+  out.Set("button", row->button);
+  out.Set("color", row->color);
+  if (!row->button.empty() && facts_view_ && !facts_view_->children().empty()) {
+    // Where the button and its icon are drawn: their middles must agree.
+    const views::View* line = facts_view_->children().back();
+    const views::View* icon = line->children()[0];
+    const views::View* button =
+        line->children()[1]->children()[0]->children()[0];
+    const gfx::Rect icon_at = views::View::ConvertRectToTarget(
+        icon, line, icon->GetContentsBounds());
+    const gfx::Rect button_at = views::View::ConvertRectToTarget(
+        button, line, button->GetLocalBounds());
+    out.Set("iconMiddle", icon_at.CenterPoint().y());
+    out.Set("buttonMiddle", button_at.CenterPoint().y());
+    out.Set("buttonHeight", button_at.height());
+  }
+  return out;
+}
+
 bool BoringPassportBubble::PressForTesting(const std::u16string& label) {
+  if (label == boring::passport::kCheckRegistrationDate) {
+    const bool offered = std::ranges::any_of(
+        rows_, [](const Row& row) { return !row.button.empty(); });
+    if (offered) {
+      CheckRegistry();
+    }
+    return offered;
+  }
   if (asking_) {
     if (label != boring::passport::kCancel && label != boring::passport::kForget) {
       return false;
@@ -707,6 +923,22 @@ base::Value RunPassportTestCommand(content::WebContents* page,
     out.Set("visible", icon->GetVisible());
     out.Set("width", icon->width());
     out.Set("height", icon->height());
+    // Whether the word is drawn, and what else the field has: the address's
+    // width and where its last part ends, against the field's own width.
+    out.Set("wordShown", icon->ShouldShowLabel());
+    out.Set("tooltip", std::u16string(icon->GetTooltipText()));
+    out.Set("fieldWidth", bar->width());
+    int last = 0;
+    for (const views::View* child : bar->children()) {
+      if (!child->GetVisible() || child->GetClassName() == "FocusRing") {
+        continue;
+      }
+      last = std::max(last, child->bounds().right());
+      if (child->GetClassName() == "OmniboxViewViews") {
+        out.Set("addressWidth", child->width());
+      }
+    }
+    out.Set("lastRight", last);
     out.Set("expanded", BoringPassportBubble::IsShowingFor(icon));
     out.Set("securityLevel",
             static_cast<int>(bar->GetLocationBarModel()->GetSecurityLevel()));
@@ -776,6 +1008,11 @@ base::Value RunPassportTestCommand(content::WebContents* page,
                          ->GetPrefs()
                          ->GetList(boring::prefs::kPassportKnownSites)
                          .Clone());
+    out.Set("registryDates",
+            Profile::FromBrowserContext(active->GetBrowserContext())
+                ->GetPrefs()
+                ->GetDict(boring::prefs::kPassportRegistryDates)
+                .Clone());
   } else {
     out.Set("error", "unknown command or nothing to act on");
   }

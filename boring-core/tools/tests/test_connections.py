@@ -4,6 +4,7 @@ for a host that is not in it. These tests run the real check on the real
 tree, then break copies of it in the ways that matter."""
 
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -32,6 +33,9 @@ COPIED = [
     "components/boring/ai/ai_summary_service.h",
     "components/boring/scam/quad9_block_checker.cc",
     "components/boring/scam/quad9_block_checker.h",
+    "components/boring/passport/rdap_bootstrap.inc",
+    "components/boring/passport/registry_check.cc",
+    "components/boring/passport/registry_check.h",
     "chromium_src/chrome/browser/boring/privacy_bridge.cc",
     "patches/154/privacy-defaults.patch",
     "patches/157/privacy-defaults.patch",
@@ -90,6 +94,36 @@ class ConnectionsCheck(unittest.TestCase):
         )
         errors = check_connections.check(self.tmp)
         self.assertTrue(any("custom_rules.cc" in e for e in errors), errors)
+
+    def test_registry_servers_must_all_be_https(self):
+        # "Check registration date": the hosts are in the data file the entry
+        # names. One http address in it, or no file, is caught.
+        path = self.tmp / "components/boring/passport/rdap_bootstrap.inc"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace('"https://', '"http://', 1), encoding="utf-8")
+        errors = check_connections.check(self.tmp)
+        self.assertTrue(any("registry_date" in e for e in errors), errors)
+        path.unlink()
+        errors = check_connections.check(self.tmp)
+        self.assertTrue(any("registry_date" in e for e in errors), errors)
+
+    def test_registry_check_is_a_press_and_never_background_traffic(self):
+        data = json.loads((CORE / JSON_REL).read_text(encoding="utf-8"))
+        entry = next(e for e in data["user_connections"] if e["id"] == "registry_date")
+        self.assertTrue(entry["why"].startswith("Only when you press it"))
+        self.assertNotIn("registry_date", [e["id"] for e in data["connections"]])
+        # net_audit knows hosts from "connections" alone, so a registry it ever
+        # saw would be unexplained and fail the run. It never starts the test
+        # hook that could press the button either.
+        servers = set(re.findall(
+            r"https://([^/]+)/", (CORE / entry["hosts_file"]).read_text(encoding="utf-8")))
+        known = {h for e in data["connections"] for h in e["hosts"]}
+        self.assertGreater(len(servers), 100)
+        self.assertFalse(servers & known)
+        audit = (TOOLS / "net_audit.py").read_text(encoding="utf-8")
+        self.assertIn(")[\"connections\"]", audit.replace("'", '"'))
+        self.assertNotIn("boring-passport-test", audit)
+        self.assertNotIn("user_connections", audit)
 
     def test_unlisted_host_in_net_audit_fails(self):
         self.append("tools/net_audit.py", '\nSNEAKY = "telemetry.example.io"\n')

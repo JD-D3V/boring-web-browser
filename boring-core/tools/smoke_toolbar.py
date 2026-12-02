@@ -24,15 +24,31 @@ Several short launches of scratch profiles, started straight from chrome.exe:
      bookmark_bar.show_on_all_tabs off it is hidden; on, the bar shows the
      bookmarks and All bookmarks; photographed light and dark beside the
      compiled screen 14.
+     All bookmarks' ribbon is the 14 DIP one drawn, and a folder's name
+     starts as far into its button as a site's.
+  6b. The tab strip, light and dark: the Shelf button's icon is in the middle
+     of its button; that button, the line after it, the lines between tabs
+     and the New tab button's plus share the tabs' own middle; the line has
+     8 DIP on each side; a tab's X is small and centred (strip_checks.py).
   7. An app window (--app=) and a pop-up (window.open with features): the
      taller toolbar margin is the tabbed window's only. The app window has
      its title bar and no toolbar band; the pop-up's slim address bar is
      whole and the page starts just under it (UI Automation rectangles).
 
+  8. The row's sizes, from the boxes the hook writes (check_row): every
+     button 32 high on one line with its icon, 20 in size, in its middle;
+     Forget, Protected and (private window) Incognito with their words in
+     boxes of one height, so on one line, and 10 either side; the hairline 1
+     by 18; the field's parts inside the field and 24 high, and Ctrl+K 8
+     from the star. Run on step 1's window, on one with an account
+     (the 24 circle in a 32 button), on a private window, and on one 900 wide
+     with side tabs, where Protected is down to its shield and nothing hangs
+     over the field's end.
+
 The hook writes what it saw to boring-toolbar-test.txt in the profile.
 Only DevTools, UI Automation and PrintWindow of our own windows; nothing is
-sent to the OS as input. Not checked here: sizes in pixels (compare the
-pictures), and Forget itself (smoke_forget.py).
+sent to the OS as input. Not checked here: colours beyond the pictures', and
+Forget itself (smoke_forget.py).
 
     python smoke_toolbar.py [--out E:\\tmp\\cui-toolbar\\shots] [--captures FOLDER]
 
@@ -56,6 +72,7 @@ import time
 from pathlib import Path
 
 import page_checks
+import strip_checks
 from capture_native import frame_window, grab
 from drive import CHROME
 from smoke_local import Checks
@@ -76,6 +93,7 @@ UNPINNED_ROW = ["Protected", "Downloads", "accounts", "hairline", "menu"]
 # Buttons that come before the drawn row, or show only now and then.
 LEADING = {"BackForwardButton", "ReloadButton", "HomeButton", "ExtensionsToolbarButton", "BoringReaderButton"}
 BOOKMARKS = ["Mail", "Bank", "Council", "Recipes"]
+FOLDER = "Holiday"
 
 
 def read_report(profile, timeout=20):
@@ -98,6 +116,95 @@ def read_report(profile, timeout=20):
                 return out
         time.sleep(0.2)
     return None
+
+
+def read_boxes(profile):
+    """The hook's "box" lines, in order: (class, (x, y, width, height), [the
+    same for each part of it that shows]), in DIP from the toolbar's corner."""
+    out = []
+    for line in (Path(profile) / "Default" / REPORT).read_text(encoding="utf-8").splitlines():
+        fields = line.split("\t")
+        if fields[0] == "box":
+            views = [(fields[i], tuple(int(n) for n in fields[i + 1].split())) for i in range(1, len(fields) - 1, 2)]
+            out.append((*views[0], views[1:]))
+    return out
+
+
+# The row's buttons, and what each one's icon measures (the avatar's image is
+# given 1 more than its 20 by Chromium, so that no edge is cut off at 125%).
+ICON_SIZE = {
+    "BackForwardButton": 20,
+    "ReloadButton": 20,
+    "ExtensionsToolbarButton": 20,
+    "PinnedActionToolbarButton": 20,
+    "BoringProtectionButton": 20,
+    "BoringAccountsButton": 20,
+    "OverflowButton": 20,
+    "BrowserAppMenuButton": 20,
+    "AvatarToolbarButton": 21,
+}
+
+
+def middle(box, axis):
+    return box[axis] + box[axis + 2] / 2
+
+
+def check_row(checks, label, boxes, account=False):
+    """Sizes and middles of everything in the toolbar row."""
+    buttons = [b for b in boxes if b[0] in ICON_SIZE]
+    checks(f"{label}: the hook measured the row", len(buttons) >= 6, str([b[0] for b in boxes]))
+    checks(
+        f"{label}: every button is 32 high, on one line",
+        {(b[1][1], b[1][3]) for b in buttons} == {(buttons[0][1][1], 32)} if buttons else False,
+        str([(b[0], b[1]) for b in buttons]),
+    )
+    words = []
+    for cls, box, parts in buttons:
+        icon = next((b for c, b in parts if c == "ImageView"), None)
+        word = next((b for c, b in parts if c == "LabelButtonLabel"), None)
+        size = 24 if account and cls == "BoringAccountsButton" else ICON_SIZE[cls]
+        seen = f"{cls} {box} {parts}"
+        checks(f"{label}: {cls}'s icon is {size}", icon is not None and icon[2:] == (size, size), seen)
+        if icon is None:
+            continue
+        if cls != "AvatarToolbarButton":
+            checks(f"{label}: {cls}'s icon is on the row's middle", middle(icon, 1) == middle(box, 1), seen)
+        if word is None:
+            checks(f"{label}: {cls}'s icon is in the middle of its button", middle(icon, 0) == middle(box, 0), seen)
+            continue
+        words.append((word[1], word[3]))
+        if cls != "AvatarToolbarButton":
+            # The word's box holds the 8 after it (half the 16 corner).
+            checks(
+                f"{label}: {cls} has 10 ahead of its icon, 7 to the word and 10 after it",
+                (icon[0] - box[0], word[0] - icon[0] - icon[2], box[0] + box[2] - word[0] - word[2]) == (10, 7, 2),
+                seen,
+            )
+    checks(f"{label}: the buttons' words stand on one line", len(set(words)) <= 1, str(words))
+    lines = [b[1][2:] for b in boxes if b[0] == "ToolbarDivider"]
+    checks(f"{label}: the hairline is 1 by 18", lines == [(1, 18)], str(lines))
+    field = next((b for b in boxes if b[0] == "LocationBarView"), None)
+    checks(f"{label}: the address field is 36 high", field is not None and field[1][3] == 36, str(field))
+    if field is None:
+        return None
+    _, (x, y, w, h), parts = field
+    parts = [(c, b) for c, b in parts if c != "FocusRing"]
+    checks(
+        f"{label}: everything in the field is inside it",
+        bool(parts) and all(b[0] >= x and b[0] + b[2] <= x + w for c, b in parts),
+        str(field),
+    )
+    tall = {c: b for c, b in parts if c != "LocationIconView"}
+    checks(
+        f"{label}: the field's parts are 24 high, on its middle",
+        bool(tall) and all(b[3] == 24 and middle(b, 1) == y + h / 2 for b in tall.values()),
+        str(field),
+    )
+    star = tall.get("PageActionContainerView")
+    hint = tall.get("Label")
+    if star and hint:
+        checks(f"{label}: Ctrl+K stands 8 from the star", star[0] - hint[0] - hint[2] == 8, str(field))
+    return field
 
 
 def tag(entry):
@@ -208,9 +315,10 @@ def boring_pref(profile, key):
     return None
 
 
-def bookmarks_file(titles):
-    """A Bookmarks file: the titles on the bar, one page in Other bookmarks
-    (so the All bookmarks button has something to open)."""
+def bookmarks_file(titles, folder_title=None):
+    """A Bookmarks file: the titles on the bar, and a folder after them when
+    asked for; one page in Other bookmarks (so the All bookmarks button has
+    something to open)."""
 
     def url(i, title):
         return {"id": str(10 + i), "name": title, "type": "url", "url": f"https://{title.lower()}.example/", "date_added": "0"}
@@ -218,11 +326,14 @@ def bookmarks_file(titles):
     def folder(i, name, children):
         return {"id": str(i), "name": name, "type": "folder", "children": children, "date_added": "0", "date_modified": "0"}
 
+    on_bar = [url(i, t) for i, t in enumerate(titles)]
+    if folder_title:
+        on_bar.append(folder(40, folder_title, [url(31, "Ferry")]))
     return {
         "checksum": "",
         "version": 1,
         "roots": {
-            "bookmark_bar": folder(1, "Bookmarks bar", [url(i, t) for i, t in enumerate(titles)]),
+            "bookmark_bar": folder(1, "Bookmarks bar", on_bar),
             "other": folder(2, "Other bookmarks", [url(9, "Later")]),
             "synced": folder(3, "Mobile bookmarks", []),
         },
@@ -365,6 +476,10 @@ def main():
         if both:
             print("saved", both)
 
+    def read_window(name):
+        time.sleep(0.8)
+        return strip_checks.read_window(frame_window(CHROME, under=os.getpid()), out / f"{name}.png")
+
     def frame_names():
         with Window(frame_window(CHROME, under=os.getpid())) as w:
             return list(w.names())
@@ -427,6 +542,7 @@ def main():
             any(e[0] == "button" and e[1] == "ExtensionsToolbarButton" for e in report or []),
             str(report),
         )
+        check_row(checks, "light", read_boxes(profile))
         shoot("toolbar-light", "c01", False)
         check_toolbar_picture(checks, "light", out / "toolbar-light.png")
         check_icon_files(checks)
@@ -489,9 +605,15 @@ def main():
         # 6. The bookmarks bar: on by default (ledger item 42), and its own
         # setting hides and shows it.
         marks = bookmarks_file(BOOKMARKS)
-        fresh = new_profile("bookmarks-default", bookmarks=marks)
+        fresh = new_profile("bookmarks-default", bookmarks=bookmarks_file(BOOKMARKS, FOLDER))
         start(fresh)
         names = frame_names()
+        bar = strip_checks.bookmark_facts(*read_window("bookmarks-folder"))
+        checks("All bookmarks' ribbon is 14 DIP as drawn, not the drawing's own 20",
+               bar["ribbon"] is not None and 9 <= bar["ribbon"] <= 13, str(bar))
+        checks("a folder's name starts where a site's does",
+               None not in (bar["site_name"], bar["folder_name"])
+               and abs(bar["site_name"] - bar["folder_name"]) <= 2, str(bar))
         checks("a new profile shows the bookmarks bar", all(any(n.startswith(t) for n in names) for t in BOOKMARKS), str(names))
         checks("the bar's right-hand button reads All bookmarks (screen C14)",
                "All bookmarks" in names and "All Bookmarks" not in names, str(names))
@@ -543,6 +665,18 @@ def main():
                 )
             stop()
 
+        # 6b. The tab strip: one middle for everything in it. Four tabs, so
+        # at least two that are not open stand side by side with a line.
+        for theme, extra in (("light", []), ("dark", ["--force-dark-mode"])):
+            start(new_profile(f"strip-{theme}"), extra, urls=("about:blank",) * 4)
+            facts = strip_checks.strip_facts(*read_window(f"strip-{theme}"))
+            print(f"{theme} tab strip:", facts)
+            for key in ("toggle_icon", "shelf_line", "plus", "line_to_tab", "close", "lines"):
+                checks(f"{theme}: tab strip: {key} was found", bool(facts[key]), str(facts))
+            for what, holds in strip_checks.strip_ok(facts).items():
+                checks(f"{theme}: tab strip: {what}", holds, str(facts))
+            stop()
+
         # 7. boring: fix-3b (ledger item 34). The taller toolbar margin is
         # the tabbed window's: an app window and a pop-up keep their title
         # bar and their slim address bar as before.
@@ -578,6 +712,48 @@ def main():
         )
         stop()
         # boring: end fix-3b
+
+        # 8. The row's sizes in the other windows it has. A page with a star.
+        page = ("chrome://version/",)
+        account = new_profile(
+            "account", {"boring": {"accounts": {"list": [{"id": "t1", "provider": "google", "name": "Personal"}]}}}
+        )
+        start(account, ["--boring-toolbar-test=buttons"], page)
+        read_report(account)
+        field = check_row(checks, "with an account", read_boxes(account), account=True)
+        names = {c for c, _ in field[2]} if field else set()
+        checks(
+            "with an account: the star and Ctrl+K are both in the field",
+            {"PageActionContainerView", "Label"} <= names,
+            str(field),
+        )
+        stop()
+        private = new_profile("private")
+        start(private, ["--boring-toolbar-test=buttons", "--incognito"], page)
+        read_report(private)
+        boxes = read_boxes(private)
+        check_row(checks, "private", boxes)
+        checks("private: Incognito is in the row", any(b[0] == "AvatarToolbarButton" for b in boxes), str(boxes))
+        stop()
+        narrow = new_profile("narrow", {"vertical_tabs": {"enabled": True}})
+        start(narrow, ["--boring-toolbar-test=buttons", "--window-size=900,700"], page)
+        report = read_report(narrow) or []
+        print("toolbar, 900 wide with side tabs:", report)
+        shield = find(report, "Protected")
+        checks(
+            "900 wide with side tabs: the shield has given up its word, and still says its state",
+            bool(shield) and shield[4] == "" and shield[2] == "Protection, on",
+            str(shield),
+        )
+        boxes = read_boxes(narrow)
+        check_row(checks, "900 wide with side tabs", boxes)
+        checks(
+            "900 wide with side tabs: the shield is as wide as the other buttons",
+            [b[1][2] for b in boxes if b[0] == "BoringProtectionButton"] == [32],
+            str(boxes),
+        )
+        shoot("toolbar-narrow", "c09", False)
+        stop()
         return checks.result("toolbar")
     finally:
         stop()

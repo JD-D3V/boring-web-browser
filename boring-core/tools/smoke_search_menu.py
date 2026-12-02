@@ -10,6 +10,8 @@ is the address bar's alone:
     pressing it opens the menu, which lists the browser's engines;
   - choosing an engine with words typed searches with that engine once,
     and the default does not change;
+  - the default engine's highlight is its whole row, and every row's icon
+    starts and last word ends 24 from the panel's edges, where the title does;
   - "Make default" changes the default and the address bar placeholder;
   - Escape and Done roll the menu up;
   - on a real web page the icon is still Chromium's page info.
@@ -138,6 +140,15 @@ def main():
         checks["exactly one engine is the default"] = (
             sum(1 for e in engines if e.get("isDefault")) == 1
         )
+        whole = next((e for e in engines if e.get("isDefault")), {})
+        checks["the default engine's button is its whole row"] = (
+            whole.get("pickWidth", 0) == whole.get("rowWidth", -1) > 0
+        )
+        edges = [(e.get("start"), e.get("end")) for e in engines]
+        checks["icons and last words keep 24 to the panel's edges"] = bool(
+            edges
+        ) and set(edges) == {(24, 24)}
+        print("edges:", edges)
         print("engines:", [e.get("name") for e in engines])
         print("motion:", "unroll" if state.get("rich") else "fade")
 

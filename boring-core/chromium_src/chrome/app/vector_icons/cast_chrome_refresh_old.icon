@@ -1,22 +1,18 @@
 // Copyright 2026 boring. BSD style license.
 
 // cast_chrome_refresh_old, from the rounded icon set (design/v7/icons-full/icons.svg).
-// 2 px stroke on a 20 grid, round caps.
+// 2 px stroke on a 24 grid, round caps.
 
 CANVAS_DIMENSIONS, 16,
-STROKE, 1.6,
-MOVE_TO, 2.4, 4.8,
-ARC_TO, 1.6, 1.6, 0, 0, 1, 4, 3.2,
-H_LINE_TO, 12,
-ARC_TO, 1.6, 1.6, 0, 0, 1, 13.6, 4.8,
-V_LINE_TO, 11.2,
-ARC_TO, 1.6, 1.6, 0, 0, 1, 12, 12.8,
-H_LINE_TO, 11.2,
-NEW_PATH,
-STROKE, 1.6,
-MOVE_TO, 3.2, 9.6,
-ARC_TO, 3.2, 3.2, 0, 0, 1, 6.4, 12.8,
-MOVE_TO, 3.2, 7.2,
-ARC_TO, 5.6, 5.6, 0, 0, 1, 8.8, 12.8,
-NEW_PATH,
-CIRCLE, 3.2, 12.8, 1,
+STROKE, 1.3333,
+MOVE_TO, 2.6667, 5,
+V_LINE_TO, 3.6667,
+H_LINE_TO, 13.3333,
+V_LINE_TO, 12.3333,
+H_LINE_TO, 10.3333,
+MOVE_TO, 2.6667, 7,
+ARC_TO, 5.3333, 5.3333, 0, 0, 1, 8, 12.3333,
+MOVE_TO, 2.6667, 9.6667,
+ARC_TO, 2.6667, 2.6667, 0, 0, 1, 5.3333, 12.3333,
+MOVE_TO, 2.6667, 12.3333,
+V_LINE_TO, 12.34,

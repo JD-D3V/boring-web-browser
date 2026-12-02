@@ -74,12 +74,13 @@ class NativeGapsTest(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn(".menu button:hover svg{color:var(--accent)}", mock)
         self.assertIn("menu-icon-hover.patch", text("", "series").split())
-        t = text("", "menu-icon-hover.patch")
-        self.assertIn(
-            "+            icon_color = GetColorProvider()->GetColor(ui::kColorSysPrimary);",
-            t,
-        )
-        self.assertIn("-            icon_color = colors.icon_color;", t)
+        for d in ("", "157"):
+            t = text(d, "menu-icon-hover.patch")
+            self.assertIn(
+                "+            icon_color = GetColorProvider()->GetColor(ui::kColorSysPrimary);",
+                t,
+            )
+            self.assertIn("-            icon_color = colors.icon_color;", t)
 
     def test_toolbar_press_scales_to_the_mocks_94_percent_and_respects_reduced_motion(
         self,
