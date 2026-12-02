@@ -268,7 +268,7 @@ class NoteFixes(unittest.TestCase):
         page = read(BORING / "scam" / "lookalike_blocking_page.cc")
         fn = page.split("void ForgetLookalike(", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("kLookalikeAllowedSites", fn)
-        self.assertIn("domains.erase(domain)", fn)
+        self.assertIn("erase_if(allowed->domains", fn)
 
     def test_s14_rest_forget_site_takes_back_the_scam_click_through(self):
         forget = read(
