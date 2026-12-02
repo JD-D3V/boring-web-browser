@@ -890,6 +890,22 @@ base::Value RunPassportTestCommand(content::WebContents* page,
     out.Set("visible", icon->GetVisible());
     out.Set("width", icon->width());
     out.Set("height", icon->height());
+    // Whether the word is drawn, and what else the field has: the address's
+    // width and where its last part ends, against the field's own width.
+    out.Set("wordShown", icon->ShouldShowLabel());
+    out.Set("tooltip", std::u16string(icon->GetTooltipText()));
+    out.Set("fieldWidth", bar->width());
+    int last = 0;
+    for (const views::View* child : bar->children()) {
+      if (!child->GetVisible() || child->GetClassName() == "FocusRing") {
+        continue;
+      }
+      last = std::max(last, child->bounds().right());
+      if (child->GetClassName() == "OmniboxViewViews") {
+        out.Set("addressWidth", child->width());
+      }
+    }
+    out.Set("lastRight", last);
     out.Set("expanded", BoringPassportBubble::IsShowingFor(icon));
     out.Set("securityLevel",
             static_cast<int>(bar->GetLocationBarModel()->GetSecurityLevel()));

@@ -95,6 +95,7 @@ cui-old-colours.patch
 bar.patch
 accounts.patch
 passport.patch
+ui-align-toolbar.patch
 shelf.patch
 sidetabs.patch
 earlier.patch

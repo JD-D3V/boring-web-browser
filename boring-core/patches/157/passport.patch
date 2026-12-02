@@ -78,8 +78,28 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
  #include "chrome/browser/ui/layout_constants.h"
  #include "chrome/browser/ui/lens/lens_overlay_entry_point_controller.h"
-@@ -932,8 +933,12 @@
-   } else if (location_icon_view_->GetShowText() &&
+@@ -845,6 +846,14 @@
+   int text_left = GetLayoutConstant(
+       LayoutConstant::kLocationBarLeadingDecorationInnerPadding);
+ 
++  // boring: the Passport chip's word comes and goes with the field's width.
++  if (PassportChip::Applies(location_icon_view_) &&
++      location_icon_view_->ShouldShowLabel() !=
++          location_icon_view_->GetShowText()) {
++    location_icon_view_->Update(/*suppress_animations=*/true,
++                                ShouldUsePopupOpenAppearance());
++  }
++
+   // Apply indentation to align the omnibox input icon and the text with those
+   // of the suggestions in the popup. However, there are two exceptions where
+   // aligning the omnibox icon and text with the suggestions is not possible:
+@@ -929,11 +938,16 @@
+         vertical_padding, location_height, false, kLeadingDecorationMaxFraction,
+         /*intra_item_padding=*/0, icon_left, selected_keyword_view_);
+     selected_keyword_view_->SetKeyword(keyword);
+-  } else if (location_icon_view_->GetShowText() &&
++  } else if ((location_icon_view_->GetShowText() ||
++              PassportChip::Applies(location_icon_view_)) &&  // boring: its dot
               !ShouldChipOverrideLocationIcon()) {
      location_icon_view_->SetVisible(true);
 +    // boring: the Passport chip is drawn 28 high, centred in the field.
@@ -137,17 +157,18 @@ diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome
  }
  
  void LocationIconView::OnGestureEvent(ui::GestureEvent* event) {
-@@ -201,6 +213,9 @@
+@@ -201,6 +213,10 @@
  }
  
  bool LocationIconView::GetShowText() const {
 +  if (PassportChip::Applies(this)) {
-+    return true;  // boring: the Passport chip always has its word.
++    // boring: the Passport chip has its word while the field has the room.
++    return PassportChip::ShowsWord(this);
 +  }
    return location_bar::ShouldShowSecurityChipText(
        delegate_->GetLocationBarModel(), delegate_->GetWebContents(),
        delegate_->IsEditingOrEmpty());
-@@ -253,6 +268,10 @@
+@@ -253,6 +269,10 @@
  }
  
  std::u16string LocationIconView::GetText() const {
@@ -158,7 +179,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome
    return location_bar::GetSecurityChipText(delegate_->GetLocationBarModel(),
                                             delegate_->GetWebContents(),
                                             delegate_->IsEditingOrEmpty());
-@@ -298,11 +317,16 @@
+@@ -298,11 +318,16 @@
        GetViewAccessibility().SetDescription(state.description);
      }
    }
@@ -175,7 +196,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome
  
    ui::ImageModel icon = delegate_->GetLocationIcon(
        base::BindOnce(&LocationIconView::OnIconFetched,
-@@ -361,6 +385,7 @@
+@@ -361,6 +386,7 @@
      ConfigureInkDropForRefresh2023(this, kColorOmniboxIconHover,
                                     kColorOmniboxIconPressed);
    }
@@ -183,7 +204,15 @@ diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome
  }
  
  void LocationIconView::OnIconFetched(const gfx::Image& image) {
-@@ -465,6 +490,7 @@
+@@ -392,6 +418,7 @@
+   bool is_editing_or_empty = delegate_->IsEditingOrEmpty();
+   // The tooltip should be shown if we are not editing or empty.
+   SetTooltipText(location_bar::GetSecurityChipTooltipText(is_editing_or_empty));
++  PassportChip::UpdateTooltip(this);  // boring: the word of a chip without one
+ 
+   // We should only enable/disable the InkDrop if the editing state has changed,
+   // as the drop gets recreated when views::InkDrop::Get(this)->SetMode() is
+@@ -465,6 +492,7 @@
        insets.set_right(insets.right() + kExtraRightPadding);
      }
    }
@@ -236,3 +265,14 @@ diff --git a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.
      if (ClipboardRecentContent::GetInstance())
        ClipboardRecentContent::GetInstance()->SuppressClipboardContent();
  
+diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.h b/chrome/browser/ui/views/location_bar/location_bar_view.h
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.h
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.h
+@@ -327,6 +327,7 @@
+   OmniboxPopupUI* GetOmniboxPopupUI();
+ 
+  private:
++  friend class PassportChip;  // boring: works out what fits beside the chip
+   FRIEND_TEST_ALL_PREFIXES(SecurityIndicatorTest, CheckIndicatorText);
+   FRIEND_TEST_ALL_PREFIXES(TouchLocationBarViewBrowserTest,
+                            OmniboxViewViewsSize);

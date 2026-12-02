@@ -37,6 +37,7 @@
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
 #include "ui/gfx/geometry/point.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/label_button.h"
@@ -56,18 +57,49 @@ namespace {
 
 constexpr std::string_view kLocationBar = "LocationBarView";
 
+// Test hook output: "box", the view's class and where it is in the toolbar
+// ("x y width height" in DIP), then the same for each child that shows, so a
+// smoke can check sizes, middles and gaps without a photograph.
+void AddBox(const views::View* toolbar,
+            const views::View* view,
+            std::string* out) {
+  const auto add = [toolbar, out](const views::View* v) {
+    const gfx::Rect box = views::View::ConvertRectToTarget(
+        v->parent(), toolbar, v->bounds());
+    base::StrAppend(out, {"\t", v->GetClassName(), "\t",
+                          base::NumberToString(box.x()), " ",
+                          base::NumberToString(box.y()), " ",
+                          base::NumberToString(box.width()), " ",
+                          base::NumberToString(box.height())});
+  };
+  base::StrAppend(out, {"box"});
+  add(view);
+  for (const views::View* child : view->children()) {
+    if (child->GetVisible() && child->width() > 0) {
+      add(child);
+    }
+  }
+  base::StrAppend(out, {"\n"});
+}
+
 // Test hook output: one line per visible button under `view`, with its
 // class, name, tooltip, the words on it and whether it is enabled, and a
-// "divider" line per visible toolbar divider, in order. The address bar's
-// own buttons are left out.
-void ListButtons(views::View* view, std::string* out) {
+// "divider" line per visible toolbar divider, in order, each followed by its
+// box. Of the address bar only the box: its own buttons are left out.
+void ListButtons(const views::View* toolbar,
+                 views::View* view,
+                 std::string* out) {
   for (views::View* child : view->children()) {
-    if (!child->GetVisible() || child->width() == 0 ||
-        child->GetClassName() == kLocationBar) {
+    if (!child->GetVisible() || child->width() == 0) {
+      continue;
+    }
+    if (child->GetClassName() == kLocationBar) {
+      AddBox(toolbar, child, out);
       continue;
     }
     if (views::IsViewClass<ToolbarDivider>(child)) {
       base::StrAppend(out, {"divider\t", child->GetClassName(), "\n"});
+      AddBox(toolbar, child, out);
     }
     if (views::Button::AsButton(child)) {
       const auto* label_button = views::AsViewClass<views::LabelButton>(child);
@@ -77,8 +109,9 @@ void ListButtons(views::View* view, std::string* out) {
                 "\t", base::UTF16ToUTF8(child->GetTooltipText()), "\t",
                 label_button ? base::UTF16ToUTF8(label_button->GetText()) : "",
                 "\t", child->GetEnabled() ? "on" : "off", "\n"});
+      AddBox(toolbar, child, out);
     }
-    ListButtons(child, out);
+    ListButtons(toolbar, child, out);
   }
 }
 
@@ -223,7 +256,7 @@ void BoringToolbarMenu::RunTestStep(const std::string& step) {
         base::Milliseconds(1500));
   } else if (step == "buttons") {
     std::string report;
-    ListButtons(toolbar_, &report);
+    ListButtons(toolbar_, toolbar_, &report);
     WriteTestReport(report + "end\n");
   } else if (step == "customize") {
     ExecuteCommand(IDC_SHOW_CUSTOMIZE_CHROME_TOOLBAR, 0);

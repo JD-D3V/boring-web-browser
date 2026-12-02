@@ -123,6 +123,33 @@ class BarTest {
          "\tplaceholder=", OneLine(std::u16string(field->GetPlaceholderText())), "\n"});
   }
 
+  // Where the field's own icon, words and hint stand with the results open
+  // under them, in DIP from the field's start (the hint's from its end).
+  void Columns() {
+    int icon = -1;
+    int text = -1;
+    int hint = -1;
+    for (const views::View* part : bar()->children()) {
+      if (!part->GetVisible()) {
+        continue;
+      }
+      if (part->GetClassName() == "LocationIconView") {
+        for (const views::View* child : part->children()) {
+          if (child->GetClassName() == "ImageView") {
+            icon = part->x() + child->x();
+          }
+        }
+      } else if (part->GetClassName() == "OmniboxViewViews") {
+        text = part->x();
+      } else if (part->GetClassName() == "Label") {
+        hint = bar()->width() - part->bounds().right();
+      }
+    }
+    base::StrAppend(&report_, {"columns\ticon=", base::NumberToString(icon),
+                               "\ttext=", base::NumberToString(text),
+                               "\thint=", base::NumberToString(hint), "\n"});
+  }
+
   void Begin() {
     if (Gone()) {
       return;
@@ -167,6 +194,7 @@ class BarTest {
       Post(&BarTest::WaitForResults, base::Milliseconds(200));
       return;
     }
+    Columns();
     const AutocompleteResult& result = controller->result();
     const size_t selected = model()->GetPopupSelection().line;
     std::optional<size_t> open_line;
