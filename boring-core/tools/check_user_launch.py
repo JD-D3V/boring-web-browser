@@ -3,7 +3,7 @@ r"""Launch the browser the way a person does and look for what must not show.
 
 Ledger 121 and 122 (Release 3). Chromium 157 can show a "continue where you
 left off" infobar on a start and a promo bubble for side tabs; this build
-turns both off (patches/157/feature-defaults.patch). Headless runs cannot see
+turns both off (patches/158/feature-defaults.patch). Headless runs cannot see
 either, and the test tools start the browser with --no-first-run and friends,
 so this one does not:
 

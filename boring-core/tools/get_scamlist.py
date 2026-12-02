@@ -44,7 +44,7 @@ from get_filterlists import (
     write_text,
 )
 
-DEFAULT_OUT = os.environ.get("BORING_OUT", r"E:\ung-157\build\src\out\Default")
+DEFAULT_OUT = os.environ.get("BORING_OUT", r"E:\ung-158\build\src\out\Default")
 
 # Always present, used by the smoke tests. Never counted as coverage.
 TEST_HOSTS = ("boring-scam-test.invalid",)

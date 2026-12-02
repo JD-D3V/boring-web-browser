@@ -14,7 +14,7 @@ again within a couple of seconds, so this polls and photographs it at once.
 
 --expect-height fails the run when the menu's height, in DIP, is more than
 --tolerance away from it. The menu in the compiled design's finish
-(patches/157/app-menu-refresh.patch, cui-menu) is 667 DIP tall, border included, in a
+(patches/158/app-menu-refresh.patch, cui-menu) is 667 DIP tall, border included, in a
 profile with no update, warning or managed row.
 
 Needs the built browser (BORING_OUT / BORING_CHROME as for the smoke tests).

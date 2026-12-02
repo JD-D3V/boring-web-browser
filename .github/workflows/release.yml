@@ -5,14 +5,14 @@
 # presses Publish on the Releases page.
 #
 # Start it by hand from the Actions tab and give it a version: the
-# Chromium version and our kBoringRelease, for example 157.0.8103.38.1,
-# optionally with a suffix, 157.0.8103.38.1-beta. The same number names
-# the downloads (BoringBrowser_157.0.8103.38.1_installer_x64.exe) and is
-# what the updater compares. The release number (3 for 157.0.8103.38.1)
-# is typed in too, and the draft is titled "Boring Browser 3 (157.0.8103.38.1)".
+# Chromium version and our kBoringRelease, for example 158.0.8127.88.1,
+# optionally with a suffix, 158.0.8127.88.1-beta. The same number names
+# the downloads (BoringBrowser_158.0.8127.88.1_installer_x64.exe) and is
+# what the updater compares. The release number (4 for 158.0.8127.88.1)
+# is typed in too, and the draft is titled "Boring Browser 4 (158.0.8127.88.1)".
 #
-# The build tree is E:\ung-157, and it may have been prepared by hand
-# (release 3's was). By default this job does not run the patch step on
+# The build tree is E:\ung-158, and it may have been prepared by hand
+# (release 4's is). By default this job does not run the patch step on
 # it: apply.py then only copies boring-core's own files in, and never
 # applies or rewinds a patch. Tick apply_patches for a tree that should
 # be brought to this commit's patches.
@@ -42,11 +42,11 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release, <chromium>.<kBoringRelease>, for example 157.0.8103.38.1"
+        description: "Version to release, <chromium>.<kBoringRelease>, for example 158.0.8127.88.1"
         required: true
         type: string
       release_number:
-        description: "Release number for the title, for example 3 (Boring Browser 3)"
+        description: "Release number for the title, for example 4 (Boring Browser 4)"
         required: true
         type: string
       apply_patches:
@@ -80,11 +80,11 @@ jobs:
       RELEASE_NUMBER: ${{ inputs.release_number }}
       NOTES_FILE: ${{ inputs.notes_file }}
       DIST: ${{ github.workspace }}\dist
-      UNG: E:\ung-157
-      OUT: E:\ung-157\build\src\out\Default
+      UNG: E:\ung-158
+      OUT: E:\ung-158\build\src\out\Default
       # The tools default to E:\ung; point them at the current tree.
-      BORING_OUT: E:\ung-157\build\src\out\Default
-      BORING_JOBLOCK: E:\ung-157\boring-build.lock
+      BORING_OUT: E:\ung-158\build\src\out\Default
+      BORING_JOBLOCK: E:\ung-158\boring-build.lock
       LOCK: ${{ github.workspace }}\boring-core\tools\joblock.py
       SIGN: ${{ github.workspace }}\boring-core\tools\sign_windows.py
       SIGN_LIST: E:\tmp\boring-sign-list.txt
@@ -112,10 +112,10 @@ jobs:
         shell: pwsh
         run: |
           if ($env:VERSION -notmatch '^\d+\.\d+\.\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') {
-            throw "Version '$env:VERSION' should look like 157.0.8103.38.1 or 157.0.8103.38.1-beta"
+            throw "Version '$env:VERSION' should look like 158.0.8127.88.1 or 158.0.8127.88.1-beta"
           }
           if ($env:RELEASE_NUMBER -notmatch '^[1-9]\d{0,2}$') {
-            throw "Release number '$env:RELEASE_NUMBER' should be a plain number such as 3"
+            throw "Release number '$env:RELEASE_NUMBER' should be a plain number such as 4"
           }
 
       # Before hours of building: a release without a signed feed is
@@ -161,12 +161,12 @@ jobs:
       - name: Put boring-core into the build tree
         if: ${{ !inputs.apply_patches }}
         shell: cmd
-        run: python "%LOCK%" --owner "%LOCK_OWNER%" --job apply -- python boring-core\tools\apply.py --src E:\ung-157\build\src --patch-set 157 --no-patches
+        run: python "%LOCK%" --owner "%LOCK_OWNER%" --job apply -- python boring-core\tools\apply.py --src E:\ung-158\build\src --patch-set 158 --no-patches
 
       - name: Put boring-core into the build tree and apply the patches
         if: ${{ inputs.apply_patches }}
         shell: cmd
-        run: python "%LOCK%" --owner "%LOCK_OWNER%" --job apply -- python boring-core\tools\apply.py --src E:\ung-157\build\src --patch-set 157
+        run: python "%LOCK%" --owner "%LOCK_OWNER%" --job apply -- python boring-core\tools\apply.py --src E:\ung-158\build\src --patch-set 158
 
       - name: Refresh the filter lists
         shell: cmd

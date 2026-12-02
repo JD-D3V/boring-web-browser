@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""The Release 3 real-window pass: every step that needs a browser window,
+r"""The Release 4 real-window pass: every step that needs a browser window,
 one command, one log per step, one summary table.
 
 Not part of smoke_all.py: it opens real (off screen) browser windows on the
@@ -47,12 +47,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_BUILD = r"E:\ung-157\build\src\out\Default"
-DEFAULT_OUT = r"E:\tmp\r3-window-pass"
+DEFAULT_BUILD = r"E:\ung-158\build\src\out\Default"
+DEFAULT_OUT = r"E:\tmp\r4-window-pass"
 DEFAULT_NET_SECONDS = 90
-# The Chromium this pass was written for: the 157 test tree (.38) and the
-# Release 3 tree (.50) both start with it; another major does not.
-EXPECT_VERSION = "157.0.8103."
+# The Chromium this pass is for. A later build of the same branch starts with
+# it too; another major does not.
+EXPECT_VERSION = "158.0.8127."
 
 # Scripts that parse arguments, so `--help` is safe to run on them. A smoke
 # without argparse would START the test on --help, so none of those are asked.
@@ -751,7 +751,7 @@ def run_step(step, ctx):
 
 def write_summary(path, ctx, results, state):
     lines = []
-    lines.append("Release 3 real-window pass")
+    lines.append("Release 4 real-window pass")
     lines.append(f"state:    {state}")
     lines.append(f"build:    {ctx['build']}  (chrome.exe {ctx['version']})")
     lines.append(f"started:  {ctx['started']:%Y-%m-%d %H:%M:%S}")
@@ -866,7 +866,7 @@ def check_tools(steps, tmp):
 
 
 def print_plan(steps, ctx, only_ids):
-    print("Release 3 real-window pass: PLAN (nothing is started)")
+    print("Release 4 real-window pass: PLAN (nothing is started)")
     print(f"  build        {ctx['build']}  chrome.exe {ctx['version']}")
     print(f"  output       {ctx['out']}")
     print(f"  logs         {ctx['logs']}")
@@ -1002,7 +1002,7 @@ def main():
     tmp.mkdir(exist_ok=True)
     (out / "shots").mkdir(exist_ok=True)
 
-    print(f"Release 3 real-window pass on {build} (chrome.exe {ctx['version']})")
+    print(f"Release 4 real-window pass on {build} (chrome.exe {ctx['version']})")
     print(f"{len(selected)} steps; results in {out}")
     print("Browser windows will open OFF SCREEN. Step 2 takes a window fullscreen on a")
     print(

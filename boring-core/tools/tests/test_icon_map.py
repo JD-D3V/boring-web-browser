@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Tests for icon_map.py against the Chromium 154 tree.
+"""Tests for icon_map.py against the newest patch set's Chromium tree.
 
 Usage:
   python -m unittest boring-core/tools/tests/test_icon_map.py -v
-Set BORING_TREE to use a tree other than E:/ung-154/build/src.
+Set BORING_TREE to use another tree.
 """
 
 import os
@@ -19,9 +19,10 @@ sys.path.insert(0, str(TOOLS))
 
 import icon_map  # noqa: E402
 import pristine  # noqa: E402
+from newest_set import TREE as NEWEST_TREE  # noqa: E402
 from newest_set import patch as patch_file  # noqa: E402
 
-TREE = os.environ.get("BORING_TREE", r"E:\ung-154\build\src")
+TREE = os.environ.get("BORING_TREE", str(NEWEST_TREE))
 CHROMIUM_SRC = TOOLS.parent / "chromium_src"
 
 # Where the default (non-rounded-flag) toolbar, tab strip and address bar
@@ -84,7 +85,7 @@ def snake(const):
     return re.sub(r"(?<!^)(?=[A-Z0-9])", "_", name).lower().replace("__", "_")
 
 
-@unittest.skipUnless(os.path.isdir(TREE), "Chromium 154 tree not present")
+@unittest.skipUnless(os.path.isdir(TREE), "no Chromium tree here")
 class IconMapTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

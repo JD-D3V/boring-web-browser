@@ -4,20 +4,20 @@
 There is no feature flag to turn on: the switch is the vertical_tabs.enabled
 pref (Settings > Appearance > Tab position, the tab right-click menu, the app
 menu). Top tabs stay the default as long as no patch of ours flips that pref
-or the controller. The source checks run only where a 154 tree is present.
+or the controller. The source checks run only where the newest set's tree is present.
 
 Usage:
   python -m unittest boring-core/tools/tests/test_vertical_tabs.py -v
 """
 
-import os
 import sys
 import unittest
 from pathlib import Path
 
+from newest_set import TREE as SRC
+
 CORE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CORE / "tools"))
-SRC = Path(os.environ.get("BORING_SRC_154", r"E:\ung-154\build\src"))
 
 
 class VerticalTabs(unittest.TestCase):
@@ -46,7 +46,7 @@ class VerticalTabs(unittest.TestCase):
         self.assertTrue({"cool-light", "cool-dark", "slate-light", "dusk"} <= names)
         self.assertEqual(smoke_vtabs.PREF, "vertical_tabs.enabled")
 
-    @unittest.skipUnless((SRC / "chrome").is_dir(), "no 154 tree")
+    @unittest.skipUnless((SRC / "chrome").is_dir(), "no Chromium tree here")
     def test_chromium_default_is_top_tabs_with_a_switch(self):
         prefs = (SRC / "chrome/browser/ui/tabs/tab_strip_prefs.cc").read_text(
             encoding="utf-8"

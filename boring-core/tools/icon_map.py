@@ -29,7 +29,7 @@ import svg_to_icon
 CORE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(CORE)
 ICONS_SVG = os.path.join(REPO, "design", "v7", "icons-dotted", "icons.svg")
-DEFAULT_TREE = r"E:\ung-154\build\src"
+DEFAULT_TREE = r"E:\ung-158\build\src"
 SEARCH_ROOTS = ("chrome", "components", "ui")
 REFERENCE_SIZE_DIP = 48
 SKIP_DIRS = {"out", "third_party", "node_modules", "test", "tests"}
