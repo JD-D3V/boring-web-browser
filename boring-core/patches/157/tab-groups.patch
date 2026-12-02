@@ -18,7 +18,7 @@ diff --git a/chrome/browser/ui/views/tabs/tab_group_underline.h b/chrome/browser
 diff --git a/chrome/browser/ui/views/tabs/common/tab_group_view_layout.cc b/chrome/browser/ui/views/tabs/common/tab_group_view_layout.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_group_view_layout.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_group_view_layout.cc
-@@ -26,7 +26,8 @@
+@@ -26,10 +26,14 @@
  
  namespace {
  constexpr int kTabVerticalPadding = 2;
@@ -28,6 +28,37 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_view_layout.cc b/chro
  constexpr int kGroupLineCollapsedLeadingPadding = 6;
  constexpr int kGroupHeaderHeight = 26;
  constexpr int kGroupHeaderVerticalMargin = 4;
++// boring: the label is 22 high in the 26 high row (see
++// tab_group_header_view.cc), 2 in from the row's top and bottom.
++constexpr int kBoringLabelInset = 2;
+ constexpr int kFocusedHeadersGap = 2;
+ }  // namespace
+ 
+@@ -119,14 +123,22 @@
+ 
+   height +=
+       header_bounds.height() + kGroupHeaderVerticalMargin + kTabVerticalPadding;
++  // boring: 6 between the label and the first tab, as drawn (screen 9):
++  // the label's 2 to the row's edge, 2 of the margin, 2 of the padding.
++  if (tab_strip_collapse_state ==
++      tabs::VerticalTabStripCollapseState::kExpanded) {
++    height -= kBoringLabelInset;
++  }
+   width = std::max(width, header_bounds.width());
+ 
+   // If the tab strip is not collapsed then the group line is below and left
+   // aligned with the header.
+   if (tab_strip_collapse_state ==
+       tabs::VerticalTabStripCollapseState::kExpanded) {
+-    group_line_bounds.set_x(
+-        (TabGroupView::kTabLeadingPadding - kGroupLineWidth) / 2);
++    // boring: under the label's leading edge, against the tabs: 11 - 3 is
++    // the 8 the label is in (screen 9).
++    group_line_bounds.set_x(TabGroupView::kTabLeadingPadding -
++                            kGroupLineWidth);
+     group_line_bounds.set_y(height);
+   }
+ 
 diff --git a/chrome/browser/ui/views/tabs/common/tab_group_style.h b/chrome/browser/ui/views/tabs/common/tab_group_style.h
 --- a/chrome/browser/ui/views/tabs/common/tab_group_style.h
 +++ b/chrome/browser/ui/views/tabs/common/tab_group_style.h
@@ -61,7 +92,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_style.h b/chrome/brow
 diff --git a/chrome/browser/ui/views/tabs/common/tab_group_style.cc b/chrome/browser/ui/views/tabs/common/tab_group_style.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_group_style.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_group_style.cc
-@@ -9,6 +9,7 @@
+@@ -9,15 +9,19 @@
  #include "chrome/browser/ui/layout_constants.h"
  #include "chrome/browser/ui/tabs/tab_style.h"
  #include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
@@ -69,7 +100,46 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_style.cc b/chrome/bro
  #include "ui/gfx/geometry/insets.h"
  #include "ui/gfx/geometry/point.h"
  
-@@ -86,3 +87,31 @@
+ namespace {
+ 
+ constexpr int kHeaderChipVerticalInset = 2;
+-constexpr int kEmptyChipSize = 20;
++// boring: a group's label is 22 high with 7 corners and 10 beside the
++// name, over the page and in the side tabs list (screens 1 and 9).
++constexpr int kEmptyChipSize = 22;
++constexpr int kHeaderChipHorizontalInset = 10;
+ constexpr int kFocusedChipHeight = 28;
+-constexpr int kCornerRadius = 6;
++constexpr int kCornerRadius = 7;
+ constexpr int kVerticalCornerRadius = 8;
+ constexpr int kVerticalHeaderChipHorizontalInset = 8;
+ constexpr int kTabGroupOverlapAdjustment = 2;
+@@ -56,14 +60,22 @@
+       GetLayoutConstant(LayoutConstant::kTabStripHeight) -
+       chip_height.value_or(GetEmptyChipSize()) -
+       GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap);
+-  return gfx::Point(GetLeadingGroupHeaderPadding(), total_space / 2);
++  // boring: on the middle of the tabs' bodies, where their icons and
++  // titles are, not of the whole strip: a body starts kTabStripPadding
++  // down, so its middle is half of that lower. (41 - 22 - 1) / 2 = 9,
++  // and 3 makes 12, so the label runs 12 to 34 round the 23.
++  return gfx::Point(
++      GetLeadingGroupHeaderPadding(),
++      total_space / 2 +
++          GetLayoutConstant(LayoutConstant::kTabStripPadding) / 2);
+ }
+ 
+ // static
+ gfx::Insets TabGroupStyle::GetInsetsForHeaderChip(
+     TabStripOrientation orientation) {
+   return orientation == TabStripOrientation::kHorizontal
+-             ? gfx::Insets::VH(kHeaderChipVerticalInset, kCornerRadius)
++             ? gfx::Insets::VH(kHeaderChipVerticalInset,
++                               kHeaderChipHorizontalInset)
+              : gfx::Insets::VH(0, kVerticalHeaderChipHorizontalInset);
+ }
+ 
+@@ -86,3 +98,31 @@
  int TabGroupStyle::GetLeadingGroupHeaderPadding() {
    return TabStyle::Get()->GetTabOverlap() - GetTabGroupOverlapAdjustment();
  }
@@ -193,15 +263,59 @@ diff --git a/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc b
 diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
 --- a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
 +++ b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
-@@ -11,6 +11,7 @@
+@@ -7,10 +7,13 @@
+ #include <optional>
+ #include <string>
+ 
++#include "base/i18n/rtl.h"
+ #include "chrome/browser/themes/theme_properties.h"
  #include "chrome/browser/ui/layout_constants.h"
  #include "chrome/browser/ui/views/frame/browser_frame_view.h"
  #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
 +#include "chrome/browser/ui/views/tabs/common/tab_group_style.h"
++#include "chrome/browser/ui/views/tabs/common/tab_group_view.h"
  #include "chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h"
  #include "chrome/browser/ui/views/tabs/common/tab_view.h"
  #include "chrome/browser/ui/views/tabs/tab.h"
-@@ -150,7 +151,27 @@
+@@ -25,6 +28,16 @@
+ #include "ui/views/view_utils.h"
+ #include "ui/views/widget/widget.h"
+ 
++namespace {
++// boring: whether a tab's leading edge meets its group's line. The wide
++// list puts a group's tabs kTabLeadingPadding in, right after the line
++// (tab_group_view_layout.cc); the narrow list and a focused group do not.
++bool MeetsGroupLine(const views::View* view) {
++  return view->x() == TabGroupView::kTabLeadingPadding && view->parent() &&
++         views::IsViewClass<TabGroupView>(view->parent());
++}
++}  // namespace
++
+ VerticalTabStyleViews::VerticalTabStyleViews(
+     std::unique_ptr<TabStyleViewDelegate> delegate)
+     : delegate_(std::move(delegate)) {
+@@ -63,6 +76,20 @@
+       flags.render_units == TabStyle::RenderUnits::kPixels
+           ? corner_radius * scale
+           : corner_radius;
++
++  // boring: square on the side that meets the group's line, so the frame
++  // does not show in a notch between them (screen 9).
++  if (MeetsGroupLine(delegate_->GetView())) {
++    const SkVector round(scaled_corner_radius, scaled_corner_radius);
++    const SkVector square(0.0f, 0.0f);
++    const bool rtl = base::i18n::IsRTL();
++    // Clockwise from top left.
++    const SkVector radii[4] = {rtl ? round : square, rtl ? square : round,
++                               rtl ? square : round, rtl ? round : square};
++    SkRRect rrect;
++    rrect.setRectRadii(gfx::RectFToSkRect(bounds), radii);
++    return SkPath::RRect(rrect);
++  }
+ 
+   return SkPath::RRect(SkRRect::MakeRectXY(
+       gfx::RectFToSkRect(bounds), scaled_corner_radius, scaled_corner_radius));
+@@ -150,7 +177,27 @@
  
    canvas->ClipPath(fill_path, true);
  
@@ -233,7 +347,28 @@ diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/c
 diff --git a/chrome/browser/ui/views/tabs/tab_group_header.cc b/chrome/browser/ui/views/tabs/tab_group_header.cc
 --- a/chrome/browser/ui/views/tabs/tab_group_header.cc
 +++ b/chrome/browser/ui/views/tabs/tab_group_header.cc
-@@ -567,6 +567,32 @@
+@@ -59,6 +59,8 @@
+ #include "ui/base/ui_base_features.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/color_utils.h"
++#include "ui/gfx/font.h"  // boring: the label's weight
++#include "ui/gfx/font_list.h"  // boring: the label's weight
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
+@@ -236,6 +238,11 @@
+   title_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+   title_->SetElideBehavior(gfx::FADE_TAIL);
+   title_->SetLineHeight(20);
++  // boring: semibold 12, as the same label in side tabs (screens 1, 9).
++  const gfx::FontList& title_font = title_->font_list();
++  title_->SetFontList(
++      title_font.DeriveWithSizeDelta(12 - title_font.GetFontSize())
++          .DeriveWithWeight(gfx::Font::Weight::SEMIBOLD));
+ 
+   // Enable keyboard focus.
+   SetFocusBehavior(FocusBehavior::ACCESSIBLE_ONLY);
+@@ -567,6 +574,32 @@
    clip_bounds.Outset(1);
    title_chip_->SetClipPath(SkPath::Rect(gfx::RectToSkRect(clip_bounds)));
  
