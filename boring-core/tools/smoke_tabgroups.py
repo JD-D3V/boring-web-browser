@@ -9,6 +9,9 @@ What it checks, on top tabs and on Chromium's own side tabs, light and dark:
   the label to the last tab (no separators inside the group);
 - one 3 DIP line in the group colour under the whole group (top tabs), or
   down the side of it (side tabs);
+- the label is one size, 22 DIP high, in both; over the page it is on the
+  middle of the tabs' bodies, where their icons and titles are; in side
+  tabs the line is under its leading edge and touches the tabs' wash;
 - all nine group colours, each with its label, wash and 3 DIP line.
 
 Groups are made by a small test extension loaded with --load-extension: its
@@ -58,6 +61,9 @@ COLOURS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "
 WHITE = (0xFF, 0xFF, 0xFF)
 DARKEST = (0x20, 0x21, 0x24)
 LINE_DIP = 3
+LABEL_DIP = 22
+# A top tab's body is 34 high and ends where the group's line ends.
+BODY_DIP = 34
 TOLERANCE = 4
 
 EXTENSION_NAME = "Tab group smoke"
@@ -216,7 +222,8 @@ def top_group(rows, group_rgb, tint_rgb, scale, x0=0, x1=None, band=None):
     """Measure one group of top tabs in the strip between x0 and x1."""
     band = band or int(70 * scale)
     x1 = x1 or len(rows[0])
-    found = {"line_px": 0, "line_len": 0, "tint_len": 0, "chip_px": 0, "chip_ink": 0}
+    found = {"line_px": 0, "line_len": 0, "tint_len": 0, "chip_px": 0, "chip_ink": 0,
+             "chip_high": 0, "chip_off": None}
     # The line: short vertical runs of the group colour. The chip's runs
     # are taller and left out.
     lengths, tops = Counter(), Counter()
@@ -249,6 +256,10 @@ def top_group(rows, group_rgb, tint_rgb, scale, x0=0, x1=None, band=None):
     if chip:
         cx0, cx1 = min(x for x, _ in chip), max(x for x, _ in chip)
         cy0, cy1 = min(y for _, y in chip), max(y for _, y in chip)
+        found["chip_high"] = cy1 + 1 - cy0
+        # How far the label's middle is above the middle of the tabs' bodies.
+        body_middle = line_top + found["line_px"] - BODY_DIP * scale / 2
+        found["chip_off"] = body_middle - (cy0 + cy1 + 1) / 2
         ink = label_ink(group_rgb)
         found["chip_ink"] = sum(
             1
@@ -264,8 +275,16 @@ def line_width_ok(px, scale):
     return px in {math.floor(LINE_DIP * scale), math.ceil(LINE_DIP * scale)}
 
 
+def label_height_ok(px, scale):
+    """22 DIP in pixels, give or take the edge rows that are half covered."""
+    return abs(px - LABEL_DIP * scale) <= 1
+
+
 def top_group_ok(found, scale, min_len):
     return {
+        "label is 22 DIP high": label_height_ok(found["chip_high"], scale),
+        "label on the middle of the tabs":
+            found["chip_off"] is not None and abs(found["chip_off"]) <= scale,
         "line is 3 DIP": line_width_ok(found["line_px"], scale),
         "line under the group": found["line_len"] >= min_len * scale,
         "wash unbroken along the group": found["tint_len"] >= 0.85 * found["line_len"] > 0,
@@ -283,11 +302,30 @@ def side_group(rows, group_rgb, tint_rgb, scale, x1=None):
             if length <= 6 * scale:
                 widths[length] += 1
                 starts[start] += 1
-    found = {"line_px": 0, "line_rows": 0, "tint_px": 0}
+    found = {"line_px": 0, "line_rows": 0, "tint_px": 0, "chip_high": 0, "line_off": None,
+             "touching": 0.0}
     if not widths:
         return found
     found["line_px"] = widths.most_common(1)[0][0]
-    x = starts.most_common(1)[0][0] + found["line_px"] // 2
+    left = starts.most_common(1)[0][0]
+    x = left + found["line_px"] // 2
+    # The label: the rows with a longer run of the group colour. Its ink cuts
+    # a row into more runs, but the first starts at the label's edge.
+    chips = []
+    for row in rows:
+        long_runs = [s for s, n in runs([near(p, group_rgb) for p in row[:x1]]) if n > 6 * scale]
+        if long_runs:
+            chips.append(long_runs[0])
+        elif chips:
+            break
+    found["chip_high"] = len(chips)
+    if chips:
+        found["line_off"] = left - Counter(chips).most_common(1)[0][0]
+    # The wash starts where the line ends, one pixel on for a fractional scale.
+    after = left + found["line_px"]
+    beside = [near(r[after], tint_rgb) or near(r[after + 1], tint_rgb)
+              for r in rows if near(r[x], group_rgb) and not near(r[after + 2], group_rgb)]
+    found["touching"] = sum(beside) / len(beside) if beside else 0.0
     found["line_rows"] = max(
         (n for _, n in runs([near(r[x], group_rgb) for r in rows])), default=0
     )
@@ -302,6 +340,10 @@ def side_group_ok(found, scale):
         "side line is 3 DIP": line_width_ok(found["line_px"], scale),
         "side line runs down the group": found["line_rows"] >= 60 * scale,
         "side tabs on the wash": found["tint_px"] >= 1500 * scale * scale,
+        "side label is 22 DIP high": label_height_ok(found["chip_high"], scale),
+        "side line under the label's edge":
+            found["line_off"] is not None and abs(found["line_off"]) <= 1,
+        "side line touches the tabs": found["touching"] >= 0.85,
     }
 
 
