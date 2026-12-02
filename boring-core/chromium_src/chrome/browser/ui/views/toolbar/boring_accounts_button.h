@@ -12,6 +12,7 @@
 #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
 #include "components/boring/accounts/accounts_rules.h"
 #include "components/prefs/pref_change_registrar.h"
+#include "ui/base/interaction/element_identifier.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/views/widget/widget.h"
 
@@ -41,6 +42,10 @@ class BoringAccountsButton : public ToolbarButton {
   METADATA_HEADER(BoringAccountsButton, ToolbarButton)
 
  public:
+  // For the overflow menu, which has a row for the button in a toolbar too
+  // short for it.
+  DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kElementId);
+
   explicit BoringAccountsButton(BrowserWindowInterface* browser);
 
   BoringAccountsButton(const BoringAccountsButton&) = delete;

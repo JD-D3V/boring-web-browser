@@ -178,7 +178,7 @@ std::string ColourVariables(content::WebContents* contents) {
        "; --edge: ", Hex(provider.GetColor(kColorBoringEdge)),
        "; --ink: ", Hex(provider.GetColor(kColorToolbarText)),
        ";\n    --ink2: ",
-       Hex(provider.GetColor(kColorToolbarButtonIconInactive)), ";\n"});
+       Hex(provider.GetColor(kColorOmniboxTextDimmed)), ";\n"});
   return dark ? base::StrCat({":root { color-scheme: dark;\n", looks,
                               "    --bad: #ff9a8f; --bad-tint: #3b1c1a;\n"
                               "    --solid: #e8e9ed; --solid-ink: #14151a;\n"

@@ -220,10 +220,11 @@ SkColor AccentOnSurfaces(const Palette& p,
 void AddBoringColorMixer(ui::ColorProvider* provider,
                          const ui::ColorProviderKey& key) {
   // The edge id has a colour under every theme: with Chromium's own
-  // colours it is the outline button's border.
+  // colours it is their neutral outline. The outline button's border is a
+  // tone of the theme's colour, a blue in private windows, which are grey.
   // The ok id is the accent there, as the shield was before.
   ui::ColorMixer& ids = provider->AddMixer();
-  ids[kColorBoringEdge] = {ui::kColorButtonBorder};
+  ids[kColorBoringEdge] = {ui::kColorSysOutline};
   ids[kColorBoringOk] = {ui::kColorSysPrimary};
   // boring: cui-passport
   // The Passport's chip and pop-up (screens C04, C05, C12): the warn and
@@ -355,6 +356,11 @@ void AddBoringColorMixer(ui::ColorProvider* provider,
   mixer[kColorToolbarInkDropRipple] = {
       SkColorSetA(p.accent, dark ? 0x38 : 0x29)};
   mixer[kColorToolbarSeparator] = {p.line};
+  // A button whose thing is going on: Downloads after a download, the split
+  // view button while two pages are open. Chromium picks the nearest of
+  // Google's own colours to the accent for these.
+  mixer[kColorDownloadToolbarButtonActive] = {accent_ring};
+  mixer[kColorToolbarActionItemEngaged] = {accent_ring};
   mixer[kColorNewTabButtonForegroundFrameActive] = {p.ink};
   mixer[kColorNewTabButtonForegroundFrameInactive] = {p.muted};
 
@@ -423,6 +429,15 @@ void AddBoringColorMixer(ui::ColorProvider* provider,
   mixer[ui::kColorLabelForeground] = {p.ink};
   mixer[ui::kColorLabelForegroundSecondary] = {p.muted};
   mixer[ui::kColorLinkForeground] = {accent_text};
+  // The find bar is one of them. Its own surface comes from the seed colour
+  // and was bluish under the toolbar.
+  mixer[kColorFindBarBackground] = {p.paper};
+  mixer[kColorFindBarForeground] = {p.ink};
+  mixer[kColorFindBarMatchCount] = {p.muted};
+  // So did the inside of a text field and of a drop-down: a pink box on the
+  // white of the find bar and of the bookmark pop-up.
+  mixer[ui::kColorTextfieldBackground] = {p.paper};
+  mixer[ui::kColorComboboxBackground] = {p.paper};
 
   // Text fields, outline buttons and switches that are off take the same
   // edge as the address bar. A palette with no edge of its own (its edge
@@ -434,6 +449,7 @@ void AddBoringColorMixer(ui::ColorProvider* provider,
                                 : SkColorSetRGB(0x1a, 0x7f, 0x55)};
   if (p.edge != p.line) {
     mixer[ui::kColorTextfieldOutline] = {p.edge};
+    mixer[ui::kColorComboboxContainerOutline] = {p.edge};
     mixer[ui::kColorButtonBorder] = {p.edge};
     mixer[ui::kColorToggleButtonTrackOff] = {p.edge};
     // A white knob on it, as on our pages: Chromium's own is a tone of the
@@ -521,6 +537,9 @@ void AddBoringColorMixer(ui::ColorProvider* provider,
   // dark). The button of an open panel takes the toolbar's hover wash.
   mixer[kColorSidePanelBackground] = {p.toolbar};
   mixer[kColorSidePanelContentBackground] = {p.toolbar};
+  mixer[kColorSidePanelScrollbarThumb] = {
+      p.edge != p.line ? p.edge
+                       : color_utils::AlphaBlend(p.ink, p.toolbar, 0.4f)};
   mixer[kColorToolbarButtonBackgroundHighlightedDefault] = {
       SkColorSetA(p.ink, dark ? 0x17 : 0x12)};
   // boring: end cui-menu

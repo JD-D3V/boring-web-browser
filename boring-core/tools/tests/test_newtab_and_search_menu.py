@@ -138,13 +138,16 @@ class SearchMenuLookTest(unittest.TestCase):
         self.assertIn("label->SetCanProcessEventsWithinSubtree(false);", row)
         self.assertIn("label->SetHorizontalAlignment(gfx::ALIGN_RIGHT);", row)
 
-    def test_everything_keeps_24_to_the_panels_edges(self):
+    def test_everything_keeps_18_to_the_panels_edges(self):
         text = read(MENU)
         inset = {
             name: int(re.search(rf"constexpr int {name} = (\d+);", text).group(1))
             for name in ("kContentsInset", "kRowInset", "kButtonInset")
         }
-        self.assertEqual(sum(inset.values()), 24)
+        # As the other pop-ups: Accounts, Earlier and the Passport.
+        self.assertEqual(sum(inset.values()), 18)
+        self.assertIn("delegate_->SetShowTitle(false);", text)
+        self.assertIn("heading_font.DeriveWithSizeDelta(14 -", text)
         # One size of text, as in the other pop-ups.
         self.assertIn("kTextStyle = views::style::STYLE_BODY_3;", text)
         self.assertEqual(text.count("SetLabelStyle(kTextStyle)"), 3)

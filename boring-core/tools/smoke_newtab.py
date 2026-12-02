@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Check the new tab page as drawn (ledger item 8, screens C01 and C02).
 
-The page has no search box. It shows the Pinned sites (four to a row, a
-row with fewer in the middle of the page) with Edit and Done, "Pick up
+The page has no search box. It shows the Pinned sites (one, two or three
+share the width of the column, more stand four to a row on the same columns,
+and Edit moves none of them) with Edit and Done, "Pick up
 where you left off" (the three
 newest web pages from history, none in Incognito, a page title with
 markup in it shown as plain text, a long title cut on a character, and the
@@ -118,24 +119,33 @@ RECENT = r"""
   };
 """
 
-# Each row of tiles as [tiles, middle against the page's middle, left edge
-# and right edge against the column's], and how high the rows are together.
+# Each row of tiles as [tiles, left edge and right edge against the column's],
+# the left edges by column, and how high the rows are together. Then the same
+# tiles while editing.
 ROWS = r"""
   var home = document.querySelector('.home').getBoundingClientRect();
+  var round = v => Math.round(v * 10) / 10;
+  var places = () => [...document.querySelectorAll('#shortcuts li:not(.add-cell)')]
+      .map(li => [round(li.offsetLeft), li.offsetTop, li.offsetWidth]);
   var rows = {};
   for (var li of document.querySelectorAll('#shortcuts li')) {
     var r = li.getBoundingClientRect();
     if (r.width) (rows[li.offsetTop] = rows[li.offsetTop] || []).push(r);
   }
-  return {
+  var list = Object.keys(rows).map(Number).sort((a, b) => a - b).map(t => rows[t]);
+  var got = {
     height: document.getElementById('shortcuts').offsetHeight,
-    rows: Object.keys(rows).map(Number).sort((a, b) => a - b).map(t => {
-      var first = rows[t][0], last = rows[t][rows[t].length - 1];
-      return [rows[t].length,
-              (first.left + last.right - home.left - home.right) / 2,
-              first.left - home.left, last.right - home.right];
-    }),
+    rows: list.map(r => [r.length, round(r[0].left - home.left),
+                         round(r[r.length - 1].right - home.right)]),
+    off: Math.max(...list.flatMap(r => r.map((x, i) => Math.abs(x.left - list[0][i].left)))),
   };
+  var before = places();
+  setEditing(true);
+  got.moved = JSON.stringify(places()) !== JSON.stringify(before);
+  var add = document.querySelector('.add-cell');
+  got.add = add ? add.getBoundingClientRect().left - home.left : null;
+  setEditing(false);
+  return got;
 """
 
 # The account chips: what is cut, what runs over, and the page's own width.
@@ -274,9 +284,10 @@ def shape_checks(b, checks):
         "return t.length===2 && t[0].offsetTop===t[1].offsetTop"
         " && t.every(x=>x.offsetHeight===52)"
     )
-    checks["outlines use the edge colour"] = b.run(
-        "return getComputedStyle(document.querySelector('#shortcuts a.shortcut'))"
-        f".boxShadow.includes('{LIGHT_EDGE}')"
+    checks["tiles have the list's outline, Add a site the edge colour"] = b.run(
+        "var s=e=>getComputedStyle(document.querySelector(e)).boxShadow;"
+        "return s('#shortcuts a.shortcut')===s('#recent-list')"
+        f" && s('#add-open').includes('{LIGHT_EDGE}')"
     )
     checks["page colour is the light TOKENS page"] = b.run(
         f"return getComputedStyle(document.body).backgroundColor==='{LIGHT_PAGE}'"
@@ -384,7 +395,8 @@ def shape_checks(b, checks):
 
 
 def alignment_checks(b, checks):
-    """Every number of pinned sites stands in the middle of the page, and any
+    """Every number of pinned sites starts with the heading and, up to a full
+    row, ends with it, the rest stands on the first row's columns, and any
     number of account chips fits. The page is handed the lists: what it keeps
     is checked above."""
     b.get("chrome://newtab")
@@ -397,15 +409,16 @@ def alignment_checks(b, checks):
             b.run("window.loadShortcuts(arguments[0], false, false)", [sites])
             got = b.run(ROWS)
             want = [per] * (n // per) + ([n % per] if n % per else []) or [1]
-            full = [r for r in got["rows"] if r[0] == per]
             if (
                 [r[0] for r in got["rows"]] != want
                 or any(abs(r[1]) > 0.5 for r in got["rows"])
-                or any(abs(r[2]) > 0.5 or abs(r[3]) > 0.5 for r in full)
+                or abs(got["rows"][0][2]) > 0.5
+                or got["off"] > 0.5
+                or got["moved"]
                 or got["height"] != 62 * len(want) - 10
             ):
                 wrong[n] = got
-        checks[f"0 to 8 sites: every row is in the middle, full rows end with the column{label}"] = not wrong
+        checks[f"0 to 8 sites: the first row is the column's width, the rest on its columns, Edit moves none{label}"] = not wrong
         if wrong:
             print("  rows:", json.dumps(wrong)[:600])
     names = ("Personal", "Private mail", "Work", "Family", "Old mail", "Choir")

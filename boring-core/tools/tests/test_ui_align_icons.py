@@ -70,6 +70,10 @@ class ReadingListTest(unittest.TestCase):
         self.assertEqual(problems(M={"Import": 32, "Reading list": 33}), [])
         self.assertEqual(problems(M={"a": 40 / 1.25, "b": 42 / 1.25}), [])
         self.assertTrue(problems())
+        # Headings are small, and alike.
+        self.assertEqual(problems(M={"Cast": 30, "Save": 30, "Copy link": 32}), [])
+        self.assertTrue(problems(M={"Cast": 36, "Save": 36, "Copy link": 32}))
+        self.assertTrue(problems(M={"Cast": 30, "Save": 31, "Copy link": 32}))
 
 
 class BarFieldIconTest(unittest.TestCase):

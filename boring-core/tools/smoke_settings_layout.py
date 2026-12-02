@@ -14,7 +14,12 @@ wide and at 150%:
   words above and below;
 - one style for row titles, one for the second lines, one for drop-downs, one
   for the headings of a page's later parts;
-- words, buttons and arrows that share a row share its middle and its end.
+- words, buttons and arrows that share a row share its middle and its end;
+- a sub-page's title stands where a main page's does, and the page is called
+  what its entry in the menu is called;
+- text fields are outlined like the drop-downs;
+- a wide window made narrow keeps the chosen entry in view, the sidebar's list
+  runs to the window's edge, and a dialog fits a narrow window.
 
     python smoke_settings_layout.py
 
@@ -164,7 +169,8 @@ return {add: box(one('#addSite')), end: box(one('cr-toggle')).r, text: words(one
     "searchEngines": r"""
 const list = one('settings-search-engines-list').shadowRoot, entry = list.querySelector('settings-search-engine-entry').shadowRoot;
 return {title: words(list.querySelector('.shortcut')).l, value: words(entry.querySelector('#shortcut-column')).l,
-        table: box(list.querySelector('#headers')).l, page: words(one('settings-subpage h2')).l};
+        table: box(list.querySelector('#headers')).l, page: words(one('settings-subpage h2')).l,
+        radios: all('controlled-radio-button').map(e => box(e.shadowRoot.querySelector('.disc-wrapper')).l)};
 """,
     "people": r"""
 const name = one('#profile-name'), arrow = one('#profile-row .subpage-arrow'), other = one('#importDataDialogTrigger').shadowRoot.querySelector('cr-icon-button');
@@ -179,7 +185,8 @@ return {lines: [...p.shadowRoot.querySelectorAll('.account, .add')].map(line), h
         rename: [box(circle).y, box(input.shadowRoot.querySelector('#input-container')).y, box(p.shadowRoot.querySelector('.rename cr-button')).y],
         name: input.shadowRoot.querySelector('input').getAttribute('aria-label'),
         heights: [...p.shadowRoot.querySelectorAll('.account')].map(a => Math.round(box(a).b - box(a).t)),
-        form: box(first).t - box(p.shadowRoot.querySelector('.providers')).b};
+        form: box(first).t - box(p.shadowRoot.querySelector('.providers')).b,
+        fields: all('cr-input').map(i => getComputedStyle(i.shadowRoot.querySelector('#input-container'))).map(c => [c.borderTopWidth, c.borderTopLeftRadius])};
 """,
 }
 SEED_ACCOUNTS = (
@@ -367,6 +374,7 @@ def judge(page, g):
         ]
     if page == "searchEngines":
         return [
+            ("the two shortcut choices start where the words do", len(g["radios"]) == 2 and all(near(r, g["page"], 1.1) for r in g["radios"]), (g["radios"], g["page"])),
             ("Shortcut is over its column", near(g["title"], g["value"], 1.1), (g["title"], g["value"])),
             ("the table starts where the page does", near(g["table"], g["page"], 1.1), (g["table"], g["page"])),
         ]
@@ -385,6 +393,7 @@ def judge(page, g):
         circle, field, button = g["rename"]
         first = g["lines"][0]
         return [
+            ("text fields are outlined, with our corners", g["fields"] and all(f == ["1px", "7px"] for f in g["fields"]), g["fields"]),
             (
                 "the lines are all as long, from the heading's x",
                 same_lines(g["lines"]) and near(first["l"], g["heading"], 1.1),
@@ -464,6 +473,121 @@ def check_frames(b, check):
                 check(f"{tag}: {what}", ok, seen)
 
 
+# A sub-page's head, its first words, and what there is to scroll.
+SUBPAGE = (
+    HELP
+    + r"""
+const head = one('#headerLine'), page = one('#container');
+if (!head) return null;
+const title = head.querySelector('h1'), field = head.querySelector('cr-search-field');
+const input = field && shown(field) ? field.shadowRoot.querySelector('#searchInput').shadowRoot.querySelector('#input-container') : null;
+const texts = all('.secondary, .label, #label, h2, .cr-padded-text').filter(e => e.closest('#headerLine') === null && e.textContent.trim() && box(e).l >= box(head).l && box(e).t > box(head).t + 20).map(e => words(e).t);
+return {
+  title: words(title).y, back: box(head.querySelector('#closeButton')).y, cut: title.scrollWidth - title.clientWidth,
+  below: Math.min(...texts) - words(title).b, over: page.scrollHeight - page.clientHeight,
+  shadow: getComputedStyle(one('#scrollableShadow') || document.body).opacity, forced: all('#scrollableShadow.force-on').length,
+  field: input && {y: box(input).y, h: input.offsetHeight, r: box(input).r, style: [getComputedStyle(input).borderTopWidth, getComputedStyle(input).borderTopLeftRadius]},
+  end: box(head).r - 20,
+};
+"""
+)
+MAIN_TITLE = HELP + "const t = one('#header .title'); return t ? words(t).y : null;"
+NAMES = (
+    HELP
+    + r"""
+const t = one('#header .title') || one('#title'), e = one('.cr-nav-menu-item[selected]');
+return t && e ? [t.textContent.trim(), e.textContent.trim()] : null;
+"""
+)
+LIST_END = (
+    HELP
+    + r"""
+const m = one('settings-menu');
+m.scrollTop = 1e6;
+const last = all('.cr-nav-menu-item').map(box).sort((a, b) => b.b - a.b)[0];
+const got = {end: box(m).b, window: innerHeight, under: innerHeight - last.b, over: m.scrollHeight - m.clientHeight};
+m.scrollTop = 0;
+return got;
+"""
+)
+IN_VIEW = HELP + "const c = box(one('.cr-nav-menu-item[selected]')), m = box(one('#menu')); return [c.l, c.r, m.l, m.r];"
+
+
+def check_strip_after_resize(b, check):
+    """A page opened in a wide window, then the window made narrow."""
+    for route in ("help", "accounts", "downloads", "system"):
+        for width in (760, 500):
+            size(b, 1280, 800)
+            open_page(b, route)
+            size(b, width, 800)
+            time.sleep(0.6)
+            c = b.run(IN_VIEW)
+            check(
+                f"{route}, 1280 made {width}: the chosen entry is in view",
+                c[0] >= c[2] - 0.6 and c[1] <= c[3] + 0.6,
+                c,
+            )
+
+
+def check_subpages(b, check):
+    size(b, 1280, 800)
+    open_page(b, "accessibility")
+    main_title, _ = poll(b, MAIN_TITLE)
+    for route, short in (("contactInfo", True), ("payments", True), ("security", False), ("cookies", False), ("searchEngines", False)):
+        open_page(b, route)
+        g, why = poll(b, SUBPAGE)
+        if not g:
+            check(f"{route}: the sub-page can be measured", False, why)
+            continue
+        check(
+            f"{route}: the title is as high as a main page's, with its arrow",
+            near(g["title"], main_title, 1.6) and near(g["title"], g["back"], 1.1),
+            (g["title"], main_title, g["back"]),
+        )
+        # 17 above a sentence, 34 above a row, which has 18 of its own.
+        check(f"{route}: the page starts 14 to 40 under its title", 14 <= g["below"] <= 40, g["below"])
+        check(f"{route}: no shadow before anything is scrolled", g["forced"] == 0 and g["shadow"] == "0", (g["forced"], g["shadow"]))
+        if short:
+            check(f"{route}: nothing to scroll", g["over"] <= 0, g["over"])
+        if route in ("cookies", "searchEngines"):
+            f = g["field"]
+            check(
+                f"{route}: its search field is an outlined field on the title's line",
+                f and f["style"] == ["1px", "7px"] and f["h"] == 32 and near(f["y"], g["title"], 1.1) and near(f["r"], g["end"], 1.1),
+                f,
+            )
+    for width, scale in ((500, 1), (1280, 1.5)):
+        size(b, width, 800, scale)
+        open_page(b, "cookies")
+        g, _ = poll(b, SUBPAGE)
+        check(f"cookies, {width} wide at {scale:.0%}: the title is whole beside or over its search field", g and g["cut"] <= 0, g)
+
+
+def check_the_rest(b, check):
+    size(b, 1280, 800)
+    for route in ("performance", "languages", "downloads", "accounts", "accessibility", "system", "onStartup"):
+        open_page(b, route)
+        names, _ = poll(b, NAMES)
+        check(f"{route}: the page is called what its entry is called", names and names[0] == names[1], names)
+    open_page(b, "protection")
+    for height in (600, 800):
+        size(b, 1280, height)
+        time.sleep(0.4)
+        g = b.run(LIST_END)
+        check(
+            f"1280 by {height}: the sidebar's list runs to the window's edge, with 36 under the last entry",
+            near(g["end"], g["window"], 1.1) and (g["over"] <= 0 or near(g["under"], 41, 6)),
+            g,
+        )
+    size(b, 500, 800)
+    open_page(b, "clearBrowserData")
+    d, _ = poll(b, HELP + "const d = all('dialog[open]')[0]; return d ? [box(d).l, innerWidth - box(d).r] : null;")
+    check("500 wide: the Delete browsing data dialog is in the window", d and min(d) >= 8 and near(d[0], d[1], 1.1), d)
+    open_page(b, "manageProfile")
+    g, _ = poll(b, HELP + "const c = all('.grid-container'); return c.length ? c.map(e => e.scrollWidth - e.clientWidth) : null;")
+    check("500 wide: the colours and pictures of Customize profile fit", g and max(g) <= 0, g)
+
+
 def check_pages(b, check):
     size(b, 1280, 2600)
     for page, script in PAGES.items():
@@ -496,6 +620,9 @@ def main():
     ):
         check_frames(b, check)
         check_pages(b, check)
+        check_subpages(b, check)
+        check_strip_after_resize(b, check)
+        check_the_rest(b, check)
     failed = [n for n, ok in check.items.items() if not ok]
     print(f"\n{'FAIL' if failed else 'PASS'}: settings layout, {len(failed)} of {len(check.items)} failed")
     return 1 if failed else 0

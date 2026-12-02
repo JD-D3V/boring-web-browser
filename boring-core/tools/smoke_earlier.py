@@ -41,6 +41,7 @@ Usage: python boring-core/tools/smoke_earlier.py [--out DIR] [--captures DIR]
 """
 
 import argparse
+import ctypes
 import json
 import os
 import sys
@@ -56,7 +57,7 @@ import strip_checks
 from capture_native import frame_window, grab
 from drive import CHROME, Browser
 from smoke_local import Checks
-from smoke_site_panel import Window, browser_windows
+from smoke_site_panel import Window, browser_windows, rect_of
 
 # Chrome's parent: chromedriver, set as each Browser starts.
 DRIVER_PID = [None]
@@ -94,7 +95,7 @@ class _Handler(BaseHTTPRequestHandler):
         script = ""
         if name.startswith("Guarded"):
             script = "<script>window.onbeforeunload = () => 'x';</script>"
-        if name.startswith("Side"):
+        if name.startswith(("Side", "Page")):
             script = DRAWING
         body = f"<!doctype html><title>{name}</title><p>{name}</p>{script}".encode()
         self.send_response(200)
@@ -259,7 +260,6 @@ def footer_fits(pid, labels):
     (Segoe UI 12px at the window's scale, the buttons' own size), so neither
     reads "Show..." or "Clear earlier...".
     {label: (button width, text width)} for the labels found."""
-    import ctypes
     from ctypes import wintypes
     from smoke_site_panel import _call  # noqa: PLC0415
 
@@ -288,6 +288,28 @@ def footer_fits(pid, labels):
         except (LookupError, OSError):
             continue
     return out
+
+
+def footer_places(pid, row, first, last):
+    """How far the footer's first button starts after a row's left side, and its
+    last one ends before the row's right side, in DIP. None when one is missing.
+    The headings' words are 10 in from a row's left side and a row's site name 8
+    from its right side; a footer button has 8 beside its words."""
+    user32 = ctypes.windll.user32
+    for hwnd in browser_windows(pid):
+        try:
+            with Window(hwnd) as w:
+                # A button before the words in it, which have its name too.
+                found = {text: rect_of(e) for text, e in reversed(w.items) if e and text in (row, first, last)}
+        except (LookupError, OSError):
+            continue
+        if len(found) == 3:
+            scale = user32.GetDpiForWindow(hwnd) / 96 or 1
+            return [
+                round((found[first].left - found[row].left) / scale, 1),
+                round((found[row].right - found[last].right) / scale, 1),
+            ]
+    return None
 
 
 def new_profile(tmp, enabled):
@@ -360,6 +382,9 @@ def scenario_on(base, out, captures, checks):
             # Reopen: press a row (its title is the page's title).
             titles = [e["title"] for e in entries]
             row = next((n for n in names if n in titles), None)
+            places = row and footer_places(pid, row, show_all, "Clear earlier tabs")
+            checks("the footer's words start under the headings and end under the rows' site names",
+                   places == [2, 0], str(places))
             if row:
                 open_before = len(handles(b))
                 pressing(pid, lambda n, r=row: n == r)

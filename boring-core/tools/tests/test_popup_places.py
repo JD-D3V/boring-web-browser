@@ -174,14 +174,13 @@ class PassportTest(unittest.TestCase):
 
 class ShieldPanelTest(unittest.TestCase):
     def test_lines_start_where_the_title_does(self):
+        # 18 from the edge, as in the other pop-ups. The title too: it is a line
+        # of the panel's own, not the dialog's.
         text = read(SHIELD)
-        title = re.search(
-            r"\+      return gfx::Insets::VH\(24, (\d+)\);",
-            patch("popover-shape.patch"),
-        )
-        self.assertEqual(title.group(1), "24")
         self.assertEqual(constant(SHIELD, "kRowInset"), 12)
-        self.assertIn("constexpr int kContentsInset = 24 - kRowInset;", text)
+        self.assertIn("constexpr int kContentsInset = 18 - kRowInset;", text)
+        self.assertIn("panel_delegate_->SetShowTitle(false);", text)
+        self.assertIn("gfx::Insets::TLBR(16, kRowInset, 2, kRowInset)", text)
         # Nothing in the panel has an inset of its own.
         self.assertEqual(
             re.findall(r"Insets::VH\(\d+, (?!0\)|kRowInset|kContentsInset|10\))", text),

@@ -42,9 +42,11 @@ TOKENS = {
     "--line": ("--color-toolbar-separator", "kColorToolbarSeparator", "p.line"),
     "--edge": ("--color-boring-edge", "kColorBoringEdge", "p.edge"),
     "--ink": ("--color-toolbar-text", "kColorToolbarText", "p.ink"),
+    # Not the inactive icon's colour: in private windows that is a disabled
+    # grey, 2.6 to 1 on the page.
     "--ink2": (
-        "--color-toolbar-button-icon-inactive",
-        "kColorToolbarButtonIconInactive",
+        "--color-omnibox-text-dimmed",
+        "kColorOmniboxTextDimmed",
         "p.muted",
     ),
     "--accent": ("--color-sys-primary", "kColorSysPrimary", "p.accent"),

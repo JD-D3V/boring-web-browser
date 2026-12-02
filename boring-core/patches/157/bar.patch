@@ -720,7 +720,7 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.ts b/ui/
 diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.css b/ui/webui/resources/cr_components/searchbox/searchbox_match.css
 --- a/ui/webui/resources/cr_components/searchbox/searchbox_match.css
 +++ b/ui/webui/resources/cr_components/searchbox/searchbox_match.css
-@@ -158,6 +158,91 @@
+@@ -158,6 +158,98 @@
    --color-searchbox-search-icon-background:
        var(--color-searchbox-results-dim-selected);
  }
@@ -747,9 +747,18 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.css b/ui
 +  visibility: hidden;
 +}
 +
++/* The words' baseline falls 22.5px down the 38px row and the capitals are 10
++ * high, so their middle is 17.5, 1.5 above the glyph's 19: down by that, from
++ * the 2px up Chromium gives the box on Windows. The box is what moves: it
++ * clips, and words moved inside it lost the tails of g and p. The 2px of room
++ * above and below, here and on the title, keep them whole at 125 and 150%. */
 +:host([is-top-chrome-searchbox_]) #text-container {
 +  flex-grow: 1;
++  padding-block: 2px;
 +  padding-inline-end: 0;
++  position: relative;
++  top: -0.5px;
++  transform: none;
 +}
 +
 +/* Chromium's empty actions box would grow and take half the row: the hint
@@ -758,23 +767,20 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.css b/ui
 +  display: none;
 +}
 +
-+/* .container outranks Chromium's own inline-block #suggestion rule below.
-+ * The words' baseline falls 22.5px down the 38px row and the capitals are 10
-+ * high, so their middle is 17.5, 1.5 above the glyph's 19: down by that. */
++/* .container outranks Chromium's own inline-block #suggestion rule below. */
 +:host([is-top-chrome-searchbox_]) .container #text-container > #suggestion {
 +  align-items: baseline;
 +  display: flex;
 +  flex: 1 1 auto;
 +  gap: 12px;
 +  min-width: 0;
-+  position: relative;
-+  top: 1.5px;
 +}
 +
 +:host([is-top-chrome-searchbox_]) #primaryText {
 +  flex: 1;
 +  min-width: 0;
 +  overflow: hidden;
++  padding-block: 2px;
 +  text-overflow: ellipsis;
 +}
 +
@@ -800,6 +806,7 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.css b/ui
 +:host([is-top-chrome-searchbox_]) #primaryText[boring-site] > span {
 +  min-width: 0;
 +  overflow: hidden;
++  padding-block: 2px;
 +  text-overflow: ellipsis;
 +  white-space: nowrap;
 +}

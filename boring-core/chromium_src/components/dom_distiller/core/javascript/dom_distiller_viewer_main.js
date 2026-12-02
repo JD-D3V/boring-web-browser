@@ -175,6 +175,9 @@ function scrollToParagraphByHash(hash, charCount, progress) {
 function initializeDomDistillerViewer() {
   // boring: the reading time line under the title.
   boringStartReadTime();
+  // boring: before the dialog's own listener opens the box.
+  $('settings-toggle').addEventListener('click', boringPlaceSettings, true);
+  window.addEventListener('resize', boringPlaceSettings);
   // The settings dialog is always present.
   SettingsDialog.getInstance();
   if (navigator.userAgent.toLowerCase().indexOf('android') > -1) {
@@ -182,6 +185,23 @@ function initializeDomDistillerViewer() {
   } else {
     FontSizeSlider.getInstance();
   }
+}
+
+// boring: the Aa box opens under its button and ends where the button does,
+// at every text size: the column, and with it the button, gets wider with the
+// text. The numbers are for distilledpage_desktop.css. They stay while the box
+// is open, so it does not move under the slider.
+function boringPlaceSettings() {
+  const button = $('settings-toggle').getBoundingClientRect();
+  const page = document.documentElement.clientWidth;
+  const room = getComputedStyle(document.body).direction === 'rtl' ?
+      button.left :
+      page - button.right;
+  const width = Math.min(320, page - 24);
+  const end = Math.max(12, Math.min(room, page - 12 - width));
+  const style = $('settings-dialog').style;
+  style.setProperty('--boring-box-end', end + 'px');
+  style.setProperty('--boring-box-top', Math.max(12, button.bottom + 12) + 'px');
 }
 
 // boring: show an estimated reading time under the title. The article

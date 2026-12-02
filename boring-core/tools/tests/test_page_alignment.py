@@ -36,15 +36,29 @@ class NewTabPage(unittest.TestCase):
     def setUp(self):
         self.page = read(BORING / "newtab" / "newtab_ui.cc")
 
-    def test_a_short_row_of_tiles_is_centred(self):
+    def test_the_tiles_are_as_wide_as_the_heading_and_the_list(self):
         row = rule(self.page, ".shortcuts")
-        self.assertIn("display: flex", row)
-        self.assertIn("flex-wrap: wrap", row)
-        self.assertIn("justify-content: center", row)
-        gap = int(re.search(r"gap: (\d+)px", row).group(1))
-        # Four tiles and three gaps, or two and one, are the whole width.
-        self.assertIn(f"width: calc((100% - {3 * gap}px) / 4)", self.page)
-        self.assertIn(f"width: calc((100% - {gap}px) / 2)", self.page)
+        self.assertIn("--columns: 4", row)
+        self.assertIn(
+            "grid-template-columns: repeat(var(--columns), minmax(0, 1fr))", row
+        )
+        # Fewer than a full row share it. The script says how many there are.
+        for n in (1, 2, 3):
+            self.assertIn(
+                f"--columns: {n}", rule(self.page, f'.shortcuts[data-sites="{n}"]')
+            )
+        self.assertIn(
+            "if (list.length < 4) ul.dataset.sites = list.length || 1;", self.page
+        )
+        # Add a site is a row of its own there, so Edit moves no tile.
+        self.assertIn(
+            "grid-column: 1 / -1", rule(self.page, ".shortcuts[data-sites] .add-cell")
+        )
+
+    def test_the_tiles_outline_is_the_lists(self):
+        line = "box-shadow: 0 0 0 1px var(--line)"
+        self.assertIn(line, rule(self.page, ".shortcut"))
+        self.assertIn(line, rule(self.page, ".recent-list"))
 
     def test_the_hidden_add_a_site_takes_no_place_in_the_row(self):
         self.assertIn(
@@ -68,11 +82,12 @@ class PageSummaries(unittest.TestCase):
     def setUp(self):
         self.page = read(BORING / "ai" / "ai_ui.cc")
 
-    def test_the_settings_button_keeps_the_button_gap(self):
-        gap = re.search(r"gap: (\d+px)", rule(self.page, ".actions")).group(1)
-        self.assertTrue(
-            rule(self.page, "#summary-settings").startswith(f"margin: {gap} 0")
-        )
+    def test_the_settings_button_stands_in_the_row_of_buttons(self):
+        self.assertIn("buttons.append(summarySettings);", self.page)
+        # It has no margin of its own, and it is kept when the row is redrawn.
+        self.assertNotIn("#summary-settings {", self.page)
+        self.assertIn("var summarySettings = el('summary-settings');", self.page)
+        self.assertEqual(self.page.count("el('summary-settings')"), 1)
 
     def test_the_note_starts_where_the_panels_words_do(self):
         body = int(re.search(r"body \{ font: (\d+)px", self.page).group(1))
@@ -153,16 +168,27 @@ class Reader(unittest.TestCase):
         self.assertIn("margin-inline: 0", rule(self.css, "#content"))
 
     def test_the_aa_box_is_as_high_as_what_is_in_it(self):
-        box = rule(self.css, "#settings-dialog", -1)
+        box = rule(self.css, "#settings-dialog", -2)
         self.assertIn("height: fit-content", box)
         self.assertIn("bottom: auto", box)
 
-    def test_the_aa_box_ends_where_the_text_column_does(self):
-        column = rule(self.css, "#main-content", -1)
-        width = float(re.search(r"width: ([\d.]+)em", column).group(1))
-        side = float(re.search(r"padding: 0 ([\d.]+)em", column).group(1))
-        text = (width - 2 * side) * 16
-        self.assertIn(f"(100% - {text:g}px) / 2", self.css)
+    def test_the_aa_box_ends_where_its_button_does(self):
+        # The column gets wider with the text, so no sum in the stylesheet can
+        # say where that is.
+        box = rule(self.css, "#settings-dialog", -2)
+        self.assertIn("margin-inline: auto var(--boring-box-end, 12px)", box)
+        script = read(READER.parents[1] / "javascript" / "dom_distiller_viewer_main.js")
+        self.assertIn("style.setProperty('--boring-box-end', end + 'px');", script)
+        # In the capture phase: before the listener that opens the box.
+        self.assertIn(
+            "$('settings-toggle').addEventListener('click', boringPlaceSettings, true);",
+            script,
+        )
+
+    def test_the_old_green_is_gone(self):
+        for colour in ("#1c2422", "#252e2b", "#176b5b", "#92d4bb", "26, 115, 232"):
+            self.assertNotIn(colour, self.css)
+        self.assertIn("color-scheme: dark", rule(self.css, ":root:has(body.dark)"))
 
 
 if __name__ == "__main__":

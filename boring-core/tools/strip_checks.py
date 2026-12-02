@@ -304,6 +304,23 @@ def window_buttons_off(controls, rows, scale):
 # --- our window -------------------------------------------------------------
 
 
+def ink_runs(rows, box, gap, tol=32):
+    """[(left, right)] of what is drawn inside `box`, side by side: things less
+    than `gap` apart are one."""
+    left, top, right, bottom = (round(v) for v in box)
+    ground = Counter(
+        p for y in range(top, bottom) for p in rows[y][left:right]
+    ).most_common(1)[0][0]
+    out = []
+    for x in range(left, right):
+        if any(far(rows[y][x], ground, tol) for y in range(top, bottom)):
+            if out and x - out[-1][1] < gap:
+                out[-1][1] = x + 1
+            else:
+                out.append([x, x + 1])
+    return [tuple(r) for r in out]
+
+
 def controls_of(hwnd, origin):
     """[(view class, name, box)] of every control of our window, boxes in the
     picture's pixels (`origin`: the window's left and top on the screen)."""

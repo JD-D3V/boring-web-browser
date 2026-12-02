@@ -294,7 +294,7 @@ def browser_windows(driver_pid):
 
 
 def panel_places(hwnd, title, switch):
-    """How far, in DIP, the label of `switch` starts after the panel's title, and
+    """How far, in DIP, the words of `switch` start after the panel's title, and
     the switch's width and height. None when the switch has no label."""
     scale = (user32.GetDpiForWindow(hwnd) or 96) / 96
     with Window(hwnd) as w:
@@ -306,7 +306,9 @@ def panel_places(hwnd, title, switch):
         return None
     toggle, label = both[0], both[-1]
     return {
-        "indent": round((label.left - heading.left) / scale, 1),
+        # The title's box has 12 at its sides, as the rows have (kRowInset); a
+        # switch's label is a box in a row, with none.
+        "indent": round((label.left - heading.left) / scale - 12, 1),
         "switch": [
             round((toggle.right - toggle.left) / scale, 1),
             round((toggle.bottom - toggle.top) / scale, 1),

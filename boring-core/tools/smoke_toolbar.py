@@ -45,6 +45,14 @@ Several short launches of scratch profiles, started straight from chrome.exe:
      with side tabs, where Protected is down to its shield and nothing hangs
      over the field's end. The words' ink is read from the photographs of the
      first and the private window (check_inks): one colour for all of them.
+     The hairline stands 12 after the 24 circle and after the private
+     window's pill.
+  9. The same window 640 wide: the menu button ends before Minimize, the
+     Accounts button is in the overflow menu and its panel opens from there,
+     and the field shows the site, not https://. Wide again, all of it is back.
+  10. The glow round the field has the field's corners, and at 125% nothing is
+     drawn beside the round light of a button that is on (the Customize
+     button while its panel is open).
 
 The hook writes what it saw to boring-toolbar-test.txt in the profile.
 Only DevTools, UI Automation and PrintWindow of our own windows; nothing is
@@ -383,6 +391,70 @@ POPUP_JS = """(() => {
 ADDRESS_BAR = "Address and search bar"
 
 
+def before_hairline(boxes):
+    """From the end of what stands before the hairline to the hairline, in DIP."""
+    at = next((i for i, b in enumerate(boxes) if b[0] == "ToolbarDivider"), 0)
+    if not at:
+        return None
+    _, (x, _, w, _), _ = boxes[at - 1]
+    return boxes[at][1][0] - x - w
+
+
+def field_text(under):
+    """What the address field shows, through UI Automation's value."""
+    from smoke_siteoff import _call, oleaut32
+
+    with Window(frame_window(CHROME, under=under)) as w:
+        field = w.elements(lambda n: n == ADDRESS_BAR)[0]
+        value = w.pattern(field, 10002, "{a94cd8b1-0844-4cd6-9d2d-640537ab39e9}")
+        text = ctypes.c_void_p()
+        _call(value, 4, ctypes.addressof(text))  # get_CurrentValue
+        try:
+            return ctypes.wstring_at(text.value) if text else ""
+        finally:
+            oleaut32.SysFreeString(text)
+
+
+def check_glow(checks, picture, box):
+    """The light round the focused field is 3 wide outside its 9 DIP corners
+    too: there is light where a corner of 12 has it and one of 21 (a pill of
+    the field's height) has none. `box` is the field's, in the picture."""
+    _, rows, _ = picture
+    left, top, right, bottom = (round(v) for v in box)
+    middle = rows[top - 2][(left + right) // 2]
+    ground = rows[top - 8][(left + right) // 2]
+    corners = [rows[y][x] for y in (top + 4, bottom - 5) for x in (left - 1, right)]
+    checks(
+        "the glow round the address field has the field's corners",
+        distance(middle, ground) > 12 and all(distance(c, middle) <= 24 and distance(c, ground) > 8 for c in corners),
+        f"beside the field {corners}, over it {middle}, the bar {ground}",
+    )
+
+
+def check_lit_button(checks, label, picture):
+    """Just under the top of the round buttons the only thing drawn is the
+    round light of the one that is on: a run as wide as the circle is there.
+    A thin run is a line beside it."""
+    controls, rows, scale = picture
+    button = next((b for c, _, b in controls if c == "BrowserAppMenuButton"), None)
+    field = next((b for c, _, b in controls if c == "LocationBarView"), None)
+    if not button or not field:
+        checks(f"{label}: the toolbar was found", False, str([c[0] for c in controls][:30]))
+        return
+    runs = []
+    for y in (round(button[1]) + 2, round(button[3]) - 3):
+        ground = rows[y][round(button[2]) - 2]
+        run = 0
+        for x in range(round(field[2]) + 4, round(button[2])):
+            if distance(rows[y][x], ground) > 8:
+                run += 1
+            elif run:
+                runs.append(run)
+                run = 0
+    least = 8 * scale
+    checks(f"{label}: one button is lit, and nothing thin stands beside it", len(runs) == 2 and min(runs) >= least, str(runs))
+
+
 def rect_of(element):
     from ctypes import wintypes
 
@@ -542,6 +614,32 @@ def main():
                     return None if page_count() == before else "Cancel still closed or opened tabs"
             time.sleep(0.3)
         return "Forget asked nothing"
+
+    def overflow_accounts():
+        """None when the overflow menu has Your accounts and it opens the panel."""
+        try:
+            with Window(frame_window(CHROME, under=os.getpid())) as w:
+                w.press(lambda n: n == "Hidden toolbar buttons")
+        except (LookupError, RuntimeError, OSError) as e:
+            return f"could not open the overflow menu: {e}"
+        pressed = False
+        seen = set()
+        deadline = time.time() + 12
+        while time.time() < deadline:
+            for hwnd in browser_windows(os.getpid()):
+                try:
+                    with Window(hwnd) as w:
+                        names = list(w.names())
+                        seen.update(names)
+                        if "Add an account" in names:
+                            return None
+                        if not pressed and "Your accounts" in names and ADDRESS_BAR not in names:
+                            w.press(lambda n: n == "Your accounts")
+                            pressed = True
+                except (LookupError, RuntimeError, OSError):
+                    continue
+            time.sleep(0.4)
+        return f"pressed: {pressed}; names seen: {sorted(seen)[:60]}"
 
     try:
         # 1. A new profile, light.
@@ -758,6 +856,9 @@ def main():
             {"PageActionContainerView", "Label"} <= names,
             str(field),
         )
+        # 4 of the 12 are inside the button, round its circle.
+        away = before_hairline(read_boxes(account))
+        checks("with an account: the hairline is 12 after the circle", away == 8, str(away))
         stop()
         private = new_profile("private")
         start(private, ["--boring-toolbar-test=buttons", "--incognito"], page)
@@ -765,6 +866,8 @@ def main():
         boxes = read_boxes(private)
         check_row(checks, "private", boxes)
         checks("private: Incognito is in the row", any(b[0] == "AvatarToolbarButton" for b in boxes), str(boxes))
+        away = before_hairline(boxes)
+        checks("private: the hairline is 12 after the pill", away == 12, str(away))
         read_window("toolbar-private")
         check_inks(checks, "private", out / "toolbar-private.png", boxes)
         stop()
@@ -786,7 +889,66 @@ def main():
             str(boxes),
         )
         shoot("toolbar-narrow", "c09", False)
+        text = field_text(os.getpid())
+        checks("900 wide with side tabs: the field starts with the site", text.startswith("127.0.0.1:9"), text)
         stop()
+
+        # 9. Half of a 1280 wide desktop.
+        half = new_profile(
+            "half",
+            {
+                "vertical_tabs": {"enabled": True},
+                "boring": {"accounts": {"list": [{"id": "t1", "provider": "google", "name": "Personal"}]}},
+            },
+        )
+        start(half, ["--window-size=640,700"], page)
+        controls, _, _ = read_window("toolbar-640")
+        box = {c: b for c, _, b in controls if b[2] > b[0]}
+        minimize = next((b for c, n, b in controls if c == strip_checks.WINDOW_BUTTON and n == "Minimize"), None)
+        menu = box.get("BrowserAppMenuButton")
+        checks(
+            "640 wide with side tabs: the menu button ends before Minimize",
+            bool(menu and minimize) and menu[2] <= minimize[0],
+            f"menu {menu} Minimize {minimize}",
+        )
+        line = box.get("ToolbarDivider")
+        checks("640 wide with side tabs: the hairline is there", bool(line and menu) and line[2] <= menu[0], str(line))
+        checks("640 wide with side tabs: Accounts has left the row", "BoringAccountsButton" not in box, str(sorted(box)))
+        text = field_text(os.getpid())
+        checks("640 wide with side tabs: the field starts with the site", text.startswith("127.0.0.1:9"), text)
+        problem = overflow_accounts()
+        checks("640 wide with side tabs: Your accounts opens from the overflow menu", problem is None, str(problem))
+        hwnd = frame_window(CHROME, under=os.getpid())
+        ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 1280, 800, 0x0002 | 0x0004 | 0x0010)
+        time.sleep(2)
+        controls, _, _ = read_window("toolbar-640-wide-again")
+        box = {c: b for c, _, b in controls if b[2] > b[0]}
+        text = field_text(os.getpid())
+        checks(
+            "wide again: Accounts is back in the row, and the whole address in the field",
+            "BoringAccountsButton" in box and text.startswith("http://127.0.0.1:9"),
+            f"{sorted(box)} {text}",
+        )
+        stop()
+
+        # 10. The field's glow, and a lit button at 125%.
+        glow = new_profile("glow")
+        start(glow)
+        picture = read_window("toolbar-glow")
+        field = next((b for c, _, b in picture[0] if c == "LocationBarView"), None)
+        if field:
+            check_glow(checks, picture, field)
+        else:
+            checks("the address field was found", False)
+        stop()
+        for width in (1280, 1283):
+            lit = new_profile(f"lit-{width}")
+            start(lit, ["--force-device-scale-factor=1.25", f"--window-size={width},800"], page)
+            panel = open_picker(cdp)
+            time.sleep(1.5)
+            checks(f"125%, {width} wide: Customize toolbar opens", panel is not None)
+            check_lit_button(checks, f"125%, {width} wide", read_window(f"toolbar-lit-{width}"))
+            stop()
         return checks.result("toolbar")
     finally:
         stop()

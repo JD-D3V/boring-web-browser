@@ -49,8 +49,6 @@ EDGE = {"light": "rgb(138, 134, 125)", "dark": "rgb(119, 117, 109)"}
 # bar, the box behind the toolbar preview is the frame, and the preview's
 # glyphs are the ink. Not Chromium's lavender and indigo.
 BAR = {"light": "rgb(255, 255, 255)", "dark": "rgb(28, 28, 26)"}
-FRAME = {"light": "rgb(236, 234, 230)", "dark": "rgb(17, 17, 16)"}
-INK = {"light": "rgb(31, 30, 28)", "dark": "rgb(236, 235, 231)"}
 # The quiet ink (ink2 in the TOKENS rows): the headings, as drawn.
 MUTED = {"light": "rgb(93, 90, 84)", "dark": "rgb(169, 167, 159)"}
 
@@ -70,12 +68,15 @@ STYLES = (
     " const off = toggles.find(t => !t.checked), on = toggles.find(t => t.checked);"
     " const hrs = [...r.querySelectorAll('.sp-hr')].filter(h => h.offsetHeight > 0).length;"
     " const sep = cs(r.querySelector('hr.sp-cards-separator'));"
-    " const mini = r.querySelector('#miniToolbar');"
+    " const edge = e => e && e.getBoundingClientRect();"
+    " const reset = r.querySelector('#resetToDefaultButton');"
     " return {"
     "  panelBg: getComputedStyle(document.documentElement).getPropertyValue('--color-side-panel-content-background').trim(),"
-    "  miniBg: cs(r.querySelector('#miniToolbarBackground')) && cs(r.querySelector('#miniToolbarBackground')).backgroundColor,"
-    "  miniBase: mini && getComputedStyle(mini).getPropertyValue('--color-sys-base').trim(),"
-    "  miniGlyph: mini && getComputedStyle(mini).getPropertyValue('--color-sys-tertiary').trim(),"
+    "  preview: r.querySelector('#miniToolbar').getClientRects().length,"
+    "  reset: reset && [cs(reset).backgroundColor, cs(reset).borderTopWidth, cs(reset).borderTopLeftRadius],"
+    "  thumb: getComputedStyle(document.documentElement).getPropertyValue('--color-side-panel-scrollbar-thumb').trim(),"
+    "  left: rowEl && edge(rowEl).left, wide: innerWidth,"
+    "  ends: [edge(reset), edge(toggles[0])].map(e => e && e.right),"
     "  cardBg: card && card.backgroundColor, cardRadius: card && card.borderTopLeftRadius,"
     "  introSize: intro && intro.fontSize,"
     "  starts: ['.intro-text', '.category-title', '.toggle-container'].map(q => { const e = r.querySelector(q);"
@@ -123,7 +124,9 @@ def check_styles(checks, scheme, s):
     checks(f"{scheme}: the intro text starts where the headings and icons do", None not in starts and max(starts) - min(starts) <= 1, str(starts))
     checks(f"{scheme}: headings are 11.5px semibold", s["headSize"] == "11.5px" and s["headWeight"] == "600", f"{s['headSize']} {s['headWeight']}")
     checks(f"{scheme}: headings are our quiet ink", norm(s["headColor"]) == MUTED[scheme], f"{s['headColor']} {s['quiet']}")
-    checks(f"{scheme}: rows are 36 high with 18 at the sides", near(s["rowHeight"], 36) and s["rowPad"] == "18px", f"{s['rowHeight']} {s['rowPad']}")
+    # The panel's own title starts 8 in from its left side too.
+    checks(f"{scheme}: rows are 36 high and start 8 in", near(s["rowHeight"], 36) and s["rowPad"] == "8px" and near(s["left"], 0), f"{s['rowHeight']} {s['rowPad']} {s['left']}")
+    checks(f"{scheme}: the switches end with the Reset button", None not in s["ends"] and near(s["ends"][0], s["ends"][1]), str(s["ends"]))
     checks(f"{scheme}: row icons are 16", near(s["icon"], [16, 16]), str(s["icon"]))
     checks(f"{scheme}: a switch is 34 by 20 with a 16 knob", near(s["bar"], [34, 20]) and near(s["knob"], 16), f"{s['bar']} {s['knob']}")
     checks(f"{scheme}: an off switch is the edge colour", norm(s["offColor"]) == EDGE[scheme], str(s["offColor"]))
@@ -131,9 +134,9 @@ def check_styles(checks, scheme, s):
     checks(f"{scheme}: no separators between categories", s["visibleHrs"] == 0, str(s["visibleHrs"]))
     checks(f"{scheme}: the cards' separator is a hairline", s["sepTop"] == "1px", str(s["sepTop"]))
     checks(f"{scheme}: the panel is the bar colour", norm(s["panelBg"]) == BAR[scheme], str(s["panelBg"]))
-    checks(f"{scheme}: the box behind the preview is the frame colour", norm(s["miniBg"]) == FRAME[scheme], str(s["miniBg"]))
-    checks(f"{scheme}: the preview's toolbar is the bar colour", norm(s["miniBase"]) == BAR[scheme], str(s["miniBase"]))
-    checks(f"{scheme}: the preview's glyphs are the ink", norm(s["miniGlyph"]) == INK[scheme], str(s["miniGlyph"]))
+    checks(f"{scheme}: no picture of another browser's toolbar", s["preview"] == 0, str(s["preview"]))
+    checks(f"{scheme}: Reset is an outlined button with our corners", s["reset"] == ["rgba(0, 0, 0, 0)", "1px", "7px"], str(s["reset"]))
+    checks(f"{scheme}: the scroll bar is the edge colour", norm(s["thumb"]) == EDGE[scheme], str(s["thumb"]))
 
 
 def panel_pixels(checks, scheme, shot):

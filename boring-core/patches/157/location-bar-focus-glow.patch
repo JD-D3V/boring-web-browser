@@ -1,10 +1,11 @@
 diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
 --- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
 +++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
-@@ -259,6 +259,13 @@ LocationBarView::LocationBarView(BrowserWindowInterface* browser,
+@@ -259,7 +259,16 @@
                   !v->ShouldUsePopupOpenAppearance();
          }));
      views::FocusRing::Get(this)->SetOutsetFocusRingDisabled(true);
+-    views::InstallPillHighlightPathGenerator(this);
 +    // boring: the glow of the approved mock, a 3 DIP soft accent ring just
 +    // outside the edge. FocusRing insets its bounds by the halo inset and
 +    // centres the stroke on the path, so the inset is the full thickness for
@@ -12,10 +13,13 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
 +    views::FocusRing::Get(this)->SetHaloThickness(3.0f);
 +    views::FocusRing::Get(this)->SetHaloInset(-3.0f);
 +    views::FocusRing::Get(this)->SetColorId(kColorLocationBarBorderOnMismatch);
-     views::InstallPillHighlightPathGenerator(this);
++    // The field's own corners, so the glow keeps its 3 DIP all the way round.
++    views::InstallRoundRectHighlightPathGenerator(
++        this, gfx::Insets(), ComputeBorderRadius(gfx::Size()));
  
  #if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
-@@ -1460,11 +1467,16 @@ void LocationBarView::RefreshBackground() {
+     if (features::IsOsLevelGeolocationPermissionSupportEnabled()) {
+@@ -1460,11 +1469,16 @@
          is_caret_visible
              ? color_provider->GetColor(kColorOmniboxResultsBackground)
              : color_provider->GetColor(kColorLocationBarBorder);

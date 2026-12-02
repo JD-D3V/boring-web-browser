@@ -26,7 +26,8 @@ height (MENU_HEIGHT), and where things sit in it (check_places): three equal top
 buttons, the Page rows in one card, a bar 34 high, and in the Downloads row the
 icon and the word's capital level with each other and in their columns. The rows
 of each submenu are one height (check_rows): an icon drawn at 20 among icons of
-16 makes its row 2 taller and moves every word sideways.
+16 makes its row 2 taller and moves every word sideways. Its headings are small
+like the main menu's, so they are one height too, and no taller than a row.
 --compare also fails if any entry of the saved menu, top level or inside a
 submenu, is missing now. That the patch keeps every command is checked
 without a browser by tests/test_app_menu_refresh.py.
@@ -110,6 +111,8 @@ MENU_ITEM = 50011
 # A row that opens a submenu is 1 DIP taller than its neighbours; a row with
 # a bigger icon is 2 or more (DIP, a little less for rounding to pixels).
 ROW_SPREAD = 1.9
+# The headings inside submenus.
+HEADINGS = ("Cast", "Save", "Share", "Recent tabs")
 FORGET_ROW = "Forget this session"
 FORGET_TITLE = "Forget this session?"
 # Visible text must never name the upstream product.
@@ -421,10 +424,17 @@ def check_layout(menu):
 
 
 def check_rows(menu):
-    """The rows of one submenu are one height, so their icons are one size."""
+    """The rows of one submenu are one height, so their icons are one size, and
+    its headings are one height, a row's or less."""
     problems = []
     for sub in menu["submenus"]:
-        rows = menu["rows"].get(sub)
+        every = menu["rows"].get(sub) or {}
+        rows = {name: h for name, h in every.items() if name not in HEADINGS}
+        heads = {name: h for name, h in every.items() if name in HEADINGS}
+        if heads and rows and not (
+            max(heads.values()) - min(heads.values()) < 1 and max(heads.values()) <= min(rows.values())
+        ):
+            problems.append(f"submenu {sub}: the headings are not one height, a row's or less: {heads}, rows {min(rows.values()):.1f}")
         if not rows:
             problems.append(f"the rows of submenu {sub} were not measured")
         elif max(rows.values()) - min(rows.values()) > ROW_SPREAD:

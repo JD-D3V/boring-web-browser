@@ -126,8 +126,8 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                                border-radius: 9px; margin: 24px 0; }
   #ask .summary-destination p { margin: 8px 0 0; font-size: 13px; }
   #summary { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 16px; }
-  /* 12px, the gap between buttons in .actions above it. */
-  #summary-settings { margin: 12px 0 1.5em; }
+  /* The settings open under the buttons. */
+  #ask { margin-bottom: 2em; }
   @media (prefers-reduced-motion: reduce) {
     .primary, .secondary, .text-button { transition: none; }
     .primary:active, .secondary:active, .text-button:active { transform: none; }
@@ -326,7 +326,10 @@ var summaryState = 'nothing';
 // every second, and redrawing the same thing each time would throw away
 // keyboard focus.
 var lastDrawn = null;
-el('summary-settings').addEventListener('click', function() {
+// One button for every state, so it keeps whether the settings are open. It
+// stands in the row with the state's own buttons.
+var summarySettings = el('summary-settings');
+summarySettings.addEventListener('click', function() {
   var hidden = el('settings-panel').classList.toggle('hidden');
   this.setAttribute('aria-expanded', String(!hidden));
   this.textContent = hidden ? 'Settings' : 'Hide settings';
@@ -343,7 +346,7 @@ function showSummaryState(s) {
   if (!s || s.state === 'nothing') {
     box.classList.add('hidden');
     box.replaceChildren();
-    el('summary-settings').classList.add('hidden');
+    summarySettings.classList.add('hidden');
     el('settings-panel').classList.remove('hidden');
     summaryState = 'nothing';
     if (previous !== 'nothing') {
@@ -354,12 +357,13 @@ function showSummaryState(s) {
   }
   if (previous === 'nothing') {
     el('settings-panel').classList.add('hidden');
-    el('summary-settings').setAttribute('aria-expanded', 'false');
-    el('summary-settings').textContent = 'Settings';
+    summarySettings.setAttribute('aria-expanded', 'false');
+    summarySettings.textContent = 'Settings';
   }
   summaryState = s.state;
-  el('summary-settings').classList.remove('hidden');
+  summarySettings.classList.remove('hidden');
   box.classList.remove('hidden');
+  var onSettings = document.activeElement === summarySettings;
   box.replaceChildren();
   // The browser tells us where this would really go. Ollama pointed at
   // another machine is named as such rather than called local.
@@ -374,12 +378,8 @@ function showSummaryState(s) {
   source.append(summaryNode('strong', s.title || 'This page'));
   source.append(summaryNode('p', s.url || ''));
   box.append(source);
+  var buttons = summaryNode('div', '', 'actions');
   function addButton(label, id, secondary, action) {
-    var buttons = box.querySelector('.actions');
-    if (!buttons) {
-      buttons = summaryNode('div', '', 'actions');
-      box.append(buttons);
-    }
     var button = summaryNode('button', label, secondary ? 'secondary' : 'primary');
     button.type = 'button';
     button.id = id;
@@ -435,8 +435,12 @@ function showSummaryState(s) {
     });
   }
 
+  buttons.append(summarySettings);
+  box.append(buttons);
+
   // Only a change of state is news. A new title on the same state is
   // redrawn without being announced or taking focus.
+  if (s.state === previous && onSettings) summarySettings.focus();
   if (s.state !== previous) {
     var said = {
       waiting: heading.textContent,

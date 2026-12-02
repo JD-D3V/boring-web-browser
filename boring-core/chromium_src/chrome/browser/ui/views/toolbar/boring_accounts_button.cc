@@ -21,6 +21,7 @@
 #include "cc/paint/paint_flags.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/layout_constants.h"
@@ -55,9 +56,11 @@
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/controls/separator.h"
+#include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/style/typography.h"
 #include "ui/views/view.h"
+#include "ui/views/view_class_properties.h"
 #include "ui/views/view_utils.h"
 #include "url/gurl.h"
 
@@ -252,10 +255,13 @@ void Describe(views::View* view, std::string* out) {
 
 }  // namespace
 
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(BoringAccountsButton, kElementId);
+
 BoringAccountsButton::BoringAccountsButton(BrowserWindowInterface* browser)
     : ToolbarButton(base::BindRepeating(&BoringAccountsButton::OnPressed,
                                         base::Unretained(this))),
       browser_(browser) {
+  SetProperty(views::kElementIdentifierKey, kElementId);
   SetTooltipText(u"Your accounts");
   GetViewAccessibility().SetName(u"Your accounts");
   GetViewAccessibility().SetHasPopup(ax::mojom::HasPopup::kDialog);
@@ -368,8 +374,19 @@ void BoringAccountsButton::ShowPanel() {
       *browser_->GetProfile()->GetPrefs());
   const bool full = accounts.size() >= boring::accounts::kMaxAccounts;
 
+  // In a toolbar too short for the button the panel hangs from the overflow
+  // button, whose menu opened it.
+  views::View* anchor = this;
+  if (!GetVisible()) {
+    if (views::View* overflow =
+            views::ElementTrackerViews::GetInstance()->GetUniqueView(
+                kToolbarOverflowButtonElementId,
+                views::ElementTrackerViews::GetContextForView(this))) {
+      anchor = overflow;
+    }
+  }
   panel_delegate_ = std::make_unique<views::BubbleDialogDelegate>(
-      this, views::BubbleBorder::TOP_RIGHT);
+      anchor, views::BubbleBorder::TOP_RIGHT);
   // The dialog's name for a screen reader; the heading inside shows it.
   panel_delegate_->SetTitle(u"Your accounts");
   panel_delegate_->SetShowTitle(false);

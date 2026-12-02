@@ -4,7 +4,7 @@
 Reader view used to need a command line switch. It should be on now.
 Opens an article through the reader URL and checks our own look is
 there: the reading time line, the Aa settings button, the page
-colours, and the short settle-in motion as the article opens (a plain
+colours (the new tab page's in dark), and the short settle-in motion as the article opens (a plain
 fade with reduced motion). The title, the text and the Aa button start and
 end on the same edges, and the Aa box is as high as what is in it, under
 its button.
@@ -51,14 +51,26 @@ AA_BOX = """
   var one = s => document.querySelector(s), box = e => e.getBoundingClientRect();
   var d = box(one('#settings-dialog')), s = box(one('#font-size-selection')), t = box(one('.tickmarks'));
   var tick = [...document.querySelectorAll('.checkmark')].find(e => e.getClientRects().length);
-  var c = box(tick), k = box(tick.firstElementChild);
+  var c = box(tick.parentElement.querySelector('input')), k = box(tick.firstElementChild);
+  var head = box(one('#settings-header h1')), cross = box(one('#close-settings-button'));
+  var row = box(one('#settings-fields'));
   return {
     top: d.top, right: d.right, height: d.height,
+    cross: (cross.top + cross.bottom - head.top - head.bottom) / 2,
+    slider: [s.left - row.left, s.right - row.right],
+    arrow: getComputedStyle(one('.font-family-container'), '::after').borderRightStyle,
     under: d.bottom - box(one('.label-container')).bottom,
     heading: getComputedStyle(one('#settings-header h1')).fontSize,
     dots: (t.top + t.bottom - s.top - s.bottom) / 2,
-    tick: [k.left - c.left, k.top - c.top, k.width, k.height],
+    tick: [(k.left + k.right - c.left - c.right) / 2, (k.top + k.bottom - c.top - c.bottom) / 2],
   };
+"""
+# The size slider moved as a person moves it.
+TEXT_SIZE = """
+  var s = document.querySelector('#font-size-selection');
+  s.value = arguments[0];
+  s.dispatchEvent(new Event('input', {bubbles: true}));
+  s.dispatchEvent(new Event('change', {bubbles: true}));
 """
 
 
@@ -82,8 +94,36 @@ def check_column_and_box(b, failures):
         failures.append("the Aa box's heading has the article title's size")
     if abs(got["dots"]) > 0.5:
         failures.append("the size slider's dots are not on its line")
-    if [round(v) for v in got["tick"]] != [0, 0, 16, 16]:
+    if any(abs(v) > 0.5 for v in got["tick"]):
         failures.append("the tick is not in the middle of its circle")
+    if abs(got["cross"]) > 0.5:
+        failures.append("the cross is not on the heading's line")
+    if any(abs(v) > 0.5 for v in got["slider"]) or got["arrow"] != "solid":
+        failures.append("the slider is not as wide as the row above it, or the arrow is not drawn")
+
+
+def check_box_at_every_size(b, failures):
+    """The column, and the button at its end, get wider with the text. The box
+    stands still while the slider is used and is under the button next time."""
+    for step in (0, 5, 9, 2):
+        b.run("document.getElementById('settings-toggle').click()")
+        time.sleep(0.3)
+        before = b.run(AA_BOX)["right"]
+        b.run(TEXT_SIZE, [step])
+        time.sleep(0.3)
+        after = b.run(AA_BOX)["right"]
+        b.run("document.getElementById('close-settings-button').click()")
+        time.sleep(0.2)
+        b.run("document.getElementById('settings-toggle').click()")
+        time.sleep(0.3)
+        again, button = b.run(AA_BOX)["right"], b.run(COLUMN)["aa"][0]
+        b.run("document.getElementById('close-settings-button').click()")
+        time.sleep(0.2)
+        print("text size", step, "box", [before, after, again], "button", button)
+        if abs(after - before) > 0.5:
+            failures.append(f"the Aa box moves while the text goes to size {step}")
+        if abs(again - button) > 0.5:
+            failures.append(f"the Aa box does not end with its button at size {step}")
 
 
 def main():
@@ -131,6 +171,7 @@ def main():
         print("entering motion:", motion)
 
         check_column_and_box(b, failures)
+        check_box_at_every_size(b, failures)
 
         # The dark theme is picked from the Aa menu. The reader's own
         # script is out of reach from here, so press the menu's option the
@@ -144,6 +185,7 @@ def main():
         )
         print("dark page background:", dark_bg)
         print("dark link colour:", dark_link)
+        dark_bar = b.run("return getComputedStyle(document.documentElement).colorScheme")
         b.run("document.querySelector('input[value=light]').click()")
 
         if not has_aa:
@@ -155,10 +197,12 @@ def main():
             failures.append("the article text was not extracted")
         if "minute read" not in read_time:
             failures.append("no reading time shown")
-        if dark_bg != "rgb(28, 36, 34)":
+        if dark_bg != "rgb(21, 21, 20)":
             failures.append("the dark theme is not using our colours")
-        if dark_link and dark_link != "rgb(146, 212, 187)":
-            failures.append("links in the dark theme are not our teal")
+        if dark_link and dark_link != "rgb(155, 152, 255)":
+            failures.append("links in the dark theme are not our accent")
+        if dark_bar != "dark":
+            failures.append("the dark theme's scroll bar is not dark")
 
     if failures:
         for f in failures:
