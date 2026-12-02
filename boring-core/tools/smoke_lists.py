@@ -15,14 +15,20 @@ say. Every version served here is counted from the shipped lists' own, read
 from boring\\sources.json in the build, so the build needs lists staged by
 get_filterlists.py and get_scamlist.py.
 
+And the age the page gives lists that shipped: the days since they were
+made, not since their files were written, which in a package is weeks before.
+
 Nothing outside the temporary folders is touched: --boring-list-dir
 keeps the downloads away from the lists this machine really browses
-with.
+with. The one exception is the file times of three of the build's own
+lists, which are changed for the length of one step and put back.
 
 Usage: python smoke_lists.py
 """
 
 import base64
+import contextlib
+import datetime
 import hashlib
 import json
 import os
@@ -37,6 +43,7 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 
 import drive
+import get_filterlists
 from drive import Browser
 from smoke_local import (
     HTML,
@@ -328,6 +335,75 @@ def copies_in_use(work, name, downloads):
     return filters, regional
 
 
+@contextlib.contextmanager
+def written_days_ago(paths, days):
+    """Gives these files a time this many days back, then their own again."""
+    times = [(p, p.stat().st_atime_ns, p.stat().st_mtime_ns) for p in paths]
+    then = time.time() - days * 86400
+    try:
+        for path in paths:
+            os.utime(path, (then, then))
+        yield
+    finally:
+        for path, accessed, written in times:
+            os.utime(path, ns=(accessed, written))
+
+
+def age_shown(days):
+    """What the Protection page says about lists this old: badge and text."""
+    badge = "Old" if days > 14 else "Current"
+    text = {0: "Updated today.", 1: "Updated yesterday."}
+    return badge, text.get(days, f"Updated {days} days ago.")
+
+
+def check_shipped_age(work, versions):
+    """With no download in use, the page counts from the day the shipped
+    lists were made. Returns (passed, what was seen and wanted)."""
+    # As in a package: every file has the time of the Chromium commit, weeks
+    # before the lists in it were fetched. In a build folder the two agree, so
+    # without this the step could not tell them apart.
+    boring = Path(drive.OUT) / "boring"
+    lists = [boring / n for n in ("easylist.txt", "ubo.txt", "scamlist.txt")]
+    # The newer of the two ad lists or the scam list, whichever is older.
+    made = min(
+        max(versions["easylist.txt"], versions.get("ubo.txt", 0)),
+        versions["scamlist.txt"],
+    )
+
+    def age():
+        today = datetime.datetime.now(datetime.UTC).date()
+        return max(0, get_filterlists.version_for(today) - made)
+
+    downloads = work / "downloads-age"
+    downloads.mkdir()
+    before = age()
+    file_days = before + 24
+    with (
+        written_days_ago(lists, file_days),
+        Browser(
+            user_data_dir=str(work / "profile-age"), args=browser_args(downloads)
+        ) as b,
+    ):
+        b.get("chrome://boring-protection")
+        wait_for(
+            b,
+            "document.getElementById('ads-state').textContent === 'On' && "
+            "document.getElementById('lists-state').textContent !== 'Unknown'",
+            25000,
+        )
+        badge = b.run("return document.getElementById('lists-state').textContent")
+        text = b.run("return document.getElementById('lists-age').textContent")
+    # Either day is right for a run that went across midnight.
+    ok = any(
+        badge == wanted and text.startswith(words)
+        for wanted, words in (age_shown(before), age_shown(age()))
+    )
+    return ok, (
+        f"{badge!r} {text!r}, wanted {age_shown(before)} for lists in files "
+        f"from {file_days} days ago"
+    )
+
+
 def check_floor(work, key, versions):
     """Lists older than the shipped ones are never downloaded or used."""
     checks = {}
@@ -530,6 +606,11 @@ def main():
         ).read_text() == newer
 
         checks.update(check_floor(work, key, versions))
+
+        name = "lists that shipped are as old as the day they were made"
+        checks[name], seen = check_shipped_age(work, versions)
+        if not checks[name]:
+            print(f"  {name}: {seen}")
 
         # A bundle whose hash does not match what arrived. This is the
         # one that matters: a list nobody can vouch for must not be used.

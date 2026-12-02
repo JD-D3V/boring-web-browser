@@ -35,6 +35,14 @@ int64_t ListDayStart(int version);
 // https and no update is turned away here that could have come.
 bool IsRealListVersion(int version, int today);
 
+// When a list that shipped with the browser was made, in seconds since the
+// Unix epoch, for saying how old it is: the day its version names. The time
+// on its file, `written`, stands in when there is no version, or when that
+// day is still to come because this clock is behind.
+int64_t ShippedListMadeAt(int64_t written,
+                          std::optional<int> version,
+                          int today);
+
 // One "key=value" line from the marker file the updater keeps beside the
 // downloaded lists, empty when it is absent. Whole lines, not a search
 // through the text: searching would let one key's name be found inside

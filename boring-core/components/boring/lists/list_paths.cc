@@ -239,22 +239,29 @@ int GetShippedListVersion() {
   return newest;
 }
 
-base::Time GetListFreshAt(ListKind kind) {
-  const base::Time shipped_at = GetWrittenAt(GetShippedListPath(kind));
-  base::Time fresh_at =
-      std::max(shipped_at, GetWrittenAt(GetDownloadedListPath(kind)));
-  if (!shipped_at.is_null()) {
-    const int today = Today();
-    const base::DictValue sources = ReadShippedSources();
-    const std::optional<int> version =
-        VersionOf(sources.FindDict(ListFileName(kind)), today);
-    // A day still to come, on a clock that is behind, says nothing here.
-    if (version && *version <= today) {
-      fresh_at = std::max(fresh_at, base::Time::UnixEpoch() +
-                                        base::Seconds(ListDayStart(*version)));
-    }
+base::Time GetListMadeAt(const base::FilePath& path, base::Time written) {
+  const base::FilePath shipped_dir = ShippedDir();
+  base::FilePath relative;
+  if (written.is_null() || shipped_dir.empty() ||
+      !shipped_dir.AppendRelativePath(path, &relative)) {
+    return written;
   }
-  return fresh_at;
+  const base::DictValue sources = ReadShippedSources();
+  const int today = Today();
+  return base::Time::UnixEpoch() +
+         base::Seconds(ShippedListMadeAt(
+             (written - base::Time::UnixEpoch()).InSeconds(),
+             VersionOf(sources.FindDict(relative.NormalizePathSeparatorsTo('/')
+                                            .MaybeAsASCII()),
+                       today),
+             today));
+}
+
+base::Time GetListFreshAt(ListKind kind) {
+  const base::FilePath shipped = GetShippedListPath(kind);
+  const base::Time shipped_at = GetWrittenAt(shipped);
+  return std::max({shipped_at, GetListMadeAt(shipped, shipped_at),
+                   GetWrittenAt(GetDownloadedListPath(kind))});
 }
 
 base::FilePath GetListMarkerPath() {

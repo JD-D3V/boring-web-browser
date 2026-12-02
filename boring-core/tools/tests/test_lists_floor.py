@@ -164,6 +164,28 @@ class Rules(unittest.TestCase):
             with self.subTest(version=version, today=today):
                 self.assertEqual(self.ask(f"real {version} {today}"), real)
 
+    def days_old(self, written, version, today=DAY):
+        """What the Protection page says at NOW about a shipped list with this
+        file time and version, as ListAgeInDays in protection_ui.cc counts."""
+        made = int(self.ask(f"made {int(written.timestamp())} {version} {today}"))
+        return max(0, int(NOW.timestamp()) - made) // 86400
+
+    def test_a_shipped_list_is_as_old_as_its_own_day(self):
+        ago = datetime.timedelta
+        # As Release 3 was packed: lists of that day in files 24 days old. By
+        # the files, a browser installed the day it came out would say "Old".
+        self.assertEqual(self.days_old(NOW - ago(days=24), DAY), 0)
+        # And once it has been installed for a while, the same 24 days on.
+        self.assertEqual(self.days_old(NOW - ago(days=44), DAY - 20), 20)
+        # An unpacker that stamps files with the time it ran makes no list new.
+        self.assertEqual(self.days_old(NOW, DAY - 40), 40)
+
+    def test_a_shipped_list_with_no_usable_day_is_as_old_as_its_file(self):
+        written = NOW - datetime.timedelta(days=24)
+        self.assertEqual(self.days_old(written, "-"), 24)
+        # A day still to come: this clock is behind, so it says nothing.
+        self.assertEqual(self.days_old(written, DAY + 1), 24)
+
     def test_the_marker_is_read_by_whole_lines(self):
         self.assertEqual(self.ask(f"value {MARKER} version"), "331")
         self.assertEqual(self.ask(f"value {MARKER} outcome"), "content")
@@ -240,12 +262,36 @@ class Wiring(unittest.TestCase):
         # The later of the two file times, as it always was, and later still
         # when the shipped lists' own day says so.
         self.assertIn(
-            "std::max(shipped_at, GetWrittenAt(GetDownloadedListPath(kind)));", body
+            "return std::max({shipped_at, GetListMadeAt(shipped, shipped_at),\n"
+            "                   GetWrittenAt(GetDownloadedListPath(kind))});",
+            body,
         )
-        self.assertIn("fresh_at = std::max(fresh_at,", body)
         self.assertEqual(self.updater.count("GetListFreshAt(ListKind::"), 2)
         self.assertIn("kFreshEnough = base::Days(7);", self.updater)
         self.assertIn("kCheckInterval = base::Days(1);", self.updater)
+
+    def test_the_page_says_how_old_the_lists_are_by_the_same_day(self):
+        # Asked about the copy that was loaded, where it is loaded, and the
+        # answer is what list_time() gives the Protection page. By the file
+        # time alone a fresh install would say "Old" until a newer bundle is
+        # published, now that an older one is no longer downloaded.
+        for name, made_at in (
+            ("adblock/adblock_service.cc", "made_at, GetListMadeAt(path, "),
+            (
+                "scam/scam_service.cc",
+                "made_at = GetListMadeAt(path, info.last_modified);",
+            ),
+        ):
+            with self.subTest(name):
+                service = read(LISTS.parent / name)
+                self.assertEqual(service.count(made_at), 1)
+                self.assertEqual(service.count("list_time_ = made_at;"), 1)
+                body = service.split("::list_time() const {", 1)[1].split("\n}\n", 1)[0]
+                self.assertIn("return list_time_;", body)
+        body = self.paths.split("base::Time GetListMadeAt(", 1)[1].split("\n}\n", 1)[0]
+        # Only a shipped copy has a day in sources.json.
+        self.assertIn("!shipped_dir.AppendRelativePath(path, &relative)", body)
+        self.assertIn("ShippedListMadeAt(", body)
 
     def test_the_rules_are_built_into_the_browser(self):
         gn = read(LISTS / "BUILD.gn")

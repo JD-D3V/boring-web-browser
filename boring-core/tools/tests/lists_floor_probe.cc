@@ -5,6 +5,7 @@
 //   today <seconds since 1970>           prints the day number
 //   start <version>                      prints when that day began
 //   real <version> <today>               prints yes or no
+//   made <file time> <version> <today>   prints when a shipped list was made
 //   value <marker> <key>                 prints the marker's value for the key
 //   downloaded <marker> <name>           prints the list's version or -
 //   use <shipped time> <shipped version> <downloaded time> <version>
@@ -59,6 +60,9 @@ int main() {
       std::cout << (boring::IsRealListVersion(std::stoi(a), std::stoi(b))
                         ? "yes"
                         : "no");
+    } else if (op == "made") {
+      std::cout << boring::ShippedListMadeAt(std::stoll(a), Copy("-", b).version,
+                                             std::stoi(c));
     } else if (op == "value") {
       std::cout << boring::MarkerValue(Marker(a), b);
     } else if (op == "downloaded") {

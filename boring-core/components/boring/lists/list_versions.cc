@@ -55,6 +55,12 @@ bool IsRealListVersion(int version, int today) {
          static_cast<int64_t>(version) <= int64_t{today} + kMaxDaysAhead;
 }
 
+int64_t ShippedListMadeAt(int64_t written,
+                          std::optional<int> version,
+                          int today) {
+  return version && *version <= today ? ListDayStart(*version) : written;
+}
+
 std::string MarkerValue(std::string_view text, std::string_view key) {
   while (!text.empty()) {
     const size_t end = text.find('\n');

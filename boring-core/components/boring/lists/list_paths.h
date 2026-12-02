@@ -75,11 +75,17 @@ base::FilePath GetListPath(ListKind kind);
 // replace, 0 when it is not known. Looks at the disk.
 int GetShippedListVersion();
 
+// When the copy of a list at `path` was made, given the time on its file,
+// for saying how old the lists in use are. A shipped copy counts from its own
+// day: every file in a package has the time of the Chromium commit it was
+// built from, so by that a fresh install would seem weeks old. A downloaded
+// copy, or a shipped one with no version, counts from its file time. Looks
+// at the disk.
+base::Time GetListMadeAt(const base::FilePath& path, base::Time written);
+
 // When a list was last refreshed, for deciding whether to look for newer
-// ones: the later of the two copies' file times and the shipped copy's own
-// day. Every file in a package has the time of the Chromium commit it was
-// built from, so by that alone a fresh install would seem weeks old. Null
-// when there is neither copy. Looks at the disk.
+// ones: the latest of the two copies' file times and the day the shipped
+// copy was made. Null when there is neither copy. Looks at the disk.
 base::Time GetListFreshAt(ListKind kind);
 
 // The file the updater writes after every check, beside the downloaded

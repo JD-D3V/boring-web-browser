@@ -177,12 +177,14 @@ void ScamService::LoadOnBackgroundThread() {
     return;
   }
   auto built = base::MakeRefCounted<ScamBlocklist>(handle);
+  const base::Time made_at = GetListMadeAt(path, info.last_modified);
   {
     base::AutoLock lock(lock_);
     // Dropping the old reference here does not free anything that is
     // still being read; the last holder frees it.
     list_ = std::move(built);
     loaded_mtime_us_ = mtime_us;
+    list_time_ = made_at;
     status_ = Status::kReady;
     status_message_.clear();
   }
@@ -210,11 +212,7 @@ std::string ScamService::status_message() const {
 
 base::Time ScamService::list_time() const {
   base::AutoLock lock(lock_);
-  if (loaded_mtime_us_ == 0) {
-    return base::Time();
-  }
-  return base::Time::FromDeltaSinceWindowsEpoch(
-      base::Microseconds(loaded_mtime_us_));
+  return list_time_;
 }
 
 bool ScamService::ShouldBlock(content::BrowserContext* context,

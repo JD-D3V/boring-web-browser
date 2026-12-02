@@ -1621,10 +1621,12 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   // How many days old the oldest list in use is, or -1 when that
-  // cannot be told. This is the timestamp on the files actually in
-  // use, not anything the browser wrote down about them, so the page
-  // cannot claim the lists are fresher than they are. The scam list
-  // only counts when this build ships one.
+  // cannot be told. Both services answer for the copies they actually
+  // loaded, so the page cannot claim the lists are fresher than they
+  // are. A copy that shipped counts from the day it was made, which is
+  // written beside it, and one that was downloaded from its file time:
+  // see GetListMadeAt(). The scam list only counts when this build
+  // ships one.
   static int ListAgeInDays(const AdblockService* ads, const ScamService* scam) {
     const base::Time ads_at = ads->list_time();
     if (ads_at.is_null()) {
