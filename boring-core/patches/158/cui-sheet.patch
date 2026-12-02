@@ -46,7 +46,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
    return info;
  }
  
-@@ -1004,9 +1028,10 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -1007,9 +1031,10 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
                     views().browser_view)) {
      gfx::Rect corner_bounds;
      const double top_corner = layout_data_->vertical_tabs_top_corner();
@@ -58,7 +58,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
  
      // The top corner is drawn when the tabstrip goes all the way to the top.
      if (top_corner_visible) {
-@@ -1027,9 +1052,10 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -1030,9 +1055,10 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
                     views().browser_view)) {
      gfx::Rect corner_bounds;
      const double bottom_corner = layout_data_->vertical_tabs_bottom_corner();
@@ -70,7 +70,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
      if (bottom_corner_visible) {
        auto preferred =
            views().vertical_tab_strip_bottom_corner->GetPreferredSize();
-@@ -1092,7 +1118,10 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -1095,7 +1121,10 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
      } else {
        main_background_bounds = params.visual_client_area;
      }
@@ -82,7 +82,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
      main_background_layout =
          &layout.AddChild(views().main_background_region, main_background_bounds,
                           main_background_visibility);
-@@ -1195,6 +1224,19 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -1198,6 +1227,19 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
      params.SetTop(top_container_layout.bounds.bottom());
    }
  
@@ -102,7 +102,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
    // Lay out infobar container.
    const bool infobar_visible = delegate().IsInfobarVisible();
    if (IsParentedTo(views().infobar_container, views().browser_view)) {
-@@ -1518,6 +1560,11 @@ void BrowserViewTabbedLayoutImpl::ConfigureTopContainerBackground(
+@@ -1521,6 +1563,11 @@ void BrowserViewTabbedLayoutImpl::ConfigureTopContainerBackground(
        IsParentedTo(views().horizontal_tab_strip_region_view,
                     views().top_container)) {
      background->SetPrimaryColor(ui::kColorFrameActive);
@@ -114,7 +114,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
    } else {
      background->SetPrimaryColor(CustomCornersBackground::ToolbarTheme());
    }
-@@ -1579,6 +1626,13 @@ void BrowserViewTabbedLayoutImpl::DoPreLayoutComputations(
+@@ -1582,6 +1629,13 @@ void BrowserViewTabbedLayoutImpl::DoPreLayoutComputations(
        CalculateHorizontalLayout(layout_data_->revised_params);
    layout_data_->vertical_tab_strip_animation =
        CalculateVerticalTabStripAnimation();
@@ -128,7 +128,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
    layout_data_->separator_info = CalculateSeparatorInfo();
    layout_data_->side_panel_content_animation =
        CalculateSidePanelContentAnimation();
-@@ -1586,6 +1640,48 @@ void BrowserViewTabbedLayoutImpl::DoPreLayoutComputations(
+@@ -1589,6 +1643,48 @@ void BrowserViewTabbedLayoutImpl::DoPreLayoutComputations(
  
  void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      const BrowserLayoutParams& params) {
@@ -177,7 +177,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
    // If the window goes out of glass mode, these changes won't hurt anything.
    if (in_glass_mode()) {
      gfx::RoundedCornersF content_corners;
-@@ -1726,6 +1822,14 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1729,6 +1825,14 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      if (animation.expand_on_hover_width > 0.0) {
        vertical_tabs_outline.bottom = true;
      }
@@ -192,7 +192,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
      vertical_tabs_background->SetOutline(vertical_tabs_outline);
  
      // Cut the vertical tab strip out of the top container.
-@@ -1890,6 +1994,46 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1893,6 +1997,46 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
        break;
    }
    toolbar_background->SetCorners(toolbar_corners);
@@ -239,7 +239,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
  
    auto* const top_container_background =
        views().top_container->background()->AsA<CustomCornersBackground>();
-@@ -2019,6 +2163,13 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -2022,6 +2166,13 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      }
  
      main_background->SetCorners(main_background_corners);

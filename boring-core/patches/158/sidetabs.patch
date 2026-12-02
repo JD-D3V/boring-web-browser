@@ -1,7 +1,7 @@
 diff --git a/chrome/browser/ui/color/chrome_color_id.h b/chrome/browser/ui/color/chrome_color_id.h
 --- a/chrome/browser/ui/color/chrome_color_id.h
 +++ b/chrome/browser/ui/color/chrome_color_id.h
-@@ -1204,6 +1204,7 @@
+@@ -1219,6 +1219,7 @@
    E_CPONLY(kColorBoringShelfTileRing) \
    E_CPONLY(kColorBoringShelfRowHover) \
    E_CPONLY(kColorBoringShelfToggleOn) \
@@ -12,21 +12,21 @@ diff --git a/chrome/browser/ui/color/chrome_color_id.h b/chrome/browser/ui/color
 diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_constants.cc
 --- a/chrome/browser/ui/layout_constants.cc
 +++ b/chrome/browser/ui/layout_constants.cc
-@@ -162,12 +162,15 @@
+@@ -162,12 +162,15 @@ int GetLayoutConstant(LayoutConstant constant) {
        return 20;
      case LayoutConstant::kMainBackgroundRegionCornerRadius:
      case LayoutConstant::kToolbarCornerRadius:
-+      return 8;
+-    case LayoutConstant::kVerticalTabCornerRadius:
+       return 8;
 +    // boring: side tabs (screen C09). Rows are 32 high with 7 corners and
 +    // the pinned tiles are 40 high.
-     case LayoutConstant::kVerticalTabCornerRadius:
--      return 8;
++    case LayoutConstant::kVerticalTabCornerRadius:
 +      return 7;
      case LayoutConstant::kVerticalTabHeight:
 -      return 30;
-+      return 32;
-     case LayoutConstant::kVerticalTabPinnedHeight:
--      return 32;
+-    case LayoutConstant::kVerticalTabPinnedHeight:
+       return 32;
++    case LayoutConstant::kVerticalTabPinnedHeight:
 +      return 40;
      case LayoutConstant::kVerticalTabMinWidth:
        return 32;
@@ -47,7 +47,7 @@ diff --git a/chrome/browser/ui/tabs/vertical_tab_strip_state.h b/chrome/browser/
 diff --git a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc
 --- a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc
 +++ b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc
-@@ -342,39 +342,23 @@
+@@ -343,38 +343,23 @@ void VerticalTabStripStateControllerImpl::UpdatePrefService() {
  }
  
  void VerticalTabStripStateControllerImpl::UpdateCollapseActionItem() {
@@ -77,15 +77,14 @@ diff --git a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc 
      collapse_action->SetImage(
 -        ui::ImageModel::FromVectorIcon(icon, ui::kColorIcon));
 -    collapse_action->SetText(
--        chrome::GetCleanTitleAndTooltipText(l10n_util::GetStringUTF16(text)));
+-        chrome::GetCleanText(l10n_util::GetStringUTF16(text)));
 -
 -    ui::Accelerator accelerator = collapse_action->GetAccelerator();
 -    const std::u16string shortcut_text = accelerator.GetShortcutText();
 -    const std::u16string tooltip_text =
 -        shortcut_text.empty()
--            ? chrome::GetCleanTitleAndTooltipText(
--                  l10n_util::GetStringUTF16(text))
--            : chrome::GetCleanTitleAndTooltipText(
+-            ? chrome::GetCleanText(l10n_util::GetStringUTF16(text))
+-            : chrome::GetCleanText(
 -                  l10n_util::GetStringFUTF16(tooltip_id, shortcut_text));
 -    collapse_action->SetTooltipText(tooltip_text);
 +        ui::ImageModel::FromVectorIcon(kBoringShelfIcon, ui::kColorIcon));
@@ -101,7 +100,7 @@ diff --git a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc 
 diff --git a/chrome/browser/ui/views/tabs/common/BUILD.gn b/chrome/browser/ui/views/tabs/common/BUILD.gn
 --- a/chrome/browser/ui/views/tabs/common/BUILD.gn
 +++ b/chrome/browser/ui/views/tabs/common/BUILD.gn
-@@ -7,6 +7,7 @@
+@@ -7,6 +7,7 @@ import("//chrome/common/features.gni")
  
  source_set("common") {
    sources = [
@@ -109,7 +108,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/BUILD.gn b/chrome/browser/ui/vi
      "dragged_tabs_container.h",
      "pinned_tab_container_view.h",
      "root_tab_collection_node.h",
-@@ -47,6 +48,7 @@
+@@ -45,6 +46,7 @@ source_set("common") {
  
  source_set("impl") {
    sources = [
@@ -117,31 +116,6 @@ diff --git a/chrome/browser/ui/views/tabs/common/BUILD.gn b/chrome/browser/ui/vi
      "dragged_tabs_container.cc",
      "horizontal_tab_style_views.cc",
      "horizontal_tab_style_views.h",
-diff --git a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
---- a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
-+++ b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
-@@ -26,7 +26,10 @@
- #include "ui/views/view_utils.h"
- 
- namespace {
--constexpr int kTabPadding = 4;
-+// boring: 6, the gap between pinned tiles in the design (screen C09).
-+constexpr int kTabPadding = 6;
-+// boring: the wide list shows its pinned tiles four to a row.
-+constexpr int kBoringExpandedColumns = 4;
- }  // namespace
- 
- PinnedTabContainerView::PinnedTabContainerView(
-@@ -418,6 +421,9 @@
-                   static_cast<int>(std::floor((available_width - child_width) /
-                                               (child_width + kTabPadding)) +
-                                    1));
-+    if (collapse_state == tabs::VerticalTabStripCollapseState::kExpanded) {
-+      children_on_row = std::min(children_on_row, kBoringExpandedColumns);
-+    }
- 
-     // Allocate extra space to the tabs.
-     available_width -=
 diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
@@ -153,7 +127,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc b/chrome/brow
  #include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h"
  #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
  #include "chrome/browser/ui/views/tabs/common/tab_group_view.h"
-@@ -190,6 +191,16 @@
+@@ -190,6 +191,16 @@ TabStripView::TabStripView(TabCollectionNode* collection_node)
        views::ScrollView::ScrollWithLayers::kEnabled));
    SetScrollViewProperties(unpinned_tabs_scroll_view_);
  
@@ -173,7 +147,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc b/chrome/brow
 diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.h b/chrome/browser/ui/views/tabs/common/tab_strip_view.h
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view.h
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.h
-@@ -150,6 +150,9 @@
+@@ -149,6 +149,9 @@ class TabStripView final : public views::View,
    raw_ptr<views::ScrollView> unpinned_tabs_scroll_view_ = nullptr;
    raw_ptr<UnpinnedTabContainerView> unpinned_tabs_container_view_ = nullptr;
    raw_ptr<TabScrollButtonContainer> tab_scroll_button_container_ = nullptr;
@@ -181,12 +155,12 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.h b/chrome/brows
 +  raw_ptr<views::View> boring_pinned_heading_ = nullptr;
 +  raw_ptr<views::View> boring_open_heading_ = nullptr;
    bool is_collapsed_ = false;
+   int leading_overlap_ = 0;
  
-   // Used for seek time metrics from the time the mouse enters the tabstrip.
 diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
-@@ -259,11 +259,33 @@
+@@ -290,11 +290,33 @@ views::ProposedLayout TabStripViewLayout::CalculateVerticalLayout(
                                       unpinned_preferred_height != 0 &&
                                       is_collapsed;
  
@@ -221,11 +195,10 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc b/chro
      if (pinned_preferred_height != 0 && unpinned_preferred_height != 0) {
        remaining_height -= region_vertical_padding;
      }
-@@ -274,6 +296,17 @@
-     // Clamp the remaining height to 0 if we have less space.
+@@ -306,6 +328,17 @@ views::ProposedLayout TabStripViewLayout::CalculateVerticalLayout(
      remaining_height = std::max(remaining_height, 0);
    }
-+
+ 
 +  // boring: the "Pinned" heading, then the pinned container.
 +  if (pinned_heading) {
 +    layouts.child_layouts.emplace_back(
@@ -236,14 +209,14 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc b/chro
 +            : gfx::Rect());
 +  }
 +  y += pinned_heading_height;
- 
++
    // Place the pinned container.
    int pinned_container_height = pinned_preferred_height;
-@@ -316,6 +349,17 @@
-   }
+   if (size_bounds.height().is_bounded()) {
+@@ -348,6 +381,17 @@ views::ProposedLayout TabStripViewLayout::CalculateVerticalLayout(
    layouts.child_layouts.emplace_back(tabs_separator, should_show_separator,
                                       separator_bounds);
-+
+ 
 +  // boring: the "Open tabs" heading, above the whole list of tabs.
 +  if (open_heading) {
 +    layouts.child_layouts.emplace_back(
@@ -254,13 +227,14 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc b/chro
 +            : gfx::Rect());
 +  }
 +  y += open_heading_height;
- 
++
    // Place the unpinned container using the entire available width, we do not
    // inset the x value by `region_horizontal_padding` here because, when the tab
+   // strip is collapsed, tab groups need to draw the group colored line in this
 diff --git a/chrome/browser/ui/views/tabs/vertical/BUILD.gn b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
 --- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
 +++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
-@@ -7,6 +7,7 @@
+@@ -7,6 +7,7 @@ import("//chrome/common/features.gni")
  
  source_set("vertical") {
    sources = [
@@ -268,7 +242,7 @@ diff --git a/chrome/browser/ui/views/tabs/vertical/BUILD.gn b/chrome/browser/ui/
      "top_container_button.h",
      "vertical_tab_strip_bottom_container.h",
      "vertical_tab_strip_expand_on_hover_lock.h",
-@@ -37,6 +38,7 @@
+@@ -37,6 +38,7 @@ source_set("vertical") {
  
  source_set("impl") {
    sources = [
@@ -276,7 +250,7 @@ diff --git a/chrome/browser/ui/views/tabs/vertical/BUILD.gn b/chrome/browser/ui/
      "top_container_button.cc",
      "vertical_tab_strip_bottom_container.cc",
      "vertical_tab_strip_expand_on_hover_lock.cc",
-@@ -47,6 +49,7 @@
+@@ -47,6 +49,7 @@ source_set("impl") {
    ]
  
    deps = [
@@ -295,7 +269,7 @@ diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_con
  #include "chrome/browser/ui/views/tabs/shared/new_tab_button.h"
  #include "chrome/browser/ui/views/tabs/shared/tab_strip_flat_edge_button.h"
  #include "ui/actions/actions.h"
-@@ -40,6 +41,7 @@
+@@ -40,6 +41,7 @@ VerticalTabStripBottomContainer::VerticalTabStripBottomContainer(
            record_new_tab_button_pressed);
  
    new_tab_button_ = AddChildView(std::move(new_tab_button));
@@ -303,7 +277,7 @@ diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_con
  
    OnCollapseStateChanged(state_controller->GetCollapseState());
    collapsed_state_change_subscription_ =
-@@ -105,6 +107,21 @@
+@@ -105,6 +107,21 @@ void VerticalTabStripBottomContainer::UpdateButtonStyles(bool collapsed) {
    new_tab_button_->SetInsets(GetLayoutInsets(
        collapsed ? LayoutInset::VERTICAL_TAB_STRIP_BOTTOM_BUTTON_COLLAPSED
                  : LayoutInset::VERTICAL_TAB_STRIP_BOTTOM_BUTTON_UNCOLLAPSED));
@@ -336,7 +310,7 @@ diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_con
  
  namespace actions {
  class ActionItem;
-@@ -47,6 +48,8 @@
+@@ -47,6 +48,8 @@ class VerticalTabStripBottomContainer : public views::FlexLayoutView {
    raw_ptr<BrowserWindowInterface> browser_ = nullptr;
    raw_ptr<actions::ActionItem> root_action_item_ = nullptr;
    raw_ptr<TabStripFlatEdgeButton> new_tab_button_ = nullptr;
@@ -348,28 +322,179 @@ diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_con
 diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.cc b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.cc
 --- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.cc
 +++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.cc
-@@ -67,6 +67,10 @@
+@@ -64,14 +64,13 @@ VerticalTabStripTopContainer::VerticalTabStripTopContainer(
        combo_button_orientation_ = state_controller->IsCollapsed()
                                        ? views::LayoutOrientation::kVertical
                                        : views::LayoutOrientation::kHorizontal);
 +  // boring: side tabs keep only the Shelf button here (screen C09). Tab
-+  // search is in the Bar and on Ctrl+Shift+A. UpdateControlsVisibility
-+  // keeps them hidden.
++  // search is in the Bar and on Ctrl+Shift+A. The layout below keeps the
++  // combo button hidden, with no room for it, and there is no segmented
++  // control.
 +  combo_button_->SetVisible(false);
  
    if (organizer_panel::IsOrganizerPanelFeatureEnabled()) {
-     segmented_control_ = AddChildView(
-@@ -598,6 +602,13 @@
-       combo_button_->SetVisible(true);
+-    if (organizer_panel::IsOrganizerPanelSegmentationControlEnabled()) {
+-      segmented_control_ = AddChildView(
+-          std::make_unique<VerticalTabStripSegmentedControl>(browser_));
+-      segmented_control_->SetVisible(false);
+-    }
+-
+     auto invalidate_layout = base::BindRepeating(
+         &VerticalTabStripTopContainer::InvalidateLayout, base::Unretained(this),
+         /*avoid_propagate_during_layout=*/false);
+@@ -125,8 +124,11 @@ views::ProposedLayout VerticalTabStripTopContainer::CalculateProposedLayout(
+       state_controller_ ? state_controller_->GetUncollapsedWidth() : 0;
+   const bool is_expand_on_hover =
+       state_controller_ && state_controller_->IsExpandOnHoverEnabled();
++  // boring: there is a trailing control to keep in place only with a
++  // segmented control.
+   const bool keep_horizontal_layout =
+       (is_collapsed || is_collapsing) && is_expand_on_hover &&
++      segmented_control_ &&
+       organizer_panel::IsOrganizerPanelFeatureEnabled();
+   const bool show_segmented_control =
+       ShouldShowSegmentedControl(available_width);
+@@ -135,10 +137,10 @@ views::ProposedLayout VerticalTabStripTopContainer::CalculateProposedLayout(
+ 
+   // Once the available width is below the collapse snap width, we update the
+   // orientation in order to have smooth transition during animation.
++  // boring: being collapsed only mattered to the combo button.
+   if (!keep_horizontal_layout &&
+       (trailing_control_width >= available_width ||
+-       available_width < tabs::kVerticalTabStripCollapseSnapWidth ||
+-       is_collapsed)) {
++       available_width < tabs::kVerticalTabStripCollapseSnapWidth)) {
+     combo_button_orientation_ = views::LayoutOrientation::kVertical;
+     int current_y = 0;
+ 
+@@ -171,51 +173,10 @@ views::ProposedLayout VerticalTabStripTopContainer::CalculateProposedLayout(
+       current_y += pref_size.height();
+     }
+ 
++    // boring: see the constructor.
+     if (combo_button_) {
+-      // In the case that neither of the combo button components are visible, we
+-      // do not want to add any extra padding to the top container.
+-      bool start_button_visible = combo_button_->start_button() &&
+-                                  combo_button_->start_button()->GetVisible();
+-      bool end_button_visible = combo_button_->end_button() &&
+-                                combo_button_->end_button()->GetVisible();
+-      if (start_button_visible || end_button_visible) {
+-        current_y += GetLayoutConstant(
+-            LayoutConstant::kVerticalTabStripCollapsedVerticalPadding);
+-
+-        const gfx::Size pref_size =
+-            combo_button_->GetPreferredSizeForOrientation(
+-                combo_button_orientation_);
+-
+-        const int kComboButtonCollapsedPadding = GetLayoutConstant(
+-            LayoutConstant::kVerticalTabStripFlatEdgeButtonPadding);
+-
+-        // When collapsed the combo button should fill the width (excluding
+-        // padding), this is especially relevant when in the expand-on-hover
+-        // state.
+-        int width =
+-            is_collapsed
+-                ? (host_size.width() - (2 * kComboButtonCollapsedPadding))
+-                : pref_size.width();
+-        int padding = is_collapsed
+-                          ? kComboButtonCollapsedPadding
+-                          : std::max(0, (host_size.width() - width) / 2);
+-        gfx::Rect bounds(padding, current_y, width, pref_size.height());
+-        layout.child_layouts.emplace_back(combo_button_.get(),
+-                                          /*visible=*/true, bounds);
+-        host_size.SetToMax(gfx::Size(bounds.right(), 0));
+-
+-        current_y +=
+-            pref_size.height() +
+-            GetLayoutConstant(
+-                LayoutConstant::kVerticalTabStripCollapsedVerticalPadding);
+-      } else {
+-        layout.child_layouts.emplace_back(combo_button_.get(),
+-                                          /*visible=*/true);
+-        if (caption_button_width_ != 0) {
+-          current_y += GetLayoutConstant(
+-              LayoutConstant::kVerticalTabStripCollapsedVerticalPadding);
+-        }
+-      }
++      layout.child_layouts.emplace_back(combo_button_.get(),
++                                        /*visible=*/false);
+     }
+ 
+     host_size.SetToMax(gfx::Size(0, current_y));
+@@ -311,22 +272,10 @@ views::ProposedLayout VerticalTabStripTopContainer::CalculateProposedLayout(
+       layout.child_layouts.emplace_back(segmented_control_.get(), visible,
+                                         bounds);
+     }
++    // boring: see the constructor.
+     if (combo_button_) {
+-      const bool visible = !hide_trailing_control && !show_segmented_control;
+-      gfx::Rect bounds;
+-      if (visible) {
+-        const gfx::Size pref_size =
+-            combo_button_->GetPreferredSizeForOrientation(
+-                combo_button_orientation_);
+-        right_alignment -= pref_size.width();
+-        bounds =
+-            gfx::Rect(wrap_during_animation ? 0 : right_alignment,
+-                      wrap_during_animation
+-                          ? current_y
+-                          : std::max(0, y_baseline - pref_size.height() / 2),
+-                      pref_size.width(), pref_size.height());
+-      }
+-      layout.child_layouts.emplace_back(combo_button_.get(), visible, bounds);
++      layout.child_layouts.emplace_back(combo_button_.get(),
++                                        /*visible=*/false);
      }
    }
-+  // boring: see the constructor.
-+  if (segmented_control_) {
-+    segmented_control_->SetVisible(false);
-+  }
-+  if (combo_button_) {
-+    combo_button_->SetVisible(false);
-+  }
+ 
+@@ -524,10 +473,7 @@ gfx::Size VerticalTabStripTopContainer::GetTrailingControlPreferredSize(
+   if (show_segmented_control && segmented_control_) {
+     return segmented_control_->GetPreferredSize();
+   }
+-  if (combo_button_) {
+-    return combo_button_->GetPreferredSizeForOrientation(
+-        views::LayoutOrientation::kHorizontal);
+-  }
++  // boring: the combo button is never shown, so it needs no room.
+   return gfx::Size();
  }
  
- BEGIN_METADATA(VerticalTabStripTopContainer)
+diff --git a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h
+--- a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h
++++ b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h
+@@ -58,7 +58,8 @@ class PinnedTabContainerView
+   friend class PinnedTabContainerViewVerticalLayout;
+   friend class PinnedTabContainerViewHorizontalLayout;
+ 
+-  static constexpr int kTabPadding = 4;
++  // boring: 6, the gap between pinned tiles in the design (screen C09).
++  static constexpr int kTabPadding = 6;
+ 
+   // DraggedTabsContainer:
+   views::ScrollView* GetScrollViewForContainer() const override;
+diff --git a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view_vertical_layout.cc b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view_vertical_layout.cc
+--- a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view_vertical_layout.cc
+@@ -17,6 +17,11 @@
+ #include "ui/views/layout/proposed_layout.h"
+ #include "ui/views/view.h"
+ 
++namespace {
++// boring: the wide list shows its pinned tiles four to a row.
++constexpr int kBoringExpandedColumns = 4;
++}  // namespace
++
+ PinnedTabContainerViewVerticalLayout::PinnedTabContainerViewVerticalLayout() =
+     default;
+ PinnedTabContainerViewVerticalLayout::~PinnedTabContainerViewVerticalLayout() =
+@@ -99,6 +104,9 @@ PinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+                                       (child_width +
+                                        PinnedTabContainerView::kTabPadding)) +
+                            1));
++    if (collapse_state == tabs::VerticalTabStripCollapseState::kExpanded) {
++      children_on_row = std::min(children_on_row, kBoringExpandedColumns);
++    }
+ 
+     // Allocate extra space to the tabs.
+     available_width -=

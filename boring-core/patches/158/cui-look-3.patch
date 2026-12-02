@@ -1,7 +1,7 @@
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -17952,8 +17952,9 @@
+@@ -18033,8 +18033,9 @@ Please help our engineers fix this problem. Tell us what happened right before y
      </if>
  
      <!-- Automation infobar -->
@@ -47,7 +47,7 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.c
 diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
 --- a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
 +++ b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
-@@ -17,6 +17,8 @@
+@@ -17,6 +17,8 @@ export function getHtml(this: SettingsAppearancePageElement) {
      <div class="boring-subline">
        How the browser looks. Changes apply straight away.
      </div>
@@ -56,7 +56,7 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.h
      <div id="colorSchemeModeRow" class="cr-row first"
          ?hidden="${!this.showColorSchemeMode_()}">
        <div id="colorSchemeModeLabel" class="flex cr-padded-text">
-@@ -82,10 +84,14 @@
+@@ -82,10 +84,14 @@ export function getHtml(this: SettingsAppearancePageElement) {
          </div>
        </div>
      ` : ''}
@@ -73,18 +73,18 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.h
        </div>
        <settings-dropdown-menu id="tabStripPosition" label="Tabs"
            pref-key="vertical_tabs.enabled"
-@@ -163,6 +169,7 @@
-           @click="${this.onCustomizeToolbarClick_}">
+@@ -164,6 +170,7 @@ export function getHtml(this: SettingsAppearancePageElement) {
          Customize
        </cr-button>
-+    </div>
      </div>
++    </div>
      <!-- boring: cui-settings, no Theme row (ledger item 41): a store theme
           would switch our palette off. -->
+     <div class="hr"
 diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chrome/browser/resources/settings/settings_ui/settings_ui.css
 --- a/chrome/browser/resources/settings/settings_ui/settings_ui.css
 +++ b/chrome/browser/resources/settings/settings_ui/settings_ui.css
-@@ -215,6 +215,9 @@
+@@ -215,6 +215,9 @@ cr-toolbar:not([narrow]) {
  }
  
  #container {
@@ -94,7 +94,7 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
    display: flex;
    flex: 1;
    overflow: auto;
-@@ -234,6 +237,8 @@
+@@ -234,6 +237,8 @@ cr-toolbar:not([narrow]) {
   * by its labels changed width when the selected label turned
   * semibold (205px to 209px), which moved the whole page. */
  #left {
@@ -106,7 +106,7 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_constants.cc
 --- a/chrome/browser/ui/layout_constants.cc
 +++ b/chrome/browser/ui/layout_constants.cc
-@@ -86,7 +86,9 @@
+@@ -86,7 +86,9 @@ int GetLayoutConstant(LayoutConstant constant) {
      case LayoutConstant::kLocationBarTrailingDecorationInnerPadding:
        return touch_ui ? 3 : 8;
      case LayoutConstant::kLocationBarHeight:
@@ -117,7 +117,7 @@ diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_co
      // LINT.IfChange(LocationBarIconSize)
      case LayoutConstant::kLocationBarIconSize:
        return touch_ui ? 20 : 16;
-@@ -257,9 +259,9 @@
+@@ -257,9 +259,9 @@ gfx::Insets GetLayoutInsets(LayoutInset inset) {
        }
  
      case TOOLBAR_INTERIOR_MARGIN:
@@ -132,27 +132,27 @@ diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_co
 diff --git a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
 --- a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
 +++ b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
-@@ -124,7 +124,12 @@
+@@ -124,7 +124,12 @@ bool ChromeLocationBarModelDelegate::ShouldDisplayURL() const {
    const auto is_ntp = [](const GURL& url) {
      return (url.SchemeIs(content::kChromeUIScheme) &&
-             url.GetHost() == chrome::kChromeUINewTabHost) ||
+             url.host() == chrome::kChromeUINewTabHost) ||
 -           url.spec() == chrome::kChromeUISplitViewNewTabPageURL;
 +           url.spec() == chrome::kChromeUISplitViewNewTabPageURL ||
 +           // boring: our new tab page (newtab-default.patch) hides its
 +           // address the same way, so a new tab shows the empty field and
 +           // its placeholder (screen C01). Only the browser serves it.
 +           (url.SchemeIs(content::kChromeUIScheme) &&
-+            url.GetHost() == "boring-newtab");
++            url.host() == "boring-newtab");
    };
  
    GURL url = entry->GetURL();
 diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
 --- a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
 +++ b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
-@@ -1170,8 +1170,9 @@
+@@ -1170,8 +1170,9 @@ void BookmarkBarView::BookmarkMergedSurfaceServiceLoaded() {
    // There should be no buttons. If non-zero it means we didn't properly clear
    // things. The actual bookmark buttons are added from Layout().
-   DCHECK(bookmark_buttons_.empty());
+   CHECK(bookmark_buttons_.empty(), base::NotFatalUntil::M162);
 -  const std::u16string all_bookmarks_button_text =
 -      l10n_util::GetStringUTF16(IDS_BOOKMARKS_ALL_BOOKMARKS);
 +  // boring: the bar's own button reads "All bookmarks" (screen C14); the
@@ -164,7 +164,7 @@ diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/bro
 diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/ui/views/chrome_layout_provider.cc
 --- a/chrome/browser/ui/views/chrome_layout_provider.cc
 +++ b/chrome/browser/ui/views/chrome_layout_provider.cc
-@@ -359,7 +359,8 @@
+@@ -360,7 +360,8 @@ views::ShapeSysTokens GetShapeSysToken(views::ShapeContextToken id) {
             views::ShapeSysTokens::kMediumSmall},
            {kActionAppMenuBlockEntryCornerRadius,
             views::ShapeSysTokens::kMediumSmall},
@@ -177,7 +177,7 @@ diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/
 diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
 --- a/chrome/browser/ui/views/frame/BUILD.gn
 +++ b/chrome/browser/ui/views/frame/BUILD.gn
-@@ -562,7 +562,14 @@
+@@ -551,7 +551,14 @@ source_set("horizontal_tab_strip_region_view") {
  
  source_set("vertical_tab_strip_region_view") {
    public = [ "vertical_tab_strip_region_view.h" ]
@@ -193,7 +193,7 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
    public_deps = [
      ":base_tab_strip_region_view",
      "//base",
-@@ -605,6 +612,13 @@
+@@ -594,6 +601,13 @@ source_set("vertical_tab_strip_region_view") {
      "//ui/base/dragdrop:types",
      "//ui/compositor",
      "//ui/display",
@@ -218,7 +218,7 @@ diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/c
  #include "chrome/browser/ui/views/frame/base_tab_strip_region_view.h"
  #include "chrome/browser/ui/views/frame/browser_view.h"
  #include "chrome/browser/ui/views/frame/custom_corners_background.h"
-@@ -189,6 +190,13 @@
+@@ -190,6 +191,13 @@ VerticalTabStripRegionView::VerticalTabStripRegionView(
                LayoutConstant::kVerticalTabStripCollapsedVerticalPadding),
            region_horizontal_padding, 0, region_horizontal_padding));
  
@@ -252,7 +252,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
  #include "ui/views/accessibility/view_accessibility.h"
  #include "ui/views/animation/ink_drop.h"
  #include "ui/views/background.h"
-@@ -213,6 +216,47 @@
+@@ -213,6 +216,47 @@ TabGroupHeaderView::TabGroupHeaderView(
      collapse_icon_->SetVisible(!delegate_->IsGroupFocused());
    }
  
@@ -300,7 +300,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
    sync_icon_->SetProperty(views::kMarginsKey,
                            gfx::Insets::TLBR(0, 0, 0, kSyncIconLabelPadding));
    attention_indicator_->SetProperty(
-@@ -568,7 +612,22 @@
+@@ -575,7 +619,22 @@ void TabGroupHeaderView::OnDataChanged(
    SetHoverCardDataFrom(tab_group_data);
  }
  
@@ -323,7 +323,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
    if (delegate_->IsValid() && delegate_->GetTabGroup().is_ephemeral()) {
      const int tab_count = delegate_->GetTabGroup().tab_count();
      group_header_label_->SetText(l10n_util::GetPluralStringFUTF16(
-@@ -690,6 +749,14 @@
+@@ -697,6 +756,14 @@ void TabGroupHeaderView::UpdateColors() {
    }
  
    // Update background.
@@ -341,21 +341,21 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
 diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.h b/chrome/browser/ui/views/tabs/common/tab_group_header_view.h
 --- a/chrome/browser/ui/views/tabs/common/tab_group_header_view.h
 +++ b/chrome/browser/ui/views/tabs/common/tab_group_header_view.h
-@@ -164,6 +164,10 @@
+@@ -167,6 +167,10 @@ class TabGroupHeaderView : public views::FlexLayoutView,
+   const raw_ptr<views::ImageView> attention_indicator_ = nullptr;
    const raw_ptr<views::LabelButton> editor_bubble_button_ = nullptr;
- 
    const raw_ptr<views::ImageView> collapse_icon_ = nullptr;
 +  // boring: side tabs only, "N tabs" at the right of the group's heading
 +  // row, in the quiet ink (screen C09).
 +  raw_ptr<views::Label> boring_count_label_ = nullptr;
 +  void BoringUpdateCount();
-   const raw_ref<Delegate> delegate_;
-   const TabStripOrientation orientation_;
  
+   std::unique_ptr<ExpandOnHoverLock> expand_on_hover_lock_;
+   std::unique_ptr<TabHoverCardController::ScopedHideHoverCardLock>
 diff --git a/chrome/browser/ui/views/tabs/common/tab_group_view.cc b/chrome/browser/ui/views/tabs/common/tab_group_view.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_group_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_group_view.cc
-@@ -278,7 +278,9 @@
+@@ -300,7 +300,9 @@ void TabGroupView::AttachChildView(std::unique_ptr<views::View> child_view,
    }
    layout_manager_->AnimateAndReparentView(std::move(child_view),
                                            previous_bounds_in_screen);
@@ -366,7 +366,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_view.cc b/chrome/brow
      group_header_->OnTabCountChanged();
    }
  }
-@@ -291,7 +293,8 @@
+@@ -313,7 +315,8 @@ std::unique_ptr<views::View> TabGroupView::DetachChildView(
      child_view->SetVisible(true);
    }
    auto removed = RemoveChildViewT(child_view);
@@ -379,7 +379,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_view.cc b/chrome/brow
 diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
-@@ -197,8 +197,8 @@
+@@ -197,8 +197,8 @@ TabStripView::TabStripView(TabCollectionNode* collection_node)
      // them.
      boring_pinned_heading_ =
          AddChildView(std::make_unique<BoringSideTabHeading>(u"Pinned"));
@@ -393,7 +393,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc b/chrome/brow
 diff --git a/chrome/browser/ui/views/tabs/common/tab_view.cc b/chrome/browser/ui/views/tabs/common/tab_view.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
-@@ -1230,9 +1230,10 @@
+@@ -1241,9 +1241,10 @@ void TabView::UpdateBorder() {
        SetBorder(views::CreateEmptyBorder(gfx::Insets(GetLayoutConstant(
            LayoutConstant::kVerticalTabPinnedBorderThickness))));
      } else {
@@ -405,7 +405,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_view.cc b/chrome/browser/ui
            IsFrameActive() ? kColorVerticalTabPinnedOutline
                            : kColorTabDividerFrameInactive));
      }
-@@ -1409,6 +1410,8 @@
+@@ -1420,6 +1421,8 @@ void TabView::UpdateHoverCard(HoverCardAnchorTarget* target,
  SkScalar TabView::GetCornerRadius() const {
    return SkIntToScalar(
        GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius) +
@@ -417,15 +417,15 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_view.cc b/chrome/browser/ui
 diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
 --- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
-@@ -6,6 +6,7 @@
- 
+@@ -7,6 +7,7 @@
  #include "chrome/browser/ui/layout_constants.h"
  #include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 +#include "chrome/browser/ui/views/tabs/common/boring_side_tab_heading.h"  // boring
  #include "chrome/browser/ui/views/tabs/common/dragged_tabs_container.h"
  #include "chrome/browser/ui/views/tabs/common/split_tab_view.h"
  #include "chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.h"
-@@ -99,6 +100,14 @@
+@@ -109,6 +110,14 @@ UnpinnedTabContainerView::UnpinnedTabContainerView(
    SetEventTargeter(std::make_unique<views::ViewTargeter>(
        std::make_unique<UnpinnedTabContainerViewTargeter>(this)));
  
@@ -443,7 +443,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc 
 diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
 --- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
 +++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
-@@ -90,6 +90,11 @@
+@@ -107,6 +107,11 @@ class UnpinnedTabContainerView
  
    const raw_ref<TabCollectionAnimatingLayoutManager> layout_manager_;
  
@@ -453,19 +453,20 @@ diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h b
 +  raw_ptr<views::View> boring_open_heading_ = nullptr;
 +
    base::CallbackListSubscription node_destroyed_subscription_;
+   base::CallbackListSubscription collapsed_state_changed_subscription_;
  };
- 
-diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_layout.cc b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_layout.cc
---- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_layout.cc
-+++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_layout.cc
-@@ -242,7 +242,64 @@
+diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
+@@ -82,7 +82,64 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
    const int horizontal_padding =
        GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
  
 +  // boring: the "Open tabs" heading (screen C09) goes above the first loose
 +  // tab after the last group, else above the first loose tab; never while the
 +  // list is narrow, in a focused group, or with no loose tab to head.
-+  views::View* const boring_heading = tab_container_view->boring_open_heading_;
++  views::View* const boring_heading =
++      UnpinnedTabContainerView().boring_open_heading_;
 +  const views::View* boring_heading_before = nullptr;
 +  if (boring_heading &&
 +      collapse_state == tabs::VerticalTabStripCollapseState::kExpanded &&
@@ -474,8 +475,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_lay
 +    const views::View* first_loose_after_group = nullptr;
 +    bool seen_group = false;
 +    for (const views::View* child : children) {
-+      if (!IsChildVisibleInContainer(tab_container_view, focused_group_id,
-+                                     child)) {
++      if (!IsChildVisibleInContainer(focused_group_id, child)) {
 +        continue;
 +      }
 +      if (views::AsViewClass<TabGroupView>(child)) {
@@ -523,7 +523,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_lay
      int x =
          views::AsViewClass<TabGroupView>(child) &&
                  collapse_state != tabs::VerticalTabStripCollapseState::kExpanded
-@@ -293,6 +350,13 @@
+@@ -133,6 +190,13 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
      height -= kTabVerticalPadding;
    }
  
@@ -534,23 +534,23 @@ diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_lay
 +        boring_heading, false, gfx::Rect(horizontal_padding, 0, 0, 0));
 +  }
 +
-   if (tab_container_view->IsHandlingDrag()) {
-     dragged_view_bottom = tab_container_view->GetDraggingViewsBounds().bottom();
-     if (size_bounds.height().is_bounded()) {
+   if (UnpinnedTabContainerView().IsHandlingDrag()) {
+     dragged_view_bottom =
+         UnpinnedTabContainerView().GetDraggingViewsBounds().bottom();
 diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
 --- a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
 +++ b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
-@@ -240,8 +240,13 @@
+@@ -240,8 +240,13 @@ TabStyle::TabSelectionState VerticalTabStyleViews::GetSelectionState() const {
  }
  
  SkScalar VerticalTabStyleViews::GetCornerRadius() const {
+-  return SkIntToScalar(
 +  // boring: a pinned tile's corners are 8 as drawn (screen C09); rows keep
 +  // the constant's 7, which the top tabs share.
 +  const int boring_radius =
-+      GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius) +
+       GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius) +
 +      (delegate_->IsPinned() && !delegate_->IsSplit() ? 1 : 0);
-   return SkIntToScalar(
--      GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius) +
++  return SkIntToScalar(
 +      boring_radius +
        (delegate_->IsSplit() ? delegate_->GetView()->GetInsets().height() : 0));
  }
