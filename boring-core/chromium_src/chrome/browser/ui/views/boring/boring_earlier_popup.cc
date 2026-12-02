@@ -23,6 +23,7 @@
 #include "ui/gfx/font_list.h"
 #include "ui/views/border.h"
 #include "ui/views/controls/button/label_button.h"
+#include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/controls/separator.h"
 #include "ui/views/layout/box_layout.h"
@@ -92,6 +93,8 @@ std::unique_ptr<views::LabelButton> MakeTextButton(
   // 8 beside the words, as drawn (screen C08), so in the side tabs list
   // they start where the headings and the rows' icons do.
   button->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(0, 8)));
+  // The ring has the corners of the rows' above them.
+  views::InstallRoundRectHighlightPathGenerator(button.get(), gfx::Insets(), 7);
   return button;
 }
 
@@ -248,12 +251,17 @@ void BoringEarlierPopup::Rebuild() {
   line->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(6, 0, 0, 0)));
   auto* footer = contents_->AddChildView(std::make_unique<views::View>());
   auto* box = footer->SetLayoutManager(std::make_unique<views::BoxLayout>(
-      views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(0, 4), 8));
+      views::BoxLayout::Orientation::kHorizontal,
+      // 6 above, so the words stand as far from the line as from the card's
+      // edge, which has kMargin more. With the 8 a text button has beside its
+      // words, the first starts where the headings do and the last ends where
+      // the rows' site names do.
+      gfx::Insets::TLBR(6, 2, 0, 0), 8));
   box->set_cross_axis_alignment(views::BoxLayout::CrossAxisAlignment::kCenter);
   if (confirming_) {
     auto* ask = AddLabel(
         footer, BoringEarlierClearQuestion(total), 12, gfx::Font::Weight::NORMAL, kColorBoringShelfText,
-        gfx::Insets::VH(4, 0));
+        gfx::Insets::TLBR(4, 8, 4, 0));
     ask->SetMultiLine(true);
     box->SetFlexForView(ask, 1);
     footer->AddChildView(MakeTextButton(

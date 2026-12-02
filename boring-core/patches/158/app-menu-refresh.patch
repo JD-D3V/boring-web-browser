@@ -231,31 +231,44 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
  
    int32_t types = views::MenuRunner::HAS_MNEMONICS;
    if (for_drop()) {
-@@ -1085,6 +1088,11 @@ bool AppMenu::IsShowing() const {
+@@ -1085,17 +1088,23 @@ bool AppMenu::IsShowing() const {
  }
  
  const gfx::FontList* AppMenu::GetLabelFontList(int command_id) const {
 +  // boring: the main menu's own headings (boring::StyleAppMenu gives them
-+  // this id) are small and quiet. Titles in submenus keep the look below.
++  // this id) are small and quiet, and so are the titles in its submenus.
 +  if (command_id == boring::kAppMenuHeadingId) {
 +    return &boring::AppMenuHeadingFont();
 +  }
    ui::MenuModel* model = model_;
    size_t index = 0;
    ui::MenuModel::GetModelAndIndexForCommandId(command_id, &model, &index);
-@@ -1096,6 +1104,11 @@ const gfx::FontList* AppMenu::GetLabelFontList(int command_id) const {
+   if (model->GetTypeAt(index) == ui::MenuModel::TYPE_TITLE) {
+-    return &views::TypographyProvider::Get().GetFont(
+-        views::style::CONTEXT_LABEL, views::style::STYLE_HEADLINE_5);
++    return &boring::AppMenuHeadingFont();
+   }
+   return model->GetLabelFontListAt(index);
  }
  
  std::optional<SkColor> AppMenu::GetLabelColor(int command_id) const {
-+  // boring: the main menu's headings are in the colour of the shortcuts.
-+  if (command_id == boring::kAppMenuHeadingId) {
-+    return root_->GetSubmenu()->GetColorProvider()->GetColor(
-+        ui::kColorMenuItemForegroundSecondary);
-+  }
++  // boring: the headings, here and in the submenus, are in the colour of the
++  // shortcuts.
    // Only return a color if there's a font list - otherwise this method will
    // return a color for every recent tab item, not just the header.
    // Ensure that we call GetColor() using the `root_`'s SubmenuView as this is
-@@ -1248,7 +1261,9 @@ bool AppMenu::IsCommandEnabled(int command_id) const {
+@@ -1106,9 +1115,7 @@ std::optional<SkColor> AppMenu::GetLabelColor(int command_id) const {
+   return GetLabelFontList(command_id)
+              ? std::make_optional(
+                    root_->GetSubmenu()->GetColorProvider()->GetColor(
+-                       views::TypographyProvider::Get().GetColorId(
+-                           views::style::CONTEXT_MENU,
+-                           views::style::STYLE_PRIMARY)))
++                       ui::kColorMenuItemForegroundSecondary))
+              : std::nullopt;
+ }
+ 
+@@ -1248,7 +1255,9 @@ bool AppMenu::IsCommandEnabled(int command_id) const {
    // (increment/decrement/reset) and extension toolbar view are always enabled.
    // The child views of these items enabled state updates appropriately.
    if (command_id == AppMenuModel::kEditMenuPlaceholder ||
@@ -266,7 +279,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
      return true;
    }
  
-@@ -1286,7 +1301,9 @@ void AppMenu::ExecuteCommand(int command_id, int mouse_event_flags) {
+@@ -1286,7 +1295,9 @@ void AppMenu::ExecuteCommand(int command_id, int mouse_event_flags) {
    }
  
    if (command_id == AppMenuModel::kEditMenuPlaceholder ||
@@ -277,7 +290,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
      // These items are represented by child views. If ExecuteCommand is invoked
      // it means the user clicked on the area around the buttons and we should
      // not do anyting.
-@@ -1322,7 +1339,9 @@ bool AppMenu::GetAccelerator(int command_id,
+@@ -1322,7 +1333,9 @@ bool AppMenu::GetAccelerator(int command_id,
    }
  
    if (command_id == AppMenuModel::kEditMenuPlaceholder ||
@@ -288,7 +301,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
      // These have special child views; don't show the accelerator for them.
      return false;
    }
-@@ -1448,6 +1467,11 @@ bool AppMenu::ShouldTryPositioningBesideAnchor() const {
+@@ -1448,6 +1461,11 @@ bool AppMenu::ShouldTryPositioningBesideAnchor() const {
    return false;
  }
  
@@ -300,7 +313,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
  void AppMenu::BookmarkMergedSurfaceServiceChanged() {
    CHECK(bookmark_menu_delegate_.get(), base::NotFatalUntil::M162);
    if (!bookmark_menu_delegate_->is_mutating_model()) {
-@@ -1627,6 +1651,16 @@ void AppMenu::PopulateMenu(MenuItemView* parent, MenuModel* model) {
+@@ -1627,6 +1645,16 @@ void AppMenu::PopulateMenu(MenuItemView* parent, MenuModel* model) {
          break;
        }
  

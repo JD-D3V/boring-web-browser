@@ -333,9 +333,25 @@ select#font-family-selection:focus {
 /* Calm, readable, roomy. Modeled on the best paper-like readers.      */
 /* ------------------------------------------------------------------ */
 
+/* Light and dark are the design's page, ink, quiet ink, line and edge (the
+ * TOKENS rows in boring_color_mixer.cc), as on the new tab page. The page is
+ * the article's site to the browser, so it cannot read the window's own. */
 :root {
   --boring-serif: Georgia, 'Times New Roman', serif;
   --boring-sans: system-ui, 'Segoe UI', Roboto, sans-serif;
+  --boring-accent: #4f46e5;
+  --boring-paper: #fff;
+  --boring-muted: #5d5a54;
+  --boring-edge: #8a867d;
+}
+
+/* On the root, so the window's scroll bar is dark too. */
+:root:has(body.dark) {
+  --boring-accent: #9b98ff;
+  --boring-paper: #20201e;
+  --boring-muted: #a9a79f;
+  --boring-edge: #77756d;
+  color-scheme: dark;
 }
 
 body {
@@ -372,7 +388,7 @@ body.monospace { font-family: ui-monospace, Consolas, monospace; }
 }
 
 #boring-read-time {
-  color: #5d6966;
+  color: var(--boring-muted);
   font-size: 0.85em;
   margin: 0.4em 0 0;
 }
@@ -422,15 +438,13 @@ body.monospace { font-family: ui-monospace, Consolas, monospace; }
 
 /* Page colors. The sepia option is warm, the dark option is easy on
  * OLED screens without being pure black behind text blocks. */
-body.light { background-color: #faf9f6; color: #242e2d; }
+body.light { background-color: #f8f7f4; color: #1f1e1c; }
 body.sepia { background-color: #f4ecd8; color: #433422; }
-body.dark { background-color: #1c2422; color: #e8ede7; }
+body.dark { background-color: #151514; color: #ecebe7; }
 
-body.dark #boring-read-time { color: #adb9b2; }
 body.sepia #boring-read-time { color: #69563d; }
-body.light #content a { color: #176b5b; }
-
-body.dark #content a { color: #92d4bb; }
+body.light #content a { color: var(--boring-accent); }
+body.dark #content a { color: var(--boring-accent); }
 body.sepia #content a { color: #7a5c1e; }
 
 /* The settings button reads Aa like a proper reader. */
@@ -454,19 +468,18 @@ body.sepia #content a { color: #7a5c1e; }
   padding: 3px 10px;
 }
 
-/* As high as what is in it, and 12px under the Aa button, which ends 44px
- * down the page. Its right edge is the button's, which is the text column's:
- * half of what 608px of text leaves, or the 3% and 16px beside a narrower
- * column, as long as a 320px box keeps 12px on its left. */
+/* As high as what is in it, 12px under the Aa button and ending where the
+ * button does. The script says where that is as the box opens
+ * (boringPlaceSettings), so the box stays put while the slider makes the
+ * column wider under it. */
 #settings-dialog {
   border-radius: 12px;
   bottom: auto;
   font-family: var(--boring-sans);
   height: fit-content;
   line-height: 20px;
-  margin-block: 56px 0;
-  margin-inline: auto
-      max(12px, min(3% + 16px, 100% - 332px), (100% - 608px) / 2);
+  margin-block: var(--boring-box-top, 56px) 0;
+  margin-inline: auto var(--boring-box-end, 12px);
   max-width: calc(100% - 24px);
   padding-top: 24px;
 }
@@ -478,38 +491,109 @@ body.sepia #content a { color: #7a5c1e; }
   margin: 0;
 }
 
+#settings-dialog {
+  background-color: var(--boring-paper);
+  color: #1f1e1c;
+}
+
 body.dark #settings-dialog {
-  background-color: #252e2b;
-  color: #e8ede7;
+  color: #ecebe7;
 }
 
-/* Native select arrow back, since the icon font is gone. */
+/* The icon font is gone, so the arrow is drawn: 12px from the end, as the
+ * word is from the start. */
 select#font-family-selection {
-  -webkit-appearance: auto;
-  appearance: auto;
-  border-radius: 8px;
+  border-color: var(--boring-edge);
+  border-radius: 7px;
+  padding-inline: 11px 30px;
 }
 
-body.dark select#font-family-selection {
-  background-color: #202124;
-  color: #d8d8d8;
+select#font-family-selection option {
+  background-color: var(--boring-paper);
+}
+
+.font-family-container::after {
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  content: '';
+  height: 6px;
+  inset-block-start: 11px;
+  inset-inline-end: 14px;
+  pointer-events: none;
+  position: absolute;
+  transform: rotate(45deg);
+  width: 6px;
 }
 
 /* Theme swatches show their real page color. */
-.theme-option input[type='radio'].light { background-color: #faf9f6; }
+.theme-option input[type='radio'].light { background-color: #f8f7f4; }
 .theme-option input[type='radio'].sepia { background-color: #f4ecd8; }
-.theme-option input[type='radio'].dark { background-color: #1c2422; }
+.theme-option input[type='radio'].dark { background-color: #151514; }
+
+/* The one in use has a ring, and the tick in the middle of it. */
+.theme-option input[type='radio'],
+.theme-option input[type='radio']:focus {
+  border: 1px solid var(--boring-edge);
+}
+
+.theme-option input[type='radio']:checked {
+  outline: 2px solid var(--boring-accent);
+  outline-offset: 2px;
+}
+
+.theme-option input[type='radio']:focus-visible {
+  box-shadow: 0 0 0 7px color-mix(in srgb, var(--boring-accent) 25%, transparent);
+}
+
+.theme-option input[type='radio']:checked + .checkmark {
+  display: block;
+  height: 32px;
+  inset: 0;
+  pointer-events: none;
+  width: 32px;
+}
 
 .checkmark span {
-  background-color: white;
-  border-radius: 50%;
-  color: rgb(26, 115, 232);
+  color: #1f1e1c;
   display: block;
-  font-size: 13px;
-  height: 16px;
-  line-height: 16px;
+  font-size: 15px;
+  line-height: 32px;
   text-align: center;
-  width: 16px;
+}
+
+.dark + .checkmark span {
+  color: #ecebe7;
+}
+
+/* The slider is as wide as the row above it, and in the accent. */
+#font-size-wrapper {
+  padding: 0;
+}
+
+#font-size-selection::-webkit-slider-thumb {
+  background-color: var(--boring-accent);
+}
+
+#font-size-selection:focus::-webkit-slider-thumb {
+  box-shadow: 0 0 0 11px color-mix(in srgb, var(--boring-accent) 20%, transparent);
+}
+
+#font-size-selection::-webkit-slider-runnable-track {
+  --boring-rest: color-mix(in srgb, var(--boring-accent) 25%, transparent);
+  background: linear-gradient(
+    to right,
+    var(--boring-accent),
+    var(--boring-accent) var(--fontSizePercent),
+    var(--boring-rest) var(--fontSizePercent),
+    var(--boring-rest));
+}
+
+.tickmarks option.before-thumb {
+  background: var(--boring-paper);
+}
+
+.tickmarks option.after-thumb {
+  background: var(--boring-accent);
 }
 
 #close-settings-button span {
@@ -517,19 +601,20 @@ body.dark select#font-family-selection {
   line-height: 18px;
 }
 
-#close-settings-button {
+/* On the heading's line, which is 20px high from 24px down. */
+#settings-container #close-settings-button {
   width: 32px;
   height: 32px;
-  top: 4px;
+  top: 18px;
   right: 4px;
   border-radius: 6px;
+  color: var(--boring-muted);
 }
 
 body :focus-visible {
-  outline: 2px solid #176b5b;
+  outline: 2px solid var(--boring-accent);
   outline-offset: 3px;
 }
-body.dark :focus-visible { outline-color: #92d4bb; }
 
 /* Entering reader view: the article settles in, 220 ms, once. */
 @keyframes boring-reader-in {

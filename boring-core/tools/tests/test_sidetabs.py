@@ -536,6 +536,7 @@ class PatchTests(unittest.TestCase):
                 "earlier.patch",
                 "cui-look-3.patch",
                 "cui-look-5.patch",
+                "ui-polish.patch",
                 "cui-sheet.patch",
             },
             names[at + 1 :],

@@ -334,13 +334,16 @@ class PatchTest(unittest.TestCase):
         files = re.findall(r"^diff --git a/(\S+) ", patch_text(), re.M)
         self.assertEqual(sorted(files), sorted(PATCHED_FILES))
 
-    def test_only_the_main_menus_headings_look_new(self):
-        # Titles in submenus share kTitleId with the headings; the headings
-        # get an id of their own, and the stock title look stays.
+    def test_headings_look_the_same_in_the_menu_and_its_submenus(self):
+        # Titles in submenus share kTitleId; the main menu's headings have an
+        # id of their own. Both are small and quiet: the stock title, 15 and
+        # black, is gone.
         removed, added = file_hunks("chrome/browser/ui/views/toolbar/app_menu.cc")
-        self.assertFalse(any("STYLE_HEADLINE_5" in ln for ln in removed))
+        self.assertTrue(any("STYLE_HEADLINE_5" in ln for ln in removed))
         text = "\n".join(added)
-        self.assertEqual(text.count("command_id == boring::kAppMenuHeadingId"), 2)
+        self.assertEqual(text.count("command_id == boring::kAppMenuHeadingId"), 1)
+        self.assertEqual(text.count("&boring::AppMenuHeadingFont()"), 2)
+        self.assertEqual(text.count("ui::kColorMenuItemForegroundSecondary"), 1)
         views = VIEWS.read_text(encoding="utf-8")
         self.assertIn("item->SetCommand(kAppMenuHeadingId);", views)
 

@@ -150,6 +150,13 @@ ICON_MAP = {
         "incognito_cr2023_old",
     ],
     "c-win": ["boring_win", "new_window", "new_window_old"],
+    # Two pages side by side: the toolbar's button, its menu, the tab menu and
+    # Customize toolbar. The mark is in the half you are in.
+    "b-split": ["split_scene", "split_scene_old"],
+    "b-split-left": ["split_scene_left", "split_scene_left_old"],
+    "b-split-right": ["split_scene_right", "split_scene_right_old"],
+    "b-split-up": ["split_scene_up", "split_scene_up_old"],
+    "b-split-down": ["split_scene_down", "split_scene_down_old"],
     "b-fullscreen": ["fullscreen", "fullscreen_old", "fullscreen_refresh_old"],
     "c-tools": ["boring_tools", "more_tools_menu_old"],
     "b-help": ["help_menu_old"],

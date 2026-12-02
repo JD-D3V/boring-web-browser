@@ -70,12 +70,11 @@ namespace {
 // enough and it stops as soon as there is an answer.
 constexpr base::TimeDelta kWhileLoading = base::Seconds(1);
 
-// The panel is one calm column. Every line starts 24 from the edge, where the
-// bubble's title does (INSETS_DIALOG, popover-shape.patch): 12 around the
-// rows, and 12 inside them for their hover.
+// The panel is one calm column. Every line starts 18 from the edge, as in our
+// other pop-ups: 6 around the rows, and 12 inside them for their hover.
 constexpr int kPanelWidth = 300;
 constexpr int kRowInset = 12;
-constexpr int kContentsInset = 24 - kRowInset;
+constexpr int kContentsInset = 18 - kRowInset;
 // The size of text in all our pop-ups: 13 on a 20 line.
 constexpr views::style::TextStyle kTextStyle = views::style::STYLE_BODY_3;
 // Buttons in our pop-ups, as drawn.
@@ -525,10 +524,11 @@ void BoringProtectionButton::ShowPanel() {
       this, views::BubbleBorder::TOP_RIGHT);
   panel_delegate_->SetTitle(off ? u"Blocking is off on " + site
                                 : u"Blocking is on for " + site);
-  panel_delegate_->SetShowTitle(true);
+  // The heading inside shows it, in the type of our other pop-ups.
+  panel_delegate_->SetShowTitle(false);
   panel_delegate_->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   panel_delegate_->SetEnableArrowKeyTraversal(true);
-  panel_delegate_->set_margins(gfx::Insets::TLBR(4, 0, 8, 0));
+  panel_delegate_->set_margins(gfx::Insets::TLBR(0, 0, 8, 0));
   panel_delegate_->set_fixed_width(kPanelWidth);
   panel_delegate_->set_highlight_button_when_shown(true);
   // boring: test hook. A test window never has the keyboard, and a panel
@@ -546,6 +546,18 @@ void BoringProtectionButton::ShowPanel() {
   contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical,
       gfx::Insets::VH(0, kContentsInset), 2));
+
+  auto* heading = contents->AddChildView(std::make_unique<views::Label>(
+      std::u16string(panel_delegate_->GetWindowTitle())));
+  const gfx::FontList& heading_font = heading->font_list();
+  heading->SetFontList(
+      heading_font.DeriveWithSizeDelta(14 - heading_font.GetFontSize())
+          .DeriveWithWeight(gfx::Font::Weight::SEMIBOLD));
+  heading->SetEnabledColor(ui::kColorLabelForeground);
+  heading->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  heading->SetMultiLine(true);
+  heading->SetBorder(views::CreateEmptyBorder(
+      gfx::Insets::TLBR(16, kRowInset, 2, kRowInset)));
 
   // boring: what was blocked here, so a broken page can be explained.
   if (!off) {

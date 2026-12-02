@@ -77,7 +77,12 @@ class PatchTests(unittest.TestCase):
         # Only the look round's patches may come after it.
         self.assertTrue(
             set(names[names.index("earlier.patch") + 1 :])
-            <= {"cui-look-3.patch", "cui-look-5.patch", "cui-sheet.patch"},
+            <= {
+                "cui-look-3.patch",
+                "cui-look-5.patch",
+                "ui-polish.patch",
+                "cui-sheet.patch",
+            },
             names[names.index("earlier.patch") + 1 :],
         )
         self.assertTrue(PATCH.exists())

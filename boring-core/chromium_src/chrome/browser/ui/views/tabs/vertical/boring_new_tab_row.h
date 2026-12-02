@@ -13,6 +13,7 @@ class BrowserWindowInterface;
 
 namespace views {
 class ActionViewController;
+class Label;
 }  // namespace views
 
 // The "New tab" row at the foot of the side tabs list (screen C09): 34 px
@@ -36,9 +37,11 @@ class BoringNewTabRow : public views::Button {
   // views::View:
   gfx::Size CalculatePreferredSize(
       const views::SizeBounds& available_size) const override;
+  void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
   void OnThemeChanged() override;
 
  private:
+  raw_ptr<views::Label> shortcut_ = nullptr;
   std::unique_ptr<views::ActionViewController> action_view_controller_;
 };
 

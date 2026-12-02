@@ -1,27 +1,30 @@
+diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
 --- a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
 +++ b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
-@@ -895,6 +895,20 @@
+@@ -879,6 +879,22 @@
          (bookmarks_button_visible || show_bookmarks_overflow));
    }
  
-+  // boring: with nothing on the bar, say what it is for. It sits where the
-+  // first bookmark would, before x jumps to the right-hand buttons.
++  // boring: with nothing on the bar, say what it is for. It starts where the
++  // first bookmark's icon would, 8 inside its button, before x jumps to the
++  // right-hand buttons.
 +  if (empty_hint_) {
 +    const bool show_hint = bookmark_buttons_.empty() &&
 +                           bookmark_bar_children_count == 0 &&
 +                           bookmark_service_->loaded();
 +    empty_hint_->SetVisible(show_hint);
 +    if (show_hint) {
++      constexpr int kIconInset = 8;
 +      const int hint_width = std::min(empty_hint_->GetPreferredSize().width(),
-+                                      std::max(0, max_x - x));
-+      empty_hint_->SetBounds(x, y, hint_width, button_height);
++                                      std::max(0, max_x - x - kIconInset));
++      empty_hint_->SetBounds(x + kIconInset, y, hint_width, button_height);
 +    }
 +  }
 +
    // Layout the right side buttons.
    x = max_x + bookmark_bar_button_padding;
  
-@@ -1595,6 +1609,11 @@
+@@ -1516,6 +1532,11 @@
    // they are added matches the visual order.
    apps_page_shortcut_ = AddChildView(CreateAppsPageShortcutButton());
  
@@ -33,7 +36,7 @@
    managed_bookmarks_button_ = AddChildView(CreateManagedBookmarksButton());
    // Also re-enabled when the model is loaded.
    managed_bookmarks_button_->SetEnabled(false);
-@@ -2167,6 +2186,8 @@
+@@ -2088,6 +2109,8 @@
    }
  
    apps_page_shortcut_->SetEnabledTextColors(color);
@@ -42,9 +45,10 @@
  
    const SkColor overflow_color =
        color_provider->GetColor(kColorBookmarkButtonIcon);
+diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.h b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.h
 --- a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.h
 +++ b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.h
-@@ -65,6 +65,7 @@
+@@ -63,6 +63,7 @@
  namespace views {
  class MenuButton;
  class MenuItemView;
@@ -52,7 +56,7 @@
  class LabelButton;
  }  // namespace views
  
-@@ -487,6 +488,9 @@
+@@ -466,6 +467,9 @@
    // Shows the Apps page shortcut.
    raw_ptr<views::LabelButton> apps_page_shortcut_ = nullptr;
  

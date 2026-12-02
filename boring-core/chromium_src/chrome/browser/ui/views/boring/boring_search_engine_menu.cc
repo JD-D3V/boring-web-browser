@@ -94,10 +94,10 @@ namespace {
 constexpr int kMenuWidth = 300;
 constexpr int kMaxListHeight = 360;
 constexpr int kIconSize = 16;
-// The title, the icons and the words on the right all keep 24 to the panel's
-// edge (INSETS_DIALOG, popover-shape.patch): 8 around the contents, 4 around
-// a row, and 12 inside every button and label.
-constexpr int kContentsInset = 8;
+// The title, the icons and the words on the right all keep 18 to the panel's
+// edge, as in our other pop-ups: 2 around the contents, 4 around a row, and 12
+// inside every button and label.
+constexpr int kContentsInset = 2;
 constexpr int kRowInset = 4;
 constexpr int kButtonInset = 12;
 // Rows are 28: the 20 line of 13px text, as in our other pop-ups, and 4 above
@@ -496,12 +496,13 @@ void BoringSearchEngineMenu::Open(views::View* anchor_view,
     delegate_->SetAnchorRect(anchor_rect);
     delegate_->set_parent_window(bar_->GetWidget()->GetNativeView());
   }
+  // The heading inside shows it, in the type of our other pop-ups.
   delegate_->SetTitle(u"Search with");
-  delegate_->SetShowTitle(true);
+  delegate_->SetShowTitle(false);
   delegate_->SetAccessibleTitle(u"Search engines");
   delegate_->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   delegate_->SetEnableArrowKeyTraversal(true);
-  delegate_->set_margins(gfx::Insets::TLBR(4, 0, 12, 0));
+  delegate_->set_margins(gfx::Insets::TLBR(0, 0, 8, 0));
   delegate_->set_corner_radius(12);
   delegate_->set_highlight_button_when_shown(true);
 
@@ -509,6 +510,16 @@ void BoringSearchEngineMenu::Open(views::View* anchor_view,
   contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical,
       gfx::Insets::VH(0, kContentsInset), 4));
+  auto* heading =
+      contents->AddChildView(std::make_unique<views::Label>(u"Search with"));
+  const gfx::FontList& heading_font = heading->font_list();
+  heading->SetFontList(
+      heading_font.DeriveWithSizeDelta(14 - heading_font.GetFontSize())
+          .DeriveWithWeight(gfx::Font::Weight::SEMIBOLD));
+  heading->SetEnabledColor(ui::kColorLabelForeground);
+  heading->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  heading->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(
+      16, kRowInset + kButtonInset, 4, kRowInset + kButtonInset)));
   auto* scroll = contents->AddChildView(std::make_unique<views::ScrollView>());
   scroll->SetHorizontalScrollBarMode(
       views::ScrollView::ScrollBarMode::kDisabled);

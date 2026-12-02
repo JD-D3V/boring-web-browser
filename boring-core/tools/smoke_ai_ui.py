@@ -187,15 +187,17 @@ def main():
                     "return document.getElementById('settings-panel')"
                     ".classList.contains('hidden')"
                 )
-                if state != "working":
-                    gap = b.run(
-                        "var s=document.getElementById('summary-settings').getBoundingClientRect();"
-                        "var a=[...document.querySelectorAll('#ask .actions button')];"
-                        "return s.top-Math.max(...a.map(e=>e.getBoundingClientRect().bottom))"
-                    )
-                    checks[f"{theme}/{state} Settings stands 12 px under the buttons"] = (
-                        round(gap) == 12
-                    )
+                row = b.run(
+                    "return [...document.querySelectorAll('#ask .actions button')]"
+                    ".map(e=>{var r=e.getBoundingClientRect();"
+                    "return [e.id,Math.round(r.top),Math.round(r.left),Math.round(r.right)]})"
+                )
+                checks[f"{theme}/{state} Settings ends the row of buttons"] = (
+                    row[-1][0] == "summary-settings"
+                    and len({r[1] for r in row}) == 1
+                    and all(b[2] - a[3] == 12 for a, b in zip(row, row[1:]))
+                    and len(row) == {"waiting": 3, "working": 1}.get(state, 2)
+                )
                 b.screenshot(str(OUT / f"ai-{state}-{theme}.png"))
                 if state == "working":
                     b.run("keepUpToDate('nothing')")
@@ -244,6 +246,15 @@ def main():
             "window.loadSummaryState({state:'waiting',title:'Sample',"
             "provider:'gemini',destination:'Google Gemini',"
             "local:false,textLength:4200})"
+        )
+        b.run(
+            "document.getElementById('summary-settings').focus();"
+            "window.loadSummaryState({state:'waiting',title:'A new title',"
+            "provider:'gemini',destination:'Google Gemini',"
+            "local:false,textLength:4200})"
+        )
+        checks["a redraw of the same state leaves the focus on Settings"] = b.run(
+            "return document.activeElement.id==='summary-settings'"
         )
         b.run("document.getElementById('summary-settings').click()")
         checks["settings disclosure works"] = b.run(

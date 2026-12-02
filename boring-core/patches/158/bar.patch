@@ -423,7 +423,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
  #include "chrome/browser/ui/layout_constants.h"
  #include "chrome/browser/ui/lens/lens_overlay_entry_point_controller.h"
-@@ -524,6 +525,17 @@ void LocationBarView::Init() {
+@@ -526,6 +527,17 @@ void LocationBarView::Init() {
    ai_mode_hint_label->SetVisible(false);
    ai_mode_hint_label_ = AddChildView(std::move(ai_mode_hint_label));
  
@@ -441,7 +441,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    // Initialize the location entry. We do this to avoid a black flash which is
    // visible when the location entry has just been initialized.
    Update(nullptr);
-@@ -549,6 +561,9 @@ void LocationBarView::Init() {
+@@ -551,6 +563,9 @@ void LocationBarView::Init() {
              weak_factory_.GetWeakPtr()),
          base::Seconds(4));
    }
@@ -451,7 +451,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  bool LocationBarView::IsInitialized() const {
-@@ -949,6 +964,23 @@ void LocationBarView::Layout(PassKey) {
+@@ -951,6 +966,23 @@ void LocationBarView::Layout(PassKey) {
                    LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding)
              : trailing_decorations_edge_padding);
    }
@@ -475,7 +475,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    add_trailing_decoration(ai_mode_hint_label_, /*intra_item_padding=*/0,
                            /*edge_padding=*/trailing_decorations_edge_padding);
    for (ContentSettingImageView* view :
-@@ -2189,6 +2221,9 @@ void LocationBarView::OnOmniboxFocused() {
+@@ -2191,6 +2223,9 @@ void LocationBarView::OnOmniboxFocused() {
    // The AI mode page action should only be visible when the omnibox
    // is focused, so if there is a change in focus, refresh the icon.
    RefreshAiModePageAction();
@@ -485,7 +485,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  void LocationBarView::OpenOmniboxPopup(bool query_zps) {
-@@ -2211,6 +2246,14 @@ void LocationBarView::OnOmniboxBlurred() {
+@@ -2213,6 +2248,14 @@ void LocationBarView::OnOmniboxBlurred() {
    RefreshAiModePageAction();
  
    location_icon_view_->Update(false, false);
@@ -724,7 +724,7 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.ts b/ui/
 diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.css b/ui/webui/resources/cr_components/searchbox/searchbox_match.css
 --- a/ui/webui/resources/cr_components/searchbox/searchbox_match.css
 +++ b/ui/webui/resources/cr_components/searchbox/searchbox_match.css
-@@ -152,6 +152,105 @@
+@@ -152,6 +152,112 @@
        var(--color-searchbox-results-dim-selected);
  }
  
@@ -750,9 +750,18 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.css b/ui
 +  visibility: hidden;
 +}
 +
++/* The words' baseline falls 22.5px down the 38px row and the capitals are 10
++ * high, so their middle is 17.5, 1.5 above the glyph's 19: down by that, from
++ * the 2px up Chromium gives the box on Windows. The box is what moves: it
++ * clips, and words moved inside it lost the tails of g and p. The 2px of room
++ * above and below, here and on the title, keep them whole at 125 and 150%. */
 +:host([is-top-chrome-searchbox_]) #text-container {
 +  flex-grow: 1;
++  padding-block: 2px;
 +  padding-inline-end: 0;
++  position: relative;
++  top: -0.5px;
++  transform: none;
 +}
 +
 +/* Chromium's empty actions box would grow and take half the row: the hint
@@ -761,23 +770,20 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.css b/ui
 +  display: none;
 +}
 +
-+/* .container outranks Chromium's own inline-block #suggestion rule below.
-+ * The words' baseline falls 22.5px down the 38px row and the capitals are 10
-+ * high, so their middle is 17.5, 1.5 above the glyph's 19: down by that. */
++/* .container outranks Chromium's own inline-block #suggestion rule below. */
 +:host([is-top-chrome-searchbox_]) .container #text-container > #suggestion {
 +  align-items: baseline;
 +  display: flex;
 +  flex: 1 1 auto;
 +  gap: 12px;
 +  min-width: 0;
-+  position: relative;
-+  top: 1.5px;
 +}
 +
 +:host([is-top-chrome-searchbox_]) #primaryText {
 +  flex: 1;
 +  min-width: 0;
 +  overflow: hidden;
++  padding-block: 2px;
 +  text-overflow: ellipsis;
 +}
 +
@@ -803,6 +809,7 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.css b/ui
 +:host([is-top-chrome-searchbox_]) #primaryText[boring-site] > span {
 +  min-width: 0;
 +  overflow: hidden;
++  padding-block: 2px;
 +  text-overflow: ellipsis;
 +  white-space: nowrap;
 +}

@@ -81,7 +81,9 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     --line: var(--color-toolbar-separator, light-dark(#e2dfd9, #2d2d2a));
     --edge: var(--color-boring-edge, light-dark(#8a867d, #77756d));
     --ink: var(--color-toolbar-text, light-dark(#1f1e1c, #ecebe7));
-    --ink2: var(--color-toolbar-button-icon-inactive, light-dark(#5d5a54, #a9a79f));
+    /* Not the inactive icon's colour, which is the same in our windows but a
+       disabled grey in private ones. */
+    --ink2: var(--color-omnibox-text-dimmed, light-dark(#5d5a54, #a9a79f));
     --ok: light-dark(#1a7f55, #4cc38a);
     --bad: light-dark(#a3271c, #ff9a8f);
     --bad-tint: light-dark(#fbe6e3, #3b1c1a);
@@ -141,12 +143,18 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .label { margin: 0; font-size: 12.5px; font-weight: 500; color: var(--ink2); }
   .edit { font-size: 12.5px; color: var(--ink2); border-radius: 5px; }
   @media (hover: hover) { .edit:hover { color: var(--ink); } }
-  /* Four to a row, three 10px gaps between them. A row with fewer tiles
-     stands in the middle, like everything else on the page. */
-  .shortcuts { display: flex; flex-wrap: wrap; justify-content: center;
+  /* As wide as the heading above and the list below: one, two or three tiles
+     share the whole row, and from four on there are four to a row and the
+     rest stand under the first ones. data-sites is set by the script. */
+  .shortcuts { --columns: 4; display: grid;
+               grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
                gap: 10px; margin: 0; padding: 0; list-style: none; }
-  .shortcuts li { position: relative; flex: none;
-                  width: calc((100% - 30px) / 4); }
+  .shortcuts[data-sites="1"] { --columns: 1; }
+  .shortcuts[data-sites="2"] { --columns: 2; }
+  .shortcuts[data-sites="3"] { --columns: 3; }
+  .shortcuts li { position: relative; }
+  /* Add a site is a row of its own there, so Edit moves no tile. */
+  .shortcuts[data-sites] .add-cell { grid-column: 1 / -1; }
   /* Tiles arrive once per page load, a few ms apart. */
   @keyframes tile-in { from { opacity: 0; transform: translateY(6px); } }
   @keyframes tile-fade { from { opacity: 0; } }
@@ -155,7 +163,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .shortcut { width: 100%; height: 52px; display: flex; align-items: center;
               gap: 12px; padding: 0 12px; border-radius: 9px;
               text-decoration: none; color: var(--ink);
-              background: var(--surface); box-shadow: 0 0 0 1px var(--edge);
+              background: var(--surface); box-shadow: 0 0 0 1px var(--line);
               transition: background-color 150ms ease-out,
                           transform 120ms ease-out; }
   .shortcut:active { transform: scale(0.98); }
@@ -166,10 +174,11 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                    font-size: 13px; font-weight: 600; }
   .shortcut .name { min-width: 0; overflow: hidden; text-overflow: ellipsis;
                     white-space: nowrap; font-weight: 500; }
-  .shortcut.add { color: var(--ink2); background: transparent; }
+  .shortcut.add { color: var(--ink2); background: transparent;
+                  box-shadow: 0 0 0 1px var(--edge); }
   /* Remove and Add a site show while editing; Add a site also shows when
      there is nothing pinned, so the grid is never an empty box. Its whole
-     cell goes, or the row would keep its width and a gap. */
+     cell goes, or the grid would keep its place and a gap. */
   .pinned:not(.editing) .remove,
   .pinned:not(.editing):not(.empty) .add-cell { display: none; }
   .remove { position: absolute; top: -8px; right: -8px; width: 24px;
@@ -220,7 +229,8 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .protection.off svg { color: var(--bad); }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (max-width: 560px) {
-    .shortcuts li { width: calc((100% - 10px) / 2); }
+    .shortcuts, .shortcuts[data-sites="3"] { --columns: 2; }
+    .shortcuts[data-sites="3"] .add-cell { grid-column: auto; }
   }
   @media (prefers-reduced-motion: reduce) {
     .shortcut, .remove, .primary, .secondary { transition: none; }
@@ -317,6 +327,9 @@ function showShortcuts(list) {
   ul.classList.toggle('appear', !tilesShown);
   tilesShown = true;
   el('pinned').classList.toggle('empty', list.length === 0);
+  // Fewer than a full row: the tiles share it. Add a site alone is one too.
+  if (list.length < 4) ul.dataset.sites = list.length || 1;
+  else delete ul.dataset.sites;
   list.forEach(function(item, index) {
     var li = node('li');
     li.style.setProperty('--i', index);

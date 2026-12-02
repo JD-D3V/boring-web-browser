@@ -146,6 +146,11 @@ POPUP_LOOK = r"""(() => {
     const font = getComputedStyle(line);
     pen.font = `${font.fontWeight} ${font.fontSize} ${font.fontFamily}`;
     const capitals = baseline - pen.measureText('H').actualBoundingBoxAscent / 2;
+    // The room under the tail of a g in each box that cuts what runs out of it.
+    const tail = baseline + pen.measureText('g').actualBoundingBoxDescent;
+    const tailRoom = Math.min(...[line, words, words.parentElement, m.shadowRoot.querySelector('#text-container')]
+        .filter(e => getComputedStyle(e).overflowY !== 'visible')
+        .map(e => e.getBoundingClientRect().bottom - tail));
     const glyph = icon.getBoundingClientRect();
     look.rows.push({
       selected: m.hasAttribute('selected'),
@@ -162,6 +167,7 @@ POPUP_LOOK = r"""(() => {
       glyphLeft: glyph.left,
       wordsLeft: words.getBoundingClientRect().left,
       wordsAbove: glyph.top + glyph.height / 2 - capitals,
+      tailRoom,
       site: site ? {text: site.textContent,
                     width: site.getBoundingClientRect().width} : null,
     });
@@ -397,6 +403,11 @@ def main():
         checks(f"{mode}: every row's words stand on the middle of its glyph",
                bool(rows) and all(abs(r["wordsAbove"]) <= 0.75 for r in rows),
                str([round(r["wordsAbove"], 2) for r in rows]))
+        # A pixel to spare: at 125 and 150% the words and the box that cuts
+        # them land on different pixels.
+        checks(f"{mode}: the tails of g and p are whole in every row",
+               bool(rows) and all(1 <= r["tailRoom"] < 20 for r in rows),
+               str([round(r["tailRoom"], 2) for r in rows]))
         # The results page starts 6 DIP ahead of the field (the card's own
         # padding), so its 16 and 44 are the field's 10 and 38.
         under = {(round(r["glyphLeft"]) - 6, round(r["wordsLeft"]) - 6) for r in rows}

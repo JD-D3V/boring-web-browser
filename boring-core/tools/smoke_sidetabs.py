@@ -1254,6 +1254,60 @@ def run_places(out, checks):
             check_narrow(checks, *picture_of(under), group_rgb)
 
 
+def run_start_with_three(port, checks):
+    """13. A window started with three addresses shows three tabs at once, at
+    100 and 200%, in normal and private windows: the list is as high as its
+    tabs. Nothing is resized or opened after the start, which would lay the
+    window out again."""
+    from smoke_memory import close, launch  # noqa: PLC0415
+
+    titles = ("Alpha", "Beta", "Gamma")
+    for scale in (1, 2):
+        for kind, extra in (("window", []), ("private window", ["--incognito"])):
+            with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp", ignore_cleanup_errors=True) as tmp:
+                profile = Path(tmp) / "profile"
+                seed_profile(profile, True)
+                args = ["--window-size=1280,800", f"--force-device-scale-factor={scale}", *extra]
+                proc, cdp = launch(CHROME, profile, args, [f"http://127.0.0.1:{port}/{t}" for t in titles])
+                try:
+                    wait_for(lambda: all(any(n.startswith(t) for n in names_of(os.getpid())) for t in titles), 20)
+                    time.sleep(2.0)
+                    hwnd = frame_window(CHROME, under=os.getpid())
+                    controls, _, s = strip_checks.read_window(hwnd, Path(tmp) / "start.png")
+                    tabs = [b for c, _, b in controls if c == "TabView"]
+                    row = next((b for c, _, b in controls if c == "BoringNewTabRow"), None)
+                    heights = [round((b[3] - b[1]) / s, 1) for b in tabs]
+                    apart = len(tabs) == 3 and all(b[1] >= a[3] - s for a, b in zip(tabs, tabs[1:]))
+                    checks(f"{kind} started with three tabs at {scale * 100}%: all three are there, whole",
+                           apart and min(heights) >= 30 and row is not None and tabs[-1][3] < row[1],
+                           f"heights {heights} tabs {tabs} New tab {row}")
+                finally:
+                    close(proc, cdp)
+
+
+def run_small(port, out, checks):
+    """14. In a window of 640 the list is 126 wide and the New tab row keeps its
+    words: the shortcut gives way."""
+    with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
+        profile = Path(tmp) / "profile"
+        seed_profile(profile, True)
+        for width, both in ((640, False), (1280, True)):
+            with Browser(headful=True, user_data_dir=str(profile), args=[f"--window-size={width},700", SRGB],
+                         keep_switches=["enable-automation"]) as b:
+                under = DRIVER_PID[0] = b.proc.pid
+                b.get(f"http://127.0.0.1:{port}/Small")
+                wait_for(lambda: NEW_TAB in names_of(under), 20)
+                time.sleep(1.5)
+                hwnd = frame_window(CHROME, under=under)
+                controls, rows, s = strip_checks.read_window(hwnd, Path(out) / f"small-{width}.png")
+                row = next((b for c, _, b in controls if c == "BoringNewTabRow"), None)
+                # Past the plus: the words, then the shortcut 10 or more on.
+                ink = row and strip_checks.ink_runs(rows, (row[0] + 32 * s, row[1] + 4 * s, row[2] - 4 * s, row[3] - 4 * s), 8 * s)
+                wide = [round((r - left) / s) for left, r in ink or []]
+                checks(f"{width} wide: the New tab row says New tab" + (", then the shortcut" if both else " and nothing else"),
+                       len(wide) == (2 if both else 1) and wide[0] >= 38, f"row {row} ink {wide}")
+
+
 LIVE_TITLES = ["Live1", "Live2", "Live3", "Live4"]
 
 
@@ -1465,6 +1519,8 @@ def main():
         run_groups(checks)
         # 12. Places and sizes, wide and narrow.
         run_places(args.out, checks)
+        run_start_with_three(port, checks)
+        run_small(port, args.out, checks)
         # 11. Ledger 60: side tabs replace the top row, at start and live.
         run_live_switch(port, args.out, checks)
         # 7. Private window shows a working window; an app window has no list.

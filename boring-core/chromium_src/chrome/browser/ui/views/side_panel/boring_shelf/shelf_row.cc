@@ -11,6 +11,7 @@
 #include "ui/gfx/font_list.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
+#include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/accessibility/view_accessibility.h"
@@ -115,6 +116,9 @@ ShelfRow::ShelfRow(PressedCallback callback,
   }
 
   SetPreferredSize(gfx::Size(0, height));
+  // The keyboard's ring has the corners of the row's wash.
+  views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
+                                                kRowRadius);
   GetViewAccessibility().SetName(title);
   SetTooltipText(title);
 }
@@ -158,6 +162,8 @@ ShelfTile::ShelfTile(PressedCallback callback,
   letter->SetCanProcessEventsWithinSubtree(false);
   SetFont(letter, kTileLetter, gfx::Font::Weight::SEMIBOLD);
   SetPreferredSize(gfx::Size(0, kHeight));
+  views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
+                                                kTileRadius);
   GetViewAccessibility().SetName(title);
   SetTooltipText(title);
   UpdateBackground();

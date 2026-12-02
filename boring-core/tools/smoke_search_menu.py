@@ -11,7 +11,7 @@ is the address bar's alone:
   - choosing an engine with words typed searches with that engine once,
     and the default does not change;
   - the default engine's highlight is its whole row, and every row's icon
-    starts and last word ends 24 from the panel's edges, where the title does;
+    starts and last word ends 18 from the panel's edges, where the title does;
   - "Make default" changes the default and the address bar placeholder;
   - Escape and Done roll the menu up;
   - on a real web page the icon is still Chromium's page info.
@@ -145,9 +145,9 @@ def main():
             whole.get("pickWidth", 0) == whole.get("rowWidth", -1) > 0
         )
         edges = [(e.get("start"), e.get("end")) for e in engines]
-        checks["icons and last words keep 24 to the panel's edges"] = bool(
+        checks["icons and last words keep 18 to the panel's edges"] = bool(
             edges
-        ) and set(edges) == {(24, 24)}
+        ) and set(edges) == {(18, 18)}
         print("edges:", edges)
         print("engines:", [e.get("name") for e in engines])
         print("motion:", "unroll" if state.get("rich") else "fade")

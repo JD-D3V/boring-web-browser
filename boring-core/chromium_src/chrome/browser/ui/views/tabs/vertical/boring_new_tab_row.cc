@@ -84,18 +84,15 @@ BoringNewTabRow::BoringNewTabRow(BrowserWindowInterface* browser)
           IDC_NEW_TAB, &configured)) {
     accelerator = configured;
   }
-  {
-    auto* shortcut = AddChildView(
-        std::make_unique<views::Label>(accelerator.GetShortcutText()));
-    shortcut->SetEnabledColor(kColorBoringShelfHeading);
-    shortcut->SetAutoColorReadabilityEnabled(false);
-    shortcut->SetCanProcessEventsWithinSubtree(false);
-    shortcut->SetSubpixelRenderingEnabled(false);
-    SetFont(shortcut, 12);
-    // On the words' baseline, as a Shelf row's note (shelf_row.cc).
-    shortcut->SetBorder(
-        views::CreateEmptyBorder(gfx::Insets::TLBR(2, 0, 0, 0)));
-  }
+  shortcut_ = AddChildView(
+      std::make_unique<views::Label>(accelerator.GetShortcutText()));
+  shortcut_->SetEnabledColor(kColorBoringShelfHeading);
+  shortcut_->SetAutoColorReadabilityEnabled(false);
+  shortcut_->SetCanProcessEventsWithinSubtree(false);
+  shortcut_->SetSubpixelRenderingEnabled(false);
+  SetFont(shortcut_, 12);
+  // On the words' baseline, as a Shelf row's note (shelf_row.cc).
+  shortcut_->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(2, 0, 0, 0)));
 
   // The click runs the new tab action, the one the old button ran.
   if (BrowserActions* actions = BrowserActions::From(browser)) {
@@ -122,6 +119,17 @@ gfx::Size BoringNewTabRow::CalculatePreferredSize(
   // Width comes from the list; the flex rule of the container fills it.
   return gfx::Size(views::Button::CalculatePreferredSize(available_size).width(),
                    kHeight);
+}
+
+void BoringNewTabRow::OnBoundsChanged(const gfx::Rect& previous_bounds) {
+  views::Button::OnBoundsChanged(previous_bounds);
+  // In a list too narrow for both, the shortcut gives way and the words stay.
+  // The row reads it out either way.
+  int whole = GetInsets().width() + 2 * kSidePadding;
+  for (views::View* child : children()) {
+    whole += child->GetPreferredSize().width() + kGap;
+  }
+  shortcut_->SetVisible(width() >= whole - kGap);
 }
 
 void BoringNewTabRow::OnThemeChanged() {
