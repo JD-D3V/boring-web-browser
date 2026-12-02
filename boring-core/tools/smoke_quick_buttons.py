@@ -527,9 +527,20 @@ def main():
         # on for any web page (offering sign in when signed out). Here both
         # buttons are made but stay off, and no Cast button is made at all.
         fr = server.url + "/fr"
-        fresh = new_profile("hook-dead", {"toolbar": {"pinned_actions": list(DEAD_IDS)}})
-        report = hook("buttons", fresh, urls=[fr], background=["chrome://translate-internals"])
-        listed_at = (fresh / "Default" / REPORT).stat().st_mtime if report["buttons"] else 0
+        # The internals page shows only what is read after it has opened. On a
+        # busy machine the French page can be first, and it then lists nothing:
+        # start over with a new profile.
+        for attempt in range(3):
+            fresh = new_profile(f"hook-dead-{attempt}", {"toolbar": {"pinned_actions": list(DEAD_IDS)}})
+            report = hook("buttons", fresh, urls=[fr], background=["chrome://translate-internals"])
+            listed_at = (fresh / "Default" / REPORT).stat().st_mtime if report["buttons"] else 0
+            open_tabs = tabs()
+            internals = next((t for u, t in open_tabs.items() if u.startswith("chrome://translate-internals")), None)
+            log = cdp.evaluate(cdp.attach(internals), DETECTION % json.dumps(fr)) if internals else None
+            if log or attempt == 2:
+                break
+            print("translate-internals had nothing for the page: once more")
+            stop()
         # Downloads and Forget are pinned on every profile (Forget once, on
         # an older profile like this one; smoke_toolbar.py checks that).
         dead = {b[2]: b for b in report["buttons"] if b[0] == PINNED and b[2] not in ("Downloads", "Forget this session")}
@@ -537,13 +548,10 @@ def main():
         checks("exactly the Translate and Send buttons are made", sorted(dead) == sorted(DEAD_TIPS), str(dead))
         for tip in DEAD_TIPS:
             checks(f"the {tip} button stays off on a French web page", tip in dead and not dead[tip][3], str(dead.get(tip)))
-        open_tabs = tabs()
         state = None
         if fr in open_tabs:
             state = cdp.evaluate(cdp.attach(open_tabs[fr]), "[document.visibilityState, document.documentElement.lang]")
         checks("the French page was loaded and in front", state == ["visible", "fr"], str(state))
-        internals = next((t for u, t in open_tabs.items() if u.startswith("chrome://translate-internals")), None)
-        log = cdp.evaluate(cdp.attach(internals), DETECTION % json.dumps(fr)) if internals else None
         print("translate-internals rows for the page:", log)
         read = [r for r in log or [] if "fr (French)" in r]
         checks(

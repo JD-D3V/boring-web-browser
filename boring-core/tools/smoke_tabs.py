@@ -263,6 +263,19 @@ def extension_page(cdp, timeout=30):
     return None
 
 
+def attach_driver(cdp, target):
+    """A session on the extension's page, once that page is loaded. The tab
+    has the page's address before that, and no chrome.windows yet."""
+    session = cdp.attach(target)
+    cdp.wait_for(
+        session,
+        "document.readyState === 'complete' && !!(window.chrome && chrome.windows &&"
+        " chrome.tabs && chrome.sessions)",
+        30,
+    )
+    return session
+
+
 def wait_marked_open(profile, timeout=40):
     """Chromium marks a session as open (exit_type "Crashed", cleared by a
     clean exit) in the profile's Preferences, and writes the file some
@@ -358,7 +371,7 @@ def main():
         driver = extension_page(cdp)
         checks("the driver extension loaded", bool(driver))
         if driver:
-            ds = cdp.attach(driver)
+            ds = attach_driver(cdp, driver)
             res = run_js(cdp, ds, WINDOW_ROUNDTRIP % json.dumps(window_tabs))
             checks(
                 "a closed window with two tabs is listed as recently closed",
@@ -410,7 +423,7 @@ def main():
         driver = extension_page(cdp)
         if driver:
             cdp.show(driver)
-            ds = cdp.attach(driver)
+            ds = attach_driver(cdp, driver)
             cdp.wait_for(ds, "!!(window.chrome && chrome.tabs && chrome.tabs.query)")
             res = run_js(cdp, ds, SPLIT_STATE % json.dumps(split_tabs))
             checks(

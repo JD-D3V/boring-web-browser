@@ -79,12 +79,23 @@ import('chrome://resources/js/cr.js')
 """
 
 
+# A page that never stops drawing, so that the end of a slide is in our pictures
+# (smoke_sidetabs.draw_again). That function's own way goes through the tabs,
+# which takes the keyboard off the row whose ring is looked at here.
+DRAWING = (
+    "<style>i{position:fixed;left:50%;top:50%;width:2px;height:2px;background:#888;"
+    "animation:a .3s infinite alternate}@keyframes a{to{opacity:.5}}</style><i></i>"
+)
+
+
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         name = self.path.strip("/") or "Home"
         script = ""
         if name.startswith("Guarded"):
             script = "<script>window.onbeforeunload = () => 'x';</script>"
+        if name.startswith("Side"):
+            script = DRAWING
         body = f"<!doctype html><title>{name}</title><p>{name}</p>{script}".encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -155,11 +166,22 @@ def earlier_file(profile):
     return Path(profile) / "Default" / FILE_NAME
 
 
-def read_entries(profile):
+def read_entries(profile, timeout=5.0):
+    """The tabs in the Earlier file, or None when there is no file. Windows
+    refuses a read in the moment the browser replaces or deletes it: then
+    again, until `timeout`."""
     path = earlier_file(profile)
-    if not path.exists():
-        return None
-    return parse_file(path.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + timeout
+    while path.exists():
+        try:
+            return parse_file(path.read_text(encoding="utf-8"))
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
+        except FileNotFoundError:
+            pass
+    return None
 
 
 def seed_prefs(profile, enabled):
@@ -617,7 +639,7 @@ def scenario_side_show_all(b, base, pid, profile, checks):
         return
     # Show all puts the keyboard on the first row: its whole ring shows, and
     # "Clear earlier tabs" starts where the heading does.
-    time.sleep(0.8)
+    time.sleep(1.5)
     w, bgra, rects, _client, scale = smoke_sidetabs.picture_of(pid)
     first = smoke_sidetabs.first_rect(rects, lambda t: t == titles[0])
     sides = ring_sides(w, bgra, first, scale) if first else None

@@ -257,6 +257,7 @@ def run_main(port, out, captures, dark, checks, full):
             b.get(base + "/")
             b.run(smoke_sidetabs.PAINT_PAGE_JS)
             time.sleep(1.0)
+            smoke_sidetabs.draw_again(b)
             w, bgra, _rects, _client, scale = smoke_sidetabs.picture_of(frame_under)
             page = smoke_sidetabs.colour_box(w, len(bgra) // (4 * w), bgra, smoke_sidetabs.MAGENTA)
             checks(f"{theme}: the page was found by its pixels", bool(page))

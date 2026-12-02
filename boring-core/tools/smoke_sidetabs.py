@@ -335,6 +335,7 @@ def page_from_pixels(under, b):
 
     b.run(PAINT_PAGE_JS)
     time.sleep(0.8)
+    draw_again(b)
     hwnd = frame_window(CHROME, under=under)
     user32 = ctypes.windll.user32
     w, h, bgra, wr = _print_window(hwnd)
@@ -505,6 +506,7 @@ def look_of(under, b=None, paint=True, hwnd=None):
     if paint and b is not None:
         b.run(PAINT_PAGE_JS)
         time.sleep(0.8)
+        draw_again(b)
     hwnd = hwnd or frame_window(CHROME, under=under)
     user32 = ctypes.windll.user32
     w, h, bgra, wr = _print_window(hwnd)
@@ -797,6 +799,7 @@ def panel_gaps(under, b):
     """gaps_along half way down, in DIP, with the page painted magenta."""
     b.run(PAINT_PAGE_JS)
     time.sleep(0.8)
+    draw_again(b)
     w, bgra, _rects, client, s = picture_of(under)
     h = len(bgra) // (4 * w)
     page = colour_box(w, h, bgra, MAGENTA)
@@ -951,6 +954,7 @@ def run_top_tabs(port, out, checks):
             time.sleep(2.0)
             b.run(PAINT_PAGE_JS)
             time.sleep(0.8)
+            draw_again(b)
             hwnd = frame_window(CHROME, under=under)
             w, h, bgra, wr = _print_window(hwnd)
             rc = wintypes.RECT()
@@ -1154,9 +1158,48 @@ def check_narrow(checks, w, bgra, rects, client, s, group_rgb):
     checks("narrow: the Shelf button is not filled", near(fill, ground), str(fill))
 
 
+DRAW_JS = """
+const done = arguments[arguments.length - 1];
+if (document.visibilityState !== 'visible') { done(false); return; }
+const dot = document.createElement('div');
+dot.style.cssText = 'position:fixed;left:50%;top:50%;width:2px;height:2px;background:#888';
+document.documentElement.append(dot);
+const end = performance.now() + 600;
+const step = () => {
+  dot.style.opacity = dot.style.opacity === '1' ? '0.5' : '1';
+  if (performance.now() < end) { requestAnimationFrame(step); return; }
+  dot.remove();
+  requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+};
+step();
+"""
+
+
+def draw_again(b):
+    """Lets the page in front of each window draw for half a second; says how
+    many there were. Call it before a picture that is measured after something
+    has moved. Windows does not keep up with a window that is on no monitor:
+    the browser's last few frames, and so the end of a slide, are not in
+    PrintWindow's picture until newer ones come (a list narrowed to 56 was
+    photographed at 64 or 90 for as long as we looked, while a trace had every
+    frame drawn and handed over). It goes through the tabs, so the keyboard
+    does not stay where it was in the browser's own controls."""
+    here = b._req("GET", f"/session/{b.sid}/window")["value"]
+    drew = 0
+    try:
+        for handle in b._req("GET", f"/session/{b.sid}/window/handles")["value"]:
+            b._req("POST", f"/session/{b.sid}/window", {"handle": handle})
+            drew += bool(b.run_async(DRAW_JS))
+    finally:
+        b._req("POST", f"/session/{b.sid}/window", {"handle": here})
+    time.sleep(0.3)
+    return drew
+
+
 def picture_of(under):
     """(width, BGRA, names and boxes in it, client box in it, scale) of our
-    window, drawn by PrintWindow."""
+    window, drawn by PrintWindow. After anything has moved: draw_again()
+    first."""
     import ctypes
     from ctypes import wintypes
 
@@ -1199,12 +1242,14 @@ def run_places(out, checks):
             checks("places: the Trip group was made",
                    isinstance(groups, list) and len(groups) == 1 and groups[0].get("tabs") == 2, str(groups))
             time.sleep(2.0)
+            draw_again(b)
             grab(frame_window(CHROME, under=under), str(Path(out) / "places-wide.png"))
             check_wide(checks, *picture_of(under), group_rgb)
             press(under, TOGGLE)
             checks("narrow: the list narrowed", bool(wait_for(lambda: width_taken(b) < LIST_WIDTH - 40, 8)),
                    str(width_taken(b)))
             time.sleep(1.5)
+            draw_again(b)
             grab(frame_window(CHROME, under=under), str(Path(out) / "places-narrow.png"))
             check_narrow(checks, *picture_of(under), group_rgb)
 
