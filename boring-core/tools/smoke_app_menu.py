@@ -12,6 +12,8 @@ presses Forget this session and checks it asks first (then cancels). The menu
 and its submenus must have no name that says Chrome or Chromium. A second launch
 with --boring-open-app-menu=keys has the browser send key events to its own
 open menu (Down, Up, Left, Right, End, Enter) and checks what each selected.
+Two more launches have it send its menu mouse events the same way: a click on
+Settings, and the mouse held since the menu button and let go on Settings.
 Sends no mouse or keys to the desktop.
 
     python smoke_app_menu.py                           # wired: window pass 1e, smoke_all
@@ -105,6 +107,8 @@ KEYS_FILE = "boring-app-menu-keys.txt"
 # The keys WalkKeysForTest (boring_app_menu.cc) sends, in order: Down, Up,
 # Left, Right, End (X), Home (H), Enter (E).
 KEYS = "DRRL" + "D" * 20 + "XLRL" + "U" * 14 + "HDDDUXLE"
+# What MouseToSettingsForTest (boring_app_menu.cc) does when asked.
+MOUSE_STEPS = ("click", "drag")
 # A row's name ends with its shortcut ("Downloads Ctrl+J").
 SHORTCUT = re.compile(r"\s+((Ctrl|Alt|Shift|F\d+)(\+\S+)*)$")
 
@@ -442,6 +446,30 @@ def check_keys(steps, settings):
     return problems
 
 
+def mouse_opens_settings(args, step):
+    """--boring-open-app-menu=click or =drag opens the menu and sends it mouse
+    events inside the browser (boring_app_menu.cc, MouseToSettingsForTest),
+    ending with the button let go on Settings. None when that opened the
+    Settings page, else what went wrong."""
+    with (
+        tempfile.TemporaryDirectory(
+            prefix=f"app-menu-{step}-", dir=os.environ.get("TMP") or None
+        ) as profile,
+        Browser(
+            user_data_dir=profile,
+            args=[*args, f"--boring-open-app-menu={step}"],
+            headful=True,
+        ) as b,
+    ):
+        b.get("chrome://boring-newtab")
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if any(u.startswith("chrome://settings") for u in tab_urls(b).values()):
+                return None
+            time.sleep(0.3)
+    return f"mouse {step}: letting go on Settings opened no Settings page"
+
+
 def compare(before, after):
     problems = []
     gone = sorted(set(before["top"]) - set(after["top"]))
@@ -498,6 +526,7 @@ def main():
         pressed.append(press_reading_mode(b, frame))
         pressed.append(press_forget(b, frame))
     steps, settings = walk_keys(args)
+    pressed += [mouse_opens_settings(args, step) for step in MOUSE_STEPS]
 
     print("top level:", menu["top"])
     print("keys:", steps)

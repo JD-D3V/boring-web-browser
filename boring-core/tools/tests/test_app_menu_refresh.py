@@ -50,6 +50,7 @@ MOCK = REPO / "design" / "v12-compiled" / "canvas-source" / "Window.dc.html"
 SRC = TREE
 MODEL_PATH = "chrome/browser/ui/toolbar/app_menu_model.cc"
 MODEL = SRC / MODEL_PATH
+MENU_CONTROLLER = SRC / "ui/views/controls/menu/menu_controller.cc"
 # The files the patch changes. Submenu models live in app_menu_model.cc or
 # files of their own that are not here, so the patch cannot drop a row
 # inside a submenu unless app_menu_model.cc changes outside Build().
@@ -57,6 +58,7 @@ PATCHED_FILES = {
     "chrome/app/chrome_command_ids.h",
     "chrome/browser/ui/toolbar/app_menu_model.h",
     MODEL_PATH,
+    "chrome/browser/ui/views/toolbar/app_menu.h",
     "chrome/browser/ui/views/toolbar/app_menu.cc",
     "chrome/browser/ui/views/toolbar/BUILD.gn",
     "ui/views/controls/menu/menu_item_view.h",
@@ -330,6 +332,33 @@ class PatchTest(unittest.TestCase):
         self.assertIn("key_code == ui::VKEY_LEFT || key_code == ui::VKEY_RIGHT", text)
         self.assertIn("GetNextFocusableView(row, button, forward)", text)
         self.assertIn("SetHotTrackedButton(next);", text)
+
+    def test_letting_go_of_a_held_mouse_runs_a_button(self):
+        # From 158 the menu sends a held mouse to a child button only when its
+        # delegate says so, and our tiles, Settings and Exit are child buttons.
+        _, header = file_hunks("chrome/browser/ui/views/toolbar/app_menu.h")
+        self.assertIn("  bool ShouldDragActivateChildButtons() const override;", header)
+        self.assertTrue(any("boring:" in ln for ln in header))
+        _, added = file_hunks("chrome/browser/ui/views/toolbar/app_menu.cc")
+        self.assertIn(
+            "bool AppMenu::ShouldDragActivateChildButtons() const {\n  return true;\n}",
+            "\n".join(added),
+        )
+
+    @unittest.skipUnless(MENU_CONTROLLER.exists(), "no source tree (BORING_SRC)")
+    def test_the_menu_still_asks_that_question(self):
+        # If Chromium drops or renames it, read again how a held mouse
+        # reaches the buttons.
+        source = MENU_CONTROLLER.read_text(encoding="utf-8")
+        self.assertIn("delegate->ShouldDragActivateChildButtons()", source)
+
+    def test_the_smoke_sends_the_mouse_steps_the_hook_knows(self):
+        views = VIEWS.read_text(encoding="utf-8")
+        known = re.findall(r'\bmouse == "(\w+)"', views)
+        smoke = (TOOLS / "smoke_app_menu.py").read_text(encoding="utf-8")
+        steps = re.search(r"^MOUSE_STEPS = \((.*)\)$", smoke, re.M).group(1)
+        self.assertEqual(set(re.findall(r'"(\w+)"', steps)), set(known))
+        self.assertEqual(set(known), {"click", "drag"})
 
     def test_first_tile_shows_the_models_label(self):
         # An Incognito or isolated window's model says "New Incognito tab".

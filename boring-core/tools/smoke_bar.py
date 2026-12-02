@@ -18,8 +18,10 @@ is sent to the OS as input; windows are placed off screen; every launch has
      same headers in order and the title as text, not markup, then the two
      key hints; its rows are 38px with 7px corners, the selected one on the
      sel token with the moon glyph and "Enter" (no other row says Enter),
-     and headers are 11.5px at 600. Its picture goes beside C06. The net log
-     of the run holds no address but our own local server.
+     "Switch to tab", "Open" and "Enter" are in the quiet ink, and headers
+     are 11.5px at 600. In high contrast (emulated) the glyphs are the
+     system's colours. Its picture goes beside C06. The net log of the run
+     holds no address but our own local server.
   2. Same profile: switching to the hostile tab from Open tabs keeps the
      tab count and the colour scheme.
   2b. Ledger 57: a page open in tab A at http://bank.example.com/ (the
@@ -104,6 +106,9 @@ POPUP_TEXT = r"""(() => {
 # the glyph each Bar row masks its icon with, and whether "Enter" shows.
 FOOTER = ["Enter to choose", "Up and Down to move"]
 SEL = {False: "rgb(240, 238, 234)", True: "rgb(41, 41, 39)"}  # TOKENS sel
+QUIET = {False: "rgb(93, 90, 84)", True: "rgb(169, 167, 159)"}  # TOKENS ink2
+# What our own rows say at their right end, "Enter" on the selected one.
+HINTS = {"Switch to tab", "Open", "Enter"}
 POPUP_LOOK = r"""(() => {
   const all = [];
   const walk = (root) => {
@@ -132,8 +137,12 @@ POPUP_LOOK = r"""(() => {
       background: style.backgroundColor,
       radius: style.borderTopLeftRadius,
       mask: iconBox ? getComputedStyle(iconBox).webkitMaskImage : '',
+      glyph: iconBox ? getComputedStyle(iconBox).backgroundColor : '',
       enter: !!enter && getComputedStyle(enter).display !== 'none',
       hintGap: hints.map(e => Math.round(right - e.getBoundingClientRect().right)),
+      // The text is in a span of its own, which is what sets its colour.
+      hints: hints.map(e => ({text: e.textContent.trim(),
+          color: getComputedStyle(e.querySelector('span:last-child') || e).color})),
       site: site ? {text: site.textContent,
                     width: site.getBoundingClientRect().width} : null,
     });
@@ -143,6 +152,15 @@ POPUP_LOOK = r"""(() => {
     const t = h.querySelector('.text') || h;
     const s = getComputedStyle(t);
     look.header = {size: s.fontSize, weight: s.fontWeight};
+  }
+  // The system colours as this page has them, for the high contrast check.
+  look.system = {};
+  for (const name of ['ButtonText', 'HighlightText']) {
+    const probe = document.createElement('div');
+    probe.style.color = name;
+    document.body.append(probe);
+    look.system[name] = getComputedStyle(probe).color;
+    probe.remove();
   }
   return look;
 })()"""
@@ -348,7 +366,11 @@ def main():
         checks(f"{mode}: every hint sits at its row's right end (10px inside)",
                all(all(g <= 12 for g in r["hintGap"]) for r in rows),
                str([r["hintGap"] for r in rows]))
-        sites = [r["site"] for r in rows if r["site"]]
+        hints = [h for r in rows for h in r["hints"] if h["text"] in HINTS]
+        checks(f"{mode}: Switch to tab, Open and Enter are in the quiet ink",
+               {h["text"] for h in hints} == HINTS
+               and all(h["color"] == QUIET[dark] for h in hints), str(hints))
+        sites =[r["site"] for r in rows if r["site"]]
         checks(f"{mode}: an Open tabs row shows its site whole beside the title",
                # An empty list is a failure: nothing was checked. The dark
                # step types "light", which the tab titled "Light rain" matches.
@@ -357,6 +379,18 @@ def main():
         header = look["header"] or {}
         checks(f"{mode}: group headers are 11.5px at weight 600",
                header.get("size") == "11.5px" and header.get("weight") == "600", str(header))
+        # Windows high contrast, emulated in the results page only: our glyphs
+        # take the system's colours, never the Look's ink.
+        cdp.send("Emulation.setEmulatedMedia", session,
+                 features=[{"name": "forced-colors", "value": "active"}])
+        high = cdp.evaluate(session, POPUP_LOOK) or {"rows": [], "system": {}}
+        cdp.send("Emulation.setEmulatedMedia", session, features=[])
+        glyphs = [(r["selected"], r["glyph"]) for r in high["rows"] if "boring_bar_" in r["mask"]]
+        system = high["system"]
+        checks(f"{mode}: in high contrast the glyphs are the system's colours",
+               {selected for selected, _ in glyphs} == {True, False}
+               and all(colour == system["HighlightText" if selected else "ButtonText"]
+                       for selected, colour in glyphs), f"{glyphs} {system}")
 
     def no_banned(rows, label):
         bad = [r for r in rows if BANNED.search(" ".join(r[:3]))]

@@ -46,6 +46,7 @@
 #include "ui/gfx/font.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size.h"
@@ -58,10 +59,12 @@
 #include "ui/views/controls/menu/menu_config.h"
 #include "ui/views/controls/menu/menu_controller.h"
 #include "ui/views/controls/menu/menu_item_view.h"
+#include "ui/views/controls/menu/menu_scroll_view_container.h"
 #include "ui/views/controls/menu/submenu_view.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
+#include "ui/views/view_tracker.h"
 #include "ui/views/view_utils.h"
 
 namespace boring {
@@ -496,6 +499,56 @@ void WalkKeysForTest() {
           std::move(report)));
 }
 
+// The same for the mouse, with --boring-open-app-menu=click or =drag: mouse
+// events go to the open menu inside the browser. "click" presses and lets go
+// on Settings. "drag" is the mouse held since the menu button, taken over
+// the first tile to Settings and let go there. Both open Settings.
+void MouseToSettingsForTest(bool click,
+                            std::unique_ptr<views::ViewTracker> menu) {
+  views::MenuController* active = views::MenuController::GetActiveInstance();
+  auto* root = views::AsViewClass<views::MenuItemView>(menu->view());
+  if (!active || !root) {
+    return;
+  }
+  base::WeakPtr<views::MenuController> controller = active->AsWeakPtr();
+  views::SubmenuView* submenu = root->GetSubmenu();
+  // The middle of a row's first button, where the menu takes its events.
+  const auto first_button = [root, submenu](int row_id) {
+    for (views::View* child : root->GetMenuItemByID(row_id)->children()) {
+      if (views::IsViewClass<ButtonRow>(child)) {
+        return views::View::ConvertPointFromScreen(
+            submenu->GetScrollViewContainer(),
+            child->children().front()->GetBoundsInScreen().CenterPoint());
+      }
+    }
+    return gfx::Point();
+  };
+  const auto event = [](ui::EventType type, const gfx::Point& at,
+                        int changed_button) {
+    return ui::MouseEvent(type, at, at, base::TimeTicks::Now(),
+                          ui::EF_LEFT_MOUSE_BUTTON, changed_button);
+  };
+  const gfx::Point tile = first_button(IDC_BORING_APP_MENU_TILES);
+  const gfx::Point settings = first_button(IDC_BORING_APP_MENU_BAR);
+  if (click) {
+    controller->OnMousePressed(
+        submenu, event(ui::EventType::kMousePressed, settings,
+                       ui::EF_LEFT_MOUSE_BUTTON));
+  } else {
+    controller->OnMouseDragged(
+        submenu, event(ui::EventType::kMouseDragged, tile, ui::EF_NONE));
+    if (controller) {
+      controller->OnMouseDragged(
+          submenu, event(ui::EventType::kMouseDragged, settings, ui::EF_NONE));
+    }
+  }
+  if (controller) {
+    controller->OnMouseReleased(
+        submenu, event(ui::EventType::kMouseReleased, settings,
+                       ui::EF_LEFT_MOUSE_BUTTON));
+  }
+}
+
 }  // namespace
 
 void AddAppMenuButtonRow(views::MenuItemView* item,
@@ -576,6 +629,20 @@ void StyleAppMenu(views::MenuItemView* root) {
     keys_posted = true;
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE, base::BindOnce(&WalkKeysForTest), base::Milliseconds(600));
+  }
+
+  // The mouse test hook, once per process (see MouseToSettingsForTest).
+  static bool mouse_posted = false;
+  const std::string mouse =
+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+          "boring-open-app-menu");
+  if (!mouse_posted && (mouse == "click" || mouse == "drag")) {
+    mouse_posted = true;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&MouseToSettingsForTest, mouse == "click",
+                       std::make_unique<views::ViewTracker>(root)),
+        base::Milliseconds(600));
   }
 }
 

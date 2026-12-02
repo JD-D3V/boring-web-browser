@@ -210,6 +210,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp) as profile:
         with Browser(user_data_dir=profile,
                      args=["--enable-features=ContextualTasks,ContextualTasksSidePanel,"
+                           "ContextualTasksRearchitecture,"
+                           "ContextualTasksSidePanelRearchitecture,"
                            "UseActionsForBrowserCommands,ExtensionsPinnedByDefault"]) as b:
             b.get("chrome://version")
             wait_for(b, "document.readyState === 'complete'", 10000)
@@ -217,6 +219,8 @@ def main():
             enabled = feature_list(cl, "--enable-features")
             disabled = feature_list(cl, "--disable-features")
             for name in ("ContextualTasks", "ContextualTasksSidePanel",
+                         "ContextualTasksRearchitecture",
+                         "ContextualTasksSidePanelRearchitecture",
                          "UseActionsForBrowserCommands"):
                 check(f"forced on: {name} still off",
                       name not in enabled and name in disabled, cl[-400:])

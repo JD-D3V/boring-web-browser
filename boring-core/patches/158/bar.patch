@@ -711,7 +711,7 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.ts b/ui/
 diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.css b/ui/webui/resources/cr_components/searchbox/searchbox_match.css
 --- a/ui/webui/resources/cr_components/searchbox/searchbox_match.css
 +++ b/ui/webui/resources/cr_components/searchbox/searchbox_match.css
-@@ -152,6 +152,96 @@
+@@ -152,6 +152,101 @@
        var(--color-searchbox-results-dim-selected);
  }
  
@@ -797,10 +797,15 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.css b/ui
 +}
 +
 +/* The selected row turns to HighlightText in high contrast (below); the
-+ * hint is one of its texts. */
++ * hint is one of its texts. A glyph is drawn in whatever colour it is
++ * given there, so on the other rows it gets the system's, not our ink. */
 +@media (forced-colors: active) {
 +  :host([is-top-chrome-searchbox_]) #boringEnter {
 +    color: HighlightText;
++  }
++
++  :host([is-top-chrome-searchbox_]) #icon {
++    --color-searchbox-search-icon-background: ButtonText;
 +  }
 +}
 +/* boring: end bar */

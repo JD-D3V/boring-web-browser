@@ -199,6 +199,19 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
    uma_action_recorded_ = false;
  }
  
+diff --git a/chrome/browser/ui/views/toolbar/app_menu.h b/chrome/browser/ui/views/toolbar/app_menu.h
+--- a/chrome/browser/ui/views/toolbar/app_menu.h
++++ b/chrome/browser/ui/views/toolbar/app_menu.h
+@@ -117,6 +117,9 @@ class AppMenu final : public views::MenuDelegate,
+   bool ShouldExecuteCommandWithoutClosingMenu(int command_id,
+                                               const ui::Event& event) override;
+   bool ShouldTryPositioningBesideAnchor() const override;
++  // boring: the mouse held, taken to a tile, Settings, Exit or a zoom or
++  // edit button and let go there runs it, as it does on a row.
++  bool ShouldDragActivateChildButtons() const override;
+ 
+   // BookmarkMergedSurfaceServiceObserver overrides:
+   void BookmarkMergedSurfaceServiceLoaded() override;
 diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/views/toolbar/app_menu.cc
 --- a/chrome/browser/ui/views/toolbar/app_menu.cc
 +++ b/chrome/browser/ui/views/toolbar/app_menu.cc
@@ -276,7 +289,19 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
      // These have special child views; don't show the accelerator for them.
      return false;
    }
-@@ -1627,6 +1646,16 @@ void AppMenu::PopulateMenu(MenuItemView* parent, MenuModel* model) {
+@@ -1448,6 +1467,11 @@ bool AppMenu::ShouldTryPositioningBesideAnchor() const {
+   return false;
+ }
+ 
++// boring: see the header. Chromium does this only for ActionAppMenu.
++bool AppMenu::ShouldDragActivateChildButtons() const {
++  return true;
++}
++
+ void AppMenu::BookmarkMergedSurfaceServiceChanged() {
+   CHECK(bookmark_menu_delegate_.get(), base::NotFatalUntil::M162);
+   if (!bookmark_menu_delegate_->is_mutating_model()) {
+@@ -1627,6 +1651,16 @@ void AppMenu::PopulateMenu(MenuItemView* parent, MenuModel* model) {
          break;
        }
  

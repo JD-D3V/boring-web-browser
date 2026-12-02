@@ -12,8 +12,14 @@ from newest_set import patch as patch_file
 CORE = Path(__file__).resolve().parents[2]
 PATCHES = CORE / "patches"
 PATCH = patch_file("feature-defaults.patch")
-# For the one check that reads the source tree.
+# For the checks that read the source tree.
 ABOUT_FLAGS = TREE / "chrome" / "browser" / "about_flags.cc"
+# What turns on the things kBoringAlwaysOffFeatures keeps off: Chromium asks
+# these functions, and any one of their features being on is enough.
+GATES = (
+    ("components/contextual_tasks/public/features.cc", "IsContextualTasksUIEnabled"),
+    ("chrome/browser/ui/ui_features.cc", "ShouldUseActionsForBrowserCommands"),
+)
 
 
 def added(path):
@@ -27,6 +33,28 @@ def added(path):
 def names(text, array):
     body = re.search(array + r"\[\] = \{(.*?)\};", text, re.S).group(1)
     return re.findall(r'"([^"]+)"', body)
+
+
+def gate_features(source, function):
+    """Names of the features `function` asks, as the feature list knows them.
+    A function that does more than ask features and join them with || raises,
+    so someone reads it before this says it is covered."""
+    body = re.search(rf"^bool {function}\(\) \{{\n(.*?)^\}}", source, re.S | re.M)
+    if not body:
+        raise ValueError(f"no {function}()")
+    asked = re.compile(r"base::FeatureList::IsEnabled\(\s*(?:\w+::)*(k\w+)\s*\)")
+    rest = re.sub(r"\s+|\|\||;|\breturn\b", "", asked.sub("", body.group(1)))
+    if rest:
+        raise ValueError(f"{function}() also does: {rest}")
+    found = []
+    for constant in asked.findall(body.group(1)):
+        feature = re.search(
+            rf'\bBASE_FEATURE\(\s*{constant}\s*,\s*(?:"([^"]+)")?', source
+        )
+        if not feature:
+            raise ValueError(f"{constant} is not defined beside {function}()")
+        found.append(feature.group(1) or constant[1:])
+    return found
 
 
 def feature_name(entry):
@@ -62,6 +90,7 @@ class FeatureDefaultsTest(unittest.TestCase):
                 "ContextualTasks",
                 "ContextualTasksSidePanel",
                 "ContextualTasksRearchitecture",
+                "ContextualTasksSidePanelRearchitecture",  # a gate from 158
                 "UseActionsForBrowserCommands",
                 "AppMenuGlowUp",
             ],
@@ -69,6 +98,35 @@ class FeatureDefaultsTest(unittest.TestCase):
         # Taken out of --enable-features, not just added to the disable list:
         # an enable on the command line wins over a disable.
         self.assertIn("std::erase_if(enabled", self.text)
+
+    @unittest.skipUnless(ABOUT_FLAGS.exists(), "no source tree (BORING_SRC)")
+    def test_always_off_has_every_feature_the_gates_ask(self):
+        # 158 gave IsContextualTasksUIEnabled() a fourth feature with a flag
+        # of its own; off the list, it opened the panel again.
+        always = names(self.text, "kBoringAlwaysOffFeatures")
+        asked = []
+        for path, function in GATES:
+            source = (TREE / path).read_text(encoding="utf-8")
+            asked += gate_features(source, function)
+        self.assertEqual(sorted(set(asked) - set(always)), [])
+
+    def test_gate_features_reads_names_and_refuses_the_rest(self):
+        source = (
+            "BASE_FEATURE(kOne, base::FEATURE_ENABLED_BY_DEFAULT);\n"
+            'BASE_FEATURE(kTwo,\n             "Second",\n'
+            "             base::FEATURE_DISABLED_BY_DEFAULT);\n"
+            "bool IsOn() {\n"
+            "  return base::FeatureList::IsEnabled(kOne) ||\n"
+            "         base::FeatureList::IsEnabled(ns::kTwo);\n}\n"
+            "bool IsMore() {\n"
+            "  return base::FeatureList::IsEnabled(kOne) || IsOther();\n}\n"
+            "bool IsElsewhere() {\n"
+            "  return base::FeatureList::IsEnabled(kThree);\n}\n"
+        )
+        self.assertEqual(gate_features(source, "IsOn"), ["One", "Second"])
+        for function in ("IsMore", "IsElsewhere", "IsGone"):
+            with self.subTest(function), self.assertRaises(ValueError):
+                gate_features(source, function)
 
     def test_always_off_ignores_how_the_command_line_names_it(self):
         # 127: "*Name" is "use the default" (on for UseActionsForBrowserCommands

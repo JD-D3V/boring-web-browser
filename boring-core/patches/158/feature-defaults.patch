@@ -1,7 +1,7 @@
 diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/browser/metrics/chrome_feature_list_creator.cc
 --- a/chrome/browser/metrics/chrome_feature_list_creator.cc
 +++ b/chrome/browser/metrics/chrome_feature_list_creator.cc
-@@ -58,6 +58,102 @@
+@@ -58,6 +58,106 @@
  #include "chromeos/ash/components/dbus/dbus_thread_manager.h"
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
@@ -19,11 +19,15 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
 +
 +// Off whatever chrome://flags or --enable-features say: the contextual tasks
 +// panel loads pages without our tab protections, and with the action based
-+// command path our own menu commands stay disabled.
++// command path our own menu commands stay disabled. The first four are
++// every feature IsContextualTasksUIEnabled() asks, the last two every one
++// ShouldUseActionsForBrowserCommands() asks; a port that adds one to
++// either fails tests/test_feature_defaults.py.
 +constexpr const char* kBoringAlwaysOffFeatures[] = {
 +    "ContextualTasks",
 +    "ContextualTasksSidePanel",
 +    "ContextualTasksRearchitecture",
++    "ContextualTasksSidePanelRearchitecture",
 +    "UseActionsForBrowserCommands",
 +    "AppMenuGlowUp",
 +};
@@ -104,7 +108,7 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
  // static
  ChromeFeatureListCreator* ChromeFeatureListCreator::GetInstance() {
    static base::NoDestructor<ChromeFeatureListCreator> instance;
-@@ -219,6 +315,7 @@ void ChromeFeatureListCreator::ConvertFlagsToSwitches() {
+@@ -219,6 +319,7 @@ void ChromeFeatureListCreator::ConvertFlagsToSwitches() {
    about_flags::ConvertFlagsToSwitches(&flags_storage,
                                        base::CommandLine::ForCurrentProcess(),
                                        flags_ui::kAddSentinels);
