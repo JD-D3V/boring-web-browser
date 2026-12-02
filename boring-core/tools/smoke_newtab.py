@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Check the new tab page as drawn (ledger item 8, screens C01 and C02).
 
-The page has no search box. It shows the Pinned sites grid (four
-columns) with Edit and Done, "Pick up where you left off" (the three
+The page has no search box. It shows the Pinned sites (four to a row, a
+row with fewer in the middle of the page) with Edit and Done, "Pick up
+where you left off" (the three
 newest web pages from history, none in Incognito, a page title with
 markup in it shown as plain text, a long title cut on a character, and the
 host beside every title even below 560 px), the Protection line with its Details
-link, and an empty reserved row on top for the account chips. A fresh
+link, and a row on top for the account chips, which wrap and never shrink. A fresh
 profile starts with the Reading and Wikipedia pinned sites; a person can
 add and remove sites, with removed defaults staying removed, and only web
 addresses become sites, never script or local files. The colours are the
@@ -117,6 +118,58 @@ RECENT = r"""
   };
 """
 
+# Each row of tiles as [tiles, middle against the page's middle, left edge
+# and right edge against the column's], and how high the rows are together.
+ROWS = r"""
+  var home = document.querySelector('.home').getBoundingClientRect();
+  var rows = {};
+  for (var li of document.querySelectorAll('#shortcuts li')) {
+    var r = li.getBoundingClientRect();
+    if (r.width) (rows[li.offsetTop] = rows[li.offsetTop] || []).push(r);
+  }
+  return {
+    height: document.getElementById('shortcuts').offsetHeight,
+    rows: Object.keys(rows).map(Number).sort((a, b) => a - b).map(t => {
+      var first = rows[t][0], last = rows[t][rows[t].length - 1];
+      return [rows[t].length,
+              (first.left + last.right - home.left - home.right) / 2,
+              first.left - home.left, last.right - home.right];
+    }),
+  };
+"""
+
+# The account chips: what is cut, what runs over, and the page's own width.
+CHIPS = r"""
+  var chips = [...document.querySelectorAll('#accounts .chip')];
+  var box = e => e.getBoundingClientRect();
+  var over = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5
+      && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+  var width = document.documentElement.clientWidth;
+  return {
+    chips: chips.length,
+    rows: new Set(chips.map(c => Math.round(box(c).top))).size,
+    top: document.getElementById('accounts').offsetHeight,
+    cut: chips.flatMap(c => [...c.querySelectorAll('.name, .provider')])
+        .filter(e => e.scrollWidth > e.clientWidth).map(e => e.textContent),
+    outside: chips.filter(c => box(c).left < 19.5 || box(c).right > width - 19.5
+        || [...c.children].some(k => box(k).right > box(c).right)).length,
+    overlaps: chips.filter((c, i) => chips.slice(i + 1).some(d => over(box(c), box(d)))).length,
+    plus: Math.round(box(document.querySelector('#accounts .add svg')).width),
+    sideways: document.documentElement.scrollWidth > width,
+  };
+"""
+
+# How far a line icon's middle is from its box's middle, and its size.
+ICON_OFF = r"""
+  return arguments[0].map(s => {
+    var svg = document.querySelector(s + ' svg');
+    if (!svg) return null;
+    var i = svg.getBoundingClientRect(), b = document.querySelector(s).getBoundingClientRect();
+    return [(i.left + i.right - b.left - b.right) / 2, (i.top + i.bottom - b.top - b.bottom) / 2,
+            Math.round(i.width)];
+  });
+"""
+
 VISIBLE = (
     "(function(e){return !!e && e.getClientRects().length>0 && "
     "getComputedStyle(e).display!=='none'})"
@@ -214,10 +267,6 @@ def shape_checks(b, checks):
         "[...document.querySelectorAll('#shortcuts a')].map(a=>a.href)"
         ".join(' ')==='chrome://settings/reading https://www.wikipedia.org/'",
     )
-    checks["the grid has four columns"] = b.run(
-        "return getComputedStyle(document.getElementById('shortcuts'))"
-        ".gridTemplateColumns.split(' ').length===4"
-    )
     checks["tiles sit in one row, 52 px high"] = b.run(
         "var t=[...document.querySelectorAll('#shortcuts a.shortcut')];"
         # Layout boxes, not getBoundingClientRect: the tiles' arrival motion
@@ -231,6 +280,11 @@ def shape_checks(b, checks):
     )
     checks["page colour is the light TOKENS page"] = b.run(
         f"return getComputedStyle(document.body).backgroundColor==='{LIGHT_PAGE}'"
+    )
+    checks["tiles and the list under them draw their outline on the same pixel"] = b.run(
+        "var s=e=>getComputedStyle(document.querySelector(e)).boxShadow;"
+        "return !s('#shortcuts a.shortcut').includes('inset')"
+        " && !s('#recent-list').includes('inset')"
     )
     checks["editor is closed on load"] = b.run(
         "return getComputedStyle(document.getElementById('add-form')).display==='none'"
@@ -247,6 +301,11 @@ def shape_checks(b, checks):
         "var r=[...document.querySelectorAll('#shortcuts .remove')];"
         "return e.textContent==='Done' && e.getAttribute('aria-pressed')==='true'"
         " && r.length===2 && r.every(v) && v(document.getElementById('add-open'))"
+    )
+    off = b.run(ICON_OFF, [["#shortcuts .remove", "#add-open .shortcut-mark"]])
+    print("  remove cross and plus, off the middle and size:", off)
+    checks["the remove cross and the plus are 14 px line icons in the middle of their box"] = all(
+        o and abs(o[0]) <= 0.5 and abs(o[1]) <= 0.5 and o[2] == 14 for o in off
     )
     b.run("document.getElementById('edit').click()")
     checks["Done hides them again"] = b.run(
@@ -322,6 +381,66 @@ def shape_checks(b, checks):
         "document.getElementById('shortcuts') && "
         "document.querySelectorAll('#shortcuts a').length===0",
     ) and not wait_for(b, "document.querySelectorAll('#shortcuts a').length>0", 1500)
+
+
+def alignment_checks(b, checks):
+    """Every number of pinned sites stands in the middle of the page, and any
+    number of account chips fits. The page is handed the lists: what it keeps
+    is checked above."""
+    b.get("chrome://newtab")
+    wait_for(b, "document.querySelectorAll('#shortcuts li').length>0")
+    for label, width, per in (("", 1360, 4), (", two to a row below 560 px", 520, 2)):
+        resize(b, width, 900)
+        wrong = {}
+        for n in range(9):
+            sites = [{"title": f"Site {i}", "url": f"https://site{i}.example/"} for i in range(n)]
+            b.run("window.loadShortcuts(arguments[0], false, false)", [sites])
+            got = b.run(ROWS)
+            want = [per] * (n // per) + ([n % per] if n % per else []) or [1]
+            full = [r for r in got["rows"] if r[0] == per]
+            if (
+                [r[0] for r in got["rows"]] != want
+                or any(abs(r[1]) > 0.5 for r in got["rows"])
+                or any(abs(r[2]) > 0.5 or abs(r[3]) > 0.5 for r in full)
+                or got["height"] != 62 * len(want) - 10
+            ):
+                wrong[n] = got
+        checks[f"0 to 8 sites: every row is in the middle, full rows end with the column{label}"] = not wrong
+        if wrong:
+            print("  rows:", json.dumps(wrong)[:600])
+    names = ("Personal", "Private mail", "Work", "Family", "Old mail", "Choir")
+    for n, width in ((5, 760), (5, 520), (12, 1360), (12, 520)):
+        resize(b, width, 900)
+        people = [
+            {"id": str(i), "initial": "A", "name": names[i % 6], "provider": "Outlook"}
+            for i in range(n)
+        ]
+        b.run("window.loadAccounts(arguments[0])", [people])
+        got = b.run(CHIPS)
+        ok = (
+            got["chips"] == n + 1
+            and not got["cut"]
+            and not got["outside"]
+            and not got["overlaps"]
+            and not got["sideways"]
+            and got["plus"] == 14
+            # 11 above and below, 34 a chip, 6 between rows.
+            and got["top"] == 16 + 40 * got["rows"]
+        )
+        checks[f"{n} accounts in a {width} px window: whole chips, in rows, inside the page"] = ok
+        if not ok:
+            print("  chips:", json.dumps(got))
+    resize(b, 1360, 900)
+
+
+def resize(b, width, height):
+    b._req(
+        "POST",
+        f"/session/{b.sid}/window/rect",
+        {"x": -32000, "y": -32000, "width": width, "height": height},
+    )
+    # The frame takes a few px, so the page is a little narrower.
+    wait_for(b, f"Math.abs(window.innerWidth-{width})<40")
 
 
 def read_recent(b, want, timeout=20):
@@ -593,6 +712,7 @@ def main():
         ) as b,
     ):
         shape_checks(b, checks)
+        alignment_checks(b, checks)
     look_checks(checks)
     pages = Pages(PAGES)
     try:

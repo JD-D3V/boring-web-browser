@@ -34,6 +34,59 @@ CONTRAST = r"""
 """
 
 
+# Edges and middles, in CSS px. T is the words' own box, B an element's.
+LAYOUT = r"""
+  var B = e => e.getBoundingClientRect();
+  var T = e => { var r = document.createRange(); r.selectNodeContents(e); return B(r); };
+  var one = s => document.querySelector(s);
+  var shown = e => e.getClientRects().length > 0;
+  return {
+    left: B(one('.page')).left,
+    middle: (B(one('.page')).left + B(one('.page')).right - window.innerWidth) / 2,
+    heading: T(one('.panel h2')).left,
+    note: shown(one('#dest-note')) ? T(one('#dest-note')).left : null,
+    radios: [...document.querySelectorAll('.radio')].map(r => {
+      var i = B(r.querySelector('input')), l = T(r.querySelector('label'));
+      return [i.width, i.height, i.left, (i.top + i.bottom - l.top - l.bottom) / 2];
+    }),
+    // Space above the heading's words and under the last thing in the panel.
+    panels: [...document.querySelectorAll('.panel')].filter(shown).map(p => {
+      var last = [...p.querySelectorAll('input, label, p, button')].filter(shown);
+      return [T(p.querySelector('h2')).top - B(p).top,
+              B(p).bottom - Math.max(...last.map(e => B(e).bottom))];
+    }),
+  };
+"""
+
+
+def layout_checks(b, checks):
+    """The column stays put while a service is chosen, the circles stand in
+    the middle of their words, and the panels are even above and below."""
+    at = {}
+    for service in ("off", "ollama", "gemini"):
+        b.run(f"document.getElementById('p-{service}').click()")
+        at[service] = b.run(LAYOUT)
+    b.run("document.getElementById('p-off').click()")
+    print("  column:", {k: (v["left"], v["middle"]) for k, v in at.items()})
+    checks["the column is in the middle and does not move with the service"] = (
+        len({round(v["left"], 1) for v in at.values()}) == 1
+        and all(abs(v["middle"]) <= 0.5 for v in at.values())
+    )
+    off, gemini = at["off"], at["gemini"]
+    print("  service rows (width, height, left, off the words):", off["radios"][:2])
+    checks["service circles are 18 px, level with their words and under the heading"] = all(
+        round(w) == 18 and round(h) == 18 and abs(x - off["heading"]) <= 0.5 and abs(dy) <= 1.2
+        for w, h, x, dy in off["radios"]
+    )
+    print("  panels (above, below):", {k: v["panels"] for k, v in at.items()})
+    checks["every panel has the same space above and below what is in it"] = all(
+        abs(above - below) <= 4 for v in at.values() for above, below in v["panels"]
+    )
+    checks["the note under Save starts where the panels' words do"] = (
+        gemini["note"] is not None and abs(gemini["note"] - gemini["heading"]) <= 0.5
+    )
+
+
 def wait_for(b, condition, timeout_ms=3000):
     """True once the JavaScript expression holds, false at the timeout."""
     return b.run_async(
@@ -71,6 +124,7 @@ def main():
         if icon != "ok":
             print("  icon:", icon)
         b.screenshot(str(OUT / "ai-settings-light.png"))
+        layout_checks(b, checks)
 
         # A rejected key must not be reported as saved.
         b.run(
@@ -133,6 +187,15 @@ def main():
                     "return document.getElementById('settings-panel')"
                     ".classList.contains('hidden')"
                 )
+                if state != "working":
+                    gap = b.run(
+                        "var s=document.getElementById('summary-settings').getBoundingClientRect();"
+                        "var a=[...document.querySelectorAll('#ask .actions button')];"
+                        "return s.top-Math.max(...a.map(e=>e.getBoundingClientRect().bottom))"
+                    )
+                    checks[f"{theme}/{state} Settings stands 12 px under the buttons"] = (
+                        round(gap) == 12
+                    )
                 b.screenshot(str(OUT / f"ai-{state}-{theme}.png"))
                 if state == "working":
                     b.run("keepUpToDate('nothing')")

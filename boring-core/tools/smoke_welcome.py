@@ -140,6 +140,33 @@ def run_with_chrome(checks, switches):
         )
         print("space between the two options:", gap)
         checks["the two welcome options have space between them"] = gap >= 10
+        # A low window gives the page a scroll bar, which must not push the
+        # column sideways.
+        middles = []
+        for height in (900, 420):
+            b._req(
+                "POST",
+                f"/session/{b.sid}/window/rect",
+                {"x": -32000, "y": -32000, "width": 1360, "height": height},
+            )
+            time.sleep(0.5)
+            middles.append(
+                b.run(
+                    "var r=document.querySelector('.page').getBoundingClientRect();"
+                    "return [(r.left+r.right-window.innerWidth)/2,"
+                    " document.documentElement.scrollHeight>window.innerHeight]"
+                )
+            )
+        b._req(
+            "POST",
+            f"/session/{b.sid}/window/rect",
+            {"x": -32000, "y": -32000, "width": 1360, "height": 900},
+        )
+        print("column off the middle, and whether the page scrolls:", middles)
+        checks["the column stays in the middle with a scroll bar and without"] = (
+            [scrolls for _, scrolls in middles] == [False, True]
+            and all(abs(off) <= 0.5 for off, _ in middles)
+        )
         # The other two start on, so there is nothing to offer.
         checks["welcome does not offer the two that start on"] = b.run(
             "return !/screen takeovers|sponsored/i.test(document.body.innerText)"
