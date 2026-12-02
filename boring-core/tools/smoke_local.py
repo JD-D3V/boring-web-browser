@@ -25,6 +25,7 @@ import os
 import ssl
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from drive import OUT
@@ -137,21 +138,22 @@ def browser_args(list_dir, extra=()):
 
 
 def wait_for(b, condition, timeout_ms=10000):
-    """True once the JavaScript expression holds, false at the timeout."""
-    return b.run_async(
-        """
-      const [condition, limit, done] = arguments;
-      const deadline = performance.now() + limit;
-      function check() {
-        let ok = false;
-        try { ok = !!eval(condition); } catch (e) {}
-        if (ok || performance.now() > deadline) done(ok);
-        else setTimeout(check, 100);
-      }
-      check();
-    """,
-        [condition, timeout_ms],
-    )
+    """True once the JavaScript expression holds, false at the timeout. One
+    that throws (the element is not there yet) does not hold yet.
+
+    Asked from here every time, never by a timer in the page with eval: the
+    browser's own pages (chrome://boring-protection) refuse eval outside the
+    driver's own script. A wait there looked once, then sat out its timeout
+    and said false, whatever the page had come to say by then.
+    """
+    script = f"try {{ return !!({condition}); }} catch (e) {{ return false; }}"
+    deadline = time.monotonic() + timeout_ms / 1000
+    while True:
+        if b.run(script):
+            return True
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.1)
 
 
 # True when the element matched by the selector takes no space on the

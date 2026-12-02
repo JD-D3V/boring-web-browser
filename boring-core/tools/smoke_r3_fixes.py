@@ -123,7 +123,7 @@ def main():
             b.get("chrome://settings/protection")
             wait_for(b, "document.readyState === 'complete'", 10000)
             found = wait_for(
-                b, FIND + "; (function(){var t = find(document, "
+                b, "(function(){" + FIND + "var t = find(document, "
                 "'settings-toggle-button#stopTakeoversToggle'); return t && t.pref;})()",
                 15000)
             check("protection: the switches get their prefs", found)
@@ -149,15 +149,16 @@ def main():
                   after is (not before), f"{before} -> {after}")
             b.run_async(SET_PREF, [key, before])
             moved = wait_for(
-                b, FIND + "find(document, 'settings-toggle-button#stopTakeoversToggle')"
-                f".checked === {'true' if before else 'false'}", 5000)
+                b, "(function(){" + FIND
+                + "return find(document, 'settings-toggle-button#stopTakeoversToggle')"
+                f".checked === {'true' if before else 'false'};}})()", 5000)
             check("protection: a pref changed elsewhere moves the switch", moved)
 
             # --- 118: Page summaries note -----------------------------------
             b.get("chrome://settings/summaries")
             wait_for(b, "document.readyState === 'complete'", 10000)
             has_note = wait_for(
-                b, FIND + "(function(){var n = find(document, 'boring-summaries-page');"
+                b, "(function(){" + FIND + "var n = find(document, 'boring-summaries-page');"
                 "var box = n && n.shadowRoot.querySelector('.boring-information');"
                 "return box && box.textContent.trim().length > 0;})()", 15000)
             note = b.run(FIND + "var n = find(document, 'boring-summaries-page');"
