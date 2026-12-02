@@ -103,3 +103,52 @@ diff --git a/chrome/browser/ui/views/tabs/tab/tab_close_button.cc b/chrome/brows
  }
  
  BEGIN_METADATA(TabCloseButton)
+diff --git a/chrome/browser/ui/views/tabs/tab_strip_control_button.cc b/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
+--- a/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
++++ b/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/views/tabs/tab_strip_control_button.h"
+ 
++#include <algorithm>
+ #include <optional>
+ #include <utility>
+ 
+@@ -303,6 +304,22 @@
+   return true;
+ }
+ 
++views::ProposedLayout TabStripControlButton::CalculateProposedLayout(
++    const views::SizeBounds& size_bounds) const {
++  views::ProposedLayout layouts =
++      LabelButton::CalculateProposedLayout(size_bounds);
++  // boring: up and down, in what the border leaves.
++  const gfx::Rect contents = GetContentsBounds();
++  if (!contents.IsEmpty()) {
++    for (views::ChildLayout& child : layouts.child_layouts) {
++      const int height = std::min(child.bounds.height(), contents.height());
++      child.bounds.set_y(contents.y() + (contents.height() - height) / 2);
++      child.bounds.set_height(height);
++    }
++  }
++  return layouts;
++}
++
+ void TabStripControlButton::SetText(std::u16string_view text) {
+   label()->SetText(text);
+   // Required for text to be visible on hover.
+diff --git a/chrome/browser/ui/views/tabs/tab_strip_control_button.h b/chrome/browser/ui/views/tabs/tab_strip_control_button.h
+--- a/chrome/browser/ui/views/tabs/tab_strip_control_button.h
++++ b/chrome/browser/ui/views/tabs/tab_strip_control_button.h
+@@ -112,6 +112,11 @@
+ 
+   // views::LabelButton
+   void SetText(std::u16string_view text) override;
++  // boring: LabelButton centres the icon in the whole height. The border above
++  // a button of the strip is larger than the one below it, so the icon has to
++  // be centred in what the border leaves, like the circle behind it.
++  views::ProposedLayout CalculateProposedLayout(
++      const views::SizeBounds& size_bounds) const override;
+ 
+   // Returns colors based on the Frame active status.
+   ui::ColorId GetBackgroundColor();

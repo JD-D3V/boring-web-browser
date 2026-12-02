@@ -136,6 +136,24 @@ class RowNumbers(unittest.TestCase):
         # The border still makes up the strip's whole height.
         self.assertEqual(top + NEW_TAB_BUTTON + (extra - top + OVERLAP), STRIP)
 
+    def test_the_plus_is_in_the_middle_of_its_button(self):
+        # LabelButton centres the icon in the whole 41, border and all, which
+        # leaves the plus at 20 in a circle whose middle is 23.
+        text = added(patch("ui-align-tabs.patch"))
+        self.assertIn(
+            "child.bounds.set_y(contents.y() + (contents.height() - height) / 2);",
+            text,
+        )
+        self.assertIn(
+            "views::ProposedLayout CalculateProposedLayout( "
+            "const views::SizeBounds& size_bounds) const override;",
+            text,
+        )
+        top, icon = 9, 16
+        self.assertEqual((STRIP - icon) // 2 + icon / 2, 20)
+        y = top + (NEW_TAB_BUTTON - icon) // 2
+        self.assertEqual(y + icon / 2, sc.MIDDLE)
+
     def test_lines_between_tabs(self):
         text = added(patch("tab-chrome-sizes.patch"))
         self.assertIn(

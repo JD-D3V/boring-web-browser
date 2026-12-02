@@ -96,6 +96,13 @@ class RowTests(unittest.TestCase):
     def test_the_word_keeps_the_rows_ink(self):
         self.assertIn("color_id = kColorToolbarText;", SHIELD)
         self.assertNotIn("kColorToolbarButtonText", SHIELD)
+        # A private window has Chromium's colours: there the toolbar's text is
+        # (199, 199, 199) and the words on the buttons beside it (227, 227, 227).
+        self.assertRegex(
+            SHIELD,
+            r"if \(browser_->GetProfile\(\)->IsOffTheRecord\(\)\) \{[^}]*"
+            r"color_id = ui::kColorLabelForeground;\s*\}",
+        )
         again = SHIELD[SHIELD.index("::UpdateColorsAndInsets() {") :]
         again = again[: again.index("\n}\n")]
         self.assertIn("SetEnabledTextColors(*word_color_)", again)
