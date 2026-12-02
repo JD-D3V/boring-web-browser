@@ -28,6 +28,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "components/boring/passport/registry_answers.h"
 #include "components/boring/scam/lookalike_blocking_page.h"
 #include "components/boring/scam/scam_service.h"
 #include "components/constrained_window/constrained_window_views.h"
@@ -276,6 +277,8 @@ void ForgetSite(Profile* profile,
   ForgetLookalike(profile, site);
   // And so does a "Continue anyway" on the scam warning, kept until restart.
   ScamService::GetInstance()->ForgetSiteForSession(profile, site);
+  // And what its registry answered, if the person asked it.
+  passport::RegistryAnswers::Get(profile)->Forget(site);
   auto filter = content::BrowsingDataFilterBuilder::Create(
       content::BrowsingDataFilterBuilder::Mode::kDelete);
   filter->AddRegisterableDomain(site);

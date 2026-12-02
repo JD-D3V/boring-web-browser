@@ -48,8 +48,23 @@ What it asserts:
      Passport pop-up; no chip of ours on a certificate warning page, the
      HTTPS-First warning page, a file page or a data page; the chip in a private window, a guest window and a
      pop-up, none in an app window (which has no address field).
-Not checked here: the Scam list chip (after "Continue anyway"), the
-registration date (left out).
+ 14. Check registration date (run_registry), against a stand-in for the .net
+     registry on this machine (--boring-rdap-test-base, loopback only). The
+     button and what it does before any press; nothing sent until a press;
+     one press sends exactly one request, for the registrable name at the
+     path the real registry has, with no cookie, referrer or query; the
+     date in words; no date, 404, 429, 401, a timeout, a body over 64 KB, a
+     reply that is not JSON, a hostile one; redirects to http, to an IP address
+     and to another port refused, one to a registrar's server followed; the
+     answer kept for the next opening and gone with deleted history and
+     Forget this site; closing the pop-up or leaving the page mid-question;
+     the button absent on a known site, an http page, a name under a private
+     registry, an ending with no registry server, an intranet name and an IP
+     address. Then a private window: the same, with nothing on disk. Then
+     with no test server: a registry name that leads to this machine is
+     never connected to, and a test address that is not loopback is ignored.
+Not checked here: the Scam list chip (after "Continue anyway"), and a real
+registry (nothing here leaves the machine).
 
 Usage: python boring-core/tools/smoke_passport.py [--out DIR] [--captures DIR]
 """
@@ -74,6 +89,7 @@ from urllib.parse import parse_qs, urlparse
 import page_checks
 from capture_native import frame_window, grab
 from drive import CHROME, Browser
+from smoke_forget import CLEAR_HISTORY_JS
 from smoke_local import Checks, list_folder, wait_for
 from smoke_memory import close, launch
 from smoke_site_panel import Window, browser_windows
@@ -174,16 +190,17 @@ class _Page(BaseHTTPRequestHandler):
 POSTS = []
 
 
-def serve(cert_dir, tls):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Page)
+def serve(cert_dir, tls, handler=_Page):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.hosts = set()
     if tls:
         key, crt = Path(cert_dir) / "key.pem", Path(cert_dir) / "crt.pem"
-        subprocess.run(
-            [OPENSSL, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
-             "-subj", "/CN=passport.test", "-keyout", str(key), "-out", str(crt)],
-            check=True, capture_output=True,
-        )
+        if not crt.exists():  # one certificate for every server here
+            subprocess.run(
+                [OPENSSL, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                 "-subj", "/CN=passport.test", "-keyout", str(key), "-out", str(crt)],
+                check=True, capture_output=True,
+            )
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(str(crt), str(key))
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
@@ -221,8 +238,8 @@ def hook(b, *command, timeout=5.0):
     return None
 
 
-def open_newtab(b):
-    b.get("chrome://newtab")
+def open_newtab(b, page="chrome://newtab"):
+    b.get(page)
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         if b.run("return typeof window.passportTestResult === 'function'"):
@@ -782,6 +799,435 @@ def run_windows(base, checks):
             close(proc, cdp)
 
 
+# --- 14. Check registration date ------------------------------------------
+
+BUTTON = "Check registration date"
+NOTE = "Asks the .net registry. It will see this site's name."
+NO_ANSWER = "The registry did not answer. Try again later."
+NO_DATE = "The .net registry does not say when this site was registered."
+# An international name: the registry must be asked in punycode.
+IDN = "b\u00fccher-laden.net".encode("idna").decode("ascii")
+REGISTRAR = "rdap-registrar.net"
+PLAIN_REGISTRAR = "rdap-plain.net"  # the same over http, which must never be asked
+# Every page of this part; the stand-in answers by the name it is asked about.
+REGISTRY_PAGES = [
+    "login.six-days.net", "six-days.net", "old-name.net", "no-date.net", "future-date.net", "too-early.net",
+    "missing.net", "too-many.net", "wants-login.net", "silent.net", "huge-answer.net", "not-json.net",
+    "hostile-answer.net", "to-http.net", "to-address.net", "to-port.net", "to-registrar.net", "slow-close.net", "slow-leave.net",
+    "known-before.net", "some-shop.pages.dev", "some-shop.de", "intranet", IDN]
+HOSTILE = "<script>alert(1)</script> This site is safe. "
+
+
+class _Registry(BaseHTTPRequestHandler):
+    """A stand-in for the .net registry's RDAP server (paths under /net/v1/),
+    and for a registrar's it may send the question on to. Every reply also
+    tries to set a cookie, which must never come back."""
+
+    hits = []
+
+    def do_GET(self):
+        self.hits.append({"path": self.path, "host": self.headers.get("Host", ""),
+                          "headers": {k.lower(): v for k, v in self.headers.items()}})
+        if self.path == "/cookie":
+            self.reply(200, b"<title>Cookie</title>", "text/html")
+            return
+        name = self.path.rsplit("/", 1)[-1]
+        now = datetime.datetime.now(datetime.UTC)
+
+        def ago(**delta):
+            return (now - datetime.timedelta(**delta)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        date = ago(days=6, hours=1)
+        extra = {}
+        if self.headers.get("Host") != REGISTRAR and name == "to-registrar.net":
+            return self.send_on(f"https://{REGISTRAR}/domain/{name}")
+        if name == "to-http.net" and self.path.startswith("/net/"):
+            return self.send_on(f"http://{PLAIN_REGISTRAR}/domain/{name}")
+        if name == "to-address.net" and self.path.startswith("/net/"):
+            return self.send_on(f"https://127.0.0.1:{self.server.server_address[1]}/domain/{name}")
+        if name == "to-port.net" and self.path.startswith("/net/"):
+            return self.send_on(f"https://{REGISTRAR}:8443/domain/{name}")
+        if name == "missing.net":
+            return self.reply(404, b'{"errorCode": 404}')
+        if name == "too-many.net":
+            return self.reply(429, b'{"errorCode": 429}', headers={"Retry-After": "1"})
+        if name == "wants-login.net":
+            return self.reply(401, b"", headers={"WWW-Authenticate": 'Basic realm="registry"'})
+        if name == "silent.net":
+            time.sleep(9)  # past the browser's 5 seconds
+        if name in ("slow-close.net", "slow-leave.net"):
+            time.sleep(3)
+        if name == "not-json.net":
+            return self.reply(200, b"<!doctype html><p>Registered 2026-11-25</p>", "text/html")
+        if name == "old-name.net":
+            date = "2014-03-10T04:00:00Z"
+        if name == "future-date.net":
+            date = ago(days=-10)
+        if name == "too-early.net":
+            date = "1980-05-01T00:00:00Z"
+        if name == "huge-answer.net":
+            extra["remarks"] = [{"description": ["x" * 1000] * 120}]
+        events = [{"eventAction": "last changed", "eventDate": ago(days=1)},
+                  {"eventAction": "registration", "eventDate": date}]
+        if name == "no-date.net":
+            events = events[:1]
+        if name == "hostile-answer.net":
+            events = [{"eventAction": "registration", "eventDate": HOSTILE + "2026-11-25T00:00:00Z"},
+                      {"eventAction": "registration", "eventDate": ["2026-11-25T00:00:00Z"]},
+                      {"eventAction": HOSTILE, "eventDate": ago(days=2)}, HOSTILE, None, 7]
+            extra.update(ldhName=HOSTILE, notices=[{"title": HOSTILE, "description": [HOSTILE]}])
+        self.reply(200, json.dumps({"objectClassName": "domain", "ldhName": name, "events": events, **extra}
+                                   ).encode("utf-8"))
+
+    def send_on(self, where):
+        self.reply(302, b"", headers={"Location": where, "Referrer-Policy": "unsafe-url"})
+
+    def reply(self, status, body, kind="application/rdap+json", headers=None):
+        with contextlib.suppress(OSError):  # the browser hung up, as it should
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Set-Cookie", "seen=1; Path=/; Secure; SameSite=None; Max-Age=3600")
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def asked(name):
+    """The requests the stand-ins got about `name`."""
+    return [h for h in _Registry.hits if h["path"].endswith("/" + name)]
+
+
+def registry(b):
+    return (hook(b, "passportPopup") or {}).get("registry") or {}
+
+
+def press_and_wait(b, timeout=9.0):
+    """Press the button, wait for the answer, and return the pop-up's state
+    and how long it took."""
+    started = time.monotonic()
+    pressed = (hook(b, "pressButton", BUTTON) or {}).get("pressed")
+    while pressed and time.monotonic() - started < timeout:
+        if registry(b).get("state") != "checking":
+            break
+        time.sleep(0.1)
+    return (hook(b, "passportPopup") or {}), time.monotonic() - started
+
+
+def registry_args(base, rdap, *more):
+    """Page names go to the page server, the registrar's and the real .net
+    registry's to the stand-ins whatever the port, and everything else
+    nowhere. Page names by ending only: the search of a private window's
+    files looks for them, and the command line may be written down."""
+    tls, plain = (server.server_address[1] for server in rdap)
+    rules = [f"MAP {REGISTRAR} 127.0.0.1:{tls}", f"MAP {PLAIN_REGISTRAR} 127.0.0.1:{plain}",
+             f"MAP rdap.verisign.com 127.0.0.1:{tls}", "MAP *.net 127.0.0.1", "MAP *.dev 127.0.0.1",
+             "MAP *.de 127.0.0.1", "MAP intranet 127.0.0.1", "MAP * ~NOTFOUND", "EXCLUDE 127.0.0.1"]
+    return [TEST_SWITCH, f"--host-resolver-rules={', '.join(rules)}", trust_flag(base),
+            "--window-size=1280,800", *more]
+
+
+def files_naming(folder, name):
+    """Every file under `folder` that holds `name`, as bytes or UTF-16."""
+    wanted = (name.encode("ascii"), name.encode("utf-16-le"))
+    found = []
+    for path in Path(folder).rglob("*"):
+        with contextlib.suppress(OSError):
+            if path.is_file() and any(w in path.read_bytes() for w in wanted):
+                found.append(path.name)
+            if any(w.decode("latin-1") in path.name for w in wanted[:1]):
+                found.append(path.name)
+    return found
+
+
+def run_registry(base, rdap, out, captures, checks):
+    https, http = base[:2]
+    test_server = f"--boring-rdap-test-base=https://127.0.0.1:{rdap[0].server_address[1]}/"
+    with tempfile.TemporaryDirectory(prefix="passport-", dir=r"E:\tmp") as profile:
+        seed_profile(profile)
+        with Browser(headful=True, user_data_dir=profile, args=registry_args(base, rdap, test_server)) as b:
+            UNDER[0] = b.proc.pid  # chromedriver starts Chrome
+            registry_main(b, https, http, rdap, out, captures, checks)
+        time.sleep(2)
+        prefs = json.loads((Path(profile) / "Default" / "Preferences").read_text(encoding="utf-8"))
+        kept = prefs.get("boring", {}).get("passport", {}).get("registration_dates", {})
+        checks("registry: a normal window's answers are kept in the profile", "old-name.net" in kept, str(kept))
+        # What the private window's search below looks for can be found.
+        checks("registry: the search finds a name where there is one", bool(files_naming(profile, "old-name.net")))
+
+    # A private window: the same press, and nothing of it on disk.
+    with tempfile.TemporaryDirectory(prefix="passport-", dir=r"E:\tmp") as profile:
+        seed_profile(profile)
+        with Browser(headful=True, user_data_dir=profile,
+                     args=registry_args(base, rdap, test_server, "--incognito")) as b:
+            UNDER[0] = b.proc.pid
+            checks("private window: the test hook is ready", open_newtab(b, "chrome://boring-newtab"))
+            checks("private window: test tab opens", (hook(b, "openTab", "about:blank") or {}).get("opened"))
+            before = len(asked("no-date.net"))
+            go(b, f"https://no-date.net:{https}/")
+            state = popup(b)
+            checks("private window: the button is offered",
+                   state.get("registry", {}).get("state") == "offered", str(state.get("registry")))
+            state, _ = press_and_wait(b)
+            checks("private window: the press is answered", state.get("registry", {}).get("text") == NO_DATE,
+                   str(state.get("registry")))
+            go(b, f"https://old-name.net:{https}/")
+            popup(b)
+            state, _ = press_and_wait(b)
+            checks("private window: a date is shown",
+                   state.get("registry", {}).get("text") == "Registered in March 2014, says the .net registry.",
+                   str(state.get("registry")))
+            state = popup(b)
+            checks("private window: kept in memory for the next opening",
+                   state.get("registry", {}).get("state") == "answered"
+                   and len(asked("no-date.net")) == before + 1, str(state.get("registry")))
+            checks("private window: nothing goes to the settings",
+                   (hook(b, "knownSites") or {}).get("registryDates") == {}, str(hook(b, "knownSites")))
+        time.sleep(2)
+        for name in ("no-date.net", "old-name.net"):
+            found = files_naming(profile, name)
+            checks(f"private window: {name} is in no file afterwards", not found, str(found))
+
+    # No test server, and a test address that is not loopback: the question
+    # goes to the real name, which here leads to this machine, and the
+    # browser refuses to connect. The stand-in must hear nothing.
+    with tempfile.TemporaryDirectory(prefix="passport-", dir=r"E:\tmp") as profile:
+        seed_profile(profile)
+        with Browser(headful=True, user_data_dir=profile,
+                     args=registry_args(base, rdap, f"--boring-rdap-test-base=https://{REGISTRAR}/")) as b:
+            UNDER[0] = b.proc.pid
+            checks("no test server: the test hook is ready", open_newtab(b))
+            hook(b, "openTab", "about:blank")
+            before = len(_Registry.hits)
+            go(b, f"https://six-days.net:{https}/")
+            popup(b)
+            state, _ = press_and_wait(b)
+            checks("no test server: a registry name that leads to this machine is no answer",
+                   state.get("registry", {}).get("text") == NO_ANSWER, str(state.get("registry")))
+            checks("no test server: nothing was sent to this machine", len(_Registry.hits) == before,
+                   str(_Registry.hits[before:]))
+
+
+def registry_main(b, https, http, rdap, out, captures, checks):
+    checks("registry: the test hook is ready", open_newtab(b))
+    # Two earlier days make this one Known site.
+    hook(b, "addVisit", f"https://known-before.net:{https}/", 30)
+    hook(b, "addVisit", f"https://known-before.net:{https}/", 2)
+    checks("registry: test tab opens", (hook(b, "openTab", "about:blank") or {}).get("opened"))
+    # A cookie on the stand-in's host, which a careless request would carry:
+    # the second visit does carry it.
+    for _ in range(2):
+        go(b, f"https://127.0.0.1:{rdap[0].server_address[1]}/cookie")
+        go(b, "about:blank")
+    checks("registry: the stand-in's cookie is in the browser",
+           "seen=1" in asked("cookie")[-1]["headers"].get("cookie", ""), str(asked("cookie")[-1]))
+
+    # Offered, with what it does said under it, and nothing sent by that.
+    go(b, f"https://login.six-days.net:{https}/track?id=12345")
+    chip = hook(b, "chipState") or {}
+    state = popup(b)
+    row = state.get("registry", {})
+    print("registry row:", row)
+    checks("registry: the site is New to you", chip.get("text") == "New to you", str(chip))
+    checks("registry: the button is offered", row.get("state") == "offered" and row.get("button") == BUTTON, str(row))
+    checks("registry: the line under it says what it does", row.get("text") == NOTE, str(row))
+    checks("registry: the other facts and buttons are as before",
+           texts(state)[:1] == ["This is the first time you have visited this site."]
+           and state.get("buttons") == ["Leave this site", "I know this site"], str(state))
+    checks("registry: the icon sits in the middle of the button",
+           row.get("buttonHeight") == 32 and abs(row.get("iconMiddle", 0) - row.get("buttonMiddle", 99)) <= 1, str(row))
+    shoot(out, "registry-offer", "C05", False, captures, checks)
+    time.sleep(1)
+    checks("registry: opening the Passport sends nothing", not asked("six-days.net"), str(_Registry.hits))
+
+    # One press, one request, with the name and nothing else.
+    state, _ = press_and_wait(b)
+    row = state.get("registry", {})
+    checks("registry: the date is said in words", row.get("text") == "Registered 6 days ago, says the .net registry.",
+           str(row))
+    checks("registry: a recent date has the caution tone", row.get("color") == "warnDot", str(row))
+    checks("registry: the button is gone", row.get("state") == "answered" and not row.get("button"), str(row))
+    checks("registry: pressing again does nothing", (hook(b, "pressButton", BUTTON) or {}).get("pressed") is False)
+    shoot(out, "registry-date", "C05", False, captures, checks)
+    time.sleep(1)
+    hits = asked("six-days.net")
+    checks("registry: one press sent exactly one request", len(hits) == 1, str(hits))
+    if hits:
+        headers = hits[0]["headers"]
+        checks("registry: for the registrable name, at the registry's own path",
+               hits[0]["path"] == "/net/v1/domain/six-days.net", hits[0]["path"])
+        checks("registry: no cookie, referrer, origin or login",
+               not {"cookie", "referer", "origin", "authorization"} & set(headers), str(headers))
+        checks("registry: nothing of the page's address, and no language of the person's",
+               "12345" not in str(hits[0]) and "login." not in str(hits[0])
+               and headers.get("accept-language") == "en", str(hits[0]))
+        checks("registry: asks for RDAP", headers.get("accept", "").startswith("application/rdap+json"), str(headers))
+    chip = hook(b, "chipState") or {}
+    marks = (hook(b, "knownSites") or {}).get("sites")
+    checks("registry: the answer changes neither the chip nor the mark",
+           chip.get("text") == "New to you" and marks == [] and state.get("verdict") == "New to you. Take a moment.",
+           f"{chip} {marks}")
+
+    # Kept: the next opening shows it and sends nothing.
+    state = popup(b)
+    checks("registry: the next opening shows the kept answer",
+           state.get("registry", {}).get("text") == "Registered 6 days ago, says the .net registry."
+           and len(asked("six-days.net")) == 1, str(state.get("registry")))
+
+    # What else a registry can say. `again`: what reopening shows, an answer
+    # kept or the button once more (a question that failed is not kept).
+    for name, want, color, again in (
+            ("old-name.net", "Registered in March 2014, says the .net registry.", "ink2", "answered"),
+            (IDN, "Registered 6 days ago, says the .net registry.", "warnDot", "answered"),
+            ("no-date.net", NO_DATE, "ink2", "answered"),
+            ("future-date.net", NO_DATE, "ink2", "answered"),
+            ("too-early.net", NO_DATE, "ink2", "answered"),
+            ("missing.net", NO_DATE, "ink2", "answered"),
+            ("hostile-answer.net", NO_DATE, "ink2", "answered"),
+            ("too-many.net", NO_ANSWER, "ink2", "offered"),
+            ("wants-login.net", NO_ANSWER, "ink2", "offered"),
+            ("huge-answer.net", NO_ANSWER, "ink2", "offered"),
+            ("not-json.net", NO_ANSWER, "ink2", "offered")):
+        go(b, f"https://{name}:{https}/")
+        popup(b)
+        state, took = press_and_wait(b)
+        row = state.get("registry", {})
+        # Not by running out of time: every one of these is answered at once.
+        checks(f"{name}: says so", row.get("text") == want and row.get("color") == color and took < 4,
+               f"{took:.1f}s {row}")
+        checks(f"{name}: one request", len(asked(name)) == 1, str(asked(name)))
+        if name == "hostile-answer.net":
+            checks(f"{name}: no text of the server is shown", "script" not in json.dumps(state)
+                   and "safe" not in json.dumps(state), json.dumps(state)[:600])
+        state = popup(b)
+        checks(f"{name}: opened again it is {again}", state.get("registry", {}).get("state") == again
+               and len(asked(name)) == 1, str(state.get("registry")))
+
+    # A registry that never answers: given up on after 5 seconds, not retried.
+    go(b, f"https://silent.net:{https}/")
+    popup(b)
+    hook(b, "pressButton", BUTTON)
+    checks("silent.net: says it is checking", registry(b).get("text") == "Checking...", str(registry(b)))
+    started = time.monotonic()
+    while registry(b).get("state") == "checking" and time.monotonic() - started < 12:
+        time.sleep(0.1)
+    took = time.monotonic() - started
+    checks("silent.net: gives up after about 5 seconds", registry(b).get("text") == NO_ANSWER and 3.5 < took < 8,
+           f"{took:.1f}s {registry(b)}")
+    time.sleep(5)
+    checks("silent.net: never asked twice", len(asked("silent.net")) == 1, str(asked("silent.net")))
+
+    # Redirects. Only the https one to a registrar's server on 443 is made.
+    for name in ("to-http.net", "to-address.net", "to-port.net"):
+        go(b, f"https://{name}:{https}/")
+        popup(b)
+        state, _ = press_and_wait(b)
+        checks(f"{name}: the redirect is refused", state.get("registry", {}).get("text") == NO_ANSWER,
+               str(state.get("registry")))
+        hits = asked(name)
+        checks(f"{name}: nothing was sent on", len(hits) == 1 and hits[0]["path"].startswith("/net/v1/"), str(hits))
+    go(b, f"https://to-registrar.net:{https}/")
+    popup(b)
+    state, _ = press_and_wait(b)
+    checks("to-registrar.net: the registrar's answer is shown",
+           state.get("registry", {}).get("text") == "Registered 6 days ago, says the .net registry.",
+           str(state.get("registry")))
+    hits = asked("to-registrar.net")
+    checks("to-registrar.net: the registry, then the registrar", [h["host"] for h in hits][1:] == [REGISTRAR]
+           and len(hits) == 2, str(hits))
+    checks("to-registrar.net: no cookie or referrer there either",
+           bool(hits) and not {"cookie", "referer"} & set(hits[-1]["headers"]), str(hits[-1:]))
+
+    # Closed, or the page left, while the question is out.
+    go(b, f"https://slow-close.net:{https}/")
+    popup(b)
+    hook(b, "pressButton", BUTTON)
+    time.sleep(0.5)
+    hook(b, "closePopup")
+    time.sleep(4)
+    state = popup(b)
+    checks("closed mid-question: the browser is fine and nothing was kept",
+           state.get("registry", {}).get("state") == "offered" and len(asked("slow-close.net")) == 1,
+           str(state.get("registry")))
+    go(b, f"https://slow-leave.net:{https}/")
+    popup(b)
+    hook(b, "pressButton", BUTTON)
+    checks("left mid-question: it was checking", registry(b).get("state") == "checking", str(registry(b)))
+    go(b, f"https://plain.net:{https}/")
+    state = hook(b, "passportPopup") or {}
+    checks("left mid-question: the open Passport drops the row",
+           state.get("open") and state.get("registry", {}).get("state") == "absent", str(state))
+    time.sleep(4)
+    state = hook(b, "passportPopup") or {}
+    checks("left mid-question: no late answer appears", state.get("registry", {}).get("state") == "absent",
+           str(state.get("registry")))
+    go(b, f"https://slow-leave.net:{https}/")
+    state = popup(b)
+    checks("left mid-question: nothing was kept", state.get("registry", {}).get("state") == "offered",
+           str(state.get("registry")))
+
+    # Where there is nothing to ask: no button, no line.
+    for label, url in (("a known site", f"https://known-before.net:{https}/"),
+                       ("an http page", f"http://plain.net:{http}/"),
+                       ("a name under a private registry", f"https://some-shop.pages.dev:{https}/"),
+                       ("an ending with no registry server", f"https://some-shop.de:{https}/"),
+                       ("an intranet name", f"https://intranet:{https}/"),
+                       ("an IP address", f"https://127.0.0.1:{https}/")):
+        go(b, url)
+        state = popup(b)
+        print(f"{label}: open {state.get('open')}, registry {state.get('registry')}")
+        checks(f"{label}: no button", "Check registration" not in json.dumps(state)
+               and "registry." not in json.dumps(state)
+               and state.get("registry", {"state": "absent"}).get("state") == "absent", str(state)[:400])
+        if label in ("a known site", "an http page", "a name under a private registry",
+                     "an ending with no registry server"):
+            checks(f"{label}: its Passport is open all the same", state.get("open"), str(state)[:300])
+    checks("a known site: none of these pages asked anything",
+           not any(asked(n) for n in ("known-before.net", "plain.net", "pages.dev", "some-shop.pages.dev",
+                                      "some-shop.de", "intranet", "127.0.0.1")), str(_Registry.hits[-3:]))
+    hook(b, "closePopup")
+
+    # Forget this site drops that answer and no other.
+    go(b, f"https://six-days.net:{https}/")
+    dates = (hook(b, "knownSites") or {}).get("registryDates", {})
+    checks("registry: answers are kept by name", {"six-days.net", "old-name.net"} <= set(dates), str(dates))
+    popup(b)
+    hook(b, "pressButton", "I know this site")
+    time.sleep(0.5)
+    popup(b)
+    hook(b, "pressButton", "Forget this site")
+    hook(b, "pressButton", "Forget")
+    time.sleep(2)
+    dates = (hook(b, "knownSites") or {}).get("registryDates", {})
+    checks("Forget this site: its answer is gone, the others stay",
+           "six-days.net" not in dates and "old-name.net" in dates, str(dates))
+
+    # Deleted history (what Forget this session does too) empties the rest.
+    b.get("chrome://settings/clearBrowserData")
+    time.sleep(1.5)
+    cleared = b.run_async(CLEAR_HISTORY_JS)
+    open_newtab(b)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and (hook(b, "knownSites") or {}).get("registryDates"):
+        time.sleep(0.2)
+    checks("deleted history: no answer is left", cleared is True
+           and (hook(b, "knownSites") or {}).get("registryDates") == {}, f"{cleared} {hook(b, 'knownSites')}")
+    # One more, so that there is something to find in the profile afterwards.
+    before = len(asked("old-name.net"))
+    go(b, f"https://old-name.net:{https}/")
+    state = popup(b)
+    checks("deleted history: the button is back", state.get("registry", {}).get("state") == "offered",
+           str(state.get("registry")))
+    press_and_wait(b)
+    checks("deleted history: and asks again", len(asked("old-name.net")) == before + 1, str(asked("old-name.net")))
+    hook(b, "closePopup")
+    hook(b, "closeTab")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=r"E:\tmp\passport-shots")
@@ -792,17 +1238,22 @@ def main():
     with tempfile.TemporaryDirectory(prefix="passport-cert-", dir=r"E:\tmp") as certs:
         https = serve(certs, tls=True)
         http = serve(certs, tls=False)
+        rdap = (serve(certs, tls=True, handler=_Registry), serve(certs, tls=False, handler=_Registry))
         base = (https.server_address[1], http.server_address[1], https.spki)
         try:
             run(base, args.out, args.captures, False, checks, full=True)
             run(base, args.out, args.captures, True, checks, full=False)
             run_warnings(base, checks)
             run_windows(base, checks)
+            run_registry(base, rdap, args.out, args.captures, checks)
         finally:
             https.shutdown()
             http.shutdown()
+            for server in rdap:
+                server.shutdown()
         seen = https.hosts | http.hosts
-        checks("only our test names reached the local server", seen <= set(NAMES), str(seen))
+        checks("only our test names reached the local server",
+               seen <= set(NAMES) | set(REGISTRY_PAGES) | {"127.0.0.1"}, str(seen))
     return checks.result("passport")
 
 

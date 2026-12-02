@@ -113,18 +113,34 @@ int CountKnownDays(const std::vector<SiteVisit>& visits,
 std::u16string ChipText(Chip chip);
 std::u16string Verdict(Chip layout);
 
-enum class Fact { kScamList, kVisits, kTwin, kCard, kConnection, kPassword };
+enum class Fact {
+  kScamList,
+  kVisits,
+  kTwin,
+  kCard,
+  kConnection,
+  kPassword,
+  // "Check registration date", then its answer (registry_rules.h).
+  kRegistry,
+};
 
 struct FactInputs {
   bool lookalike = false;
   bool asks_card = false;
   bool connection_private = false;
   bool saved_password = false;
+  // The site's registry can be asked when the name was registered
+  // (RegistryDomainFor in registry_check.h).
+  bool registry = false;
 };
 
 // The rows a layout lists, in order. Rows that do not apply are left out.
 // Absence is never said: no "does not ask for card details".
 std::vector<Fact> FactsFor(Chip layout, const FactInputs& in);
+
+// "March" for 3. Our words are English (inline literals, like the rest of
+// the Passport), so the month is too. Empty for anything but 1 to 12.
+std::u16string MonthName(int month);
 
 // The first-visit or visit-count row. `visits_before` counts this site's
 // visits before this page; `total` is the count history holds now.

@@ -191,3 +191,14 @@ diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome
    SetBorder(views::CreateEmptyBorder(insets));
  }
  
+diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
+--- a/chrome/browser/ui/views/toolbar/BUILD.gn
++++ b/chrome/browser/ui/views/toolbar/BUILD.gn
+@@ -365,6 +365,7 @@
+     "//components/boring/accounts",
+     "//components/boring/adblock:browser",
+     "//components/boring/core",
++    "//components/boring/passport",  # boring: forget its registry answers
+     "//components/boring/performance",
+     "//components/boring/protection",
+     "//components/boring/reader",

@@ -2,10 +2,10 @@
 """Source checks for the Passport's safety rules (ledger item 13).
 
 The Passport shows facts about a page's site. These read the real files and
-check what a review would: nothing in it can send anything, it never touches
-password or card values, the mark it keeps never reaches a protection, the
-host it shows is the committed origin's, and its test hook needs a switch.
-No Chromium tree and no browser.
+check what a review would: one file of it can send one thing, by one press
+("Check registration date"), it never touches password or card values, the
+mark it keeps never reaches a protection, the host it shows is the committed
+origin's, and its test hook needs a switch. No Chromium tree and no browser.
 """
 
 import re
@@ -14,12 +14,17 @@ from pathlib import Path
 
 CORE = Path(__file__).resolve().parents[2]
 VIEWS = CORE / "chromium_src" / "chrome" / "browser" / "ui" / "views" / "boring"
+PARTS = CORE / "components" / "boring" / "passport"
+# The only file of the Passport that may send anything.
+CHECK = PARTS / "registry_check.cc"
 PASSPORT = [
     VIEWS / "boring_passport_tab_helper.cc",
     VIEWS / "boring_passport_tab_helper.h",
     VIEWS / "boring_passport_chip.cc",
     VIEWS / "boring_passport_bubble.cc",
-    CORE / "components" / "boring" / "passport" / "passport_words.cc",
+    PARTS / "passport_words.cc",
+    PARTS / "registry_answers.cc",
+    PARTS / "registry_rules.cc",
 ]
 PATCH = CORE / "patches" / "157" / "passport.patch"
 
@@ -33,8 +38,220 @@ def code(path):
     return re.sub(r"//[^\n]*", "", text(path))
 
 
+def function(body, name):
+    """The text of the function whose definition starts with `name`."""
+    body = body[body.index(name) :]
+    return body[: body.index("\n}\n")]
+
+
+class RegistrySourceTest(unittest.TestCase):
+    """Item 15: "Check registration date"."""
+
+    def setUp(self):
+        self.check = code(CHECK)
+        self.answers = code(PARTS / "registry_answers.cc")
+        self.bubble = code(VIEWS / "boring_passport_bubble.cc")
+
+    def test_one_request_per_press_with_nothing_but_the_name(self):
+        start = function(self.check, "void RegistryCheck::Start(")
+        self.assertEqual(self.check.count("SimpleURLLoader::Create("), 1)
+        self.assertEqual(self.check.count("DownloadToString("), 1)
+        self.assertIn("GURL(RegistryAddressFor(domain))", start)
+        self.assertIn("CredentialsMode::kOmit", start)
+        self.assertIn("kURLLoadOptionBlockAllCookies", start)
+        self.assertIn("do_not_prompt_for_login = true;", start)
+        self.assertIn("ReferrerPolicy::NO_REFERRER", start)
+        self.assertIn("LOAD_DISABLE_CACHE", start)
+        self.assertIn("SetTimeoutDuration(base::Seconds(kRegistryTimeout", start)
+        self.assertIn("kMaxRegistryAnswerBytes);", start)
+        self.assertNotIn("SetRetryOptions", self.check)
+        self.assertNotIn("request->referrer =", self.check)
+        self.assertNotIn("SetAllowHttpErrorResults", self.check)
+        # The profile's own network context: secure DNS, and memory only in a
+        # private window.
+        self.assertRegex(
+            start,
+            r"context->GetDefaultStoragePartition\(\)\s*"
+            r"->GetURLLoaderFactoryForBrowserProcess\(\)",
+        )
+        self.assertNotIn("system_network_context", self.check)
+
+    def test_no_hop_reaches_this_machine_or_the_local_network(self):
+        start = function(self.check, "void RegistryCheck::Start(")
+        # Off only with the test server, which is this machine.
+        self.assertRegex(
+            start,
+            r"test_server \? network::mojom::kURLLoadOptionNone\s*"
+            r": network::mojom::kURLLoadOptionBlockLocalRequest",
+        )
+        self.assertIn("SetOnRedirectCallback(", start)
+        hop = function(self.check, "void RegistryCheck::OnRedirect(")
+        self.assertIn("RegistryHopAllowed(", hop)
+        for word in (
+            "HostIsIPAddress()",
+            "IsLocalhost(to)",
+            "IsHostnameNonUnique(to.host())",
+            "EffectiveIntPort()",
+            "has_password()",
+            "++hops_",
+        ):
+            self.assertIn(word, hop)
+        self.assertLess(hop.index("RegistryHopAllowed("), hop.index("Finish("))
+        # Finish drops the loader, so the hop is never made.
+        finish = function(self.check, "void RegistryCheck::Finish(")
+        self.assertLess(finish.index("loader_.reset()"), finish.index("callback_"))
+
+    def test_only_the_date_is_taken_from_an_answer(self):
+        read = function(self.check, "RegistryAnswer ReadAnswer(")
+        self.assertIn("JSON_PARSE_RFC, kMaxJsonDepth", read)
+        self.assertEqual(
+            set(re.findall(r'Find\w*\("(\w+)"\)', read)),
+            {"events", "eventAction", "eventDate"},
+        )
+        self.assertIn('*action != "registration"', read)
+        self.assertEqual(read.count("*date"), 1)  # the one place it is read
+        self.assertIn("ReadRegistrationDate(*date, now)", read)
+        # What leaves the file is a kind and a number.
+        self.assertNotIn("body", function(self.check, "void RegistryCheck::Finish("))
+        header = code(PARTS / "registry_rules.h")
+        answer = header[
+            header.index("struct RegistryAnswer {") : header.index("bool IsRecent(")
+        ]
+        self.assertIn("int64_t registered = 0;", answer)
+        self.assertNotIn("string", answer)
+
+    def test_offered_only_where_a_registry_can_answer(self):
+        where = function(self.check, "std::string RegistryDomainFor(")
+        for word in (
+            "kHttpsScheme",
+            "HostIsIPAddress()",
+            "IsLocalhost(url)",
+            "IsHostnameNonUnique(",
+            "RegistryAddressFor(domain).empty()",
+        ):
+            self.assertIn(word, where)
+        # shop.github.io is a site of its own; the registry knows github.io.
+        self.assertIn("GetDomainAndRegistry(url, EXCLUDE_PRIVATE_REGISTRIES);", where)
+        self.assertIn(
+            "domain != GetDomainAndRegistry(url, INCLUDE_PRIVATE_REGISTRIES)", where
+        )
+
+    def test_the_test_server_needs_both_switches_and_loopback(self):
+        test = function(self.check, "std::optional<GURL> TestServer(")
+        self.assertIn("!command_line->HasSwitch(kPassportTestSwitch) ||", test)
+        self.assertIn("!command_line->HasSwitch(kTestServerSwitch)", test)
+        self.assertIn("!test.SchemeIs(url::kHttpsScheme)", test)
+        self.assertIn('test.host() != "127.0.0.1" && test.host() != "[::1]"', test)
+        # It changes the host and port, never the path or the name.
+        start = function(self.check, "void RegistryCheck::Start(")
+        self.assertEqual(
+            set(re.findall(r"swap\.(\w+)\(", start)), {"SetHostStr", "SetPortStr"}
+        )
+
+    def test_only_the_button_starts_it(self):
+        starts = []
+        for path in [*(CORE / "components").rglob("*.cc"), *VIEWS.rglob("*.cc")]:
+            body = code(path)
+            if re.search(r"make_unique<[\w:]*RegistryCheck>|RegistryCheck\(\)\)", body):
+                starts.append(path.name)
+        self.assertEqual(starts, ["boring_passport_bubble.cc"])
+        press = function(self.bubble, "void BoringPassportBubble::CheckRegistry(")
+        # One at a time, not after an answer, not while closing, and only
+        # while the tab shows that site.
+        guard = press[: press.index("make_unique")]
+        for word in (
+            "registry_check_ ||",
+            "registry_answer_ ||",
+            "motion_.closing()",
+            "GetLastCommittedURL()) !=",
+        ):
+            self.assertIn(word, guard)
+        # Called by the button, and by the test hook, which needs its switch.
+        self.assertEqual(self.bubble.count("&BoringPassportBubble::CheckRegistry"), 1)
+        self.assertEqual(len(re.findall(r"(?<!::)CheckRegistry\(\);", self.bubble)), 1)
+        hook = function(self.bubble, "bool BoringPassportBubble::PressForTesting(")
+        self.assertIn("CheckRegistry();", hook)
+
+    def test_what_it_sends_is_said_under_the_button_before_a_press(self):
+        row = function(
+            self.bubble,
+            "BoringPassportBubble::Row BoringPassportBubble::RegistryRow(",
+        )
+        offer = row[row.rindex("} else {") :]
+        self.assertIn("RegistryNote(registry_ending_)", offer)
+        self.assertIn("kCheckRegistrationDate", offer)
+        # The answer's words come from us; the ending from our own table.
+        self.assertIn("RegistryFact(*registry_answer_, now,", row)
+        self.assertRegex(self.bubble, r"IDNToUnicode\(\s*boring::passport::EndingOf\(")
+
+    def test_closing_or_leaving_stops_it(self):
+        closing = function(self.bubble, "void BoringPassportBubble::OnCloseRequested(")
+        self.assertIn("registry_check_.reset();", closing)
+        press = function(self.bubble, "void BoringPassportBubble::CheckRegistry(")
+        self.assertIn("weak_factory_.GetWeakPtr()", press)
+        changed = function(self.bubble, "void BoringPassportBubble::PageChangedFor(")
+        self.assertIn("registry_check_.reset();", changed)
+        helper = code(VIEWS / "boring_passport_tab_helper.cc")
+        page = function(helper, "void BoringPassportTabHelper::PrimaryPageChanged(")
+        self.assertIn("BoringPassportBubble::PageChangedFor(web_contents());", page)
+        # The check itself keeps no pointer to a profile or a tab.
+        header = code(PARTS / "registry_check.h")
+        members = header[header.index(" private:") :]
+        self.assertNotIn("BrowserContext", members)
+        self.assertNotIn("WebContents", members)
+
+    def test_the_answer_never_changes_the_chip_or_the_mark(self):
+        for name in ("CheckRegistry(", "OnRegistryAnswer(", "PageChangedFor("):
+            body = function(self.bubble, f"void BoringPassportBubble::{name}")
+            for word in ("SetMarkedKnown", "layout_", "verdict_", "PassportChip"):
+                self.assertNotIn(word, body)
+        chip = code(VIEWS / "boring_passport_chip.cc")
+        self.assertNotIn("egistry", chip)
+        helper = code(VIEWS / "boring_passport_tab_helper.cc")
+        self.assertNotIn(
+            "egistryAnswer", function(helper, "BoringPassportTabHelper::Inputs(")
+        )
+        for folder in ("scam", "adblock", "privacy", "guards"):
+            for path in (CORE / "components" / "boring" / folder).rglob("*.cc"):
+                self.assertNotIn("kPassportRegistryDates", text(path), path.name)
+
+    def test_kept_answers_go_with_history_and_forget(self):
+        deleted = function(self.answers, "void RegistryAnswers::OnHistoryDeletions(")
+        self.assertIn("if (!deletion_info.is_from_expiration())", deleted)
+        self.assertIn("ForgetAll();", deleted)
+        # An answer on its way while something is forgotten is not kept.
+        keep = function(self.answers, "void RegistryAnswers::Keep(")
+        self.assertLess(keep.index("epoch != epoch_"), keep.index("Edit("))
+        for name in ("Forget(", "ForgetAll("):
+            body = function(self.answers, f"void RegistryAnswers::{name}")
+            self.assertIn("++epoch_;", body)
+        helper = code(VIEWS / "boring_passport_tab_helper.cc")
+        self.assertIn("->WatchHistory(HistoryServiceFactory::GetForProfile(", helper)
+        forget = code(VIEWS / "boring_forget.cc")
+        self.assertIn(
+            "passport::RegistryAnswers::Get(profile)->Forget(site);",
+            function(forget, "void ForgetSite("),
+        )
+        # Forget this session deletes history, which empties the rest.
+        self.assertIn("kSiteData | remover::DATA_TYPE_HISTORY", forget)
+
+    def test_private_windows_write_nothing(self):
+        self.assertIn("in_memory_(context->IsOffTheRecord())", self.answers)
+        edit = function(self.answers, "void RegistryAnswers::Edit(")
+        memory = edit[edit.index("if (in_memory_)") : edit.index("ScopedDictPref")]
+        self.assertIn("return;", memory)
+        self.assertEqual(self.answers.count("ScopedDictPrefUpdate"), 1)
+        prefs = code(CORE / "components" / "boring" / "core" / "boring_prefs.cc")
+        self.assertIn("RegisterDictionaryPref(prefs::kPassportRegistryDates);", prefs)
+        # Not among the settings copied to a folder.
+        for path in (CORE / "components" / "boring" / "folder_copy").rglob("*.cc"):
+            self.assertNotIn("registration_dates", text(path))
+            self.assertNotIn("kPassportRegistryDates", text(path))
+
+
 class PassportSourceTest(unittest.TestCase):
     def test_nothing_is_sent(self):
+        # But by registry_check.cc, see RegistrySourceTest.
         for path in PASSPORT:
             body = code(path)
             for word in (

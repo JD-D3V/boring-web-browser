@@ -74,6 +74,16 @@
       "label": "Filter lists you added",
       "why": "Downloads each list you added, when you add it and then about once a week. No account, no cookie. The address of each one is shown on its row.",
       "code": ["components/boring/adblock/custom_rules.cc"]
+    },
+    {
+      "id": "registry_date",
+      "label": "Check registration date",
+      "why": "Only when you press it, on the Passport of a site that is new to you. Asks the registry that runs the site's ending, such as .shop, when the site was registered. It sees the site's name and your IP address. No account, no cookie.",
+      "hosts_file": "components/boring/passport/rdap_bootstrap.inc",
+      "code": [
+        "components/boring/passport/registry_check.cc",
+        "components/boring/passport/registry_check.h"
+      ]
     }
   ]
 }

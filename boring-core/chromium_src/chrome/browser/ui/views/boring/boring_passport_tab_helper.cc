@@ -23,6 +23,7 @@
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/boring/core/boring_prefs.h"
+#include "components/boring/passport/registry_answers.h"
 #include "components/boring/scam/lookalike_blocking_page.h"
 #include "components/boring/scam/lookalike_brands.h"
 #include "components/boring/scam/scam_blocking_page.h"
@@ -221,6 +222,11 @@ BoringPassportTabHelper::BoringPassportTabHelper(content::WebContents* contents)
   marks_.Add(boring::prefs::kPassportKnownSites,
              base::BindRepeating(&BoringPassportTabHelper::Changed,
                                  base::Unretained(this)));
+  // The registry answers the person asked for go when history does, so they
+  // follow it from the first tab on.
+  boring::passport::RegistryAnswers::Get(contents->GetBrowserContext())
+      ->WatchHistory(HistoryServiceFactory::GetForProfile(
+          ProfileOf(contents), ServiceAccessType::EXPLICIT_ACCESS));
   // Frames that already exist are observed too; later ones are picked up as
   // they appear. No client (a tab without autofill) means no card row.
   if (autofill::ContentAutofillClient* client =
@@ -346,6 +352,7 @@ bool BoringPassportTabHelper::FactsAreFor(const GURL& url) const {
 void BoringPassportTabHelper::PrimaryPageChanged(content::Page& page) {
   StartQueries();
   Changed();
+  BoringPassportBubble::PageChangedFor(web_contents());
 }
 
 void BoringPassportTabHelper::OnFieldTypesDetermined(
