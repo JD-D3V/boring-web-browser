@@ -455,7 +455,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
 +  // boring: the Bar's hint sits 8 left of the page's own icons, and gives
 +  // way (auto_collapse) when it and the whole address do not both fit. At
 +  // the field's end it is 10 in, where the results' own hints end.
-+  if (width() >= 360) {
++  if (width() >= 320) {
 +    trailing_decorations.AddDecoration(
 +        vertical_padding, location_height, /*auto_collapse=*/true,
 +        /*max_fraction=*/0, /*intra_item_padding=*/8, /*edge_padding=*/10,

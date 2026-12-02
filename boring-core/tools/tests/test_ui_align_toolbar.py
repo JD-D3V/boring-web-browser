@@ -119,7 +119,7 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(36 - 2 * 6, ICON_BOX)
 
     def test_the_hint_keeps_clear_of_the_star_and_gives_way_whole(self):
-        hint = BAR[BAR.index("if (width() >= 360) {") :]
+        hint = BAR[BAR.index("if (width() >= 320) {") :]
         hint = hint[: hint.index("}")]
         self.assertIn("/*auto_collapse=*/true", hint)
         self.assertIn("/*intra_item_padding=*/8", hint)
@@ -157,8 +157,8 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(glyph + 16 + 4 + 8, words)
 
     def test_protected_gives_way_before_the_hint(self):
-        self.assertEqual(number(SHIELD, "kFieldBesideWord"), 360)
-        self.assertIn("if (width() >= 360) {", BAR)
+        self.assertEqual(number(SHIELD, "kFieldBesideWord"), 320)
+        self.assertIn("if (width() >= 320) {", BAR)
         self.assertGreater(number(SHIELD, "kFieldSlack"), 0)
         self.assertIn("FitBesideField(location_bar_view_->width())", ALIGN)
 

@@ -75,9 +75,11 @@ constexpr int kSidePadding = 10;
 constexpr int kShieldWordGap = 7;
 
 // The word goes when the address field would come out narrower than this
-// beside it (the width the Bar's Ctrl+K hint needs), and is back once there
-// is a little more, so that no width can make it flicker.
-constexpr int kFieldBesideWord = 360;
+// beside it, the width under which the Bar's Ctrl+K hint goes too, and is
+// back once there is a little more, so that no width can make it flicker.
+// With side tabs in a 1280 wide window the field has 393, so the word stays
+// there with two more buttons in the row (34 each).
+constexpr int kFieldBesideWord = 320;
 constexpr int kFieldSlack = 8;
 
 // The shield from the approved icon set, drawn in the state's colour.
