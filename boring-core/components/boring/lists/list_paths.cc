@@ -2,6 +2,7 @@
 
 #include "components/boring/lists/list_paths.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "base/base_paths.h"
@@ -16,6 +17,7 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "components/boring/lists/list_versions.h"
 
 namespace boring {
 
@@ -27,6 +29,7 @@ constexpr base::FilePath::CharType kListDir[] = FILE_PATH_LITERAL("boring");
 constexpr base::FilePath::CharType kDownloadDir[] = FILE_PATH_LITERAL("lists");
 constexpr base::FilePath::CharType kRegionalDir[] =
     FILE_PATH_LITERAL("regional");
+constexpr char kRegionalPath[] = "regional/";
 
 // Keep downloaded lists somewhere else. The smoke test points
 // this at a temporary folder so a test run never touches the
@@ -42,6 +45,18 @@ constexpr char kAggressiveUboFile[] = "aggressive-ubo.txt";
 constexpr char kAggressiveFanboyFile[] = "aggressive-fanboy.txt";
 constexpr char kRegionalIndexFile[] = "index.json";
 
+// Beside the shipped lists: what each one was made from and, under
+// "version", the day. The tools that stage the lists write it in the same
+// step (tools/get_filterlists.py, get_scamlist.py), and check_package.py
+// refuses a package where a list has no version or another file's.
+constexpr char kSourcesFile[] = "sources.json";
+
+// A file whose timestamp is when the updater last looked and whose
+// contents are what it has. One plain file rather than a state format, so
+// there is nothing that can drift out of step with the lists.
+constexpr base::FilePath::CharType kMarkerFile[] =
+    FILE_PATH_LITERAL("last-check");
+
 // How regional files are named in a list update manifest.
 constexpr std::string_view kRegionalBundlePrefix = "regional-";
 constexpr std::string_view kRegionalBundleSuffix = ".txt";
@@ -50,6 +65,9 @@ constexpr char kRegionalIndexBundleName[] = "regional-index.json";
 // The index is about a kilobyte. This is what we refuse to read, not
 // what we expect.
 constexpr size_t kMaxRegionalIndexBytes = 64 * 1024;
+// About 12 kilobytes, and well under one.
+constexpr size_t kMaxSourcesBytes = 1024 * 1024;
+constexpr size_t kMaxMarkerBytes = 64 * 1024;
 constexpr size_t kMaxRegionalIdLength = 32;
 
 // The folder the shipped lists are in, beside the browser.
@@ -61,19 +79,76 @@ base::FilePath ShippedDir() {
   return dir.Append(kListDir);
 }
 
-// Whichever of the two was written last, see GetListPath().
-base::FilePath NewestOf(const base::FilePath& shipped,
-                        const base::FilePath& downloaded) {
+int Today() {
+  return ListDayNumber(base::Time::Now().InMillisecondsSinceUnixEpoch() / 1000);
+}
+
+// What sources.json says about each shipped list, by its path below the
+// lists folder with forward slashes. Empty when the file is missing or
+// cannot be read, and the lists then go by their file times.
+base::DictValue ReadShippedSources() {
+  const base::FilePath dir = ShippedDir();
+  std::string text;
+  if (dir.empty() ||
+      !base::ReadFileToStringWithMaxSize(dir.AppendASCII(kSourcesFile), &text,
+                                         kMaxSourcesBytes)) {
+    return base::DictValue();
+  }
+  // Strict JSON: we write this file.
+  std::optional<base::DictValue> parsed =
+      base::JSONReader::ReadDict(text, base::JSON_PARSE_RFC);
+  base::DictValue* lists = parsed ? parsed->FindDict("lists") : nullptr;
+  return lists ? std::move(*lists) : base::DictValue();
+}
+
+// The version one of those entries gives, when it can be a real one. A
+// number from a build machine with a wrong clock must not hold back every
+// update there will ever be.
+std::optional<int> VersionOf(const base::DictValue* entry, int today) {
+  const std::optional<int> version =
+      entry ? entry->FindInt("version") : std::nullopt;
+  return version && IsRealListVersion(*version, today) ? version : std::nullopt;
+}
+
+// The name in a list update manifest of the list at this path below the
+// lists folder. See GetDownloadTarget().
+std::string BundleName(std::string_view relative) {
+  std::string name(relative);
+  std::ranges::replace(name, '/', '-');
+  return name;
+}
+
+// Which copy to read of the list at this path below the lists folder, in
+// either place, with forward slashes. See GetListPath().
+base::FilePath CopyToUse(std::string_view relative) {
+  const base::FilePath shipped_dir = ShippedDir();
+  const base::FilePath downloaded_dir = GetDownloadedListDir();
+  const base::FilePath shipped =
+      shipped_dir.empty()
+          ? base::FilePath()
+          : shipped_dir.AppendASCII(relative).NormalizePathSeparators();
+  const base::FilePath downloaded =
+      downloaded_dir.empty()
+          ? base::FilePath()
+          : downloaded_dir.AppendASCII(relative).NormalizePathSeparators();
   const base::Time shipped_at = GetWrittenAt(shipped);
   const base::Time downloaded_at = GetWrittenAt(downloaded);
-
   if (downloaded_at.is_null()) {
     return shipped_at.is_null() ? base::FilePath() : shipped;
   }
-  if (shipped_at.is_null() || downloaded_at > shipped_at) {
+  if (shipped_at.is_null()) {
     return downloaded;
   }
-  return shipped;
+  const base::DictValue sources = ReadShippedSources();
+  const bool use_downloaded = UseDownloadedCopy(
+      {.exists = true,
+       .written = shipped_at.ToDeltaSinceWindowsEpoch().InMicroseconds(),
+       .version = VersionOf(sources.FindDict(relative), Today())},
+      {.exists = true,
+       .written = downloaded_at.ToDeltaSinceWindowsEpoch().InMicroseconds(),
+       .version =
+           DownloadedListVersion(ReadListMarker(), BundleName(relative))});
+  return use_downloaded ? downloaded : shipped;
 }
 
 }  // namespace
@@ -149,7 +224,52 @@ base::FilePath GetDownloadedListPath(ListKind kind) {
 }
 
 base::FilePath GetListPath(ListKind kind) {
-  return NewestOf(GetShippedListPath(kind), GetDownloadedListPath(kind));
+  return CopyToUse(ListFileName(kind));
+}
+
+int GetShippedListVersion() {
+  const int today = Today();
+  int newest = 0;
+  for (const auto [relative, entry] : ReadShippedSources()) {
+    if (GetDownloadTarget(BundleName(relative))) {
+      newest =
+          std::max(newest, VersionOf(entry.GetIfDict(), today).value_or(0));
+    }
+  }
+  return newest;
+}
+
+base::Time GetListFreshAt(ListKind kind) {
+  const base::Time shipped_at = GetWrittenAt(GetShippedListPath(kind));
+  base::Time fresh_at =
+      std::max(shipped_at, GetWrittenAt(GetDownloadedListPath(kind)));
+  if (!shipped_at.is_null()) {
+    const int today = Today();
+    const base::DictValue sources = ReadShippedSources();
+    const std::optional<int> version =
+        VersionOf(sources.FindDict(ListFileName(kind)), today);
+    // A day still to come, on a clock that is behind, says nothing here.
+    if (version && *version <= today) {
+      fresh_at = std::max(fresh_at, base::Time::UnixEpoch() +
+                                        base::Seconds(ListDayStart(*version)));
+    }
+  }
+  return fresh_at;
+}
+
+base::FilePath GetListMarkerPath() {
+  const base::FilePath dir = GetDownloadedListDir();
+  return dir.empty() ? base::FilePath() : dir.Append(kMarkerFile);
+}
+
+std::string ReadListMarker() {
+  std::string text;
+  const base::FilePath path = GetListMarkerPath();
+  if (path.empty() ||
+      !base::ReadFileToStringWithMaxSize(path, &text, kMaxMarkerBytes)) {
+    return std::string();
+  }
+  return text;
 }
 
 bool IsValidRegionalListId(std::string_view id) {
@@ -168,26 +288,11 @@ base::FilePath GetRegionalListPath(std::string_view id) {
   if (!IsValidRegionalListId(id)) {
     return base::FilePath();
   }
-  const std::string file = base::StrCat({id, ".txt"});
-  const base::FilePath shipped = ShippedDir();
-  const base::FilePath downloaded = GetDownloadedListDir();
-  return NewestOf(
-      shipped.empty() ? base::FilePath()
-                      : shipped.Append(kRegionalDir).AppendASCII(file),
-      downloaded.empty() ? base::FilePath()
-                         : downloaded.Append(kRegionalDir).AppendASCII(file));
+  return CopyToUse(base::StrCat({kRegionalPath, id, ".txt"}));
 }
 
 base::FilePath GetRegionalIndexPath() {
-  const base::FilePath shipped = ShippedDir();
-  const base::FilePath downloaded = GetDownloadedListDir();
-  return NewestOf(
-      shipped.empty()
-          ? base::FilePath()
-          : shipped.Append(kRegionalDir).AppendASCII(kRegionalIndexFile),
-      downloaded.empty()
-          ? base::FilePath()
-          : downloaded.Append(kRegionalDir).AppendASCII(kRegionalIndexFile));
+  return CopyToUse(base::StrCat({kRegionalPath, kRegionalIndexFile}));
 }
 
 std::optional<base::FilePath> GetDownloadTarget(std::string_view name) {

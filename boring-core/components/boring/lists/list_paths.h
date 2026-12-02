@@ -59,15 +59,34 @@ base::FilePath GetShippedListPath(ListKind kind);
 base::FilePath GetDownloadedListDir();
 base::FilePath GetDownloadedListPath(ListKind kind);
 
-// The copy the browser should read: whichever of the two was written
-// last. Empty when there is neither.
+// The copy the browser should read: the one with the newer version, see
+// list_versions.h. Empty when there is neither.
 //
-// Newest wins, rather than a download always winning. A fresh install
-// then is not held back by a download from months ago, and lists
-// refreshed by hand during development are picked up without ceremony.
+// So a browser update with newer lists replaces an older download, and a
+// download is used only while it is newer than what shipped, whatever an
+// installer or an unpacker did to the file times. Only when one of the two
+// has no version does the one written last win: lists put there by hand
+// during development or by a test, or a package with no sources.json.
 //
 // Looks at the disk, so call this somewhere blocking is allowed.
 base::FilePath GetListPath(ListKind kind);
+
+// The version of the shipped lists: the newest of those a download could
+// replace, 0 when it is not known. Looks at the disk.
+int GetShippedListVersion();
+
+// When a list was last refreshed, for deciding whether to look for newer
+// ones: the later of the two copies' file times and the shipped copy's own
+// day. Every file in a package has the time of the Chromium commit it was
+// built from, so by that alone a fresh install would seem weeks old. Null
+// when there is neither copy. Looks at the disk.
+base::Time GetListFreshAt(ListKind kind);
+
+// The file the updater writes after every check, beside the downloaded
+// lists, and its text, empty when there is none. list_versions.h reads it.
+// Looks at the disk.
+base::FilePath GetListMarkerPath();
+std::string ReadListMarker();
 
 // When a file was last written, or a null Time when it is not there.
 // How fresh a list is, is the timestamp on the file itself rather
@@ -83,15 +102,13 @@ base::Time GetWrittenAt(const base::FilePath& path);
 // else is ever turned into a path.
 bool IsValidRegionalListId(std::string_view id);
 
-// The copy of regional list `id` to read: whichever of the shipped and
-// the downloaded one was written last, as GetListPath() chooses. Empty
+// The copy of regional list `id` to read, as GetListPath() chooses. Empty
 // for an invalid id or when there is neither. Looks at the disk.
 base::FilePath GetRegionalListPath(std::string_view id);
 
 // The index of regional lists, boring\regional\index.json:
-// [{id, title, locales, licence, source}]. Whichever of the shipped and
-// the downloaded one was written last, as GetListPath() chooses, so a
-// list update can add a regional list. Empty when there is neither.
+// [{id, title, locales, licence, source}]. Chosen as GetListPath() does,
+// so a list update can add a regional list. Empty when there is neither.
 // Looks at the disk.
 base::FilePath GetRegionalIndexPath();
 
