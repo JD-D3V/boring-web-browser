@@ -1,15 +1,17 @@
 diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
 --- a/chrome/browser/resources/settings/settings_menu/settings_menu.ts
 +++ b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
-@@ -113,6 +113,11 @@
+@@ -113,6 +113,13 @@
        const anchorRoute = Router.getInstance().getRouteForPath(pathname);
        if (anchorRoute && anchorRoute.contains(newRoute)) {
          this.setSelectedPath_(pathname);
 +        // boring: the entries scroll, in a narrow window sideways. Only they
-+        // do ('container' is newer than TypeScript's list of these options).
-+        anchors[i].scrollIntoView(
-+            {block: 'nearest', inline: 'center', container: 'nearest'} as
-+            ScrollIntoViewOptions);
++        // do ('container' is newer than TypeScript's list of these options),
++        // and after the menu has marked the entry: its words get wider.
++        this.$.menu.updateComplete.then(
++            () => anchors[i].scrollIntoView(
++                {block: 'nearest', inline: 'center', container: 'nearest'} as
++                ScrollIntoViewOptions));
          return;
        }
      }
@@ -43,7 +45,7 @@ diff --git a/chrome/browser/resources/settings/autofill_page/category_reference_
 diff --git a/chrome/browser/resources/settings/languages_page/languages_page.css b/chrome/browser/resources/settings/languages_page/languages_page.css
 --- a/chrome/browser/resources/settings/languages_page/languages_page.css
 +++ b/chrome/browser/resources/settings/languages_page/languages_page.css
-@@ -38,8 +38,22 @@
+@@ -38,13 +38,24 @@
  }
  
  #languagesSectionHeader {
@@ -54,11 +56,6 @@ diff --git a/chrome/browser/resources/settings/languages_page/languages_page.css
    padding-top: 12px;
 +}
 +
-+/* boring: the line above it has this size too. */
-+.explain-selected {
-+  font-size: 13px;
-+}
-+
 +/* boring: beside a block with the same 12px above and below, not beside a
 + * heading, so .header-aligned-button has nothing to make up for. */
 +#addLanguages {
@@ -66,6 +63,13 @@ diff --git a/chrome/browser/resources/settings/languages_page/languages_page.css
  }
  
  <if expr="is_win">
+ .explain-selected {
+   color: var(--google-green-700);
++  /* boring: the line above it has this size too. */
++  font-size: 13px;
+   font-weight: initial;
+ }
+ 
 diff --git a/chrome/browser/resources/settings/languages_page/languages_page_index.css b/chrome/browser/resources/settings/languages_page/languages_page_index.css
 --- a/chrome/browser/resources/settings/languages_page/languages_page_index.css
 +++ b/chrome/browser/resources/settings/languages_page/languages_page_index.css

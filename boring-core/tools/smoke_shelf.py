@@ -231,7 +231,8 @@ def run_main(port, out, captures, dark, checks, full):
             checks(f"{theme}: the toggle's icon is in the middle of its button",
                    bool(off) and max(abs(v) for v in off) <= 0.75, f"right, down DIP {off}")
             checks(f"{theme}: Pinned heading", state["pinned_heading"], str(state))
-            checks(f"{theme}: a tile for every pinned site", state["tiles"] == titles, str(state))
+            checks(f"{theme}: a tile for every pinned site", state["tiles"] == titles,
+                   str(state if state["tiles"] == titles else names_of(frame_under)))
             checks(f"{theme}: Earlier is off until item 16", not state["earlier_heading"], str(state))
             taken = width_taken(b)
             checks(f"{theme}: the page gives up about {SHELF_WIDTH} DIP",

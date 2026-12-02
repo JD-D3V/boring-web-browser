@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,7 @@ import check_package  # noqa: E402
 import get_filterlists as gf  # noqa: E402
 import get_scamlist  # noqa: E402
 import publish_lists  # noqa: E402
+import smoke_lists  # noqa: E402
 import test_ubo_lists  # noqa: E402
 from newest_set import patch as patch_file  # noqa: E402
 
@@ -232,6 +234,18 @@ class Wiring(unittest.TestCase):
         ):
             self.assertEqual(self.paths.count(body), 1, body)
         self.assertEqual(self.paths.count("UseDownloadedCopy("), 1)
+
+    def test_the_smoke_asks_about_every_kind_of_list(self):
+        # smoke_lists.py asks the browser which copy it uses of each of these.
+        known = set(
+            re.findall(r'^constexpr char k\w+File\[\] = "([^"]+)";', self.paths, re.M)
+        )
+        # Never downloaded, and one that has another name in a bundle.
+        known -= {"resources.json", "sources.json", "index.json"}
+        self.assertIn("easylist.txt", known)
+        regional = {n for n in smoke_lists.DOWNLOADABLE if n.startswith("regional-")}
+        self.assertEqual(regional, {"regional-index.json", "regional-de.txt"})
+        self.assertEqual(set(smoke_lists.DOWNLOADABLE), known | regional)
 
     def test_a_shipped_version_has_to_be_a_real_one(self):
         # Otherwise one wrong number in a package blocks updates for ever.

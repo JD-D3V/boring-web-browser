@@ -12,6 +12,8 @@ Usage as a library:
 """
 
 import atexit
+import contextlib
+import ctypes
 import json
 import os
 import shutil
@@ -59,6 +61,30 @@ def _scratch_profile():
 
 
 PROFILE = _scratch_profile()
+
+SYNCHRONIZE = 0x00100000
+
+
+@contextlib.contextmanager
+def wait_for_exit(pid, seconds=20):
+    """Around closing a browser: comes back once its process `pid` has ended,
+    or after `seconds`. chromedriver answers before that, and the profile the
+    test removes next still has files open then (chrome_debug.log), more so on
+    a busy machine. The process is opened first, so its number cannot have
+    passed to another one by the time we wait."""
+    kernel32 = getattr(ctypes, "windll", None) and ctypes.windll.kernel32
+    handle = 0
+    if pid and kernel32:
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel32.OpenProcess(SYNCHRONIZE, False, int(pid))
+    try:
+        yield
+        if handle:
+            kernel32.WaitForSingleObject(ctypes.c_void_p(handle), int(seconds * 1000))
+    finally:
+        if handle:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+
 
 # Far enough left and up that no window lands on any real monitor.
 OFFSCREEN = "-32000,-32000"
@@ -183,6 +209,8 @@ class Browser:
                 r = self._req("POST", "/session", caps)
                 if attempt:
                     print(f"  (chromedriver needed {attempt + 1} attempts)")
+                found = r["value"].get("capabilities") or {}
+                self.browser_pid = found.get("goog:processID")
                 return r["value"]["sessionId"]
             except RuntimeError as e:
                 last = e
@@ -241,9 +269,12 @@ class Browser:
         with open(path, "wb") as f:
             f.write(base64.b64decode(b64))
 
+    browser_pid = None
+
     def quit(self):
         try:
-            self._req("DELETE", f"/session/{self.sid}")
+            with wait_for_exit(self.browser_pid):
+                self._req("DELETE", f"/session/{self.sid}")
         finally:
             self.proc.terminate()
 

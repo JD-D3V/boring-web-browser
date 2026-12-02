@@ -450,6 +450,11 @@ void BoringProtectionButton::UpdateState() {
     // As drawn: the word in the toolbar's ink, the shield in the ok green
     // (kColorBoringOk, from cui-colours.patch).
     color_id = kColorToolbarText;
+    if (browser_->GetProfile()->IsOffTheRecord()) {
+      // A private window keeps Chromium's colours, where the toolbar's text
+      // is a step greyer than the words on its buttons, Forget and Incognito.
+      color_id = ui::kColorLabelForeground;
+    }
     icon_color_id = kColorBoringOk;
     SetTooltipText(u"Protection is on. Scam sites and ads are blocked.");
     accessible_name = u"Protection, on";

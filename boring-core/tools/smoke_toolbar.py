@@ -43,7 +43,8 @@ Several short launches of scratch profiles, started straight from chrome.exe:
      from the star. Run on step 1's window, on one with an account
      (the 24 circle in a 32 button), on a private window, and on one 900 wide
      with side tabs, where Protected is down to its shield and nothing hangs
-     over the field's end.
+     over the field's end. The words' ink is read from the photographs of the
+     first and the private window (check_inks): one colour for all of them.
 
 The hook writes what it saw to boring-toolbar-test.txt in the profile.
 Only DevTools, UI Automation and PrintWindow of our own windows; nothing is
@@ -205,6 +206,33 @@ def check_row(checks, label, boxes, account=False):
     if star and hint:
         checks(f"{label}: Ctrl+K stands 8 from the star", star[0] - hint[0] - hint[2] == 8, str(field))
     return field
+
+
+def check_inks(checks, label, path, boxes):
+    """The buttons' words are one colour in the photograph, at 100% with the
+    tabs on top: the toolbar's corner is then at (0, 40) of the window."""
+    try:
+        from PIL import Image
+    except ImportError:
+        print("no PIL: the words' ink is not measured")
+        return
+    inks = {}
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        for cls, _, parts in boxes:
+            x, y, w, h = next((b for c, b in parts if c == "LabelButtonLabel"), (0, 0, 0, 0))
+            if cls not in ICON_SIZE or w < 10:
+                continue
+            word = im.crop((x, y + 40, x + w, y + 40 + h))
+            ground = word.getpixel((w - 1, 0))
+            # The strongest pixel: what is left of the ink is antialiasing.
+            inks[cls] = max(word.getdata(), key=lambda c: distance(c, ground))
+    seen = list(inks.values())
+    checks(
+        f"{label}: the words on the buttons are in one ink",
+        len(seen) >= 2 and all(distance(c, seen[0]) <= 12 for c in seen),
+        str(inks),
+    )
 
 
 def tag(entry):
@@ -545,6 +573,7 @@ def main():
         check_row(checks, "light", read_boxes(profile))
         shoot("toolbar-light", "c01", False)
         check_toolbar_picture(checks, "light", out / "toolbar-light.png")
+        check_inks(checks, "light", out / "toolbar-light.png", read_boxes(profile))
         check_icon_files(checks)
         stop()
         checks("the one-time pin is marked done", boring_pref(profile, "forget_pinned_once") is True)
@@ -713,8 +742,10 @@ def main():
         stop()
         # boring: end fix-3b
 
-        # 8. The row's sizes in the other windows it has. A page with a star.
-        page = ("chrome://version/",)
+        # 8. The row's sizes in the other windows it has. An address with a
+        # star; nothing has to answer there. Not a chrome:// page: Chromium
+        # opens the new tab page for one on the command line.
+        page = ("http://127.0.0.1:9/",)
         account = new_profile(
             "account", {"boring": {"accounts": {"list": [{"id": "t1", "provider": "google", "name": "Personal"}]}}}
         )
@@ -734,6 +765,8 @@ def main():
         boxes = read_boxes(private)
         check_row(checks, "private", boxes)
         checks("private: Incognito is in the row", any(b[0] == "AvatarToolbarButton" for b in boxes), str(boxes))
+        read_window("toolbar-private")
+        check_inks(checks, "private", out / "toolbar-private.png", boxes)
         stop()
         narrow = new_profile("narrow", {"vertical_tabs": {"enabled": True}})
         start(narrow, ["--boring-toolbar-test=buttons", "--window-size=900,700"], page)

@@ -11,9 +11,10 @@ match is refused, and that the page says how old the lists are.
 Then the floor: lists no newer than the ones the browser under test shipped
 with are refused and not downloaded, newer ones are taken and used, and a
 download from before the shipped lists is not used, whatever the file times
-say. Every version served here is counted from the shipped lists' own, read
-from boring\\sources.json in the build, so the build needs lists staged by
-get_filterlists.py and get_scamlist.py.
+say. Which copy is in use is asked of every kind of list a download can
+replace. Every version served here is counted from the shipped lists' own,
+read from boring\\sources.json in the build, so the build needs lists staged
+by get_filterlists.py and get_scamlist.py.
 
 And the age the page gives lists that shipped: the days since they were
 made, not since their files were written, which in a package is weeks before.
@@ -45,38 +46,64 @@ from pathlib import Path
 import drive
 import get_filterlists
 from drive import Browser
+from smoke_engine_cache import wait_for_report
 from smoke_local import (
     HTML,
+    OTHER_SITE,
     TEST_SITE,
     Pages,
     browser_args,
     hidden_expr,
     wait_for,
 )
+from smoke_scam import open_url
 
 OUT = Path(__file__).resolve().parents[2] / "artifacts/ui-implemented"
 
 NL = chr(10)
 FILTERS = "! pretend filter list\n||lists-smoke-test.invalid^\n"
-# Served on purpose although this version ships no scam list: a feed
-# can offer whatever it likes, and the browser has to refuse it.
-SCAM = "# pretend scam blocklist\nboring-lists-test.invalid\n"
+# The second test site is on it, so whether that site opens says which copy
+# is in use. The browser refuses a list with fewer than 10 hosts.
+SCAM = f"# pretend scam blocklist\n{OTHER_SITE}\n" + "".join(
+    f"boring-lists-pad-{i:02d}.invalid\n" for i in range(1, 12)
+)
 # Regional lists and their index travel in the bundle under flat names
 # and land in the regional folder.
-REGIONAL = "! pretend regional list\n||regional-smoke-test.invalid^\n"
 REGIONAL_INDEX = '[{"id": "de", "title": "Pretend German list", "locales": ["de"]}]\n'
-AGGRESSIVE = "! pretend annoyances list\n##.pretend-annoyance\n"
-# Hides one element on the test site, so a page can tell which copy of
-# easylist.txt is in use. No real list has a rule for it.
-FLOOR_FILTERS = (
-    "[Adblock Plus 2.0]\n"
-    "! Title: boring lists floor smoke test\n"
-    f"{TEST_SITE}##.boring-floor-probe\n"
-)
+
+# The filter lists a download can replace, by their names in the bundle, one
+# regional list for all of them, and a class for each. The pretend copy of a
+# list hides the element with its class on the test site, and no real list has
+# a rule for it, so a page says which copy of every one of them is in use.
+PROBES = {
+    name: "boring-floor-" + name.removesuffix(".txt")
+    for name in (
+        "easylist.txt",
+        "ubo.txt",
+        "cookies.txt",
+        "regional-de.txt",
+        "aggressive-ubo.txt",
+        "aggressive-fanboy.txt",
+    )
+}
+
+
+def pretend_list(name):
+    return (
+        f"[Adblock Plus 2.0]\n! Title: pretend {name}\n{TEST_SITE}##.{PROBES[name]}\n"
+    )
+
+
+REGIONAL = pretend_list("regional-de.txt")
+FLOOR_FILTERS = pretend_list("easylist.txt")
 FLOOR_PAGE = (
-    "<!doctype html><meta charset=utf-8><title>floor</title>"
-    '<p class="boring-floor-probe">probe</p><p>keep</p>'
+    "<!doctype html><meta charset=utf-8><title>floor</title><p id=ok>keep</p>"
+    + "".join(f'<p class="{css}">{name}</p>' for name, css in PROBES.items())
 )
+# With the other two, every kind of file the browser takes from a bundle.
+DOWNLOADABLE = (*PROBES, "scamlist.txt", "regional-index.json")
+# The engines those lists are built into, by their names in the cache report.
+ENGINES = {"main", "cookies", "regional-de", "aggressive"}
 # Served on purpose: scriptlets are code, and they change only with a
 # signed browser update. A bundle offering them must be ignored.
 RESOURCES = "[]\n"
@@ -85,15 +112,37 @@ RESOURCES = "[]\n"
 def serve(directory):
     """Starts a web server on a spare port and returns it with its address."""
     handler = partial(QuietHandler, directory=str(directory))
-    server = HTTPServer(("127.0.0.1", 0), handler)
-    server.asked = []
+    server = OneCheckServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_port}/"
 
 
+class OneCheckServer(HTTPServer):
+    """Answers one check. --boring-check-lists-now has the browser check again
+    whenever a page opens or the Protection page asks how things are, which it
+    does every two seconds until every list has loaded. On a busy machine a
+    second check ended before the test had read what the first one wrote down,
+    and what it writes is that there is nothing newer. So a second request for
+    the manifest gets no answer until the browser is closed.
+    """
+
+    def __init__(self, address, handler):
+        super().__init__(address, handler)
+        self.asked = []
+        self.over = threading.Event()
+
+    def shutdown(self):
+        self.over.set()
+        super().shutdown()
+
+
 class QuietHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
-        self.server.asked.append(self.path.lstrip("/"))
+        name = self.path.lstrip("/")
+        if name == "lists.json" and name in self.server.asked:
+            self.server.over.wait()
+            return
+        self.server.asked.append(name)
         super().do_GET()
 
     def log_message(self, fmt, *args):
@@ -199,11 +248,10 @@ def write_bundle(
     """Writes a bundle the browser can download, or a broken one."""
     files = []
     for name, text in (
+        *((name, pretend_list(name)) for name in PROBES if name != "easylist.txt"),
         ("easylist.txt", filters),
         ("scamlist.txt", SCAM),
-        ("regional-de.txt", REGIONAL),
         ("regional-index.json", REGIONAL_INDEX),
-        ("aggressive-ubo.txt", AGGRESSIVE),
         ("resources.json", RESOURCES),
         # Not a name the browser takes: it must not land anywhere.
         ("regional-Escape.txt", REGIONAL),
@@ -298,41 +346,81 @@ def list_files(downloads):
     ]
 
 
+def shipped_name(name):
+    """Where a list of this name in the bundle is, below the lists folder."""
+    return name.replace("regional-", "regional/", 1)
+
+
 def copies_in_use(work, name, downloads):
-    """Starts the browser on a downloads folder, with updates off, and says
-    which copy it uses: (of easylist.txt, of the regional index), each
+    """Starts the browser on a downloads folder, with updates off and every
+    list turned on, and says which copy it uses of each list in DOWNLOADABLE:
     "downloaded" or "shipped", or what was seen instead."""
+    profile = work / ("profile-" + name)
+    (profile / "Default").mkdir(parents=True)
+    chosen = {"level": 1, "regional_lists": ["de"]}
+    (profile / "Default" / "Preferences").write_text(
+        json.dumps({"boring": {"adblock": chosen}}), encoding="utf-8"
+    )
+    report = work / (name + "-engines.txt")
     pages = Pages({"/": (FLOOR_PAGE, HTML)})
     try:
         with Browser(
-            user_data_dir=str(work / ("profile-" + name)),
-            args=browser_args(downloads),
+            user_data_dir=str(profile),
+            args=browser_args(downloads, [f"--boring-adblock-cache-report={report}"]),
         ) as b:
             b.get("chrome://boring-protection")
-            # An engine that has not loaded hides nothing either.
+            # Lists that have not loaded hide and block nothing either, so
+            # wait until every one of them says that it has.
             ready = wait_for(
-                b, "document.getElementById('ads-state').textContent === 'On'", 25000
+                b,
+                "['ads-state', 'scam-state'].every("
+                "id => document.getElementById(id).textContent === 'On')",
+                25000,
             )
             wait_for(b, "document.querySelector('#regional-lists label')", 10000)
             titles = b.run(
                 "return [...document.querySelectorAll('#regional-lists label')]"
                 ".map(l => l.textContent.trim())"
             )
-            b.get(pages.url(TEST_SITE))
-            drawn = b.run("return !!document.querySelector('.boring-floor-probe')")
-            hidden = wait_for(b, hidden_expr(".boring-floor-probe"), 5000)
+            built = {
+                line.split()[0] for line in wait_for_report(report, len(ENGINES), 25)
+            }
+            hidden_exprs = {n: hidden_expr("." + css) for n, css in PROBES.items()}
+            # A page has the rules of the engines in use when it was opened,
+            # and an engine is in use a moment after it is in the report. So a
+            # page with anything left to see is opened once more.
+            for _ in range(2):
+                b.get(pages.url(TEST_SITE))
+                if wait_for(b, " && ".join(hidden_exprs.values()), 3000):
+                    break
+            drawn = b.run("return document.querySelectorAll('p[class]').length")
+            copies = {
+                n: "downloaded" if b.run(f"return {expr}") else "shipped"
+                for n, expr in hidden_exprs.items()
+            }
+
+            # The pretend scam list has this site on it.
+            open_url(b, pages.url(OTHER_SITE))
+            opened = "!!document.getElementById('ok')"
+            warned = "document.body.innerText.includes('This site is not safe')"
+            wait_for(b, f"{opened} || {warned}", 5000)
+            opened, warned = b.run(f"return [{opened}, {warned}]")
     finally:
         pages.close()
-    filters = "downloaded" if hidden else "shipped"
-    if not ready or not drawn:
-        filters = f"engine ready: {ready}, page drawn: {drawn}"
-    if titles == ["Pretend German list"]:
-        regional = "downloaded"
-    elif "EasyList Germany" in titles:
-        regional = "shipped"
+    if not ready or built != ENGINES or drawn != len(PROBES):
+        seen = f"ready: {ready}, engines: {sorted(built)}, probes drawn: {drawn}"
+        return dict.fromkeys(DOWNLOADABLE, seen)
+    if warned == opened:
+        copies["scamlist.txt"] = f"warned: {warned}, opened: {opened}"
     else:
-        regional = f"titles: {titles}"
-    return filters, regional
+        copies["scamlist.txt"] = "downloaded" if warned else "shipped"
+    if titles == ["Pretend German list"]:
+        copies["regional-index.json"] = "downloaded"
+    elif "EasyList Germany" in titles:
+        copies["regional-index.json"] = "shipped"
+    else:
+        copies["regional-index.json"] = f"titles: {titles}"
+    return copies
 
 
 @contextlib.contextmanager
@@ -439,10 +527,7 @@ def check_floor(work, key, versions):
     lines = marker.splitlines()
     check(
         "lists a day newer than the shipped ones are taken",
-        all(
-            f"{name}={shipped + 1}" in lines
-            for name in ("version", "easylist.txt", "regional-index.json")
-        ),
+        all(f"{name}={shipped + 1}" in lines for name in ("version", *DOWNLOADABLE)),
         marker,
     )
     # An unpacker can give the shipped files any time, so the downloaded ones
@@ -452,15 +537,15 @@ def check_floor(work, key, versions):
     used = copies_in_use(work, "floor-newer", downloads)
     check(
         "newer downloaded lists are used although their files look older",
-        used == ("downloaded", "downloaded"),
+        used == dict.fromkeys(DOWNLOADABLE, "downloaded"),
         used,
     )
 
     # Now the browser is updated to one with lists a day newer than the
     # download. The build's own lists cannot be changed here, so the download
-    # is made that much older instead, in the file the browser wrote. The two
-    # lists looked at may have been staged on different days.
-    older = min(versions["easylist.txt"], versions["regional/index.json"]) - 1
+    # is made that much older instead, in the file the browser wrote. The
+    # lists may have been staged on different days.
+    older = min(versions[shipped_name(name)] for name in DOWNLOADABLE) - 1
     path = downloads / "last-check"
     path.write_bytes(
         path.read_bytes().replace(b"=%d\n" % (shipped + 1), b"=%d\n" % older)
@@ -470,7 +555,7 @@ def check_floor(work, key, versions):
     used = copies_in_use(work, "floor-older", downloads)
     check(
         "the shipped lists are used over an older download with newer files",
-        used == ("shipped", "shipped"),
+        used == dict.fromkeys(DOWNLOADABLE, "shipped"),
         used,
     )
     return checks
@@ -516,7 +601,7 @@ def main():
         return 1
 
     versions = shipped_versions()
-    missing = {"easylist.txt", "scamlist.txt", "regional/index.json"} - set(versions)
+    missing = {shipped_name(name) for name in DOWNLOADABLE} - set(versions)
     if missing:
         print(
             f"FAIL: the build's lists have no version ({', '.join(sorted(missing))} in "
@@ -527,7 +612,10 @@ def main():
     # Newer than what shipped, so the steps below are about something else.
     first = max(versions.values()) + 10
 
-    with tempfile.TemporaryDirectory(prefix="lists-") as work:
+    # A browser may still be letting go of its profile when the last step ends.
+    with tempfile.TemporaryDirectory(
+        prefix="lists-", ignore_cleanup_errors=True
+    ) as work:
         work = Path(work)
         key = TestKey(work)
 

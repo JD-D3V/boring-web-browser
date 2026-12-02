@@ -97,6 +97,13 @@ class RowTests(unittest.TestCase):
     def test_the_word_keeps_the_rows_ink(self):
         self.assertIn("color_id = kColorToolbarText;", SHIELD)
         self.assertNotIn("kColorToolbarButtonText", SHIELD)
+        # A private window has Chromium's colours: there the toolbar's text is
+        # (199, 199, 199) and the words on the buttons beside it (227, 227, 227).
+        self.assertRegex(
+            SHIELD,
+            r"if \(browser_->GetProfile\(\)->IsOffTheRecord\(\)\) \{[^}]*"
+            r"color_id = ui::kColorLabelForeground;\s*\}",
+        )
         again = SHIELD[SHIELD.index("::UpdateColorsAndInsets() {") :]
         again = again[: again.index("\n}\n")]
         self.assertIn("SetEnabledTextColors(*word_color_)", again)
@@ -123,8 +130,14 @@ class FieldTests(unittest.TestCase):
         hint = BAR[BAR.index("if (width() >= 320) {") :]
         hint = hint[: hint.index("}")]
         self.assertIn("/*auto_collapse=*/true", hint)
-        self.assertIn("/*intra_item_padding=*/8", hint)
-        self.assertIn("/*edge_padding=*/10", hint)
+        self.assertIn("constexpr int kAtTheEnd = 10;", hint)
+        self.assertIn("/*edge_padding=*/kAtTheEnd", hint)
+        # While something is typed the star is gone but its container is not:
+        # 0 wide, with the field's own padding taken. The hint is 10 in then too.
+        self.assertIn("page_action_container_->GetPreferredSize().width() > 0;", hint)
+        self.assertIn(
+            "page_icons ? 8 : kAtTheEnd - trailing_decorations_edge_padding", hint
+        )
         self.assertIn("SetElideBehavior(gfx::NO_ELIDE)", BAR)
 
     def test_the_bars_columns_meet(self):

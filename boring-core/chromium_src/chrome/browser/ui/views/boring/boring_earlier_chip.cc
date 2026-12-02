@@ -23,6 +23,7 @@
 #include "ui/base/models/image_model.h"
 #include "ui/gfx/font.h"
 #include "ui/gfx/font_list.h"
+#include "ui/gfx/geometry/insets.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
@@ -49,6 +50,9 @@ void SetFont(views::Label* label, int size, gfx::Font::Weight weight) {
   label->SetFontList(
       base.DeriveWithSizeDelta(size - base.GetFontSize())
           .DeriveWithWeight(weight));
+  // On the tab titles' baseline. A label puts capitals in its middle to the
+  // nearest DIP: these, a size larger than the titles, would come out 1 lower.
+  label->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(0, 0, 1, 0)));
 }
 
 }  // namespace
@@ -65,7 +69,7 @@ BoringEarlierChip::BoringEarlierChip(BrowserWindowInterface* browser)
       views::BoxLayout::Orientation::kHorizontal,
       gfx::Insets::VH(0, kSidePadding), kGap));
   // As tall as the chip, so the words are centred on their capitals, as the
-  // tab titles are. A label only as tall as its line sits half a DIP low.
+  // tab titles are: see SetFont().
   layout->set_cross_axis_alignment(
       views::BoxLayout::CrossAxisAlignment::kStretch);
 
