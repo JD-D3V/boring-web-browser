@@ -72,6 +72,7 @@ from urllib.parse import quote
 
 from capture_native import frame_window, grab
 from drive import CHROME, Browser, free_port
+from leveldb_text import leveldb_text
 from smoke_memory import close
 from smoke_session_copies import driver_page, encrypted_only
 from smoke_site_panel import (
@@ -465,19 +466,22 @@ def tab_files(profile_dir):
 
 
 def look_on_disk(profile_dir, words):
-    """Read every file the browser keeps tabs in, as bytes.
+    """Read every file the browser keeps tabs in, as bytes, and the groups'
+    database as what it says too: it is compressed, which can hide a word.
 
     Returns (held, refused, names): which words each file holds, as UTF-8 or
     UTF-16, for the files that hold any; the files the system would not let
-    us read; and the names of all of them."""
+    us read, or that make no sense; and the names of all of them."""
     held, refused = {}, []
     files = tab_files(profile_dir)
     for name, path in files.items():
         try:
             data = path.read_bytes()
+            if name.startswith(GROUPS_FOLDER):
+                data = leveldb_text(path.name, data)
         except FileNotFoundError:
             continue  # Deleted since it was listed, which is fine.
-        except OSError:
+        except (OSError, ValueError):
             refused.append(name)
             continue
         hits = [w for w in words if w.encode() in data or w.encode("utf-16-le") in data]

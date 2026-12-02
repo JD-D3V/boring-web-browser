@@ -19,6 +19,7 @@ from unittest import mock
 
 CORE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CORE / "tools"))
+sys.path.insert(0, str(CORE / "tools" / "tests"))
 
 FORGET = (
     CORE
@@ -290,6 +291,16 @@ class ReadingTheFilesTest(unittest.TestCase):
         self.assertEqual((held, refused), ({}, ["Sessions/Tabs_5"]))
         held, refused, _ = self.smoke.look_on_disk(self.profile, ["word1"])
         self.assertEqual((held, refused), ({"Sessions/Tabs_5": ["word1"]}, []))
+
+    def test_the_groups_are_read_as_what_they_say(self):
+        from test_leveldb_text import PAGES, TABLE
+
+        words = [p.decode() for p in PAGES]
+        self.put("Sync Data/LevelDB/000013.ldb", TABLE)
+        self.put("Sync Data/LevelDB/000015.ldb", b"half a table")
+        held, refused, _ = self.smoke.look_on_disk(self.profile, words)
+        self.assertEqual(held, {self.smoke.GROUPS_FOLDER + "/000013.ldb": words})
+        self.assertEqual(refused, [self.smoke.GROUPS_FOLDER + "/000015.ldb"])
 
     def test_only_the_newest_of_each_kind_may_be_closed_to_us(self):
         names = [
