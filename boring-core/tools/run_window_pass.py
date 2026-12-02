@@ -400,8 +400,8 @@ def build_steps(out, net_seconds):
                     str(out / "net"),
                 )
             ],
-            int((net_seconds + 90) * 6 + 300),
-            f"six browser launches off screen, {net_seconds} seconds each, sitting "
+            int((net_seconds + 90) * 10 + 300),
+            f"ten browser launches off screen, {net_seconds} seconds each, sitting "
             "on a page doing nothing",
             smoke_lines
             + (

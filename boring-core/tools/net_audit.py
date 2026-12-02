@@ -24,6 +24,17 @@ Scenarios:
   opt-out     list updates and AI off, then wait
   all-off     every "On its own" switch off, as the Protection page writes
               them. Must reach no host at all
+  accounts    accounts kept in the browser, everything else off. No host
+  pages       every page of Settings and the browser's other pages, opened one
+              after the other, everything off. No host
+  google      a later start with Google chosen as the search engine, everything
+              off. No host: Google gets a search when one is made, and nothing
+              before
+
+A host that ends in qjz9zk is one of Google's as ungoogled-chromium spells
+them. The browser refuses it itself, so nothing leaves, but a feature asked
+for it: that fails the run too. With the source tree there (BORING_SRC) the
+report names who asked, by Chromium's own name for that piece of traffic.
 
 Usage:
   python net_audit.py --scenario idle --seconds 120
@@ -33,6 +44,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -52,6 +64,64 @@ TMP = Path(os.environ.get("TMP", r"E:\tmp"))
 # Hosts that are the machine talking to itself, not the browser talking
 # to anyone. Windows looks for a proxy configuration on every network.
 LOCAL_NAMES = {"wpad", "localhost", "127.0.0.1", "::1"}
+# How ungoogled-chromium spells Google's hosts. The network code refuses them.
+REFUSED = ".qjz9zk"
+# What chromedriver turns off in every browser it starts, and a person's has on.
+DRIVER_SWITCHES = [
+    "disable-background-networking",
+    "disable-client-side-phishing-detection",
+    "disable-default-apps",
+    "disable-sync",
+]
+# Chromium does not open its own pages from the command line, so these are
+# visited through the driver.
+SETTINGS_PAGES = (
+    "",
+    "search",
+    "searchEngines",
+    "protection",
+    "people",
+    "manageProfile",
+    "importData",
+    "summaries",
+    "appearance",
+    "fonts",
+    "reading",
+    "accounts",
+    "autofill",
+    "payments",
+    "addresses",
+    "passkeys",
+    "privacy",
+    "clearBrowserData",
+    "content",
+    "content/all",
+    "content/notifications",
+    "security",
+    "cookies",
+    "defaultBrowser",
+    "onStartup",
+    "languages",
+    "downloads",
+    "accessibility",
+    "system",
+    "reset",
+    "performance",
+    "help",
+)
+OWN_PAGES = (
+    "boring-newtab",
+    "boring-welcome",
+    "history",
+    "downloads",
+    "bookmarks",
+    "extensions",
+    "password-manager",
+    "apps",
+    "flags",
+    "components",
+    "version",
+)
 
 # Everything the browser reaches by design, with what for, from the one
 # list the Protection page also draws its rows from. Listed so the report
@@ -91,6 +161,37 @@ def all_off_seed():
             node = node.setdefault(part, {})
         node[leaf] = switch["off"]
     return prefs, local_state
+
+
+# Run on the page it is named for, so the pages after it have something to show:
+# the password manager draws each saved password beside its site's picture.
+SAVE_A_PASSWORD = """
+return chrome.passwordsPrivate.addPassword({
+  url: 'https://example.com/login', username: 'someone', password: 'a b c d 1',
+  note: '', useAccountStore: false,
+}).then(() => 'saved')
+"""
+
+
+def choose_engine(profile, name):
+    """Make `name` the search engine of the profile the way a person does, in
+    the address bar's menu (smoke_search_menu.py checks that menu)."""
+    import smoke_search_menu as menu
+
+    with Browser(user_data_dir=str(profile), args=[menu.TEST_SWITCH]) as b:
+        if not menu.open_newtab(b):
+            sys.exit("the search engine menu's test hook is not there")
+        engines = menu.open_from_icon(b).get("engines", [])
+        row = [e.get("name") for e in engines].index(name)
+        menu.hook(b, "makeDefault", row)
+        state = menu.wait_state(b, lambda s: name == default_engine(s))
+        if default_engine(state) != name:
+            sys.exit(f"could not make {name} the search engine")
+
+
+def default_engine(state):
+    engines = (state or {}).get("engines", [])
+    return next((e.get("name") for e in engines if e.get("isDefault")), None)
 
 
 SCENARIOS = {
@@ -173,8 +274,34 @@ SCENARIOS = {
             }
         },
         "must_reach_nothing": True,
+        "use_driver": True,
     },
     # boring: end cui-accounts
+    # Opening one of the browser's own pages is not going anywhere. Release 3
+    # asked five search companies for their pictures when Settings, Search
+    # engine was opened, and every site with a saved password for its picture
+    # when the password manager was. No scenario ever opened either.
+    "pages": {
+        "args": ["--no-first-run"],
+        "urls": [f"chrome://settings/{page}" for page in SETTINGS_PAGES]
+        + [f"chrome://{page}" for page in OWN_PAGES],
+        "first_run": False,
+        "use_driver": True,
+        "page_seconds": 2,
+        "scripts": {"chrome://password-manager": SAVE_A_PASSWORD},
+        "seed_all_off": True,
+        "must_reach_nothing": True,
+    },
+    # Chromium turns a lot on when the search engine is Google: Lens, AI Mode,
+    # connecting to it before anything is searched.
+    "google": {
+        "args": ["--no-first-run"],
+        "urls": ["chrome://boring-newtab"],
+        "first_run": False,
+        "engine": "Google",
+        "seed_all_off": True,
+        "must_reach_nothing": True,
+    },
 }
 
 
@@ -222,6 +349,43 @@ def hosts_in(netlog_path: Path) -> tuple[Counter, Counter]:
     return requested, resolved
 
 
+def annotation_names() -> dict[int, str]:
+    """Number in a net log -> Chromium's name for that piece of traffic, from
+    the source tree and our own code. Empty without a tree."""
+    xml = Path(os.environ.get("BORING_SRC", "")) / (
+        "tools/traffic_annotation/summary/annotations.xml"
+    )
+    if not os.environ.get("BORING_SRC") or not xml.exists():
+        return {}
+    names = re.findall(r'id="([^"]+)"', xml.read_text(encoding="utf-8"))
+    for source in (Path(__file__).resolve().parents[1] / "components").rglob("*.cc"):
+        names += re.findall(
+            r'DefineNetworkTrafficAnnotation\(\s*"([^"]+)"',
+            source.read_text(encoding="utf-8"),
+        )
+    return {annotation_hash(name): name for name in names}
+
+
+def annotation_hash(name: str) -> int:
+    """net/traffic_annotation/network_traffic_annotation.h does the same."""
+    value = 0
+    for char in name:
+        value = (value * 31 + ord(char)) % 138003713
+    return value
+
+
+def asked_by(netlog_path: Path, names: dict[int, str]) -> dict[str, list[str]]:
+    """{host: who asked for it}, as far as `names` knows them."""
+    found = {}
+    pattern = re.compile(
+        r'"traffic_annotation":(-?\d+),"url":"(?:https?|wss?)://([^/":]+)'
+    )
+    text = netlog_path.read_text(encoding="utf-8", errors="replace")
+    for number, host in pattern.findall(text):
+        found.setdefault(host, set()).add(names.get(int(number), number))
+    return {host: sorted(who) for host, who in sorted(found.items())}
+
+
 def run_scenario(name: str, seconds: int, keep: bool) -> dict:
     require_headful()
     spec = SCENARIOS[name]
@@ -238,6 +402,8 @@ def run_scenario(name: str, seconds: int, keep: bool) -> dict:
         (profile / "Default").mkdir()
         (profile / "Default" / "Preferences").write_text(json.dumps(prefs), "utf-8")
         (profile / "Local State").write_text(json.dumps(local_state), "utf-8")
+    if spec.get("engine"):
+        choose_engine(profile, spec["engine"])
     netlog = profile / "net-log.json"
     args = [
         str(CHROME),
@@ -263,9 +429,17 @@ def run_scenario(name: str, seconds: int, keep: bool) -> dict:
         driver_args = [a for a in args[1:] if not a.startswith("--user-data-dir=")]
         driver_args = [a for a in driver_args if a not in spec["urls"]]
         print(" ", " ".join(driver_args))
-        with Browser(user_data_dir=str(profile), args=driver_args, headful=True) as b:
+        with Browser(
+            user_data_dir=str(profile),
+            args=driver_args,
+            keep_switches=DRIVER_SWITCHES,
+            headful=True,
+        ) as b:
             for url in spec["urls"]:
                 b.get(url)
+                if url in spec.get("scripts", {}):
+                    print(f"  {url}: {b.run(spec['scripts'][url])}")
+                time.sleep(spec.get("page_seconds", 0))
             time.sleep(seconds)
         return _read_result(name, spec, seconds, profile, netlog, keep)
 
@@ -311,6 +485,7 @@ def _read_result(name, spec, seconds, profile, netlog, keep) -> dict:
             for host in set(requested) | set(resolved)
             if host not in LOCAL_NAMES and not host.endswith(".local")
         ),
+        "asked_by": asked_by(netlog, annotation_names()),
     }
     if keep:
         kept = TMP / f"net-log-{name}.json"
@@ -333,6 +508,9 @@ def _read_result(name, spec, seconds, profile, netlog, keep) -> dict:
         print("  capture check:", result["capture_detail"])
 
     print("  hosts contacted:", result["offmachine_hosts"] or "none")
+    for host in result["offmachine_hosts"]:
+        if host in result["asked_by"]:
+            print(f"    {host}: asked by {', '.join(result['asked_by'][host])}")
     return result
 
 
@@ -411,6 +589,8 @@ def main() -> int:
     print("\nHosts reached in the audited scenarios (" + names_run + "):")
     for host in everywhere or ["none"]:
         purpose = KNOWN_PURPOSES.get(host, "UNEXPLAINED" if everywhere else "")
+        if host.endswith(REFUSED):
+            purpose = "refused by the browser itself, but something asked for it"
         print("  " + host + ("  -- " + purpose if purpose else ""))
     unexplained = [h for h in everywhere if h not in KNOWN_PURPOSES]
     leaked = [r for r in audited if r["must_reach_nothing"] and r["offmachine_hosts"]]
@@ -430,7 +610,7 @@ def main() -> int:
         print(
             "\nFAIL: "
             + r["scenario"]
-            + " reached "
+            + " asked for "
             + ", ".join(r["offmachine_hosts"])
             + " with every switch off"
         )
