@@ -96,6 +96,19 @@ diff --git a/chrome/browser/ui/tabs/tab_style.cc b/chrome/browser/ui/tabs/tab_st
  }
  
  int TabStyle::GetBottomExtensionWidth() const {
+@@ -149,9 +124,10 @@ gfx::Size TabStyle::GetSeparatorSize() const {
+ }
+ 
+ gfx::Insets TabStyle::GetSeparatorMargins() const {
++  // boring: nothing below. The line is centred on the tab body (34 DIP from
++  // y 6), as the icon and the title are, and not on the whole 40 DIP strip.
+   return gfx::Insets::TLBR(GetLayoutConstant(LayoutConstant::kTabStripPadding),
+-                           kSeparatorHorizontalMargin,
+-                           GetLayoutConstant(LayoutConstant::kTabStripPadding),
++                           kSeparatorHorizontalMargin, 0,
+                            kSeparatorHorizontalMargin);
+ }
+ 
 diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_constants.cc
 --- a/chrome/browser/ui/layout_constants.cc
 +++ b/chrome/browser/ui/layout_constants.cc
@@ -142,7 +155,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc b
  
      float left = aligned_bounds.x() + extension_corner_radius;
      float top = aligned_bounds.y() +
-@@ -408,18 +407,6 @@ void HorizontalTabStyleViews::PaintTabBackgroundWithImages(
+@@ -415,18 +414,6 @@ void HorizontalTabStyleViews::PaintTabBackgroundWithImages(
  
  gfx::Insets HorizontalTabStyleViews::GetContentsInsets() const {
    gfx::Insets base_style_insets = tab_style()->GetContentsInsets();

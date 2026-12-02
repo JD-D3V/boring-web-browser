@@ -157,18 +157,21 @@ diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc b
  
    if (tab_strip_action_container_) {
      children.emplace_back(tab_strip_action_container_.get());
-@@ -398,6 +417,18 @@ void HorizontalTabStripRegionViewOld::Layout(PassKey) {
+@@ -401,6 +420,21 @@ void HorizontalTabStripRegionViewOld::Layout(PassKey) {
              GetLayoutConstant(LayoutConstant::kTabStripPadding) +
              GetLayoutConstant(LayoutConstant::kNewTabButtonLeadingMargin);
  
 +    // boring: the Earlier chip takes the place next to the last tab and
-+    // the New tab button moves after it. 8 DIP before the chip, 4 DIP
-+    // under it, as drawn.
++    // the New tab button moves after it. 4 DIP between the chip and the
++    // toolbar, as drawn, which centres it on the tab body.
 +    if (earlier_chip_ && earlier_chip_->GetVisible()) {
++      const int chip_bottom =
++          height() -
++          GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap) -
++          BoringEarlierChip::kBottomMargin;
 +      earlier_chip_->SetBoundsRect(gfx::Rect(
 +          gfx::Point(x + BoringEarlierChip::kLeftMargin,
-+                     std::max(0, height() - BoringEarlierChip::kBottomMargin -
-+                                     BoringEarlierChip::kHeight)),
++                     std::max(0, chip_bottom - BoringEarlierChip::kHeight)),
 +          earlier_chip_->GetPreferredSize()));
 +      x += earlier_chip_->LayoutWidth();
 +    }
@@ -176,7 +179,7 @@ diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc b
      gfx::Point button_new_position = gfx::Point(x, GetInsets().top());
      gfx::Rect button_new_bounds = gfx::Rect(button_new_position, button_size);
  
-@@ -671,6 +702,10 @@ void HorizontalTabStripRegionViewOld::UpdateTabStripMargin() {
+@@ -680,6 +714,10 @@ void HorizontalTabStripRegionViewOld::UpdateTabStripMargin() {
      tab_strip_right_margin =
          button_to_paint_to_layer->GetPreferredSize().width() +
          GetLayoutConstant(LayoutConstant::kTabStripPadding);
@@ -207,7 +210,7 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.h
          </settings-toggle-button>
        </div>
      ` : ''}
-+    <settings-toggle-button id="earlierTabsToggle"
++    <settings-toggle-button id="earlierTabsToggle" class="hr"
 +        pref-key="boring.earlier.enabled"
 +        label="Earlier tabs"
 +        sub-label="Move tabs you have not used for a day to Earlier. They are kept for 30 days.">

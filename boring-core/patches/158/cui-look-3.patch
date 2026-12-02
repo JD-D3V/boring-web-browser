@@ -84,7 +84,7 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.h
 diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chrome/browser/resources/settings/settings_ui/settings_ui.css
 --- a/chrome/browser/resources/settings/settings_ui/settings_ui.css
 +++ b/chrome/browser/resources/settings/settings_ui/settings_ui.css
-@@ -215,6 +215,9 @@ cr-toolbar:not([narrow]) {
+@@ -228,6 +228,9 @@ cr-toolbar:not([narrow]) {
  }
  
  #container {
@@ -94,7 +94,7 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
    display: flex;
    flex: 1;
    overflow: auto;
-@@ -234,6 +237,8 @@ cr-toolbar:not([narrow]) {
+@@ -247,6 +250,8 @@ cr-toolbar:not([narrow]) {
   * by its labels changed width when the selected label turned
   * semibold (205px to 209px), which moved the whole page. */
  #left {
@@ -106,7 +106,7 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_constants.cc
 --- a/chrome/browser/ui/layout_constants.cc
 +++ b/chrome/browser/ui/layout_constants.cc
-@@ -86,7 +86,9 @@ int GetLayoutConstant(LayoutConstant constant) {
+@@ -91,7 +91,9 @@ int GetLayoutConstant(LayoutConstant constant) {
      case LayoutConstant::kLocationBarTrailingDecorationInnerPadding:
        return touch_ui ? 3 : 8;
      case LayoutConstant::kLocationBarHeight:
@@ -117,7 +117,7 @@ diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_co
      // LINT.IfChange(LocationBarIconSize)
      case LayoutConstant::kLocationBarIconSize:
        return touch_ui ? 20 : 16;
-@@ -257,9 +259,9 @@ gfx::Insets GetLayoutInsets(LayoutInset inset) {
+@@ -266,9 +268,9 @@ gfx::Insets GetLayoutInsets(LayoutInset inset) {
        }
  
      case TOOLBAR_INTERIOR_MARGIN:
@@ -164,7 +164,7 @@ diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/bro
 diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/ui/views/chrome_layout_provider.cc
 --- a/chrome/browser/ui/views/chrome_layout_provider.cc
 +++ b/chrome/browser/ui/views/chrome_layout_provider.cc
-@@ -360,7 +360,8 @@ views::ShapeSysTokens GetShapeSysToken(views::ShapeContextToken id) {
+@@ -356,7 +356,8 @@ views::ShapeSysTokens GetShapeSysToken(views::ShapeContextToken id) {
             views::ShapeSysTokens::kMediumSmall},
            {kActionAppMenuBlockEntryCornerRadius,
             views::ShapeSysTokens::kMediumSmall},
@@ -210,15 +210,27 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
 diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
 --- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
 +++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
-@@ -36,6 +36,7 @@
+@@ -36,6 +36,8 @@
  #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
  #include "chrome/browser/ui/ui_features.h"
  #include "chrome/browser/ui/views/animations/tab_strip_animations.h"
++#include "chrome/app/vector_icons/vector_icons.h"  // boring
 +#include "chrome/browser/ui/views/boring/boring_side_earlier_section.h"  // boring
  #include "chrome/browser/ui/views/frame/base_tab_strip_region_view.h"
  #include "chrome/browser/ui/views/frame/browser_view.h"
  #include "chrome/browser/ui/views/frame/custom_corners_background.h"
-@@ -190,6 +191,13 @@ VerticalTabStripRegionView::VerticalTabStripRegionView(
+@@ -172,6 +174,10 @@ VerticalTabStripRegionView::VerticalTabStripRegionView(
+   top_button_separator->SetColorId(kColorTabDividerFrameActive);
+   top_button_separator->SetInactiveColorId(kColorTabDividerFrameInactive);
+   top_button_separator_ = top_button_separator;
++  // boring: no line under the Shelf button; the toolbar row beside it has
++  // none, and the two are one surface (screen C09). Hidden, not removed:
++  // AddTabStripView() places the list by it.
++  top_button_separator->SetVisible(false);
+ 
+   bottom_button_container_ = content_area_view_->AddChildView(
+       std::make_unique<VerticalTabStripBottomContainer>(
+@@ -190,6 +196,13 @@ VerticalTabStripRegionView::VerticalTabStripRegionView(
                LayoutConstant::kVerticalTabStripCollapsedVerticalPadding),
            region_horizontal_padding, 0, region_horizontal_padding));
  
@@ -232,6 +244,26 @@ diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/c
    gemini_button_ =
        content_area_view_->AddChildView(std::make_unique<views::View>());
  
+@@ -935,6 +948,19 @@ void VerticalTabStripRegionView::OnCollapseStateChanged(
+     tab_strip_view()->SetCollapsedState(collapsed);
+   }
+ 
++  // boring: the Shelf button is filled while the list is wide, as the one
++  // over the tabs is while the Shelf is open (screens C03, C09). Its icon's
++  // ink goes with the fill (top_container_button.cc).
++  if (auto* const shelf_button = static_cast<TopContainerButton*>(
++          top_button_container_->GetCollapseButton())) {
++    shelf_button->SetBackground(
++        collapsed ? nullptr
++                  : views::CreateRoundedRectBackground(
++                        kColorBoringShelfToggleOn, 7));
++    shelf_button->UpdateIcon(
++        ui::ImageModel::FromVectorIcon(kBoringShelfIcon));
++  }
++
+   if ((state == tabs::VerticalTabStripCollapseState::kCollapsing) ||
+       (state == tabs::VerticalTabStripCollapseState::kExpanded &&
+        IsAnimatingSize())) {
 diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
@@ -252,14 +284,34 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
  #include "ui/views/accessibility/view_accessibility.h"
  #include "ui/views/animation/ink_drop.h"
  #include "ui/views/background.h"
-@@ -213,6 +216,47 @@ TabGroupHeaderView::TabGroupHeaderView(
+@@ -60,6 +63,12 @@ constexpr int kAttentionIndicatorWidth = 8;
+ // The amount of padding between the label and any sync icon.
+ constexpr int kSyncIconLabelPadding = 2;
+ 
++// boring: whether a side tabs heading of this width is the narrow list's,
++// whose rows are 32 wide; the narrowest wide list's are 102.
++bool IsBoringNarrow(int width) {
++  return width > 0 && width < 64;
++}
++
+ views::ScrollView* GetScrollView(views::View* view) {
+   views::View* ancestor = view;
+   while (ancestor) {
+@@ -213,6 +222,50 @@ TabGroupHeaderView::TabGroupHeaderView(
      collapse_icon_->SetVisible(!delegate_->IsGroupFocused());
    }
  
++  // boring: the label is semibold 12, over the page and in side tabs.
++  const gfx::FontList& label_font = group_header_label_->font_list();
++  group_header_label_->SetFontList(
++      label_font.DeriveWithSizeDelta(12 - label_font.GetFontSize())
++          .DeriveWithWeight(gfx::Font::Weight::SEMIBOLD));
++
 +  // boring: in side tabs the heading row is the group's solid label, sized
 +  // to its name, then "N tabs" at the right in the quiet ink (screen C09).
 +  // The row itself has no fill; UpdateColors() puts the group colour on the
-+  // label alone.
++  // label alone. The label is 20 of text and 1 above and below, the 22 of
++  // the label over the page, on the middle of the 26 high row.
 +  if (orientation_ == TabStripOrientation::kVertical) {
 +    group_header_label_->SetProperty(
 +        views::kFlexBehaviorKey,
@@ -271,11 +323,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
 +            views::MinimumFlexSizeRule::kScaleToZero)
 +            .WithOrder(2));
 +    group_header_label_->SetBorder(
-+        views::CreateEmptyBorder(gfx::Insets::VH(3, 10)));
-+    const gfx::FontList& label_font = group_header_label_->font_list();
-+    group_header_label_->SetFontList(
-+        label_font.DeriveWithSizeDelta(12 - label_font.GetFontSize())
-+            .DeriveWithWeight(gfx::Font::Weight::SEMIBOLD));
++        views::CreateEmptyBorder(gfx::Insets::VH(1, 10)));
 +    boring_count_label_ = AddChildViewAt(
 +        std::make_unique<views::Label>(),
 +        *GetIndexOf(group_header_label_.get()) + 1);
@@ -300,7 +348,23 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
    sync_icon_->SetProperty(views::kMarginsKey,
                            gfx::Insets::TLBR(0, 0, 0, kSyncIconLabelPadding));
    attention_indicator_->SetProperty(
-@@ -575,7 +619,22 @@ void TabGroupHeaderView::OnDataChanged(
+@@ -446,6 +499,15 @@ void TabGroupHeaderView::OnBlur() {
+   }
+ }
+ 
++void TabGroupHeaderView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
++  views::FlexLayoutView::OnBoundsChanged(previous_bounds);
++  // boring: the narrow list and the wide one show the group differently.
++  if (orientation_ == TabStripOrientation::kVertical &&
++      IsBoringNarrow(previous_bounds.width()) != IsBoringNarrow(width())) {
++    UpdateColors();
++  }
++}
++
+ void TabGroupHeaderView::AddedToWidget() {
+   views::FlexLayoutView::AddedToWidget();
+   GetFocusManager()->AddFocusChangeListener(this);
+@@ -575,7 +637,22 @@ void TabGroupHeaderView::OnDataChanged(
    SetHoverCardDataFrom(tab_group_data);
  }
  
@@ -323,16 +387,37 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
    if (delegate_->IsValid() && delegate_->GetTabGroup().is_ephemeral()) {
      const int tab_count = delegate_->GetTabGroup().tab_count();
      group_header_label_->SetText(l10n_util::GetPluralStringFUTF16(
-@@ -697,6 +756,14 @@ void TabGroupHeaderView::UpdateColors() {
+@@ -683,8 +760,13 @@ void TabGroupHeaderView::UpdateColors() {
+   }
+ 
+   // Update collapse icon.
++  // boring: only in the narrow list, see the background below.
++  const bool boring_narrow =
++      orientation_ == TabStripOrientation::kVertical &&
++      IsBoringNarrow(width());
+   if (collapse_icon_) {
+-    collapse_icon_->SetVisible(!delegate_->IsGroupFocused());
++    collapse_icon_->SetVisible(boring_narrow &&
++                               !delegate_->IsGroupFocused());
+     collapse_icon_->SetImage(ui::ImageModel::FromVectorIcon(
+         tab_group_visual_data_.is_collapsed()
+             ? features::IsRoundedIconsEnabled()
+@@ -697,6 +779,20 @@ void TabGroupHeaderView::UpdateColors() {
    }
  
    // Update background.
 +  // boring: in side tabs only the label is filled, a 7-cornered chip; the
-+  // row stays clear (screen C09).
++  // row stays clear (screen C09). The narrow list has no room for the name
++  // or the count: there the whole row is the chip, with Chromium's arrow in
++  // it, which says whether a press folds the group or opens it.
 +  if (orientation_ == TabStripOrientation::kVertical) {
++    group_header_label_->SetVisible(!boring_narrow);
++    boring_count_label_->SetVisible(!boring_narrow);
 +    group_header_label_->SetBackground(
 +        views::CreateRoundedRectBackground(background_color, 7));
-+    SetBackground(nullptr);
++    SetBackground(boring_narrow ? views::CreateRoundedRectBackground(
++                                      background_color, 7)
++                                : nullptr);
 +    return;
 +  }
    SetBackground(
@@ -341,7 +426,16 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
 diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.h b/chrome/browser/ui/views/tabs/common/tab_group_header_view.h
 --- a/chrome/browser/ui/views/tabs/common/tab_group_header_view.h
 +++ b/chrome/browser/ui/views/tabs/common/tab_group_header_view.h
-@@ -167,6 +167,10 @@ class TabGroupHeaderView : public views::FlexLayoutView,
+@@ -100,6 +100,8 @@ class TabGroupHeaderView : public views::FlexLayoutView,
+   void OnMouseExited(const ui::MouseEvent& event) override;
+   void OnFocus() override;
+   void OnBlur() override;
++  // boring: the narrow side tabs list shows the group as one filled chip.
++  void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
+   void AddedToWidget() override;
+   void RemovedFromWidget() override;
+ 
+@@ -167,6 +169,10 @@ class TabGroupHeaderView : public views::FlexLayoutView,
    const raw_ptr<views::ImageView> attention_indicator_ = nullptr;
    const raw_ptr<views::LabelButton> editor_bubble_button_ = nullptr;
    const raw_ptr<views::ImageView> collapse_icon_ = nullptr;
@@ -379,10 +473,10 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_view.cc b/chrome/brow
 diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
-@@ -197,8 +197,8 @@ TabStripView::TabStripView(TabCollectionNode* collection_node)
-     // them.
+@@ -198,8 +198,8 @@ TabStripView::TabStripView(TabCollectionNode* collection_node)
      boring_pinned_heading_ =
-         AddChildView(std::make_unique<BoringSideTabHeading>(u"Pinned"));
+         AddChildView(std::make_unique<BoringSideTabHeading>(
+             u"Pinned", BoringSideTabHeading::kRoomAboveTiles));
 -    boring_open_heading_ =
 -        AddChildView(std::make_unique<BoringSideTabHeading>(u"Open tabs"));
 +    // boring: "Open tabs" now lives inside the unpinned container, between
@@ -458,7 +552,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h b
 diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
 --- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
 +++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
-@@ -82,7 +82,64 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+@@ -82,7 +82,67 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
    const int horizontal_padding =
        GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
  
@@ -494,12 +588,15 @@ diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_ver
 +        first_loose_after_group ? first_loose_after_group : first_loose;
 +  }
 +  bool boring_heading_placed = false;
++  bool boring_after_folded_group = false;
 +  auto place_boring_heading = [&]() {
 +    boring_heading_placed = true;
-+    // 12 DIP more room above it when something comes before it, so it reads
-+    // as a new section as the Shelf's 18 DIP gap does.
-+    constexpr int kBoringGapAbove = 12;
-+    const int top = height > 0 ? height + kBoringGapAbove : 0;
++    // 18 DIP from what is above it, as between the Shelf's sections. That is
++    // always a group, which leaves 4 under its last tab (its 2 and the list's
++    // 2), or 8 under its label when it is folded (the 2 to the row's edge,
++    // the 4 margin and the list's 2).
++    const int gap_above = boring_after_folded_group ? 10 : 14;
++    const int top = height > 0 ? height + gap_above : 0;
 +    const int heading_width =
 +        size_bounds.width().is_bounded()
 +            ? std::max(0, size_bounds.width().value() - 2 * horizontal_padding)
@@ -523,7 +620,18 @@ diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_ver
      int x =
          views::AsViewClass<TabGroupView>(child) &&
                  collapse_state != tabs::VerticalTabStripCollapseState::kExpanded
-@@ -133,6 +190,13 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+@@ -125,6 +185,10 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+                        horizontal_padding);
+     }
+     layouts.child_layouts.emplace_back(child, true, bounds);
++    if (boring_heading) {
++      const auto* const group = views::AsViewClass<TabGroupView>(child);
++      boring_after_folded_group = group && group->IsCollapsed();
++    }
+     height += bounds.height() + kTabVerticalPadding;
+     width = std::max(width, bounds.width() + bounds.x());
+   }
+@@ -133,6 +197,13 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
      height -= kTabVerticalPadding;
    }
  
@@ -540,7 +648,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_ver
 diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
 --- a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
 +++ b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
-@@ -240,8 +240,13 @@ TabStyle::TabSelectionState VerticalTabStyleViews::GetSelectionState() const {
+@@ -266,8 +266,13 @@ TabStyle::TabSelectionState VerticalTabStyleViews::GetSelectionState() const {
  }
  
  SkScalar VerticalTabStyleViews::GetCornerRadius() const {

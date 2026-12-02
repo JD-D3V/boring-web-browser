@@ -222,7 +222,7 @@ new file mode 100644
 +      .boring-subline {
 +        color: var(--boring-muted);
 +        font-size: 13px;
-+        margin: 0 0 4px;
++        margin: 0 0 12px;
 +        padding-block-start: 4px;
 +        padding-inline: var(--cr-section-padding);
 +      }
@@ -249,7 +249,7 @@ new file mode 100644
 +          label="Hide sponsored results"
 +          sub-label="Removes paid results from Google and Bing searches.">
 +      </settings-toggle-button>
-+      <settings-toggle-button id="listUpdatesToggle"
++      <settings-toggle-button id="listUpdatesToggle" class="hr"
 +          pref-key="boring.list_updates"
 +          label="Keep blocking lists up to date"
 +          sub-label="Checks for newer lists about once a week. No account, no cookie, nothing about you or the pages you visit.">
@@ -619,3 +619,17 @@ new file mode 100644
 +
 +customElements.define(
 +    BoringSummariesPageElement.is, BoringSummariesPageElement);
+diff --git a/chrome/browser/resources/settings/settings_main/settings_main.css b/chrome/browser/resources/settings/settings_main/settings_main.css
+--- a/chrome/browser/resources/settings/settings_main/settings_main.css
++++ b/chrome/browser/resources/settings/settings_main/settings_main.css
+@@ -41,3 +41,10 @@ cr-view-manager {
+ cr-view-manager [hidden-by-search] {
+   display: none;
+ }
++
++/* boring: a search shows pages under each other. Their headings have no
++ * space above them, so the pages get what parts of one page have. */
++cr-view-manager[show-all] > [slot=view]:not([hidden-by-search]) ~
++    [slot=view] {
++  margin-top: 28px;
++}

@@ -164,7 +164,7 @@ diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/bro
    int width = View::width() - x - kBookmarkBarTrailingMargin;
  
    const int button_height =
-@@ -2083,15 +2085,18 @@ void BookmarkBarView::UpdateAppearanceForTheme() {
+@@ -2083,15 +2085,20 @@ void BookmarkBarView::UpdateAppearanceForTheme() {
  
    const SkColor color = color_provider->GetColor(kColorBookmarkBarForeground);
    {
@@ -174,17 +174,19 @@ diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/bro
 +    // boring: All bookmarks in the secondary ink, as drawn.
 +    all_bookmarks_button_->SetEnabledTextColors(
 +        color_provider->GetColor(ui::kColorLabelForegroundSecondary));
-+    // boring: All bookmarks takes the ribbon glyph (compiled-icons.patch).
++    // boring: All bookmarks takes the ribbon glyph (compiled-icons.patch),
++    // 14 DIP as drawn.
++    constexpr int kBoringMarkSize = 14;
 +    ui::ImageModel all_bookmarks_icon = ui::ImageModel::FromVectorIcon(
-+        kBoringMarkIcon, kColorBookmarkFolderIcon);
++        kBoringMarkIcon, kColorBookmarkFolderIcon, kBoringMarkSize);
      all_bookmarks_button_->SetImageModel(views::Button::STATE_NORMAL,
                                           all_bookmarks_icon);
      all_bookmarks_button_->SetImageModel(
          views::Button::STATE_DISABLED,
 -        chrome::GetBookmarkFolderIcon(chrome::BookmarkFolderIconType::kNormal,
 -                                      ui::kColorIconDisabled));
-+        ui::ImageModel::FromVectorIcon(kBoringMarkIcon,
-+                                       ui::kColorIconDisabled));
++        ui::ImageModel::FromVectorIcon(
++            kBoringMarkIcon, ui::kColorIconDisabled, kBoringMarkSize));
    }
  
    {
@@ -227,17 +229,21 @@ diff --git a/chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc b/c
  #include "ui/gfx/geometry/insets.h"
  #include "ui/views/accessibility/view_accessibility.h"
  #include "ui/views/controls/button/button.h"
-@@ -127,6 +128,19 @@ PinnedActionToolbarButton::PinnedActionToolbarButton(
+@@ -127,6 +128,23 @@ PinnedActionToolbarButton::PinnedActionToolbarButton(
    GetViewAccessibility().SetRole(ax::mojom::Role::kToggleButton);
    GetViewAccessibility().SetCheckedState(ax::mojom::CheckedState::kFalse);
  
 +  // boring: Forget carries its word beside the icon, as drawn, with the
-+  // padding, gap and type of the Protection button next to it. The text
-+  // goes in first: the side spacing only applies to a button with text.
++  // padding, gap and type of the Protection button next to it: as high as
++  // the row's other buttons (6 + the 20 icon + 6), 10 ahead of the icon, 7
++  // to the word and 10 after it, the 2 here and the 8 (half the corner of a
++  // 32 high button) that ToolbarButton puts beside a word.
 +  if (action_id == kActionBoringForgetSession) {
 +    SetText(u"Forget");
-+    SetLayoutInsets(gfx::Insets::VH(0, 10));
-+    SetLabelSideSpacing(7);
++    SetHorizontalAlignment(gfx::ALIGN_LEFT);
++    const int above = ::GetLayoutInsets(TOOLBAR_BUTTON).top();
++    SetLayoutInsets(gfx::Insets::TLBR(above, 10, above, 2));
++    SetImageLabelSpacing(7);
 +    const gfx::FontList& font = label()->font_list();
 +    label()->SetFontList(font.DeriveWithSizeDelta(13 - font.GetFontSize())
 +                             .DeriveWithWeight(gfx::Font::Weight::MEDIUM));

@@ -17,26 +17,34 @@ diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/
      }
      case views::INSETS_DIALOG_FOOTNOTE: {
        return gfx::Insets::TLBR(10, 20, 15, 20);
-@@ -120,6 +127,20 @@ int ChromeLayoutProvider::GetDistanceMetric(int metric) const {
+@@ -120,6 +127,16 @@ int ChromeLayoutProvider::GetDistanceMetric(int metric) const {
    CHECK_GE(metric, views::VIEWS_DISTANCE_START, base::NotFatalUntil::M162);
    CHECK_LT(metric, views::VIEWS_DISTANCE_MAX, base::NotFatalUntil::M162);
  
-+  switch (metric) {
-+    case views::DISTANCE_DIALOG_CONTENT_MARGIN_TOP_TEXT:
-+    case views::DISTANCE_DIALOG_CONTENT_MARGIN_BOTTOM_TEXT:
-+      // boring: 24 DIP top and bottom, matching the reference's uniform
-+      // popover padding and INSETS_DIALOG's 24 DIP left/right above
-+      // (BubbleDialogDelegate combines this with INSETS_DIALOG in
-+      // LayoutProvider::GetDialogInsetsForContentType() for its default
-+      // contents margins), instead of Chromium's asymmetric 8-top /
-+      // 16-bottom text margins.
-+      return 24;
-+    default:
-+      break;
++  if (metric == views::DISTANCE_DIALOG_CONTENT_MARGIN_BOTTOM_TEXT) {
++    // boring: 24 DIP under the text, not Chromium's 16, matching the
++    // reference's popover padding and INSETS_DIALOG's 24 left and right above
++    // (BubbleDialogDelegate combines this with INSETS_DIALOG in
++    // LayoutProvider::GetDialogInsetsForContentType() for its default
++    // contents margins). The margin above the text stays Chromium's 8: it is
++    // the space under the title, which has its own 24 above it.
++    return 24;
 +  }
 +
    if (metric < views::VIEWS_DISTANCE_END) {
      return LayoutProvider::GetDistanceMetric(metric);
+   }
+@@ -351,6 +368,11 @@ int ChromeLayoutProvider::GetCornerRadiusMetric(views::ShapeContextToken token,
+   CHECK_GE(token, views::kShapeContextTokenStart, base::NotFatalUntil::M162);
+   CHECK_LT(token, kChromeShapeContextTokenEnd, base::NotFatalUntil::M162);
+ 
++  if (token == views::ShapeContextTokens::kButtonRadius) {
++    // boring: dialog and pop-up buttons have the reference's 8 corners, as on
++    // our pages, not round ends.
++    return 8;
++  }
+   if (token < views::ShapeContextTokens::kShapeContextTokenEnd) {
+     return LayoutProvider::GetCornerRadiusMetric(token, size);
    }
 diff --git a/chrome/browser/ui/views/page_info/page_info_view_factory.h b/chrome/browser/ui/views/page_info/page_info_view_factory.h
 --- a/chrome/browser/ui/views/page_info/page_info_view_factory.h

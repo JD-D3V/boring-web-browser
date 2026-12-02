@@ -507,7 +507,7 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.c
  .indented-toggles,
  .indented-rows {
    padding-inline-end: 0;
-@@ -56,3 +40,285 @@
+@@ -56,3 +40,292 @@
  .indented-rows .cr-row {
    padding-inline-start: 0;
  }
@@ -572,6 +572,7 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.c
 +  font-size: 13px;
 +  height: 30px;
 +  padding: 0 14px;
++  white-space: nowrap;
 +}
 +
 +.cui-mode[aria-pressed='true'] {
@@ -587,11 +588,17 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.c
 +  opacity: 0.5;
 +}
 +
++/* The 14px above Look belong to the word, not to the row: .hr paints its
++ * line where the row's padding ends. */
 +.cui-look-row {
 +  display: flex;
 +  flex-direction: column;
 +  gap: 12px;
-+  padding: 14px var(--cr-section-padding);
++  padding: 0 var(--cr-section-padding) 14px;
++}
++
++#boringLookLabel {
++  padding-top: 14px;
 +}
 +
 +.cui-looks {
@@ -696,7 +703,8 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.c
 +.cui-label {
 +  align-items: baseline;
 +  display: flex;
-+  gap: 8px;
++  flex-wrap: wrap;
++  gap: 0 8px;
 +  padding: 0 2px;
 +}
 +
@@ -707,7 +715,11 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.c
 +.cui-accents {
 +  align-items: center;
 +  display: flex;
++  /* A second row of dots in a very narrow window, not dots out of sight. */
++  flex-wrap: wrap;
 +  gap: 10px;
++  justify-content: flex-end;
++  padding-block: 12px;
 +}
 +
 +.cui-dot {
@@ -787,11 +799,6 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.c
 +#tabsRow settings-dropdown-menu::part(select),
 +#bookmarksRow settings-dropdown-menu::part(select) {
 +  border-color: var(--cui-edge);
-+  border-radius: 7px;
-+  font-size: 13px;
-+  font-weight: 500;
-+  height: 32px;
-+  width: auto;
 +}
 diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chrome/browser/resources/settings/settings_ui/settings_ui.css
 --- a/chrome/browser/resources/settings/settings_ui/settings_ui.css
