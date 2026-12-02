@@ -1,0 +1,16 @@
+// Copyright 2026 boring. BSD style license.
+
+// credit_card, from the rounded icon set (design/v7/icons-full/icons.svg).
+// 2 px stroke on a 24 grid, round caps.
+
+CANVAS_DIMENSIONS, 24,
+STROKE, 2,
+MOVE_TO, 3.5, 6.5,
+H_LINE_TO, 20.5,
+V_LINE_TO, 17.5,
+H_LINE_TO, 3.5,
+CLOSE,
+MOVE_TO, 3.5, 10.5,
+H_LINE_TO, 20.5,
+MOVE_TO, 7, 14.5,
+H_LINE_TO, 10,

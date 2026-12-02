@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -183,16 +184,16 @@ class IconMapTest(unittest.TestCase):
                 if rel.name in icon_map.OURS_SUFFIXES:  # ours, not Chromium's
                     continue
                 # The tree holds our overlays once apply.py has run; the
-                # originals are in the pristine store.
-                m = re.search(
+                # originals are in the pristine store. One that holds
+                # drawings for several sizes is drawn at the smallest when a
+                # caller names none (vector_icon_utils.cc).
+                sizes = re.findall(
                     r"CANVAS_DIMENSIONS,\s*(\d+)",
                     pristine.text(TREE, str(rel).replace("\\", "/")),
                 )
-                want = m.group(1) if m else "48"  # Chromium's default grid
-                got = re.search(
-                    r"CANVAS_DIMENSIONS,\s*(\d+)", Path(dest).read_text()
-                ).group(1)
-                self.assertEqual(got, want, str(rel))
+                want = min(map(int, sizes)) if sizes else 48  # the default grid
+                got = re.findall(r"CANVAS_DIMENSIONS,\s*(\d+)", Path(dest).read_text())
+                self.assertEqual(got, [str(want)], str(rel))
 
     def test_back_forward_reload_and_home_are_solid_strokes_without_the_dot(self):
         # JD chose solid arrows over the dotted set for these four (2026-10-14).
@@ -303,6 +304,33 @@ class CompiledSetTest(unittest.TestCase):
     def test_menu_protection_row_is_the_plain_shield(self):
         self.assertIn("shield", icon_map.ICON_MAP["c-shield-plain"])
         self.assertEqual(icon_map.ICON_MAP["c-shield"], ["boring_protection_on"])
+
+    def test_default_size_is_the_smallest_drawing_of_the_original(self):
+        with tempfile.TemporaryDirectory() as store:
+            for sizes, want in (((20, 16), 16), ((25, 24, 20), 20), ((), 48)):
+                rel = f"{len(sizes)}.icon"
+                (Path(store) / rel).write_text(
+                    "\n\n".join(f"CANVAS_DIMENSIONS, {s}," for s in sizes)
+                )
+                with mock.patch.object(pristine, "store_for", lambda _src: store):
+                    self.assertEqual(icon_map.original_canvas(store, rel), want)
+
+    def test_the_symbols_in_use_are_the_ones_on_the_24_grid(self):
+        svg = SVG.read_text(encoding="utf-8")
+        on_24 = re.findall(r'<symbol id="([^"]+)" viewBox="0 0 24 24"', svg)
+        self.assertEqual(sorted(on_24), sorted(icon_map.ICON_MAP))
+
+    def test_one_idea_has_one_drawing(self):
+        # The list of a menu shows them side by side, so a second, heavier
+        # person or folder reads as a size fault.
+        for sid, names in {
+            "c-folder": ["tab_group_old"],
+            "c-account": ["account_circle", "account_circle_chrome_refresh_old"],
+            "c-card": ["credit_card", "credit_card_chrome_refresh_old"],
+            "c-qr": ["qr_code", "qr_code_chrome_refresh_old"],
+            "b-reader": ["menu_book", "menu_book_chrome_refresh_old"],
+        }.items():
+            self.assertLessEqual(set(names), set(icon_map.ICON_MAP[sid]), sid)
 
     def test_forget_does_not_take_over_chromiums_delete_icon(self):
         # kDeleteIcon is also autofill's, the tab group editor's and site
