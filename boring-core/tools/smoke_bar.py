@@ -125,7 +125,7 @@ POPUP_LOOK = r"""(() => {
     const hints = [m.shadowRoot.querySelector('#secondaryText'), enter]
         .filter(e => e && e.textContent.trim() &&
                 getComputedStyle(e).display !== 'none');
-    const site = m.shadowRoot.querySelector('#primaryText[boring-site] > .dim');
+    const site = m.shadowRoot.querySelector('#primaryText[boring-site] > :is(.dim, .suggest-hint-text)');
     look.rows.push({
       selected: m.hasAttribute('selected'),
       height: box.getBoundingClientRect().height,
