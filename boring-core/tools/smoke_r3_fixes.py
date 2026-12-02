@@ -117,7 +117,7 @@ def main():
     tmp = os.environ.get("TMP") or None
     ids = list(TOGGLES)
 
-    with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp) as profile:
+    with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp, ignore_cleanup_errors=True) as profile:
         with Browser(user_data_dir=profile) as b:
             # --- 118: Protection switches -----------------------------------
             b.get("chrome://settings/protection")
@@ -204,7 +204,7 @@ def main():
         check("fresh profile: bookmarks bar not turned off", show in (None, True), str(show))
 
     # --- 113: asked for on the command line, still off ----------------------
-    with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp) as profile:
+    with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp, ignore_cleanup_errors=True) as profile:
         with Browser(user_data_dir=profile,
                      args=["--enable-features=ContextualTasks,ContextualTasksSidePanel,"
                            "UseActionsForBrowserCommands,ExtensionsPinnedByDefault"]) as b:
@@ -229,7 +229,7 @@ def main():
                   not app, f"{url} {body!r}")
 
     # --- 127: "*Name" (use the default), a trial or params, still off -------
-    with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp) as profile:
+    with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp, ignore_cleanup_errors=True) as profile:
         with Browser(user_data_dir=profile,
                      args=["--disable-features=*UseActionsForBrowserCommands,"
                            "AppMenuGlowUp<Trial",

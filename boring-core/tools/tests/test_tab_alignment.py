@@ -123,6 +123,15 @@ class RowNumbers(unittest.TestCase):
         cc = (VIEWS / "boring/boring_earlier_chip.cc").read_text(encoding="utf-8")
         self.assertIn("kLeftMargin + GetPreferredSize().width() + kRightMargin", cc)
         self.assertIn("CrossAxisAlignment::kStretch", cc)
+        # The words on the titles' baseline: capitals 18 to 27. LabelButton and
+        # Label round a 13px font's 10 high capitals down half a DIP and the
+        # titles' 9 up, so the chip's labels leave 1 under them.
+        self.assertIn(
+            "label->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(0, 0, 1, 0)));",
+            cc,
+        )
+        chip_top, box = STRIP - OVERLAP - bottom - height + 1, height - 2 - 1
+        self.assertEqual(chip_top + (box - 10) // 2 + 10, 12 + (22 - 9) // 2 + 9)
 
     def test_new_tab_button(self):
         self.assertIn(

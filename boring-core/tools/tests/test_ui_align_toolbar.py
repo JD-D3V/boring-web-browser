@@ -129,8 +129,14 @@ class FieldTests(unittest.TestCase):
         hint = BAR[BAR.index("if (width() >= 320) {") :]
         hint = hint[: hint.index("}")]
         self.assertIn("/*auto_collapse=*/true", hint)
-        self.assertIn("/*intra_item_padding=*/8", hint)
-        self.assertIn("/*edge_padding=*/10", hint)
+        self.assertIn("constexpr int kAtTheEnd = 10;", hint)
+        self.assertIn("/*edge_padding=*/kAtTheEnd", hint)
+        # While something is typed the star is gone but its container is not:
+        # 0 wide, with the field's own padding taken. The hint is 10 in then too.
+        self.assertIn("page_action_container_->GetPreferredSize().width() > 0;", hint)
+        self.assertIn(
+            "page_icons ? 8 : kAtTheEnd - trailing_decorations_edge_padding", hint
+        )
         self.assertIn("SetElideBehavior(gfx::NO_ELIDE)", BAR)
 
     def test_the_bars_columns_meet(self):

@@ -742,8 +742,10 @@ def main():
         stop()
         # boring: end fix-3b
 
-        # 8. The row's sizes in the other windows it has. A page with a star.
-        page = ("chrome://version/",)
+        # 8. The row's sizes in the other windows it has. An address with a
+        # star; nothing has to answer there. Not a chrome:// page: Chromium
+        # opens the new tab page for one on the command line.
+        page = ("http://127.0.0.1:9/",)
         account = new_profile(
             "account", {"boring": {"accounts": {"list": [{"id": "t1", "provider": "google", "name": "Personal"}]}}}
         )

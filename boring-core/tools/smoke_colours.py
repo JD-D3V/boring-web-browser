@@ -55,6 +55,7 @@ Needs the built browser (BORING_OUT / BORING_CHROME as for the smoke tests).
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -495,9 +496,16 @@ def check_side_panel(checks):
         checks[f"{tag}: the panel opens"] = (bool(panel), panel)
         if not panel:
             return
-        cdp.evaluate(panel, BACK)
-        cdp.wait_for(panel, "(" + SIDE_PANEL + " || {}).toolbar === true", 10)
-        got = cdp.evaluate(panel, SIDE_PANEL) or {}
+        # The panel opens on its overview and then turns to the toolbar page,
+        # which on a busy machine is after our first press of its back button.
+        for _ in range(8):
+            with contextlib.suppress(RuntimeError):
+                cdp.evaluate(panel, BACK)
+            cdp.wait_for(panel, "(" + SIDE_PANEL + " || {}).toolbar === true", 2)
+            time.sleep(1)
+            got = cdp.evaluate(panel, SIDE_PANEL) or {}
+            if got.get("toolbar"):
+                break
     finally:
         if proc:
             close(proc, cdp)
@@ -523,7 +531,8 @@ def capture(look, dark, captures=None):
         "--disable-backgrounding-occluded-windows",
         "--disable-features=CalculateNativeWinOcclusion",
     ] + (["--force-dark-mode"] if dark else [])
-    with tempfile.TemporaryDirectory(prefix="colours-shot-", dir=os.environ.get("TMP")) as prof:
+    with tempfile.TemporaryDirectory(prefix="colours-shot-", dir=os.environ.get("TMP"),
+                                     ignore_cleanup_errors=True) as prof:
         seed_profile(prof, None if look == "soft_white" else look)
         with Browser(user_data_dir=prof, args=args, headful=True,
                      keep_switches=["enable-automation"]) as b:
