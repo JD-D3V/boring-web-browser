@@ -183,9 +183,10 @@ bool IsTabOfThisSession(const tab_groups::SavedTabGroupTab& tab) {
 
 // Puts the saved tab groups back to what they were when the browser started.
 // Chromium saves every tab group by itself, with the addresses of its tabs,
-// and shows it on the bookmarks bar after its window is gone. A tab saved in
-// this session goes, and a group with nothing else in it goes with it. A tab
-// from before that went somewhere else gets its old address back. Groups
+// and the Shelf (and the bookmarks bar, if groups are turned on there) lists
+// it after its window is gone. A tab saved in this session goes, and a group
+// with nothing else in it goes with it. A tab from before that went somewhere
+// else gets its old address back. Groups keep the order they are in. Groups
 // deleted in this session stay deleted.
 void ForgetSavedGroups(Profile* profile) {
   tab_groups::TabGroupSyncService* service =
@@ -199,9 +200,10 @@ void ForgetSavedGroups(Profile* profile) {
       service->RemoveGroup(group.saved_guid());
     }
   }
-  // Asked again: the groups that are left have moved up on the bookmarks bar,
-  // and one that is put back below goes to the place it has now.
-  for (tab_groups::SavedTabGroup& group : service->GetAllGroups()) {
+  // Asked again, for the order the groups that are left have now.
+  std::vector<tab_groups::SavedTabGroup> groups = service->GetAllGroups();
+  for (size_t i = 0; i < groups.size(); ++i) {
+    tab_groups::SavedTabGroup& group = groups[i];
     if (!IsClosedGroup(group)) {
       continue;
     }
@@ -228,7 +230,20 @@ void ForgetSavedGroups(Profile* profile) {
     // The service has no calls to change the tabs of a closed group, so it is
     // taken out and put back.
     service->RemoveGroup(group.saved_guid());
-    service->AddGroup(std::move(group));
+    service->AddGroup(group);
+    // That loses the place of a pinned group: taking one out renumbers the
+    // others and makes them newer, so the same number puts it behind them. It
+    // goes back to its neighbour, and this also saves the numbers of them all.
+    // Groups that are not pinned have no place, they are sorted by time.
+    if (!group.is_pinned()) {
+      continue;
+    }
+    if (i > 0) {
+      service->ReorderGroupAfter(group.saved_guid(),
+                                 groups[i - 1].saved_guid());
+    } else if (groups.size() > 1) {
+      service->ReorderGroupBefore(group.saved_guid(), groups[1].saved_guid());
+    }
   }
 }
 

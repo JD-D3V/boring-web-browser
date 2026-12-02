@@ -128,6 +128,25 @@ class StepsTest(unittest.TestCase):
         # A group that is open in a window is never touched.
         self.assertIn("!group.local_group_id()", body(self.cc, "bool IsClosedGroup("))
 
+    def test_a_group_put_back_goes_to_the_place_it_had(self):
+        # Adding a pinned group sorts it by number and then by time, and taking
+        # one out renumbers the others and makes them newer, so AddGroup alone
+        # puts it behind the next one.
+        groups = body(self.cc, "void ForgetSavedGroups(Profile* profile) {")
+        steps = [
+            "service->RemoveGroup(group.saved_guid());\n    service->AddGroup(group);",
+            "if (!group.is_pinned()) {\n      continue;",
+            "if (i > 0) {",
+            "service->ReorderGroupAfter(group.saved_guid(),",
+            "groups[i - 1].saved_guid());",
+            "} else if (groups.size() > 1) {",
+            "service->ReorderGroupBefore(group.saved_guid(), groups[1].saved_guid());",
+        ]
+        at = [groups.index(step) for step in steps]
+        self.assertEqual(at, sorted(at))
+        # A group that was moved away has no id for its neighbour to ask for.
+        self.assertNotIn("std::move(group)", groups)
+
     def test_the_question_says_so_in_plain_words(self):
         text = "".join(
             re.findall(r'u"([^"]*)"', self.cc.split("ui::DialogModelLabel(", 1)[1])[:5]
@@ -290,6 +309,33 @@ class ReadingTheFilesTest(unittest.TestCase):
                 "Sessions/Tabs_x",
             ],
         )
+
+    def test_the_groups_on_the_bar_are_read_from_left_to_right(self):
+        names = [
+            "New tab",
+            # The heading of an open group among the tabs.
+            "Used group - Forget test beta 1 - Expanded",
+            # The bar leaves room for a word about sharing.
+            " Own group - Closed",
+            " Used group - Opened",
+            " A group - b group - Closed",
+            "Tab groups",
+        ]
+        self.assertEqual(
+            self.smoke.groups_on_bar(names),
+            [("Own", "Closed"), ("Used", "Opened"), ("A group - b", "Closed")],
+        )
+
+    def test_the_order_is_checked_where_it_can_go_wrong(self):
+        # With one earlier group, or with only the last one used, there is
+        # nothing it could land behind.
+        self.assertGreater(len(self.smoke.EARLIER_GROUPS), 2)
+        self.assertEqual(self.smoke.EARLIER_GROUPS[0], self.smoke.USED)
+        source = read(CORE / "tools" / "smoke_forget.py")
+        disk = source.split("def check_disk(", 1)[1].split("\ndef main(", 1)[0]
+        self.assertIn("order[-1] != USED", disk)
+        # Once with the browser still running, once after the next start.
+        self.assertEqual(disk.count("bool(order) and now == order"), 2)
 
     def test_the_files_are_read_before_anything_is_waited_for(self):
         source = read(CORE / "tools" / "smoke_forget.py")

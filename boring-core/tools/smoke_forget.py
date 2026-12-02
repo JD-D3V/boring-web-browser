@@ -32,17 +32,18 @@ Then the files (LEDGER-r4 item 17), on a profile of their own, with the
 browser started straight from chrome.exe. Every address has a random word
 in it, so a file either has that word in it or not:
 
-  - an earlier session saves a tab group and closes a tab
+  - an earlier session saves three tab groups and closes a tab
   - the session to forget has an open tab, a closed tab, a tab group of its
-    own, and sends the earlier group's tab to another address
+    own, and sends the tab of one earlier group, not the last, to another
+    address
   - as soon as Forget this session has opened its window, with the browser
     still running, no file the browser keeps tabs in (Sessions,
     Sessions_Encrypted, the saved tab groups) holds an address of that
     session, and Sessions has no file left but the ones being written
   - the browser keeps those last few to itself, so they are read after it
     has quit: they hold the new session and nothing of the old one
-  - the earlier group is back as it was, and the next start continues with
-    the new session
+  - the earlier groups are back as they were, in the order they were in,
+    right away and after the next start, which continues with the new session
 
 Usage: python smoke_forget.py [--shots DIR] [--dark]
   --shots photographs the panel row, the question in the panel and the
@@ -54,6 +55,7 @@ import argparse
 import ctypes
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -380,6 +382,15 @@ SESSION_FOLDERS = ("Sessions", "Sessions_Encrypted")
 GROUPS_FOLDER = os.path.join("Sync Data", "LevelDB")
 TAB_FOLDERS = (*SESSION_FOLDERS, GROUPS_FOLDER)
 
+# The tab groups of the earlier session. Only the first is used in the session
+# to forget: taken out and put back, it must not land behind another.
+USED = "Used"
+EARLIER_GROUPS = (USED, "Middle", "Last")
+
+# Groups are off the bookmarks bar by default. With them on, the bar says
+# their order.
+GROUPS_ON_BAR = {"bookmark_bar": {"show_on_all_tabs": True, "show_tab_groups": True}}
+
 # How long the browser waits before it writes a change to its tabs.
 SAVED_AFTER = 5.0
 
@@ -478,12 +489,39 @@ def not_being_written(names):
     return [n for n in names if newest.get(session_kind(n)) != n]
 
 
+def groups_on_bar(names):
+    """The tab groups on the bookmarks bar from left to right, from the names
+    of a window's controls, as [(title, 'Opened' or 'Closed')]. A group's
+    heading among the tabs is named by its tabs, so it is not one of them."""
+    found = (re.fullmatch(r"(.+) group - (Opened|Closed)", n.strip()) for n in names)
+    return [m.groups() for m in found if m]
+
+
+def earlier_groups(wanted_state=None):
+    """The titles of the earlier session's groups in the order the bookmarks
+    bar of our window shows them, once all of them are there."""
+
+    def look():
+        return [
+            title
+            for title, state in groups_on_bar(
+                names_of(frame_window(CHROME, under=os.getpid()))
+            )
+            if title in EARLIER_GROUPS and wanted_state in (None, state)
+        ]
+
+    poll(lambda: len(look()) == len(EARLIER_GROUPS), timeout=15)
+    return look()
+
+
 def check_disk(check, url, log_args):
     work = Path(tempfile.mkdtemp(prefix="forget-disk-", dir=os.environ.get("TMP")))
     profile = work / "profile"
     default = profile / "Default"
     extension = work / "driver"
     extension.mkdir()
+    default.mkdir(parents=True)
+    (default / "Preferences").write_text(json.dumps(GROUPS_ON_BAR), encoding="utf-8")
     for name, text in DRIVER.items():
         (extension / name).write_text(text, encoding="utf-8")
     load = f"--load-extension={extension}"
@@ -494,7 +532,12 @@ def check_disk(check, url, log_args):
     def word():
         return uuid.uuid4().hex[:12]
 
-    kept_group, old_closed = word(), word()
+    kept_group, middle_group, last_group, old_closed = word(), word(), word(), word()
+    page_of = {
+        USED: kept_group,
+        EARLIER_GROUPS[1]: middle_group,
+        EARLIER_GROUPS[2]: last_group,
+    }
     went_to, left_open, own_group, closed = word(), word(), word(), word()
     after = word()
     forgotten = [went_to, left_open, own_group, closed]
@@ -505,6 +548,8 @@ def check_disk(check, url, log_args):
         closed: "the closed tab",
         old_closed: "the tab closed before",
         kept_group: "the earlier group",
+        middle_group: "the second earlier group",
+        last_group: "the third earlier group",
         after: "the new session",
     }
 
@@ -522,12 +567,16 @@ def check_disk(check, url, log_args):
         proc, cdp = launch(profile, [load])
         time.sleep(2)
         driver = driver_page(cdp)
-        cdp.open_tab(at(kept_group), background=False)
-        check(
-            "disk: the earlier session opens its page", wait_urls(cdp, [at(kept_group)])
-        )
-        made = run_js(cdp, driver, GROUP_TAB % json.dumps([at(kept_group), "Kept"]))
-        check("disk: and puts it in a tab group", "group" in made, str(made))
+        # A new group goes in front of the others, so the last one is first.
+        for title in reversed(EARLIER_GROUPS):
+            page = at(page_of[title])
+            cdp.open_tab(page, background=False)
+            check(
+                f"disk: the earlier session opens a page for {title}",
+                wait_urls(cdp, [page]),
+            )
+            made = run_js(cdp, driver, GROUP_TAB % json.dumps([page, title]))
+            check("disk: and puts it in a tab group", "group" in made, str(made))
         tab = cdp.open_tab(at(old_closed), background=False)
         wait_urls(cdp, [at(old_closed)])
         cdp.send("Target.closeTarget", targetId=tab)
@@ -537,8 +586,9 @@ def check_disk(check, url, log_args):
         # The session to forget.
         proc, cdp = launch(profile, [load, *log_args])
         check(
-            "disk: the next start continues with the group",
-            wait_urls(cdp, [at(kept_group)], timeout=30),
+            "disk: the next start continues with the groups",
+            wait_urls(cdp, [at(w) for w in page_of.values()], timeout=30),
+            str(page_urls(cdp)),
         )
         driver = driver_page(cdp)
         moved = run_js(
@@ -566,12 +616,19 @@ def check_disk(check, url, log_args):
             say(held),
         )
 
+        order = earlier_groups()
+        check(
+            "disk: the bar shows the earlier groups, and the used one is not the last",
+            sorted(order) == sorted(EARLIER_GROUPS) and order[-1] != USED,
+            str(order),
+        )
+
         frame = frame_window(CHROME, under=os.getpid())
         _, dialog, _ = open_forget_dialog(us, frame)
         check("disk: Forget this session asks", bool(dialog))
         if dialog:
             press(dialog, "Forget")
-        old = [at(w) for w in (*forgotten, kept_group)]
+        old = [at(w) for w in (*forgotten, *page_of.values())]
         new_window = poll(
             lambda: (
                 lambda urls: (
@@ -611,6 +668,13 @@ def check_disk(check, url, log_args):
                 + ", ".join(refused)
             )
 
+        now = earlier_groups("Closed")
+        check(
+            "disk: the earlier groups are in the order they were in",
+            bool(order) and now == order,
+            f"was {order}, now {now}",
+        )
+
         cdp.open_tab(at(after), background=False)
         check("disk: the new session opens a page", wait_urls(cdp, [at(after)]))
         time.sleep(SAVED_AFTER)
@@ -620,7 +684,7 @@ def check_disk(check, url, log_args):
         time.sleep(1.0)
 
         held, refused, _ = look_on_disk(
-            default, [*forgotten, old_closed, after, kept_group]
+            default, [*forgotten, old_closed, after, *page_of.values()]
         )
         check(
             "disk: after it quit every file can be read",
@@ -642,13 +706,12 @@ def check_disk(check, url, log_args):
             any(after in ws for f, ws in held.items() if f.startswith("Sessions/")),
             say(held),
         )
+        in_groups = {
+            w for f, ws in held.items() if f.startswith(GROUPS_FOLDER) for w in ws
+        }
         check(
-            "disk: the earlier group has its own address back",
-            any(
-                kept_group in ws
-                for f, ws in held.items()
-                if f.startswith(GROUPS_FOLDER)
-            ),
+            "disk: the earlier groups have their own addresses",
+            set(page_of.values()) <= in_groups,
             say(held),
         )
 
@@ -677,6 +740,12 @@ def check_disk(check, url, log_args):
             u for u in page_urls(cdp) if any(w in u for w in (*forgotten, old_closed))
         ]
         check("disk: and with nothing of the forgotten one", not back, str(back))
+        now = earlier_groups("Closed")
+        check(
+            "disk: and with the earlier groups still in their order",
+            bool(order) and now == order,
+            f"was {order}, now {now}",
+        )
         close(proc, cdp)
         proc = None
     finally:
