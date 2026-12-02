@@ -21,8 +21,9 @@ Sends no mouse or keys to the desktop.
     python smoke_app_menu.py [--dark] --captures DIR   # DIR/menu/c07-light.png or c07-dark.png
 
 It always checks the mockup A layout (design/v9-menu): exactly the entries of
-LAYOUT in that order (an extra, repeated or moved one fails), and the menu's
-height (MENU_HEIGHT).
+LAYOUT in that order (an extra, repeated or moved one fails), the menu's height
+(MENU_HEIGHT), and that the rows of each submenu are one height: an icon drawn
+at 20 among icons of 16 makes its row 2 taller and moves every word sideways.
 --compare also fails if any entry of the saved menu, top level or inside a
 submenu, is missing now. That the patch keeps every command is checked
 without a browser by tests/test_app_menu_refresh.py.
@@ -30,6 +31,7 @@ Needs the built browser (BORING_OUT / BORING_CHROME as for the smoke tests).
 """
 
 import argparse
+import contextlib
 import ctypes
 import itertools
 import json
@@ -44,6 +46,8 @@ import page_checks
 from capture_native import frame_window
 from drive import CHROME, Browser
 from smoke_site_panel import COLLAPSE, Window, browser_windows
+from smoke_siteoff import _call
+from smoke_toolbar import rect_of
 
 # The menu's height in DIP, border included, in a fresh profile with no
 # update, warning or managed row. The compiled design's finish (cui-menu):
@@ -97,6 +101,11 @@ SUBMENUS = [
 # Page the Reading mode press runs on: a menu row is only a command, so the
 # check is that the reading side panel opens.
 ARTICLE = "data:text/html,<title>t</title><h1>Hello</h1><p>" + "word " * 300 + "</p>"
+# UIA_MenuItemControlTypeId.
+MENU_ITEM = 50011
+# A row that opens a submenu is 1 DIP taller than its neighbours; a row with
+# a bigger icon is 2 or more (DIP, a little less for rounding to pixels).
+ROW_SPREAD = 1.9
 FORGET_ROW = "Forget this session"
 FORGET_TITLE = "Forget this session?"
 # Visible text must never name the upstream product.
@@ -166,8 +175,25 @@ def open_menu(b, frame, tries=3):
     raise SystemExit("the app menu did not open")
 
 
-def read_submenu(b, frame, row, tries=3):
-    """The names inside the submenu of `row`, or a note that it did not open."""
+def row_heights(hwnd):
+    """{name: height in DIP} of the rows in an open menu's window."""
+    scale = ctypes.windll.user32.GetDpiForWindow(hwnd) / 96
+    out = {}
+    with Window(hwnd) as w:
+        for text, element in w.items:
+            if not element or not text:
+                continue
+            kind = ctypes.c_int()
+            _call(element, 21, ctypes.addressof(kind))  # get_CurrentControlType
+            if kind.value == MENU_ITEM:
+                r = rect_of(element)
+                out[plain(text)] = (r.bottom - r.top) / scale
+    return out
+
+
+def read_submenu(b, frame, row, heights, tries=3):
+    """The names inside the submenu of `row`, or a note that it did not open.
+    Puts the heights of its rows into `heights`."""
     why = "no window"
     for _ in range(tries):
         menu, _ = open_menu(b, frame)
@@ -177,9 +203,12 @@ def read_submenu(b, frame, row, tries=3):
         except (LookupError, RuntimeError, OSError) as e:
             why = str(e)
             continue
-        _, names = window_names(
+        hwnd, names = window_names(
             b, frame, lambda ns: bool(ns) and "Downloads" not in ns, timeout=5
         )
+        if names:
+            with contextlib.suppress(OSError, RuntimeError):
+                heights[row] = row_heights(hwnd)
         try:
             with Window(menu) as w:
                 w.press(lambda n: plain(n) == row, COLLAPSE)
@@ -198,8 +227,9 @@ def read_menu(b, frame, shot):
     except (OSError, ValueError) as e:
         print("could not measure the menu:", e)
         height = None
-    subs = {row: read_submenu(b, frame, row) for row in SUBMENUS if row in top}
-    return {"top": top, "submenus": subs, "height": height}
+    rows = {}
+    subs = {row: read_submenu(b, frame, row, rows) for row in SUBMENUS if row in top}
+    return {"top": top, "submenus": subs, "height": height, "rows": rows}
 
 
 def handles(b):
@@ -269,6 +299,22 @@ def check_layout(menu):
     for row, names in menu["submenus"].items():
         if not names or names[0].startswith("<could not open"):
             problems.append(f"submenu {row} did not open")
+    return problems
+
+
+def check_rows(menu):
+    """The rows of one submenu are one height, so their icons are one size."""
+    problems = []
+    for sub in menu["submenus"]:
+        rows = menu["rows"].get(sub)
+        if not rows:
+            problems.append(f"the rows of submenu {sub} were not measured")
+        elif max(rows.values()) - min(rows.values()) > ROW_SPREAD:
+            tallest = max(rows, key=rows.get)
+            problems.append(
+                f"submenu {sub}: {tallest!r} is {rows[tallest]:.1f} DIP tall, "
+                f"others {min(rows.values()):.1f}"
+            )
     return problems
 
 
@@ -507,7 +553,7 @@ def main():
         with open(opts.save, "w", encoding="utf-8") as f:
             json.dump(menu, f, indent=1)
         print("saved", opts.save)
-    problems = check_layout(menu) + check_upstream_names(menu)
+    problems = check_layout(menu) + check_rows(menu) + check_upstream_names(menu)
     problems += [p for p in pressed if p]
     problems += check_keys(steps, settings)
     if opts.compare:

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Check the compiled UI's icons made it into the build, and photograph them.
 
-Two parts. Without starting the browser: every icon tools/icon_map.py wrote
+Three parts. Without starting the browser: every icon tools/icon_map.py wrote
 under chromium_src is in the build's generated vector_icons.cc command for
 command (so the build drew ours, not Chromium's), every icon of ours is
 declared in the generated header, and every Incognito icon is the ghost.
+Headless: the svg files the build gives its pages are ours (the magnifier of a
+search row, the Bar's glyphs), and History, Downloads, Bookmarks and Extensions
+show our mark in dark and not Chromium's, 24 by 24.
 Then it starts the built browser four times (normal and Incognito, light and
 dark), photographs each window by PrintWindow, and copies the matching
 compiled screens beside the pictures for a person to compare: the toolbar
@@ -29,7 +32,7 @@ from pathlib import Path
 
 import icon_map
 from capture_native import frame_window, grab
-from drive import CHROME, OUT
+from drive import CHROME, OUT, Browser
 from smoke_local import Checks
 from smoke_memory import close, launch
 
@@ -127,6 +130,47 @@ def check_build(checks):
     )
 
 
+DARK_LOGO = "images/chrome_logo_dark.svg"
+LIST_PAGES = ("history", "downloads", "bookmarks", "extensions")
+SHAPES = "return [...document.querySelectorAll('path')].map(p => p.getAttribute('d'))"
+# The logo in the page's toolbar: its file, and the size it is drawn at.
+LOGO = """
+const all = [];
+const walk = (root) => {
+  for (const el of root.querySelectorAll('*')) {
+    all.push(el); if (el.shadowRoot) walk(el.shadowRoot);
+  }
+};
+walk(document);
+const img = all.find(e => e.localName === 'img' && e.closest('picture'));
+const box = img && img.getBoundingClientRect();
+return img && [img.currentSrc, Math.round(box.width), Math.round(box.height)];
+"""
+
+
+def check_pages(checks):
+    """The svg files as the build serves them, and the dark pages' logo."""
+    files = {f"{icon_map.WEB_ICON_DIR}/{name}.svg" for name in icon_map.WEB_ICONS}
+    files.add("ui/webui/resources/" + DARK_LOGO)
+    wrong = []
+    with Browser(args=["--force-dark-mode", "--window-size=1200,800"]) as b:
+        for rel in sorted(files):
+            want = re.findall(r' d="([^"]+)"', (CHROMIUM_SRC / rel).read_text(encoding="utf-8"))
+            b.get("chrome://resources/" + rel.removeprefix("ui/webui/resources/"))
+            if b.run(SHAPES) != want:
+                wrong.append(rel)
+        checks("every svg icon the pages get is ours", not wrong, ", ".join(wrong))
+        for page in LIST_PAGES:
+            b.get("chrome://" + page)
+            logo = b.run(LOGO)
+            # The light source is current-channel-logo, which branding replaces.
+            mark = bool(logo) and (
+                "current-channel-logo" in logo[0]
+                or (logo[0].endswith(DARK_LOGO) and not any(DARK_LOGO in w for w in wrong))
+            )
+            checks(f"{page}, dark: our mark, 24 by 24", mark and logo[1:] == [24, 24], str(logo))
+
+
 def shoot(checks, out, label, extra):
     profile = Path(tempfile.mkdtemp(prefix="smoke-icons-", dir=r"E:\tmp"))
     flags = ["--disable-features=CalculateNativeWinOcclusion", *extra]
@@ -152,6 +196,7 @@ def main():
     checks = Checks()
 
     check_build(checks)
+    check_pages(checks)
     for label, extra in (
         ("light-normal", []),
         ("light-incognito", ["--incognito"]),
