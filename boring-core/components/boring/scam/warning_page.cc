@@ -45,11 +45,14 @@ constexpr char kPageTop[] = R"HTML(<!DOCTYPE html>
   .words { display: flex; flex-direction: column; gap: 8px; }
   h1 { margin: 0; font-size: 24px; font-weight: 600;
        letter-spacing: -0.015em; line-height: 1.25; }
-  p { margin: 0; }
+  /* No sentence ends with one word on a line of its own. */
+  p { margin: 0; text-wrap: pretty; }
   .host { font-weight: 600; overflow-wrap: anywhere; }
   .host-box { padding: 10px 14px; border-radius: 8px; background: var(--field);
               box-shadow: inset 0 0 0 1px var(--line); }
   .calm, .why, .panel-note { color: var(--ink2); }
+  /* Pretty would leave two words over here: two even lines. */
+  .calm { text-wrap: balance; }
   .why { display: flex; flex-direction: column; align-items: flex-start;
          gap: 12px; }
   .why .link { font-size: 13px; }
@@ -68,6 +71,8 @@ constexpr char kPageTop[] = R"HTML(<!DOCTYPE html>
             gap: 16px; font-size: 13px; color: var(--ink2);
             box-shadow: inset 0 1px 0 var(--line); }
   .link { text-decoration: underline; text-underline-offset: 3px; }
+  /* Report a mistake: one line, at the end of the footer on every warning. */
+  .footer .link { flex: none; margin-inline-start: auto; white-space: nowrap; }
   @media (hover: hover) { .link:hover { color: var(--ink); } }
   :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
   @media (prefers-reduced-motion: reduce) {
