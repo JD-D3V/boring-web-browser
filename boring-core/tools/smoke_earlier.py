@@ -155,11 +155,22 @@ def earlier_file(profile):
     return Path(profile) / "Default" / FILE_NAME
 
 
-def read_entries(profile):
+def read_entries(profile, timeout=5.0):
+    """The tabs in the Earlier file, or None when there is no file. Windows
+    refuses a read in the moment the browser replaces or deletes it: then
+    again, until `timeout`."""
     path = earlier_file(profile)
-    if not path.exists():
-        return None
-    return parse_file(path.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + timeout
+    while path.exists():
+        try:
+            return parse_file(path.read_text(encoding="utf-8"))
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
+        except FileNotFoundError:
+            pass
+    return None
 
 
 def seed_prefs(profile, enabled):
