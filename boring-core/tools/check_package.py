@@ -48,6 +48,7 @@ Usage:
 """
 
 import argparse
+import datetime
 import fnmatch
 import hashlib
 import json
@@ -60,6 +61,7 @@ import sys
 import tempfile
 import zipfile
 
+from get_filterlists import version_fetched, version_for
 from get_scamlist import count_real_hosts
 
 # Without these the browser does not start.
@@ -86,6 +88,9 @@ REQUIRED_PROTECTION = [
     # The Aggressive level's lists (uBO Annoyances, Fanboy).
     "boring/aggressive-ubo.txt",
     "boring/aggressive-fanboy.txt",
+    # What each list was made from and its version (the day, as a number),
+    # which keeps the browser from swapping it for an older published one.
+    # check_list_versions() below reads it.
     "boring/sources.json",
     "boring/regional/index.json",
     # The scam and phishing blocklist. Without it scam blocking has
@@ -236,6 +241,76 @@ def web_store_manifest_problem(data, expected_version):
     if expected_version and manifest.get("version") != expected_version:
         return f"is version {manifest.get('version')}, expected {expected_version}"
     return None
+
+
+def is_updatable_list(relative):
+    """True for a file a list download can replace (GetDownloadTarget in
+    components/boring/lists/list_paths.cc)."""
+    return bool(
+        re.fullmatch(r"boring/([^/]+\.txt|regional/([^/]+\.txt|index\.json))", relative)
+    )
+
+
+def list_version_problem(entry, data, today):
+    """Why this sources.json entry does not vouch for these bytes, or None."""
+    version = entry.get("version") if isinstance(entry, dict) else None
+    if type(version) is not int:
+        return "has no version in boring/sources.json"
+    try:
+        fetched = version_fetched(str(entry.get("fetched")))
+    except ValueError:
+        return "has no fetched date in boring/sources.json"
+    if version != fetched or not 1 <= version <= version_for(today):
+        return (
+            f"has version {version}, but was fetched on day {fetched} and today "
+            f"is day {version_for(today)}"
+        )
+    if entry.get("sha256") != hashlib.sha256(data).hexdigest():
+        return "is not the file boring/sources.json gives a version for"
+    return None
+
+
+def check_list_versions(names, read, report, label, today=None):
+    """Every list an update can replace must say, truthfully, what day it is.
+
+    Without that the browser falls back to file times, and swaps the list
+    for any published one: every file in a package has the time of the
+    Chromium commit it was built from, weeks before the lists were made.
+    names are package paths; read(name) returns the bytes.
+    """
+    today = today or datetime.datetime.now(datetime.UTC).date()
+    by_path = {name.lower(): name for name in names}
+    if "boring/sources.json" not in by_path:
+        return  # Reported as missing already.
+    try:
+        sources = json.loads(read(by_path["boring/sources.json"]).decode("utf-8"))
+        entries = sources["lists"]
+        if not isinstance(entries, dict):
+            raise ValueError("lists is not an object")
+    except (UnicodeDecodeError, ValueError, KeyError, TypeError) as e:
+        report.fail(f"[{label}] boring/sources.json does not parse: {e!r}")
+        return
+    versions = set()
+    failed = False
+    for path, name in sorted(by_path.items()):
+        if not is_updatable_list(path):
+            continue
+        entry = entries.get(path.removeprefix("boring/"))
+        problem = list_version_problem(entry, read(name), today)
+        if problem:
+            failed = True
+            tool = (
+                "get_scamlist" if path.endswith("scamlist.txt") else "get_filterlists"
+            )
+            report.fail(
+                f"[{label}] {name} {problem}, so the browser could swap it for an "
+                f"older published list. Run tools/{tool}.py"
+            )
+        else:
+            versions.add(entry["version"])
+    if versions and not failed:
+        days = "/".join(str(v) for v in sorted(versions))
+        report.note(f"[{label}] every blocking list has its version ({days})")
 
 
 def check_feature_contents(relative, reader, report, label):
@@ -543,6 +618,11 @@ def check_contents_zip(zip_path, report):
                     "zip entry has no Authenticode signature of its own to read)"
                 )
 
+        outer_of = {relative: outer for outer, relative in inner.items()}
+        check_list_versions(
+            outer_of, lambda name: archive.read(outer_of[name]), report, label
+        )
+
         report.note(f"[{label}] {len(present)} files in the zip")
         check_not_shipped(inner.values(), report, label)
 
@@ -842,6 +922,11 @@ def check_dir(dir_path, report):
                     "not NotSigned or Valid"
                 )
 
+    def read_listed(name):
+        with open(file_paths[name], "rb") as f:
+            return f.read()
+
+    check_list_versions(file_paths, read_listed, report, label)
     check_not_shipped(file_paths.keys(), report, label)
 
 

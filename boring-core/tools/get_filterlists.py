@@ -9,7 +9,7 @@ folder called boring. Run again any time to refresh the lists.
   boring\\cookies.txt      Easylist Cookie List
   boring\\aggressive-*.txt extra lists for the Aggressive blocking level
   boring\\regional\\*.txt   optional regional lists, with index.json
-  boring\\sources.json     what was fetched, when, and its SHA-256
+  boring\\sources.json     what was fetched, when, its SHA-256 and its version
 
 and, beside chrome.exe, one NOTICES-*.txt per licence those lists are
 under. Every list is only included after its header was checked for
@@ -23,6 +23,11 @@ most), and "!#if" blocks are resolved for Chromium on a desktop. The
 engine understands neither directive, so without this it would apply
 filters meant for Firefox or phones and miss every included file. No
 filter is otherwise changed. easylist.txt is left exactly as served.
+
+The version of a list is the day it was fetched, as a number (version_for
+below), the same number a published bundle carries. The browser reads it
+from sources.json and never uses or downloads lists older than the ones it
+shipped with, so check_package.py refuses a package where a list has none.
 
 This module also holds the plumbing the two list tools share: one HTTP
 fetch, one per source status record, one build result, and the checks
@@ -98,6 +103,23 @@ FILTER_SYNTAX_RE = re.compile(r"[|^$#@/*]")
 # drop from 99.8 to below 90, so anything that does is prose or markup
 # wearing a filter list's name.
 MIN_FILTER_SYNTAX_RATIO = 0.90
+
+
+# A list's version is days since this date, which keeps it going up on its
+# own without anything having to remember the last one. The same number in
+# a published bundle (publish_lists.py), beside the shipped lists
+# (sources.json) and in the browser (components/boring/lists/
+# list_versions.cc), because the browser compares them.
+VERSION_EPOCH = datetime.date(2026, 1, 1)
+
+
+def version_for(day: datetime.date) -> int:
+    return (day - VERSION_EPOCH).days
+
+
+def version_fetched(fetched_at: str) -> int:
+    """The version of a list fetched at this utc_stamp()."""
+    return version_for(datetime.date.fromisoformat(fetched_at[:10]))
 
 
 class FeedError(Exception):
@@ -1109,6 +1131,7 @@ def manifest_entry(build: ListBuild, sha256: str, fetched_at: str) -> dict:
         "bytes": len(build.result.text.encode("utf-8")),
         "rules": build.result.entries,
         "fetched": fetched_at,
+        "version": version_fetched(fetched_at),
         "licence": build.output.licence.spdx,
         "licence_url": build.output.licence.url,
         "notice": build.output.notice,
@@ -1171,6 +1194,7 @@ def main(argv: list[str] | None = None, fetch=fetch_url, now=None) -> int:
             "bytes": len(data),
             "rules": built.entries,
             "fetched": fetched_at,
+            "version": version_fetched(fetched_at),
             "licence": EASYLIST_DUAL.spdx,
             "licence_url": EASYLIST_DUAL.url,
             "sources": easylist_files,
@@ -1241,7 +1265,14 @@ def main(argv: list[str] | None = None, fetch=fetch_url, now=None) -> int:
                 print("removed", stale)
         index = regional_index(written_regional)
         index_path = os.path.join(regional_dir, "index.json")
-        write_text(index_path, json.dumps(index, indent=2, ensure_ascii=False) + "\n")
+        index_text = json.dumps(index, indent=2, ensure_ascii=False) + "\n"
+        # A list update replaces the index too, so it has a version as well.
+        lists["regional/index.json"] = {
+            "sha256": write_text(index_path, index_text),
+            "bytes": len(index_text.encode("utf-8")),
+            "fetched": fetched_at,
+            "version": version_fetched(fetched_at),
+        }
         print("wrote", index_path, "with", len(index), "lists")
 
     manifest["generated"] = fetched_at

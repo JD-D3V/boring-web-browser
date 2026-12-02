@@ -25,6 +25,8 @@ Usage: python get_scamlist.py [--out DIR]
 
 import argparse
 import datetime
+import hashlib
+import json
 import os
 import re
 import sys
@@ -36,7 +38,10 @@ from get_filterlists import (
     SourceStatus,
     decode_payload,
     fetch_url,
+    read_manifest,
     utc_stamp,
+    version_fetched,
+    write_text,
 )
 
 DEFAULT_OUT = os.environ.get("BORING_OUT", r"E:\ung-157\build\src\out\Default")
@@ -632,6 +637,32 @@ def dev_test_hosts() -> list[str]:
     )
 
 
+def record_list(dest_dir: str, built: BuildResult, fetched_at: str) -> str:
+    """Writes the list's entry into sources.json, beside the filter lists'.
+
+    The version in it is what keeps the browser from replacing this list
+    with an older published one (see get_filterlists.py). Returns the path.
+    """
+    path = os.path.join(dest_dir, "sources.json")
+    manifest = read_manifest(path)
+    lists = manifest.get("lists")
+    if not isinstance(lists, dict):
+        lists = {}
+    data = built.text.encode("utf-8")
+    lists["scamlist.txt"] = {
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "bytes": len(data),
+        "hosts": built.entries,
+        "fetched": fetched_at,
+        "version": version_fetched(fetched_at),
+        "notice": NOTICE_NAME,
+        "sources": [{"url": s.url, "bytes": s.bytes} for s in built.healthy],
+    }
+    manifest["lists"] = dict(sorted(lists.items()))
+    write_text(path, json.dumps(manifest, indent=2) + "\n")
+    return path
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=DEFAULT_OUT)
@@ -641,6 +672,7 @@ def main(argv: list[str] | None = None) -> int:
         print("no scam feed is cleared for redistribution, so no list is built.")
         return 2
 
+    fetched_at = utc_stamp(datetime.datetime.now(datetime.UTC))
     built = build_scam_list()
     for source in built.sources:
         state = f"{source.entries} hosts" if source.ok else f"FAILED, {source.reason}"
@@ -656,9 +688,10 @@ def main(argv: list[str] | None = None) -> int:
     with open(out_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(built.text)
     print("wrote", out_path, "with", built.entries, "real hosts")
+    print("wrote", record_list(dest_dir, built, fetched_at))
     notice_path = os.path.join(args.out, NOTICE_NAME)
     with open(notice_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(notice_text(utc_stamp(datetime.datetime.now(datetime.UTC))))
+        f.write(notice_text(fetched_at))
     print("wrote", notice_path)
     if built.degraded:
         print("WARNING: written from some sources only,", built.describe_failures())
