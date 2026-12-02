@@ -5,7 +5,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import smoke_customize_toolbar as smoke  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
 
 GOOD = {
     "cardBg": "rgba(0, 0, 0, 0)", "cardRadius": "0px", "introSize": "13px",
@@ -87,7 +89,7 @@ class StylesTest(unittest.TestCase):
 class PatchTest(unittest.TestCase):
     def test_panel_css_is_in_the_patch_and_the_series(self):
         core = Path(__file__).resolve().parents[2]
-        text = (core / "patches" / "157" / "cui-menu.patch").read_text(encoding="utf-8")
+        text = patch_file("cui-menu.patch").read_text(encoding="utf-8")
         self.assertIn("customize_toolbar/toolbar.css", text)
         for line in (
             "+  --cr-toggle-track-width: 34px;",

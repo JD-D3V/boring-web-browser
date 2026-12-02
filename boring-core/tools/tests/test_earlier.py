@@ -10,9 +10,11 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 CORE = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
-import smoke_earlier  # noqa: E402
 
-PATCH = CORE / "patches/157/earlier.patch"
+import smoke_earlier  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
+
+PATCH = patch_file("earlier.patch")
 VIEWS = CORE / "chromium_src/chrome/browser/ui/views"
 SERVICE = (VIEWS / "boring/boring_earlier_tabs_service.cc").read_text(encoding="utf-8")
 SERVICE_H = (VIEWS / "boring/boring_earlier_tabs_service.h").read_text(encoding="utf-8")
@@ -122,7 +124,7 @@ class SideSectionTests(unittest.TestCase):
     SECTION = (VIEWS / "boring/boring_side_earlier_section.cc").read_text(
         encoding="utf-8"
     )
-    LOOK3 = (CORE / "patches/157/cui-look-3.patch").read_text(encoding="utf-8")
+    LOOK3 = patch_file("cui-look-3.patch").read_text(encoding="utf-8")
 
     def test_names_say_what_the_section_shows(self):
         names = ["Earlier", "kept 30 days", "Soup", "Show all 3", "Open tabs"]

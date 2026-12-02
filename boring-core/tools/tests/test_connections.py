@@ -35,6 +35,7 @@ COPIED = [
     "chromium_src/chrome/browser/boring/privacy_bridge.cc",
     "patches/154/privacy-defaults.patch",
     "patches/157/privacy-defaults.patch",
+    "patches/158/privacy-defaults.patch",
     "patches/privacy-defaults.patch",
     "tools/net_audit.py",
 ]

@@ -60,7 +60,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
 +            contents->OpenURL(
 +                content::OpenURLParams(
 +                    GURL("chrome://boring-ai"), content::Referrer(),
-+                    WindowOpenDisposition::NEW_FOREGROUND_TAB,
++                    WindowOpenDisposition::kNewForegroundTab,
 +                    ui::PAGE_TRANSITION_AUTO_TOPLEVEL, false),
 +                /*navigation_handle_callback=*/{});
 +          },

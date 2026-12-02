@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The main menu refresh (design/v9-menu, mockup A) keeps every command.
 
-Reads patches/157/app-menu-refresh.patch, the views in
+Reads the newest app-menu-refresh.patch, the views in
 chromium_src/.../boring/boring_app_menu.cc and the tree's app_menu_model.cc
 (BORING_SRC, default E:\\ung-157\\build\\src), patched or not: the patch is
 applied to, or undone from, a scratch copy, so the commands before and
@@ -20,10 +20,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 REPO = CORE.parent
 TOOLS = CORE / "tools"
-PATCH = CORE / "patches" / "157" / "app-menu-refresh.patch"
+PATCH = patch_file("app-menu-refresh.patch")
 SERIES = CORE / "patches" / "series"
 VIEWS = (
     CORE
@@ -239,7 +241,7 @@ class PatchTest(unittest.TestCase):
         at = names.index("app-menu-refresh.patch")
         self.assertLess(names.index("toolbar-quick-buttons.patch"), at)
         for name in names[at + 1 :]:
-            path = CORE / "patches" / "157" / name
+            path = patch_file(name)
             if not path.exists():
                 path = CORE / "patches" / name
             text = path.read_text(encoding="utf-8", errors="replace")

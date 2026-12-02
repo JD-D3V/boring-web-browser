@@ -18,6 +18,7 @@ sys.path.insert(0, str(TOOLS))
 
 import icon_map  # noqa: E402
 import pristine  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
 
 TREE = os.environ.get("BORING_TREE", r"E:\ung-154\build\src")
 CHROMIUM_SRC = TOOLS.parent / "chromium_src"
@@ -248,7 +249,7 @@ class IconMapTest(unittest.TestCase):
 
 
 SVG = TOOLS.parents[1] / "design" / "v7" / "icons-dotted" / "icons.svg"
-PATCH = TOOLS.parent / "patches" / "157" / "compiled-icons.patch"
+PATCH = patch_file("compiled-icons.patch")
 
 
 def compiled_symbols():

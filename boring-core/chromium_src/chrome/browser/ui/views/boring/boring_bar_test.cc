@@ -197,11 +197,11 @@ class BarTest {
       }
       model()->OpenSelection(OmniboxPopupSelection(*open_line),
                              base::TimeTicks::Now(),
-                             WindowOpenDisposition::CURRENT_TAB);
+                             WindowOpenDisposition::kCurrentTab);
     } else if (enter_) {
       model()->OpenSelection(model()->GetPopupSelection(),
                              base::TimeTicks::Now(),
-                             WindowOpenDisposition::CURRENT_TAB);
+                             WindowOpenDisposition::kCurrentTab);
     } else {
       Finish();
       return;

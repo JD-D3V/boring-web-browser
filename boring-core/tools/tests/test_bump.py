@@ -125,6 +125,22 @@ def test_changed_lines_ignore_context_and_headers():
     assert bump.changed_lines(moved) == bump.changed_lines(PATCH) == ["+TWO", "-two"]
 
 
+def test_a_port_that_creates_a_file_applies(tmp_path):
+    (tmp_path / "old.ts").write_text("", encoding="utf-8")
+    (tmp_path / "new.ts").write_text("a\nb\n", encoding="utf-8", newline="\n")
+    rel = "page/new.ts"
+    text = rebase_patch.unified(
+        str(tmp_path / "old.ts"), str(tmp_path / "new.ts"), rel, True
+    )
+    src = tmp_path / "src"
+    src.mkdir()
+    port = tmp_path / "port.patch"
+    port.write_text(text, encoding="utf-8", newline="\n")
+    r = rebase_patch.git_apply(str(src), str(port), [])
+    assert r.returncode == 0, r.stderr
+    assert (src / rel).read_text(encoding="utf-8") == "a\nb\n"
+
+
 def test_patch_files_tells_created_from_changed():
     created = "--- /dev/null\n+++ b/new.cc\n@@ -0,0 +1 @@\n+x\n"
     assert bump.patch_files(PATCH + created) == (["f.txt"], ["new.cc"])

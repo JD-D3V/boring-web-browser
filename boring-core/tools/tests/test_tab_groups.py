@@ -15,8 +15,9 @@ CORE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CORE / "tools"))
 
 import smoke_tabgroups as sm  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
 
-PATCH = CORE / "patches" / "157" / "tab-groups.patch"
+PATCH = patch_file("tab-groups.patch")
 SERIES = CORE / "patches" / "series"
 # The compiled design's TOKENS rows (design/v12-compiled/canvas-source/Window.dc.html).
 DESIGN = {

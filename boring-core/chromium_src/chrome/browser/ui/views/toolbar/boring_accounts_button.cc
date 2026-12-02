@@ -556,7 +556,7 @@ void BoringAccountsButton::OnAddOther() {
 
 void BoringAccountsButton::OpenInNewTab(const GURL& url) {
   NavigateParams params(browser_, url, ui::PAGE_TRANSITION_AUTO_BOOKMARK);
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.disposition = WindowOpenDisposition::kNewForegroundTab;
   Navigate(&params);
 }
 

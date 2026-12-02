@@ -7,9 +7,11 @@ import re
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 PATCHES = CORE / "patches"
-PATCH = PATCHES / "157" / "feature-defaults.patch"
+PATCH = patch_file("feature-defaults.patch")
 # The Chromium 157 tree, for the one check that reads about_flags.cc.
 SRC = Path(os.environ.get("BORING_SRC_157", r"E:\ung-157\build\src"))
 ABOUT_FLAGS = SRC / "chrome" / "browser" / "about_flags.cc"
@@ -180,7 +182,7 @@ class FeatureDefaultsTest(unittest.TestCase):
         self.assertIn("flags_ui::kAddSentinels);\n+  BoringKeepFeaturesOff", raw)
 
     def test_side_tabs_do_not_expand_on_hover(self):
-        text = added(PATCHES / "157" / "shell-defaults.patch")
+        text = added(patch_file("shell-defaults.patch"))
         self.assertRegex(
             text,
             r"RegisterBooleanPref\(prefs::kVerticalTabsExpandOnHoverEnabled,\s*false\)",

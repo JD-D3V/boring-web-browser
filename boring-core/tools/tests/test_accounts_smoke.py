@@ -20,6 +20,7 @@ import net_audit  # noqa: E402
 import run_window_pass  # noqa: E402
 import smoke_accounts as sa  # noqa: E402
 import smoke_all  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
 
 REPORT = "\n".join(
     [
@@ -137,7 +138,7 @@ class Wiring(unittest.TestCase):
         # Later pieces (the Passport) follow it; it stays after the Bar.
         self.assertIn("accounts.patch", series)
         self.assertGreater(series.index("accounts.patch"), series.index("bar.patch"))
-        patch = read("patches", "157", "accounts.patch")
+        patch = patch_file("accounts.patch").read_text(encoding="utf-8")
         self.assertIn("IsRegularProfile()", patch)
         self.assertIn("BoringAccountsButton", patch)
         self.assertIn("accounts: false,", patch)

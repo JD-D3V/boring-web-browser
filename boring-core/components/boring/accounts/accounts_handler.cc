@@ -126,7 +126,7 @@ void AccountsHandler::HandleAddKnown(const base::ListValue& args) {
     web_ui()->GetWebContents()->OpenURL(
         content::OpenURLParams(KnownLinks(*provider).sign_in,
                                content::Referrer(),
-                               WindowOpenDisposition::NEW_FOREGROUND_TAB,
+                               WindowOpenDisposition::kNewForegroundTab,
                                ui::PAGE_TRANSITION_AUTO_BOOKMARK,
                                /*is_renderer_initiated=*/false),
         /*navigation_handle_callback=*/{});

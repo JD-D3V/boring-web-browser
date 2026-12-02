@@ -9,9 +9,11 @@ import sys
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 TOOLS = CORE / "tools"
-PATCH = CORE / "patches" / "157" / "default-browser-prompts-off.patch"
+PATCH = patch_file("default-browser-prompts-off.patch")
 SERIES = CORE / "patches" / "series"
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("BORING_OUT", r"E:\ung-157\build\src\out\Default")

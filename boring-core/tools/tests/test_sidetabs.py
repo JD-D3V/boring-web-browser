@@ -10,9 +10,11 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 CORE = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
-import smoke_sidetabs  # noqa: E402
 
-PATCH = CORE / "patches/157/sidetabs.patch"
+import smoke_sidetabs  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
+
+PATCH = patch_file("sidetabs.patch")
 SRC = CORE / "chromium_src/chrome/browser/ui/views"
 OVERLAY = [
     SRC / "tabs/common/boring_side_tab_heading.h",
@@ -60,7 +62,7 @@ class StateTests(unittest.TestCase):
 class HeadingPlaceTests(unittest.TestCase):
     """cui-look-4: "Open tabs" between the groups and the loose tabs."""
 
-    LOOK3 = (CORE / "patches/157/cui-look-3.patch").read_text()
+    LOOK3 = patch_file("cui-look-3.patch").read_text()
 
     def test_between(self):
         head, above, below = (10, 100, 200, 118), (10, 60, 200, 92), (10, 120, 200, 152)
@@ -95,7 +97,7 @@ class HeadingPlaceTests(unittest.TestCase):
 class SheetTests(unittest.TestCase):
     """cui-look-4: the page in a rounded sheet, in its own last patch."""
 
-    SHEET = CORE / "patches/157/cui-sheet.patch"
+    SHEET = patch_file("cui-sheet.patch")
 
     def test_states(self):
         client = (0, 0, 1000, 800)

@@ -676,7 +676,7 @@ base::Value RunPassportTestCommand(content::WebContents* page,
   if (command == "openTab" && page && !arg.empty()) {
     content::WebContents* tab = page->OpenURL(
         content::OpenURLParams(GURL(arg), content::Referrer(),
-                               WindowOpenDisposition::NEW_FOREGROUND_TAB,
+                               WindowOpenDisposition::kNewForegroundTab,
                                ui::PAGE_TRANSITION_TYPED,
                                /*is_renderer_initiated=*/false),
         /*navigation_handle_callback=*/{});
@@ -716,16 +716,14 @@ base::Value RunPassportTestCommand(content::WebContents* page,
                              ui::EF_NONE);
     out.Set("handled", icon->ShowBubble(press));
     out.Set("passportShowing", !!BoringPassportBubble::GetShowing());
-    out.Set("pageInfoShowing", PageInfoBubbleViewBase::GetShownBubbleType() !=
-                                   PageInfoBubbleViewBase::BUBBLE_NONE);
+    out.Set("pageInfoShowing", PageInfoBubbleViewBase::IsShowing(active));
   } else if (command == "passportPopup") {
     if (bubble) {
       out = bubble->StateForTesting();
     } else {
       out.Set("open", false);
     }
-    out.Set("pageInfoShowing", PageInfoBubbleViewBase::GetShownBubbleType() !=
-                                   PageInfoBubbleViewBase::BUBBLE_NONE);
+    out.Set("pageInfoShowing", PageInfoBubbleViewBase::IsShowing(active));
   } else if (command == "pressButton" && bubble && !arg.empty()) {
     out.Set("pressed", bubble->PressForTesting(base::UTF8ToUTF16(arg)));
   } else if (command == "closePopup") {
@@ -733,7 +731,7 @@ base::Value RunPassportTestCommand(content::WebContents* page,
       bubble->Close();
     }
     if (views::BubbleDialogDelegateView* info =
-            PageInfoBubbleViewBase::GetPageInfoBubbleForTesting()) {
+            PageInfoBubbleViewBase::GetPageInfoBubbleForTesting(active)) {
       info->GetWidget()->CloseNow();
     }
   } else if (command == "addVisit" && active && !arg.empty() &&

@@ -847,7 +847,7 @@ class NewTabMessageHandler : public content::WebUIMessageHandler {
     }
     web_ui()->GetWebContents()->OpenURL(
         content::OpenURLParams(account->links.mail, content::Referrer(),
-                               WindowOpenDisposition::CURRENT_TAB,
+                               WindowOpenDisposition::kCurrentTab,
                                ui::PAGE_TRANSITION_AUTO_BOOKMARK,
                                /*is_renderer_initiated=*/false),
         /*navigation_handle_callback=*/{});

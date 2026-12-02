@@ -11,9 +11,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 TOOLS = CORE / "tools"
-PATCH = CORE / "patches" / "157" / "toolbar-quick-buttons.patch"
+PATCH = patch_file("toolbar-quick-buttons.patch")
 SERIES = CORE / "patches" / "series"
 MENU = CORE / "chromium_src" / "chrome" / "browser" / "ui" / "views" / "toolbar"
 sys.path.insert(0, str(TOOLS))

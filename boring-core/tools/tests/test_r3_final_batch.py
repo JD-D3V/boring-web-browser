@@ -11,6 +11,8 @@ import re
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 BORING = CORE / "components" / "boring"
 PATCHES = CORE / "patches"
@@ -24,7 +26,7 @@ class GuestSettingsLinks(unittest.TestCase):
     """P2a. In a guest session our three Settings links are hidden, as on 154."""
 
     def test_links_hide_when_the_guest_overrides_leave_the_key_out(self):
-        patch = read(PATCHES / "157" / "settings-menu-links.patch")
+        patch = read(patch_file("settings-menu-links.patch"))
         for key in ("protection", "reading", "summaries"):
             self.assertIn(
                 f'+            ?hidden="${{!!this.pageVisibility_ && '
@@ -117,7 +119,7 @@ class NativeLaunchUserLevelPolicy(unittest.TestCase):
     user-level hosts only when policy allows them, as the main path does."""
 
     def test_launcher_follows_the_policy(self):
-        patch = read(PATCHES / "157" / "native-hosts-launch.patch")
+        patch = read(patch_file("native-hosts-launch.patch"))
         self.assertIn(
             "+  const MessagingDelegate::PolicyPermission permission =\n"
             "+      ChromeMessagingDelegate().IsNativeMessagingHostAllowed(profile, host_id);\n"

@@ -9,11 +9,13 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 CORE = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
+
 import smoke_bar  # noqa: E402
+from newest_set import SET  # noqa: E402
 
 PROVIDER = CORE / "chromium_src/chrome/browser/autocomplete/boring_bar_provider.cc"
 RUNNER = CORE / "chromium_src/chrome/browser/ui/omnibox/boring_bar_run.cc"
-PATCHES = CORE / "patches/157"
+PATCHES = SET
 TREE = Path(r"E:\ung-157\build\src")
 ROUTES = TREE / "chrome/browser/resources/settings/route.ts"
 COMMAND_IDS = TREE / "chrome/app/chrome_command_ids.h"

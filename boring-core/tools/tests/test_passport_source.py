@@ -12,6 +12,8 @@ import re
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 VIEWS = CORE / "chromium_src" / "chrome" / "browser" / "ui" / "views" / "boring"
 PASSPORT = [
@@ -21,7 +23,7 @@ PASSPORT = [
     VIEWS / "boring_passport_bubble.cc",
     CORE / "components" / "boring" / "passport" / "passport_words.cc",
 ]
-PATCH = CORE / "patches" / "157" / "passport.patch"
+PATCH = patch_file("passport.patch")
 
 
 def text(path):

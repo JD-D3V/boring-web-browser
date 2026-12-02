@@ -29,6 +29,8 @@ TOOLS = CORE / "tools"
 
 sys.path.insert(0, str(TOOLS))
 
+from newest_set import patch as patch_file  # noqa: E402
+
 
 def added(text):
     return "\n".join(ln[1:] for ln in text.splitlines() if ln.startswith("+"))
@@ -73,7 +75,7 @@ class SavedTabGroupsTest(unittest.TestCase):
     bar with the pref on)."""
 
     def test_registered_default_is_off(self):
-        text = (PATCHES / "157" / "cui-toolbar.patch").read_text(encoding="utf-8")
+        text = patch_file("cui-toolbar.patch").read_text(encoding="utf-8")
         self.assertRegex(text, r"(?m)^-\s+prefs::kShowTabGroupsInBookmarkBar, true,")
         self.assertRegex(text, r"(?m)^\+\s+prefs::kShowTabGroupsInBookmarkBar, false,")
 

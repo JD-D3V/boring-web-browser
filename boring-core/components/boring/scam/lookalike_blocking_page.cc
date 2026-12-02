@@ -99,7 +99,7 @@ class LookalikeControllerClient
       return;
     }
     content::OpenURLParams params(safe_url_, content::Referrer(),
-                                  WindowOpenDisposition::CURRENT_TAB,
+                                  WindowOpenDisposition::kCurrentTab,
                                   ui::PAGE_TRANSITION_LINK,
                                   /*is_renderer_initiated=*/false);
     params.should_replace_current_entry = true;

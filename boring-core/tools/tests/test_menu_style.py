@@ -13,6 +13,8 @@ import re
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 REPO = CORE.parent
 PATCH = CORE / "patches" / "menu-style.patch"
@@ -133,9 +135,7 @@ class MenuStyleTest(unittest.TestCase):
     def test_forget_label_is_the_protection_chips_weight(self):
         # Ledger item 35: Forget and Protected side by side in one weight,
         # the drawn 500.
-        patch = (CORE / "patches" / "157" / "cui-toolbar.patch").read_text(
-            encoding="utf-8"
-        )
+        patch = patch_file("cui-toolbar.patch").read_text(encoding="utf-8")
         forget = patch[patch.index('+    SetText(u"Forget");') :]
         forget = forget[: forget.index("+  }")]
         self.assertIn("DeriveWithWeight(gfx::Font::Weight::MEDIUM)", forget)

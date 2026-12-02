@@ -9,9 +9,11 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 CORE = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
-import smoke_shelf  # noqa: E402
 
-PATCHES = CORE / "patches/157"
+import smoke_shelf  # noqa: E402
+from newest_set import SET  # noqa: E402
+
+PATCHES = SET
 SHELF_PATCH = PATCHES / "shelf.patch"
 OVERLAY = [
     *(CORE / "chromium_src/chrome/browser/ui/views/side_panel/boring_shelf").glob(

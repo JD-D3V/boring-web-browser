@@ -163,7 +163,7 @@ void PickFromLocationBar(views::ViewTracker* tracker,
   bar->omnibox_view()->RevertAll();
   contents->OpenURL(
       content::OpenURLParams(
-          url, content::Referrer(), WindowOpenDisposition::CURRENT_TAB,
+          url, content::Referrer(), WindowOpenDisposition::kCurrentTab,
           ui::PageTransitionFromInt(ui::PAGE_TRANSITION_GENERATED |
                                     ui::PAGE_TRANSITION_FROM_ADDRESS_BAR),
           /*is_renderer_initiated=*/false),
@@ -833,27 +833,27 @@ base::Value RunSearchEngineMenuTestCommand(content::WebContents* page,
             icon->GetFocusBehavior() != views::View::FocusBehavior::NEVER);
     out.Set("placeholder",
             std::u16string(bar->omnibox_view()->GetPlaceholderText()));
-    out.Set("pageInfoShowing", PageInfoBubbleViewBase::GetShownBubbleType() !=
-                                   PageInfoBubbleViewBase::BUBBLE_NONE);
+    out.Set("pageInfoShowing", PageInfoBubbleViewBase::IsShowing(active));
     out.Set("menuShowing", !!menu);
   } else if (command == "pressIcon" && bar) {
     // What a keyboard press on the icon does, on whatever page is there.
     const ui::KeyEvent press(ui::EventType::kKeyPressed, ui::VKEY_RETURN,
                              ui::EF_NONE);
     out.Set("handled", bar->location_icon_view()->ShowBubble(press));
-    out.Set("pageInfoShowing", PageInfoBubbleViewBase::GetShownBubbleType() !=
-                                   PageInfoBubbleViewBase::BUBBLE_NONE);
+    out.Set("pageInfoShowing",
+            PageInfoBubbleViewBase::IsShowing(bar->GetWebContents()));
     out.Set("menuShowing", !!BoringSearchEngineMenu::GetShowing());
-  } else if (command == "closePageInfo") {
+  } else if (command == "closePageInfo" && bar) {
     if (views::BubbleDialogDelegateView* bubble =
-            PageInfoBubbleViewBase::GetPageInfoBubbleForTesting()) {
+            PageInfoBubbleViewBase::GetPageInfoBubbleForTesting(
+                bar->GetWebContents())) {
       bubble->GetWidget()->CloseNow();
     }
   } else if (command == "openTab" && page && args.size() > 1 &&
              args[1].is_string()) {
     content::WebContents* tab = page->OpenURL(
         content::OpenURLParams(GURL(args[1].GetString()), content::Referrer(),
-                               WindowOpenDisposition::NEW_FOREGROUND_TAB,
+                               WindowOpenDisposition::kNewForegroundTab,
                                ui::PAGE_TRANSITION_TYPED,
                                /*is_renderer_initiated=*/false),
         /*navigation_handle_callback=*/{});
