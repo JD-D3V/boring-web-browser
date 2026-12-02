@@ -27,6 +27,9 @@
 <li>Ad blocking can break parts of some sites.</li>
 <li>YouTube video ads are not fully blocked. Some are, but YouTube changes often.</li>
 </ul>
+<h2>Privacy</h2><ul>
+<li>Opening Settings, Search engine asks Google, Bing, Brave, DuckDuckGo and Ecosia for their icons. Opening the password manager asks each site you have a saved password for, for its icon. This happens even with everything under On its own turned off. Each of them sees your IP address, as with any request. We found this on 2 December 2026, after release 3 was out. It is fixed in release 4, which is not out yet. Until then, the only way to avoid it is not to open those two pages.</li>
+</ul>
 <h2>Sessions and takeovers</h2><ul>
 <li>New profiles continue where you left off. Session cookies therefore survive closing the browser, and you stay signed in to sites. This is Chromium's own behaviour for that setting.</li>
 <li>After Forget this session, the file that holds the tabs you closed before stays on disk until the next start. Someone who has your profile folder can read the addresses in it until then. It is Chromium's own behaviour, and we plan to fix it in Release 4.</li>
