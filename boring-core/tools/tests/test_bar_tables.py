@@ -11,12 +11,11 @@ CORE = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 
 import smoke_bar  # noqa: E402
-from newest_set import SET  # noqa: E402
+from newest_set import SET, TREE  # noqa: E402
 
 PROVIDER = CORE / "chromium_src/chrome/browser/autocomplete/boring_bar_provider.cc"
 RUNNER = CORE / "chromium_src/chrome/browser/ui/omnibox/boring_bar_run.cc"
 PATCHES = SET
-TREE = Path(r"E:\ung-157\build\src")
 ROUTES = TREE / "chrome/browser/resources/settings/route.ts"
 COMMAND_IDS = TREE / "chrome/app/chrome_command_ids.h"
 
@@ -144,7 +143,7 @@ class Tables(unittest.TestCase):
                 url, r"^chrome://(settings/[a-z]+|password-manager)$", title
             )
 
-    @unittest.skipUnless(ROUTES.is_file(), "no 157 tree")
+    @unittest.skipUnless(ROUTES.is_file(), "no source tree")
     def test_settings_routes_exist(self):
         text = ROUTES.read_text(encoding="utf-8")
         for patch in PATCHES.glob("*.patch"):
@@ -154,7 +153,7 @@ class Tables(unittest.TestCase):
             if url.startswith("chrome://settings/"):
                 self.assertIn("/" + url.rsplit("/", 1)[1], paths, title)
 
-    @unittest.skipUnless(COMMAND_IDS.is_file(), "no 157 tree")
+    @unittest.skipUnless(COMMAND_IDS.is_file(), "no source tree")
     def test_commands_exist(self):
         text = COMMAND_IDS.read_text(encoding="utf-8")
         for patch in PATCHES.glob("*.patch"):

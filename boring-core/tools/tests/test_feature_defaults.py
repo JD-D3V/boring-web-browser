@@ -1,20 +1,19 @@
-"""Chromium features that flipped on between 154 and 157 and that this
+"""Chromium features that flipped on from 154 to 158 and that this
 build keeps off (ledger 113, 114, 115, 119, 121, 122). The patch text is
 what is checked; the smoke smoke_feature_defaults.py checks the browser."""
 
-import os
 import re
 import unittest
 from pathlib import Path
 
+from newest_set import TREE
 from newest_set import patch as patch_file
 
 CORE = Path(__file__).resolve().parents[2]
 PATCHES = CORE / "patches"
 PATCH = patch_file("feature-defaults.patch")
-# The Chromium 157 tree, for the one check that reads about_flags.cc.
-SRC = Path(os.environ.get("BORING_SRC_157", r"E:\ung-157\build\src"))
-ABOUT_FLAGS = SRC / "chrome" / "browser" / "about_flags.cc"
+# For the one check that reads the source tree.
+ABOUT_FLAGS = TREE / "chrome" / "browser" / "about_flags.cc"
 
 
 def added(path):
@@ -123,6 +122,8 @@ class FeatureDefaultsTest(unittest.TestCase):
                 "SessionRestoreInfobar",  # 121
                 "SeparateDefaultAndPinPrompt",  # 129, Q52
                 "PdfInfoBar",  # 131, Q56
+                "DefaultBrowserChangedOsNotification",  # on from 158
+                "ReadAnythingOmniboxChip",  # on from 158
             ],
         )
 
@@ -152,7 +153,7 @@ class FeatureDefaultsTest(unittest.TestCase):
         self.assertIn("PdfInfoBar", on)
         self.assertNotIn("PdfInfoBar", off)
 
-    @unittest.skipUnless(ABOUT_FLAGS.exists(), "no Chromium 157 tree (BORING_SRC_157)")
+    @unittest.skipUnless(ABOUT_FLAGS.exists(), "no source tree (BORING_SRC)")
     def test_always_off_flags_stay_plain_feature_value_type(self):
         # F3: for a FEATURE_WITH_PARAMS_VALUE_TYPE entry chrome://flags
         # registers its override before the command line is read, and the

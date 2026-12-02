@@ -16,6 +16,8 @@
     state call only knows a short fixed list, so this is the one proof.
   - So is the "Set as default PDF viewer" infobar feature (PdfInfoBar),
     which follows the default browser bar on a later start (Q56).
+  - And two that Chromium 158 turned on: the Windows notification that asks
+    to be the default browser again, and the Reading mode chip in the bar.
 
 What only a real window shows (the app menu rows enabled, the bookmarks
 bar drawn, no restore infobar) is left to the real-window pass.
@@ -184,7 +186,9 @@ def main():
             for name in ("UseActionsForBrowserCommands", "ExtensionsPinnedByDefault",
                          "NtpSimplificationBookmarkBar", "SessionRestoreInfobar",
                          "IPH_VerticalTabsExpandOnHoverFeature", "ContextualTasks",
-                         "SeparateDefaultAndPinPrompt", "PdfInfoBar"):
+                         "SeparateDefaultAndPinPrompt", "PdfInfoBar",
+                         "DefaultBrowserChangedOsNotification",
+                         "ReadAnythingOmniboxChip"):
                 check(f"command line: {name} is off", name in disabled, cl[-400:])
 
         time.sleep(1.0)
