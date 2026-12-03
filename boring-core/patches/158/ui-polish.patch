@@ -1342,3 +1342,61 @@ diff --git a/chrome/browser/resources/side_panel/customize_chrome/customize_tool
    }
  
    protected onBackButtonClick_() {
+diff --git a/chrome/browser/ui/views/extensions/extensions_menu_view.cc b/chrome/browser/ui/views/extensions/extensions_menu_view.cc
+--- a/chrome/browser/ui/views/extensions/extensions_menu_view.cc
++++ b/chrome/browser/ui/views/extensions/extensions_menu_view.cc
+@@ -78,7 +78,11 @@ ExtensionsMenuView::ExtensionsMenuView(
+     : BubbleDialogDelegateView(anchor,
+                                extensions_container_views
+                                    ? extensions_container_views->GetPopupArrow()
+-                                   : views::BubbleBorder::Arrow::TOP_RIGHT),
++                                   : views::BubbleBorder::Arrow::TOP_RIGHT,
++                               // boring: as high as its rows also when one
++                               // comes while it is open, or the last is cut.
++                               views::BubbleBorder::DIALOG_SHADOW,
++                               /*autosize=*/true),
+       browser_(browser),
+       extensions_container_(CHECK_DEREF(extensions_container)),
+       extensions_container_views_(extensions_container_views),
+diff --git a/ui/views/bubble/bubble_frame_view.cc b/ui/views/bubble/bubble_frame_view.cc
+--- a/ui/views/bubble/bubble_frame_view.cc
++++ b/ui/views/bubble/bubble_frame_view.cc
+@@ -1368,8 +1368,9 @@ gfx::Point BubbleFrameView::GetButtonAreaTopRight() const {
+   // of the trailing button's border.
+   // This ensures that when the trailing button is not hovered over, it
+   // appears vertically aligned with the content's trailing edge.
++  // boring: and 1 down, so the button of 22 is in the middle of a title of 24.
+   return inner_bounds.top_right() +
+-         gfx::Vector2d(close_->GetInsets().right(), 0);
++         gfx::Vector2d(close_->GetInsets().right(), 1);
+ }
+ 
+ gfx::Size BubbleFrameView::GetButtonAreaSize() const {
+diff --git a/chrome/browser/resources/settings/autofill_page/contact_info/contact_info_page.css b/chrome/browser/resources/settings/autofill_page/contact_info/contact_info_page.css
+--- a/chrome/browser/resources/settings/autofill_page/contact_info/contact_info_page.css
++++ b/chrome/browser/resources/settings/autofill_page/contact_info/contact_info_page.css
+@@ -36,7 +36,8 @@
+ 
+ #autofillEmailVerificationToggle .separator {
+   margin-inline-end: 4px;
+-  margin-inline-start: 0;
++  /* boring: as much room before the line as after it. */
++  margin-inline-start: 20px;
+ }
+ 
+ #autofillEmailVerificationToggle .toggle-actions-container {
+diff --git a/chrome/browser/resources/settings/controls/settings_toggle_button.css b/chrome/browser/resources/settings/controls/settings_toggle_button.css
+--- a/chrome/browser/resources/settings/controls/settings_toggle_button.css
++++ b/chrome/browser/resources/settings/controls/settings_toggle_button.css
+@@ -43,8 +43,10 @@ div.flex {
+   min-height: var(--cr-section-min-height);
+ }
+ 
++/* boring: a 20px icon and 16px, so the words start where those beside a 16px
++ * radio button do. */
+ #icon {
+-  margin-inline-end: var(--cr-icon-button-margin-end);
++  margin-inline-end: 16px;
+ }
+ 
+ #labelWrapper {

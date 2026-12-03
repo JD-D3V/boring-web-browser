@@ -36,17 +36,21 @@ std::string_view RegistryServerFor(std::string_view ending);
 // ending has no server.
 std::string RegistryAddressFor(std::string_view domain);
 
-// Whether an answer may send the browser on (a registry may pass the
-// question to the registrar's own server): https only, port 443, no login,
-// a public name of two labels or more and never an IP address, at most
-// kMaxRegistryRedirects times. `hop` is 1 for the first. `public_name` is
-// the caller's check that the name is one a registry can hold. That the
-// name does not lead to a private address is checked when connecting.
+// Whether an answer may send the browser on. The person was told that the
+// registry is asked, so only a registry may be: another server of the one
+// asked (`same_site`, the caller's check), or one in IANA's list. Never the
+// company that sold the name, which the owner of a scam site picked. Besides:
+// https only, port 443, no login, a public name of two labels or more and
+// never an IP address, at most kMaxRegistryRedirects times. `hop` is 1 for
+// the first. `public_name` is the caller's check that the name is one a
+// registry can hold. That the name does not lead to a private address is
+// checked when connecting.
 bool RegistryHopAllowed(std::string_view scheme,
                         std::string_view host,
                         int port,
                         bool has_login,
                         bool public_name,
+                        bool same_site,
                         int hop);
 
 // The date in an RDAP event (RFC 3339, "2026-11-25T08:00:00Z"), as seconds

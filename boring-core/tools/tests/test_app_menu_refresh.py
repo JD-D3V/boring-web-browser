@@ -138,6 +138,9 @@ ORDER = [
     "IDC_EXIT",
     "IDC_BORING_APP_MENU_BAR",
 ]
+# In app_menu_model.cc once the last patch before this one on that file is in
+# (forget-session.patch).
+BEFORE_THIS_PATCH = "AddItemWithIcon(IDC_BORING_FORGET_SESSION,"
 TOKEN = re.compile(r"\b(IDC_\w+|k\w+Placeholder|Add\w+MenuItems?|Create\w+Menu)\b")
 
 
@@ -430,8 +433,13 @@ class ParityTest(unittest.TestCase):
                 cls.before, cls.after = text, apply_patch(text)
             except subprocess.CalledProcessError as e:
                 # A tree in the middle of a port: the patches before it are
-                # not in yet, so this one cannot go on.
+                # not in yet, so this one cannot go on. With them in, it must.
+                if BEFORE_THIS_PATCH in text:
+                    raise
                 raise unittest.SkipTest(f"{SRC} is not patched yet") from e
+
+    def test_the_marker_of_the_patches_before_is_there_before_it(self):
+        self.assertIn(BEFORE_THIS_PATCH, self.before)
 
     def test_checked_in_list_is_the_menu_before_the_patch(self):
         self.assertEqual(

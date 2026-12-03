@@ -2,6 +2,9 @@
 
 #include "chrome/browser/ui/views/toolbar/boring_accounts_button.h"
 
+#include <algorithm>
+#include <cmath>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -41,9 +44,12 @@
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/canvas_image_source.h"
 #include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/scoped_canvas.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/animation/ink_drop.h"
 #include "ui/views/background.h"
@@ -55,7 +61,6 @@
 #include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
-#include "ui/views/controls/separator.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/style/typography.h"
@@ -80,6 +85,9 @@ constexpr int kPanelCorner = 12;
 constexpr int kButtonCircle = 24;
 constexpr int kButtonInitialSize = 12;
 constexpr int kRowCircle = 32;
+// Round the circle in its view, which at 125 and 150% is cut off at a whole
+// pixel: without it, a pixel of the circle goes too.
+constexpr int kRowCircleRoom = 1;
 constexpr int kRowInitialSize = 13;
 constexpr int kLinkButton = 30;
 constexpr int kLinkIcon = 15;
@@ -186,10 +194,27 @@ views::Label* AddLabel(views::View* parent,
   return label;
 }
 
-void AddRule(views::View* parent) {
-  auto* rule = parent->AddChildView(std::make_unique<views::Separator>());
-  rule->SetColorId(ui::kColorBubbleBorder);
-}
+// The line over a row, inside the row and the same number of pixels over every
+// one. A separator is a view of its own, and at 125% its edges round to one
+// pixel or two, depending on where it falls.
+class RuleAbove : public views::Border {
+ public:
+  RuleAbove() = default;
+
+  // views::Border:
+  void Paint(const views::View& view, gfx::Canvas* canvas) override {
+    gfx::ScopedCanvas scoped(canvas);
+    const float scale = canvas->UndoDeviceScaleFactor();
+    canvas->FillRect(
+        gfx::Rect(static_cast<int>(std::ceil(view.width() * scale)),
+                  std::max(1, static_cast<int>(std::lround(scale)))),
+        view.GetColorProvider()->GetColor(ui::kColorBubbleBorder));
+  }
+  gfx::Insets GetInsets() const override {
+    return gfx::Insets::TLBR(1, 0, 0, 0);
+  }
+  gfx::Size GetMinimumSize() const override { return gfx::Size(1, 1); }
+};
 
 // A 30px square with a 1px ring and a 15px glyph: Mail, Calendar, Files.
 void AddLinkButton(views::View* parent,
@@ -424,15 +449,18 @@ void BoringAccountsButton::ShowPanel() {
       views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(0, 8)));
   for (size_t i = 0; i < accounts.size(); ++i) {
     const Account& account = accounts[i];
-    AddRule(rows);
     auto* row = rows->AddChildView(std::make_unique<views::View>());
+    row->SetBorder(std::make_unique<RuleAbove>());
     auto* layout = row->SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kHorizontal, gfx::Insets(10), 12));
+        views::BoxLayout::Orientation::kHorizontal,
+        gfx::Insets::TLBR(10, 10 - kRowCircleRoom, 10, 10), 12));
     layout->set_cross_axis_alignment(
         views::BoxLayout::CrossAxisAlignment::kCenter);
-    row->AddChildView(std::make_unique<views::ImageView>(
-        InitialImage(boring::accounts::Initial(account), i, kRowCircle,
-                     kRowInitialSize)));
+    row->AddChildView(
+           std::make_unique<views::ImageView>(
+               InitialImage(boring::accounts::Initial(account), i, kRowCircle,
+                            kRowInitialSize)))
+        ->SetBorder(views::CreateEmptyBorder(gfx::Insets(kRowCircleRoom)));
     auto* text = row->AddChildView(std::make_unique<views::View>());
     text->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical));
@@ -459,8 +487,8 @@ void BoringAccountsButton::ShowPanel() {
   }
 
   // Add an account: the five companies and Other, three to a row.
-  AddRule(contents.get());
   auto* add = contents->AddChildView(std::make_unique<views::View>());
+  add->SetBorder(std::make_unique<RuleAbove>());
   add->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical,
       gfx::Insets::TLBR(12, 18, 14, 18), 8));
@@ -500,8 +528,8 @@ void BoringAccountsButton::ShowPanel() {
   }
 
   // The footer band, in the page colour, with the panel's bottom corners.
-  AddRule(contents.get());
   auto* footer = contents->AddChildView(std::make_unique<views::View>());
+  footer->SetBorder(std::make_unique<RuleAbove>());
   footer->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(10, 18)));
   footer->SetBackground(views::CreateRoundedRectBackground(

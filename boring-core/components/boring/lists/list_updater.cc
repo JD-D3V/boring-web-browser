@@ -120,19 +120,25 @@ constexpr TrustedKey kTrustedKeys[] = {
      "wcYfBFfFgX0C9u8OcB14zTJfuCfGjVK6aDo7VlKvDB4U8LSunvQ=="},
 };
 
-// While the lists in use are younger than this, nothing is asked for at
-// all, so a browser installed this week never says a word.
-constexpr base::TimeDelta kFreshEnough = base::Days(7);
-
-// Once they are old enough to be worth replacing, look this often.
-constexpr base::TimeDelta kCheckInterval = base::Days(1);
-
 // The manifest is a few hundred bytes, its signature under two, and
 // the lists a few megabytes. These are what we refuse to read, not
 // what we expect.
 constexpr size_t kMaxManifestBytes = 64 * 1024;
 constexpr size_t kMaxSignatureBytes = 8 * 1024;
 constexpr size_t kMaxListBytes = 32 * 1024 * 1024;
+
+// Seconds since the Unix epoch, nothing for a null time.
+std::optional<int64_t> SecondsOf(base::Time time) {
+  if (time.is_null()) {
+    return std::nullopt;
+  }
+  return (time - base::Time::UnixEpoch()).InSeconds();
+}
+
+// Today as a list version, see list_versions.h.
+int Today() {
+  return ListDayNumber(*SecondsOf(base::Time::Now()));
+}
 
 std::string HashOfString(std::string_view data) {
   return base::HexEncodeLower(crypto::SHA256HashString(data));
@@ -390,25 +396,17 @@ ListUpdater::Local ListUpdater::LookAtWhatWeHave() {
     return local;  // Nowhere to put a list, so nothing worth asking for.
   }
 
-  const base::Time now = base::Time::Now();
-  const bool ignore_schedule =
-      base::CommandLine::ForCurrentProcess()->HasSwitch(kCheckNowSwitch);
-
   // While the lists actually in use are still fresh there is nothing to
   // ask about. A missing list has no time at all, which counts as the
-  // most urgent case rather than the freshest.
+  // most urgent case rather than the freshest. Past that, look no more than
+  // once a day.
   const base::Time filters_at = GetListFreshAt(ListKind::kFilters);
   const base::Time scam_at =
       kScamBlockingAvailable ? GetListFreshAt(ListKind::kScam) : filters_at;
-  if (!ignore_schedule && !filters_at.is_null() && !scam_at.is_null() &&
-      now - std::min(filters_at, scam_at) < kFreshEnough) {
-    return local;
-  }
-
-  // Past that, look no more than once a day.
-  const base::Time checked = GetWrittenAt(GetListMarkerPath());
-  if (!ignore_schedule && !checked.is_null() &&
-      now - checked < kCheckInterval) {
+  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(kCheckNowSwitch) &&
+      !IsTimeToCheck(SecondsOf(filters_at), SecondsOf(scam_at),
+                     SecondsOf(GetWrittenAt(GetListMarkerPath())),
+                     *SecondsOf(base::Time::Now()))) {
     return local;
   }
 
@@ -543,10 +541,8 @@ void ListUpdater::ApplyManifest() {
   // A number far past today is a mistake, whoever signed it. Taking it would
   // refuse every real one after it, and the lists of the next browser update
   // too.
-  if (!IsRealListVersion(
-          *version,
-          ListDayNumber(base::Time::Now().InMillisecondsSinceUnixEpoch() /
-                        1000))) {
+  const int today = Today();
+  if (!IsRealListVersion(*version, today)) {
     FinishWith(kOutcomeManifest);
     return;
   }
@@ -587,6 +583,12 @@ void ListUpdater::ApplyManifest() {
         base::EqualsCaseInsensitiveASCII(have->second, *sha256)) {
       // Already holding exactly this one, which makes it this version too.
       local_.held_version[*name] = version_;
+      continue;
+    }
+    if (const auto held = local_.held_version.find(*name);
+        held != local_.held_version.end() &&
+        HoldsNewerCopy(held->second, version_, today)) {
+      // An update that was cut off already put a newer one in place.
       continue;
     }
     wanted_.push_back(

@@ -189,6 +189,51 @@ class Rules(unittest.TestCase):
         # A day still to come: this clock is behind, so it says nothing.
         self.assertEqual(self.days_old(written, DAY + 1), 24)
 
+    def time_to_check(self, filters, scam, checked):
+        """Days before NOW of each list and of the last check, None for none."""
+        now = int(NOW.timestamp())
+        times = ["-" if d is None else now - int(d * 86400) for d in (filters, scam)]
+        times.append("-" if checked is None else now - int(checked * 86400))
+        return self.ask("check {} {} {} {}".format(*times, now)) == "yes"
+
+    def test_nothing_is_asked_for_while_the_lists_are_fresh(self):
+        self.assertFalse(self.time_to_check(0, 0, None))
+        self.assertFalse(self.time_to_check(6.9, 6.9, None))
+        # The older of the two decides, and a missing one is the oldest.
+        self.assertTrue(self.time_to_check(0, 7, None))
+        self.assertTrue(self.time_to_check(7, 0, None))
+        self.assertTrue(self.time_to_check(None, 0, None))
+        self.assertTrue(self.time_to_check(0, None, None))
+
+    def test_after_that_once_a_day(self):
+        self.assertFalse(self.time_to_check(30, 30, 0))
+        self.assertFalse(self.time_to_check(30, 30, 0.99))
+        self.assertTrue(self.time_to_check(30, 30, 1))
+
+    def test_a_clock_that_was_ahead_stops_nothing(self):
+        # A check made while the clock said 2030 left a marker from 2030.
+        self.assertTrue(self.time_to_check(30, 30, -1200))
+        self.assertTrue(self.time_to_check(30, 30, -0.01))
+        # Lists saved at such a time: one, the other, both.
+        self.assertTrue(self.time_to_check(-1200, 30, None))
+        self.assertTrue(self.time_to_check(30, -1200, None))
+        self.assertTrue(self.time_to_check(-1200, -1200, None))
+        self.assertTrue(self.time_to_check(-1200, 0, None))
+        # The next check is dated right, so it is once a day again.
+        self.assertFalse(self.time_to_check(-1200, -1200, 0.5))
+
+    def test_an_older_bundle_does_not_take_back_a_newer_list(self):
+        for held, offered, stays in (
+            (340, 335, "yes"),  # easylist.txt of an update that was cut off
+            (335, 335, "no"),  # the same version: a damaged file is fetched again
+            (331, 335, "no"),
+            (0, 335, "no"),
+            ("-", 335, "no"),
+            (DAY + 5000, 335, "no"),  # no real version, so it holds nothing up
+        ):
+            with self.subTest(held=held, offered=offered):
+                self.assertEqual(self.ask(f"newer {held} {offered} {DAY}"), stays)
+
     def test_the_marker_is_read_by_whole_lines(self):
         self.assertEqual(self.ask(f"value {MARKER} version"), "331")
         self.assertEqual(self.ask(f"value {MARKER} outcome"), "content")
@@ -282,8 +327,14 @@ class Wiring(unittest.TestCase):
             body,
         )
         self.assertEqual(self.updater.count("GetListFreshAt(ListKind::"), 2)
-        self.assertIn("kFreshEnough = base::Days(7);", self.updater)
-        self.assertIn("kCheckInterval = base::Days(1);", self.updater)
+        self.assertEqual(self.updater.count("!IsTimeToCheck("), 1)
+
+    def test_a_newer_list_is_skipped_before_it_is_wanted(self):
+        body = self.updater.split("void ListUpdater::ApplyManifest() {", 1)[1]
+        self.assertLess(
+            body.index("HoldsNewerCopy(held->second, version_, today)"),
+            body.index("wanted_.push_back("),
+        )
 
     def test_the_page_says_how_old_the_lists_are_by_the_same_day(self):
         # Asked about the copy that was loaded, where it is loaded, and the

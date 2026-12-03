@@ -35,6 +35,22 @@ int64_t ListDayStart(int version);
 // https and no update is turned away here that could have come.
 bool IsRealListVersion(int version, int today);
 
+// Whether to ask for newer lists now. Not while both lists in use are less
+// than a week old, and not again within a day of the last check. Each is a
+// time in seconds since the Unix epoch, or nothing when there is no such list
+// or no check was made. A time later than `now` was written while this clock
+// was ahead, so it says nothing either. Taken as "just now" it would stop
+// every check until that day.
+bool IsTimeToCheck(std::optional<int64_t> filters_at,
+                   std::optional<int64_t> scam_at,
+                   std::optional<int64_t> checked_at,
+                   int64_t now);
+
+// Whether a downloaded list of version `held` (nothing when unknown) must not
+// be replaced by the one in a bundle of version `offered`. An update that was
+// cut off leaves lists that are newer than the last whole one.
+bool HoldsNewerCopy(std::optional<int> held, int offered, int today);
+
 // When a list that shipped with the browser was made, in seconds since the
 // Unix epoch, for saying how old it is: the day its version names. The time
 // on its file, `written`, stands in when there is no version, or when that

@@ -440,9 +440,11 @@ class SessionJob {
     delete this;
   }
 
-  // Ten seconds, which is far more than closing windows takes.
-  static constexpr int kWindowChecks = 100;
-  static constexpr base::TimeDelta kWindowCheckEvery = base::Milliseconds(100);
+  // Ten seconds, which is far more than closing windows takes. Looked at
+  // often: between the last window closing and the saved tabs going, a link
+  // opened by another program would bring the old tabs back.
+  static constexpr base::TimeDelta kWindowCheckEvery = base::Milliseconds(10);
+  static constexpr int kWindowChecks = 1000;
   // Deleting a handful of small files.
   static constexpr base::TimeDelta kDeleteTimeout = base::Seconds(10);
 

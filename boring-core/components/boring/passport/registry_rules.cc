@@ -32,6 +32,20 @@ bool IsLetter(char c) {
   return c >= 'a' && c <= 'z';
 }
 
+// Whether `host` is a registry's server in IANA's list.
+bool IsRegistryHost(std::string_view host) {
+  constexpr std::string_view kScheme = "https://";
+  return std::any_of(
+      std::begin(kServers), std::end(kServers), [&](const Server& row) {
+        std::string_view address = row.address;
+        if (!address.starts_with(kScheme)) {
+          return false;
+        }
+        address.remove_prefix(kScheme.size());
+        return address.substr(0, address.find_first_of(":/")) == host;
+      });
+}
+
 // Two or more labels of a-z, 0-9 and inner hyphens, the last with a letter
 // in it: a name, never an IPv4 or bracketed IPv6 address, never with a port
 // or a trailing dot.
@@ -162,9 +176,11 @@ bool RegistryHopAllowed(std::string_view scheme,
                         int port,
                         bool has_login,
                         bool public_name,
+                        bool same_site,
                         int hop) {
   return hop >= 1 && hop <= kMaxRegistryRedirects && scheme == "https" &&
-         port == 443 && !has_login && public_name && IsPlainName(host);
+         port == 443 && !has_login && public_name && IsPlainName(host) &&
+         (same_site || IsRegistryHost(host));
 }
 
 std::optional<int64_t> ReadRegistrationDate(std::string_view text,

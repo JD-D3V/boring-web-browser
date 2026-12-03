@@ -92,8 +92,9 @@ HOSTED_ORDINARY = ["my-notes.github.io", "paypal.github.io", "ordinary-shop.gith
 
 # A brand in front of another site's name: (address, what the warning must say
 # it copies, the site it must say this is). None of them is warned about by
-# Chromium's own rule, but for the last two, which are Chromium's. A gateway's
-# word that comes before the address, as in two of them, is no gateway.
+# Chromium's own rule, but for the last four, which are Chromium's. A gateway's
+# word that comes before the address, or on a name anyone can register, is no
+# gateway.
 SUB = [
     ("scotiabank.com.account-check.net", "scotiabank.com", "account-check.net"),
     ("www-scotiabank-com.client-area.net", "scotiabank.com", "client-area.net"),
@@ -103,6 +104,8 @@ SUB = [
     ("a.proxy.scotiabank.com.parcel-fee.net", "scotiabank.com", "parcel-fee.net"),
     ("paypal.com.account-check.net", "paypal.com", "account-check.net"),
     ("www.lib.paypal.com.parcel-fee.net", "paypal.com", "parcel-fee.net"),
+    ("paypal.com.proxy.parcel-fee.net", "paypal.com", "parcel-fee.net"),
+    ("www-paypal-com.ezproxy.library.parcel-fee.net", "paypal.com", "parcel-fee.net"),
 ]
 # Services that put a real site's address in front of their own name on
 # purpose: (address, the site shown there).
@@ -110,7 +113,7 @@ SHOWN = [
     ("www-paypal-com.translate.goog", "paypal.com"),
     ("www.dropbox.com.mcas.ms", "dropbox.com"),
     ("github.com.ipaddress.com", "github.com"),
-    ("www-linkedin-com.ezproxy.library.city-university.net", "linkedin.com"),
+    ("www-linkedin-com.ezproxy.library.city-university.ac.uk", "linkedin.com"),
 ]
 # The translated copy of www.paypal.com.parcel-fee.net, a stranger's site.
 TRANSLATED = [("www-paypal-com-parcel--fee-net.translate.goog", "paypal.com")]

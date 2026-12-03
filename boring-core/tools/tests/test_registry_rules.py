@@ -146,26 +146,44 @@ class RegistryRulesTest(unittest.TestCase):
             self.assertEqual(self.ask(f"address|{name}"), [""], name)
 
     # Redirects.
-    def hop(
-        self, host, scheme="https", port=443, login=0, public=1, hop=1, allowed=False
-    ):
-        got = self.ask(f"hop|{scheme}|{host}|{port}|{login}|{public}|{hop}")
-        self.assertEqual(got, ["1" if allowed else "0"], (scheme, host, port, hop))
+    def hop(self, host, allowed=False, **other):
+        given = dict(scheme="https", port=443, login=0, public=1, same=1, hop=1)
+        given.update(other)
+        got = self.ask(
+            "hop|{scheme}|{host}|{port}|{login}|{public}|{same}|{hop}".format(
+                host=host, **given
+            )
+        )
+        self.assertEqual(got, ["1" if allowed else "0"], (host, given))
 
-    def test_a_redirect_to_a_registrars_server_is_followed_three_times(self):
+    def test_a_redirect_within_the_registry_is_followed_three_times(self):
         for hop in (1, 2, 3):
-            self.hop("rdap.registrar.com", hop=hop, allowed=True)
-        self.hop("rdap.registrar.com", hop=4)
-        self.hop("rdap.registrar.com", hop=0)
+            self.hop("rdap2.registry.com", hop=hop, allowed=True)
+        self.hop("rdap2.registry.com", hop=4)
+        self.hop("rdap2.registry.com", hop=0)
+
+    def test_another_registry_may_be_asked_but_nobody_else(self):
+        # The browser says the registry is asked, and shows the date as its
+        # word. The company that sold the name is neither.
+        self.hop("rdap.verisign.com", same=0, allowed=True)
+        self.hop("rdap.nominet.uk", same=0, allowed=True)
+        for host in (
+            "rdap.registrar.com",
+            "verisign.com",
+            "rdap.verisign.com.evil.top",
+            "a.rdap.verisign.com",
+            "evil.top",
+        ):
+            self.hop(host, same=0)
 
     def test_redirects_that_are_refused(self):
-        self.hop("rdap.registrar.com", scheme="http", port=80)
-        self.hop("rdap.registrar.com", scheme="http", port=443)
-        self.hop("rdap.registrar.com", scheme="ftp")
+        self.hop("rdap.verisign.com", scheme="http", port=80)
+        self.hop("rdap.verisign.com", scheme="http", port=443)
+        self.hop("rdap.verisign.com", scheme="ftp")
         self.hop("", scheme="data", port=-1)
-        self.hop("rdap.registrar.com", port=8443)
-        self.hop("rdap.registrar.com", port=80)
-        self.hop("rdap.registrar.com", login=1)
+        self.hop("rdap.verisign.com", port=8443)
+        self.hop("rdap.verisign.com", port=80)
+        self.hop("rdap.verisign.com", login=1)
         # The caller says no registry can hold the name: localhost, intranet.
         self.hop("printer.local", public=0)
         # Never by address, even if the caller did not notice.
@@ -180,7 +198,7 @@ class RegistryRulesTest(unittest.TestCase):
             "[2001:4860:4860::8888]",
             "localhost",
             "router",
-            "rdap.registrar.com.",
+            "rdap.verisign.com.",
             "",
         ):
             self.hop(host)

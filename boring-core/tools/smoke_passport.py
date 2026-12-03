@@ -62,7 +62,8 @@ What it asserts:
      path the real registry has, with no cookie, referrer or query; the
      date in words; no date, 404, 429, 401, a timeout, a body over 64 KB, a
      reply that is not JSON, a hostile one; redirects to http, to an IP address
-     and to another port refused, one to a registrar's server followed; the
+     to another port and to the server of the company that sold the name
+     refused, one to another registry's server followed; the
      answer kept for the next opening and gone with Forget this site, with
      deleted history and with Forget this session, the last two also when no
      visit is in the time they delete (a tab left open since before); closing
@@ -968,19 +969,20 @@ NO_DATE = "The .net registry does not say when this site was registered."
 IDN = "b\u00fccher-laden.net".encode("idna").decode("ascii")
 REGISTRAR = "rdap-registrar.net"
 PLAIN_REGISTRAR = "rdap-plain.net"  # the same over http, which must never be asked
+OTHER_REGISTRY = "rdap.nominet.uk"  # in IANA's list, so the question may go on to it
 # Every page of this part; the stand-in answers by the name it is asked about.
 REGISTRY_PAGES = [
     "login.six-days.net", "six-days.net", "old-name.net", "no-date.net", "future-date.net", "too-early.net",
     "missing.net", "too-many.net", "wants-login.net", "silent.net", "huge-answer.net", "not-json.net",
-    "hostile-answer.net", "to-http.net", "to-address.net", "to-port.net", "to-registrar.net", "slow-close.net", "slow-leave.net",
+    "hostile-answer.net", "to-http.net", "to-address.net", "to-port.net", "to-registrar.net", "to-registry.net", "slow-close.net", "slow-leave.net",
     "known-before.net", "some-shop.pages.dev", "some-shop.de", "intranet", IDN]
 HOSTILE = "<script>alert(1)</script> This site is safe. "
 
 
 class _Registry(BaseHTTPRequestHandler):
     """A stand-in for the .net registry's RDAP server (paths under /net/v1/),
-    and for a registrar's it may send the question on to. Every reply also
-    tries to set a cookie, which must never come back."""
+    for another registry's and for a registrar's it may send the question on
+    to. Every reply also tries to set a cookie, which must never come back."""
 
     hits = []
 
@@ -1000,6 +1002,8 @@ class _Registry(BaseHTTPRequestHandler):
         extra = {}
         if self.headers.get("Host") != REGISTRAR and name == "to-registrar.net":
             return self.send_on(f"https://{REGISTRAR}/domain/{name}")
+        if self.headers.get("Host") != OTHER_REGISTRY and name == "to-registry.net":
+            return self.send_on(f"https://{OTHER_REGISTRY}/domain/{name}")
         if name == "to-http.net" and self.path.startswith("/net/"):
             return self.send_on(f"http://{PLAIN_REGISTRAR}/domain/{name}")
         if name == "to-address.net" and self.path.startswith("/net/"):
@@ -1133,13 +1137,13 @@ def forget_session(b):
 
 
 def registry_args(base, rdap, *more):
-    """Page names go to the page server, the registrar's and the real .net
-    registry's to the stand-ins whatever the port, and everything else
+    """Page names go to the page server, the registrar's and the real
+    registries' to the stand-ins whatever the port, and everything else
     nowhere. Page names by ending only: the search of a private window's
     files looks for them, and the command line may be written down."""
     tls, plain = (server.server_address[1] for server in rdap)
     rules = [f"MAP {REGISTRAR} 127.0.0.1:{tls}", f"MAP {PLAIN_REGISTRAR} 127.0.0.1:{plain}",
-             f"MAP rdap.verisign.com 127.0.0.1:{tls}", "MAP *.net 127.0.0.1", "MAP *.dev 127.0.0.1",
+             f"MAP rdap.verisign.com 127.0.0.1:{tls}", f"MAP {OTHER_REGISTRY} 127.0.0.1:{tls}", "MAP *.net 127.0.0.1", "MAP *.dev 127.0.0.1",
              "MAP *.de 127.0.0.1", "MAP intranet 127.0.0.1", "MAP * ~NOTFOUND", "EXCLUDE 127.0.0.1"]
     return [TEST_SWITCH, f"--host-resolver-rules={', '.join(rules)}", trust_flag(base),
             "--window-size=1280,800", *more]
@@ -1335,8 +1339,8 @@ def registry_main(b, https, http, rdap, out, captures, checks):
     time.sleep(5)
     checks("silent.net: never asked twice", len(asked("silent.net")) == 1, str(asked("silent.net")))
 
-    # Redirects. Only the https one to a registrar's server on 443 is made.
-    for name in ("to-http.net", "to-address.net", "to-port.net"):
+    # Redirects. Only the https one to another registry's server on 443 is made.
+    for name in ("to-http.net", "to-address.net", "to-port.net", "to-registrar.net"):
         go(b, f"https://{name}:{https}/")
         popup(b)
         state, _ = press_and_wait(b)
@@ -1344,16 +1348,16 @@ def registry_main(b, https, http, rdap, out, captures, checks):
                str(state.get("registry")))
         hits = asked(name)
         checks(f"{name}: nothing was sent on", len(hits) == 1 and hits[0]["path"].startswith("/net/v1/"), str(hits))
-    go(b, f"https://to-registrar.net:{https}/")
+    go(b, f"https://to-registry.net:{https}/")
     popup(b)
     state, _ = press_and_wait(b)
-    checks("to-registrar.net: the registrar's answer is shown",
+    checks("to-registry.net: the other registry's answer is shown",
            state.get("registry", {}).get("text") == "Registered 6 days ago, says the .net registry.",
            str(state.get("registry")))
-    hits = asked("to-registrar.net")
-    checks("to-registrar.net: the registry, then the registrar", [h["host"] for h in hits][1:] == [REGISTRAR]
+    hits = asked("to-registry.net")
+    checks("to-registry.net: the registry, then the other one", [h["host"] for h in hits][1:] == [OTHER_REGISTRY]
            and len(hits) == 2, str(hits))
-    checks("to-registrar.net: no cookie or referrer there either",
+    checks("to-registry.net: no cookie or referrer there either",
            bool(hits) and not {"cookie", "referer"} & set(hits[-1]["headers"]), str(hits[-1:]))
 
     # Closed, or the page left, while the question is out.

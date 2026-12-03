@@ -4,6 +4,7 @@ r"""Check the generic readings of "Fingerprint noise" in the real build.
 With the switch on (the default) every page reads the same core count,
 touch points, WebGL graphics card name and one of a few common screen sizes:
   hardwareConcurrency  8, in a page and in a worker
+  cpuPerformance       3, the tier of 8 cores (1 to 4, from the real processor)
   maxTouchPoints       0
   WebGL                UNMASKED_VENDOR "Google Inc.", UNMASKED_RENDERER
                        "ANGLE (generic)", for webgl and webgl2
@@ -41,6 +42,7 @@ DATA = Path(__file__).resolve().parent / "testdata"
 WORK = Path(os.environ.get("TMP", r"E:\tmp")) / "feat-fingerprint" / "smoke"
 
 CORES = 8
+TIER = 3
 TOUCH = 0
 VENDOR = "Google Inc."
 RENDERER = "ANGLE (generic)"
@@ -67,7 +69,8 @@ function dim(prop) {
   return lo;
 }
 return {
-  cores: navigator.hardwareConcurrency, touch: navigator.maxTouchPoints,
+  cores: navigator.hardwareConcurrency, tier: navigator.cpuPerformance,
+  secure: isSecureContext, touch: navigator.maxTouchPoints,
   gl1: gl('webgl'), gl2: gl('webgl2'),
   sw: screen.width, sh: screen.height, aw: screen.availWidth, ah: screen.availHeight,
   rw: dim('width'), rh: dim('height'),
@@ -189,6 +192,8 @@ def generic_checks(s, checks):
     print("generic:", json.dumps(p))
     checks["core count is 8"] = p["cores"] == CORES
     checks["core count is 8 in a worker"] = s.b.run_async(WORKER) == CORES
+    # On secure pages only, so a page that is not would prove nothing.
+    checks["performance tier is that of 8 cores"] = p["secure"] and p["tier"] == TIER
     checks["no touch points"] = p["touch"] == TOUCH
     for key, label in (("gl1", "webgl"), ("gl2", "webgl2")):
         g = p[key]

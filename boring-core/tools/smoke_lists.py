@@ -541,6 +541,29 @@ def check_floor(work, key, versions):
         used,
     )
 
+    # An update that was cut off: the ad list is already a later bundle's. The
+    # bundle in between brings everything else and leaves that one alone.
+    cut = work / "downloads-cut"
+    later = FLOOR_FILTERS + "! the later one\n"
+    check_again(work, "cut-later", cut, key, shipped + 9, later)
+    path = cut / "last-check"
+    text = path.read_text()
+    path.write_bytes(
+        text.replace(f"={shipped + 9}\n", f"={shipped + 1}\n")
+        .replace(f"easylist.txt={shipped + 1}", f"easylist.txt={shipped + 9}")
+        .encode()
+    )
+    marker, asked = check_again(work, "cut-between", cut, key, shipped + 5, FILTERS)
+    lines = marker.splitlines()
+    check(
+        "an older bundle leaves a newer list alone",
+        "easylist.txt" not in asked
+        and (cut / "easylist.txt").read_text() == later
+        and f"easylist.txt={shipped + 9}" in lines
+        and {f"version={shipped + 5}", f"ubo.txt={shipped + 5}"} <= set(lines),
+        f"{marker} {sorted(asked)}",
+    )
+
     # Now the browser is updated to one with lists a day newer than the
     # download. The build's own lists cannot be changed here, so the download
     # is made that much older instead, in the file the browser wrote. The

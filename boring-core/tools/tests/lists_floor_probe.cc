@@ -6,6 +6,9 @@
 //   start <version>                      prints when that day began
 //   real <version> <today>               prints yes or no
 //   made <file time> <version> <today>   prints when a shipped list was made
+//   check <filters> <scam> <last check> <now>
+//                                        prints yes when it is time to look
+//   newer <held> <offered> <today>       prints yes when the held copy stays
 //   value <marker> <key>                 prints the marker's value for the key
 //   downloaded <marker> <name>           prints the list's version or -
 //   use <shipped time> <shipped version> <downloaded time> <version>
@@ -63,6 +66,20 @@ int main() {
     } else if (op == "made") {
       std::cout << boring::ShippedListMadeAt(std::stoll(a), Copy("-", b).version,
                                              std::stoi(c));
+    } else if (op == "check") {
+      const auto time = [](const std::string& text) {
+        return text == "-" ? std::nullopt
+                           : std::optional<int64_t>(std::stoll(text));
+      };
+      std::cout << (boring::IsTimeToCheck(time(a), time(b), time(c),
+                                          std::stoll(d))
+                        ? "yes"
+                        : "no");
+    } else if (op == "newer") {
+      std::cout << (boring::HoldsNewerCopy(Copy("-", a).version, std::stoi(b),
+                                           std::stoi(c))
+                        ? "yes"
+                        : "no");
     } else if (op == "value") {
       std::cout << boring::MarkerValue(Marker(a), b);
     } else if (op == "downloaded") {

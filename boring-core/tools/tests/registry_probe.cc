@@ -53,11 +53,12 @@ int main() {
     } else if (in[0] == "address") {
       std::cout << RegistryAddressFor(field(1)) << "\n";
     } else if (in[0] == "hop") {
-      // hop|scheme|host|port|login|public|hop
+      // hop|scheme|host|port|login|public|same site|hop
       std::cout << RegistryHopAllowed(field(1), field(2),
                                       static_cast<int>(number(3)),
                                       number(4) != 0, number(5) != 0,
-                                      static_cast<int>(number(6)))
+                                      number(6) != 0,
+                                      static_cast<int>(number(7)))
                 << "\n";
     } else if (in[0] == "date") {
       // date|now|text

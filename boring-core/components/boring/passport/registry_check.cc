@@ -142,8 +142,8 @@ void RegistryCheck::Start(content::BrowserContext* context,
             "page's address. No cookies, no identifier, no referrer."
           destination: OTHER
           destination_other:
-            "The registry's server in IANA's public list, or the "
-            "registrar's server where the registry sends the question on."
+            "The registry's server in IANA's public list, or another "
+            "registry's where the first one sends the question on."
         }
         policy {
           cookies_allowed: NO
@@ -199,9 +199,12 @@ void RegistryCheck::OnRedirect(const GURL& url_before_redirect,
   const bool public_name = to.is_valid() && !to.HostIsIPAddress() &&
                            !net::IsLocalhost(to) &&
                            !net::IsHostnameNonUnique(to.host());
+  const bool same_site = net::registry_controlled_domains::SameDomainOrHost(
+      to, url_before_redirect,
+      net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
   if (!RegistryHopAllowed(to.scheme(), to.host(), to.EffectiveIntPort(),
                           to.has_username() || to.has_password(), public_name,
-                          ++hops_)) {
+                          same_site, ++hops_)) {
     // Dropping the loader here stops the request before it goes on.
     Finish(RegistryAnswer());
   }

@@ -94,9 +94,31 @@ constexpr std::string_view kShowsOtherSites[] = {
 // own name: "www-linkedin-com.ezproxy.library.ubc.ca". Compared with a
 // label's first word, its closing digits aside ("proxy1", "ezproxy-prd"),
 // and only after the address: in front of it ("www.lib.paypal.com.evil.top")
-// the word is part of the copy.
+// the word is part of the copy. The word alone says nothing, since whoever
+// owns evil.top can call a part of it proxy. It counts only on the names
+// below.
 constexpr std::string_view kGatewayLabels[] = {
     "ezproxy", "lib", "libproxy", "library", "proxy", "remotexs", "rproxy",
+};
+
+// Endings under which only schools and universities get a name. Others of
+// the same shape are left out because anyone can buy one (edu.pl).
+constexpr std::string_view kSchoolEndings[] = {
+    "ac.id",  "ac.il",  "ac.in",  "ac.jp",  "ac.kr",  "ac.nz",
+    "ac.uk",  "ac.za",  "edu",    "edu.au", "edu.br", "edu.cn",
+    "edu.hk", "edu.my", "edu.sg", "edu.tr", "edu.tw",
+};
+
+// Sites with such gateways on an ending that is open to all: the one many
+// libraries rent, and universities of Canada, which are plain .ca names.
+constexpr std::string_view kGatewaySites[] = {
+    "bcit.ca",        "carleton.ca",  "concordia.ca", "dal.ca",
+    "mcgill.ca",      "mcmaster.ca",  "mtroyal.ca",   "mun.ca",
+    "openathens.net", "queensu.ca",   "sfu.ca",       "torontomu.ca",
+    "ualberta.ca",    "ubc.ca",       "ucalgary.ca",  "ulaval.ca",
+    "umanitoba.ca",   "umontreal.ca", "unb.ca",       "uoguelph.ca",
+    "uottawa.ca",     "uregina.ca",   "usask.ca",     "utoronto.ca",
+    "uvic.ca",        "uwaterloo.ca", "uwo.ca",       "yorku.ca",
 };
 
 // Shorter than this, a name is too likely to be an ordinary word.
@@ -195,6 +217,15 @@ const Brand* MisspeltBrand(std::string_view form, std::string_view shown) {
   return nullptr;
 }
 
+// Whether the registrable name `site` is one a stranger cannot have, so that
+// a part of it called "proxy" or "library" is what it says.
+bool HasGateways(std::string_view site) {
+  const size_t dot = site.find('.');
+  return Contains(kGatewaySites, site) ||
+         (dot != std::string_view::npos &&
+          Contains(kSchoolEndings, site.substr(dot + 1)));
+}
+
 // Whether a whole address can start at `at`: the front of the name, after a
 // dot or after "www-", and after any hyphen too with `after_any_hyphen`.
 bool AddressStartsAt(std::string_view host, size_t at, bool after_any_hyphen) {
@@ -231,7 +262,7 @@ bool IsShownThere(std::string_view host, size_t front, size_t end) {
       return true;
     }
   }
-  if (front <= dot) {
+  if (front <= dot || !HasGateways(host.substr(front + 1))) {
     return false;
   }
   for (std::string_view word : Split(after.substr(0, front - dot - 1), '.')) {
@@ -432,11 +463,10 @@ bool ShowsSite(std::string_view host,
   if (address.empty()) {
     return false;
   }
-  const size_t front =
-      host.ends_with(registrable_domain) &&
-              host.size() > registrable_domain.size()
-          ? host.size() - registrable_domain.size() - 1
-          : 0;
+  const size_t front = host.ends_with(registrable_domain) &&
+                               host.size() > registrable_domain.size()
+                           ? host.size() - registrable_domain.size() - 1
+                           : 0;
   std::string hyphened(address);
   std::replace(hyphened.begin(), hyphened.end(), '.', '-');
   // Every place it is written in must be such a one:

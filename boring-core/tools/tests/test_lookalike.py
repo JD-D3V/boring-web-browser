@@ -205,6 +205,21 @@ SUB_HITS = [
     # And where the platform gives the name out whole, the host is.
     ("rnetamask.user.fm", "metamask.io"),
     ("0pensea-login.user.fm", "opensea.io"),
+    # A gateway's word on a name anyone can register is the copy's own.
+    ("paypal.com.proxy.evil.top", "paypal.com"),
+    ("www.paypal.com.proxy.evil.top", "paypal.com"),
+    ("www.paypal.com.lib.evil.top", "paypal.com"),
+    ("paypal.com.library.evil.top", "paypal.com"),
+    ("paypal.com.proxy1.evil.top", "paypal.com"),
+    ("paypal.com.lib-login.evil.top", "paypal.com"),
+    ("www-paypal-com.ezproxy.evil.top", "paypal.com"),
+    ("www-paypal-com.ezproxy.library.evil.ca", "paypal.com"),
+    # Endings that only look like a school's, and names that do.
+    ("paypal.com.proxy.edu.top", "paypal.com"),
+    ("paypal.com.proxy.evil-edu.com", "paypal.com"),
+    ("paypal.com.proxy.evil.edu.pl", "paypal.com"),
+    ("paypal.com.proxy.ubc.ca.evil.top", "paypal.com"),
+    ("paypal.com.proxy.not-ubc.ca", "paypal.com"),
     # A name that only says gateway is no gateway, and neither is one that
     # comes before the address or between two of them.
     ("paypal.com.proxy-login.top", "paypal.com"),
@@ -215,7 +230,7 @@ SUB_HITS = [
     ("secure.library.microsoft.com.parcel-fee.net", "microsoft.com"),
     ("a.proxy.scotiabank.com.parcel-fee.net", "scotiabank.com"),
     ("a.proxy.scotiabank-com.parcel-fee.net", "scotiabank.com"),
-    ("paypal.com.proxy.microsoft.com.evil.top", "microsoft.com"),
+    ("paypal.com.proxy.microsoft.com.evil.top", "paypal.com"),
     ("paypal.com.lib.paypal.com.evil.top", "paypal.com"),
     # More of another name follows the address in the one part it is in.
     ("www-paypal-com-parcel--fee-net.cdn.ampproject.org", "paypal.com"),
@@ -729,6 +744,12 @@ class LookalikeMatcher(unittest.TestCase):
             ("mcas.ms", "paypal.com"),
             ("paypal.com.fake-mcas.ms", "paypal.com"),
             ("paypal.com.mcas.ms.evil.top", "paypal.com"),
+            # The gateway word is there, but a stranger has the name.
+            ("paypal.com.proxy.evil.top", "paypal.com"),
+            ("www.paypal.com.lib.evil.top", "paypal.com"),
+            ("www-paypal-com.ezproxy.evil.top", "paypal.com"),
+            ("paypal.com.proxy1.evil.top", "paypal.com"),
+            ("paypal.com.proxy.evil.edu.pl", "paypal.com"),
             # The gateway word is the site's own name.
             ("paypal.com.proxy-login.top", "paypal.com"),
             ("paypal.com.library.top", "paypal.com"),

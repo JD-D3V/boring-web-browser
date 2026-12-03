@@ -1156,7 +1156,7 @@ diff --git a/ui/webui/resources/cr_elements/md_select_lit.css b/ui/webui/resourc
    --md-select-option-bg-color: white;
    --md-select-side-padding: 10px;
    --md-select-text-color: inherit;
-@@ -23,14 +23,15 @@
+@@ -23,20 +23,21 @@
    background-size: var(--md-arrow-width);
    border: solid 1px var(--color-combobox-container-outline,
        var(--cr-fallback-color-neutral-outline));
@@ -1176,3 +1176,11 @@ diff --git a/ui/webui/resources/cr_elements/md_select_lit.css b/ui/webui/resourc
    outline: none;
    padding-block-end: 0;
    padding-block-start: 0;
+-  /* Ensures 3px space between text and arrow */
++  /* boring: 8px between text and arrow, not 3, for the 10px outside them. */
+   padding-inline-end: calc(var(--md-select-side-padding) +
+-      var(--md-arrow-width) + 3px);
++      var(--md-arrow-width) + 8px);
+   padding-inline-start: var(--md-select-side-padding);
+   width: var(--md-select-width, 200px);
+ }

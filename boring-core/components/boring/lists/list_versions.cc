@@ -12,6 +12,18 @@ constexpr int64_t kSecondsPerDay = 24 * 60 * 60;
 
 constexpr int kMaxDaysAhead = 366;
 
+// While the lists in use are younger than this, nothing is asked for at
+// all, so a browser installed this week never says a word.
+constexpr int64_t kFreshEnough = 7 * kSecondsPerDay;
+
+// Once they are old enough to be worth replacing, look this often.
+constexpr int64_t kCheckInterval = kSecondsPerDay;
+
+// True for a time in the past that is less than `within` seconds away.
+bool IsWithin(std::optional<int64_t> then, int64_t now, int64_t within) {
+  return then && *then <= now && now - *then < within;
+}
+
 std::string_view Trimmed(std::string_view text) {
   constexpr std::string_view kSpace = " \t\r\n\v\f";
   const size_t first = text.find_first_not_of(kSpace);
@@ -53,6 +65,19 @@ int64_t ListDayStart(int version) {
 bool IsRealListVersion(int version, int today) {
   return version > 0 &&
          static_cast<int64_t>(version) <= int64_t{today} + kMaxDaysAhead;
+}
+
+bool IsTimeToCheck(std::optional<int64_t> filters_at,
+                   std::optional<int64_t> scam_at,
+                   std::optional<int64_t> checked_at,
+                   int64_t now) {
+  const bool fresh = IsWithin(filters_at, now, kFreshEnough) &&
+                     IsWithin(scam_at, now, kFreshEnough);
+  return !fresh && !IsWithin(checked_at, now, kCheckInterval);
+}
+
+bool HoldsNewerCopy(std::optional<int> held, int offered, int today) {
+  return held && *held > offered && IsRealListVersion(*held, today);
 }
 
 int64_t ShippedListMadeAt(int64_t written,

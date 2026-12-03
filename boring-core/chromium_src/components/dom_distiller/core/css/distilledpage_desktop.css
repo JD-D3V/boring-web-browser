@@ -588,8 +588,10 @@ select#font-family-selection option {
     var(--boring-rest));
 }
 
+/* A step is not marked on the filled part: in the paper colour it read as a
+ * break in the line. */
 .tickmarks option.before-thumb {
-  background: var(--boring-paper);
+  background: var(--boring-accent);
 }
 
 .tickmarks option.after-thumb {

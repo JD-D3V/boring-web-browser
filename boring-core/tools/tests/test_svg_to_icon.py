@@ -150,12 +150,12 @@ def grid(path):
 
 
 class ConvertFileTest(unittest.TestCase):
-    def test_all_116_symbols_convert(self):
-        # 39 of the older set on a 20 grid, 77 in use on 24.
-        self.assertEqual(sorted(GRIDS.values()), [20] * 39 + [24] * 77)
+    def test_all_117_symbols_convert(self):
+        # 39 of the older set on a 20 grid, 78 in use on 24.
+        self.assertEqual(sorted(GRIDS.values()), [20] * 39 + [24] * 78)
         with tempfile.TemporaryDirectory() as out:
             paths = svg_to_icon.convert_file(str(ICONS_SVG), out)
-            self.assertEqual(len(paths), 116)
+            self.assertEqual(len(paths), 117)
             for p in paths:
                 text = Path(p).read_text(encoding="utf-8")
                 self.assertTrue(text.startswith("// Copyright 2026 boring."), p)

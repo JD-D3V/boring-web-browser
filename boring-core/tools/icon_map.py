@@ -104,7 +104,6 @@ ICON_MAP = {
         "new_tab_refresh_old",
         "add_old",
         "zoom_plus_menu_refresh_old",
-        "zoom_plus_chrome_refresh_old",
         "add_chrome_refresh_old",
     ],
     "c-lock": [
@@ -165,7 +164,16 @@ ICON_MAP = {
     "b-audio-on": ["volume_up", "volume_up_old", "volume_up_chrome_refresh_old"],
     "b-audio-muted": ["volume_off", "volume_off_chrome_refresh_old"],
     "b-pin": ["pin_old"],
-    "c-zoom": ["boring_zoom", "zoom_in", "zoom_in_old"],
+    # The two *_chrome_refresh_old ones stand in the address field by
+    # themselves and say that the page is zoomed. A bare plus there reads as
+    # "add".
+    "c-zoom": [
+        "boring_zoom",
+        "zoom_in",
+        "zoom_in_old",
+        "zoom_plus_chrome_refresh_old",
+    ],
+    "b-zoom-out": ["zoom_minus_chrome_refresh_old"],
     "c-key": ["boring_key", "password_manager_old", "password_manager"],
     "c-trash": ["boring_trash", "trash_can_refresh_old", "trash_can_old"],
     "b-cast": ["cast_chrome_refresh_old", "cast"],
@@ -180,7 +188,6 @@ ICON_MAP = {
     # The plus without its upright, the other half of every zoom row.
     "b-minus": [
         "zoom_minus_menu_refresh_old",
-        "zoom_minus_chrome_refresh_old",
         "zoom_minus_old",
         "remove_old",
     ],
