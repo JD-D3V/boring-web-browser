@@ -496,16 +496,21 @@ diff --git a/chrome/browser/resources/side_panel/customize_chrome/customize_tool
  }
  
  .choose-icons-row-container.choose-icons-row {
-@@ -191,7 +223,7 @@ hr.sp-cards-separator {
+@@ -191,7 +223,12 @@ hr.sp-cards-separator {
    font-size: 13px;
    font-weight: 400;
    height: 36px;
 -  padding: 0 18px;
 +  padding: 0 8px;
++}
++
++/* 18 and not 16, or at 125% the words are a pixel under the icon's middle. */
++.toggle-title {
++  line-height: 18px;
  }
  
  .toggle-icon {
-@@ -204,6 +236,7 @@ hr.sp-cards-separator {
+@@ -204,6 +241,7 @@ hr.sp-cards-separator {
    border: 0;
    border-radius: 0;
    color: var(--cr-secondary-text-color);
@@ -513,7 +518,7 @@ diff --git a/chrome/browser/resources/side_panel/customize_chrome/customize_tool
  }
  
  cr-toggle {
-@@ -220,20 +253,5 @@ cr-toggle {
+@@ -220,20 +258,5 @@ cr-toggle {
    --cr-toggle-unchecked-button-color: #fff;
    --cr-toggle-track-border-color: transparent;
  }

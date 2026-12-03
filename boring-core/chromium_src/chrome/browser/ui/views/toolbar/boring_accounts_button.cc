@@ -59,7 +59,6 @@
 #include "ui/views/controls/button/image_button.h"
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/highlight_path_generator.h"
-#include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/layout/box_layout.h"
@@ -85,9 +84,6 @@ constexpr int kPanelCorner = 12;
 constexpr int kButtonCircle = 24;
 constexpr int kButtonInitialSize = 12;
 constexpr int kRowCircle = 32;
-// Round the circle in its view, which at 125 and 150% is cut off at a whole
-// pixel: without it, a pixel of the circle goes too.
-constexpr int kRowCircleRoom = 1;
 constexpr int kRowInitialSize = 13;
 constexpr int kLinkButton = 30;
 constexpr int kLinkIcon = 15;
@@ -119,6 +115,31 @@ gfx::FontList Font(int size, gfx::Font::Weight weight) {
       .DeriveWithWeight(weight);
 }
 
+struct CircleColors {
+  SkColor fill;
+  SkColor ink;
+};
+
+CircleColors ColorsFor(size_t index, const ui::ColorProvider* colors) {
+  if (index == 0) {
+    // The accent, with the text colour the palette made readable on it,
+    // whatever accent was picked.
+    return {colors->GetColor(ui::kColorSysPrimary),
+            colors->GetColor(ui::kColorSysOnPrimary)};
+  }
+  const SkColor fill =
+      colors->GetColor(kGroupCircles[(index - 1) % std::size(kGroupCircles)]);
+  return {fill, color_utils::GetColorWithMaxContrast(fill)};
+}
+
+cc::PaintFlags FillFlags(SkColor fill) {
+  cc::PaintFlags flags;
+  flags.setAntiAlias(true);
+  flags.setStyle(cc::PaintFlags::kFill_Style);
+  flags.setColor(fill);
+  return flags;
+}
+
 // A filled circle with one letter in the middle.
 class InitialSource : public gfx::CanvasImageSource {
  public:
@@ -135,11 +156,7 @@ class InitialSource : public gfx::CanvasImageSource {
 
   void Draw(gfx::Canvas* canvas) override {
     const float radius = size().width() / 2.0f;
-    cc::PaintFlags flags;
-    flags.setAntiAlias(true);
-    flags.setStyle(cc::PaintFlags::kFill_Style);
-    flags.setColor(fill_);
-    canvas->DrawCircle(gfx::PointF(radius, radius), radius, flags);
+    canvas->DrawCircle(gfx::PointF(radius, radius), radius, FillFlags(fill_));
     canvas->DrawStringRectWithFlags(
         initial_, Font(font_size_, gfx::Font::Weight::SEMIBOLD), ink_,
         gfx::Rect(size()), gfx::Canvas::TEXT_ALIGN_CENTER);
@@ -162,24 +179,47 @@ ui::ImageModel InitialImage(std::u16string initial,
       base::BindRepeating(
           [](const std::u16string& initial, size_t index, int diameter,
              int font_size, const ui::ColorProvider* colors) {
-            SkColor fill;
-            SkColor ink;
-            if (index == 0) {
-              // The accent, with the text colour the palette made readable
-              // on it, whatever accent was picked.
-              fill = colors->GetColor(ui::kColorSysPrimary);
-              ink = colors->GetColor(ui::kColorSysOnPrimary);
-            } else {
-              fill = colors->GetColor(
-                  kGroupCircles[(index - 1) % std::size(kGroupCircles)]);
-              ink = color_utils::GetColorWithMaxContrast(fill);
-            }
+            const auto [fill, ink] = ColorsFor(index, colors);
             return gfx::CanvasImageSource::MakeImageSkia<InitialSource>(
                 initial, fill, ink, diameter, font_size);
           },
           std::move(initial), index, diameter, font_size),
       gfx::Size(diameter, diameter));
 }
+
+// The same in a row of the panel. At 125 and 150% a view's edges fall on whole
+// pixels, so it can be a pixel smaller than its picture and cut it flat. This
+// one is drawn on whole pixels, and a pixel smaller there.
+class RowCircle : public views::View {
+  METADATA_HEADER(RowCircle, views::View)
+
+ public:
+  RowCircle(std::u16string initial, size_t index)
+      : initial_(std::move(initial)), index_(index) {
+    SetPreferredSize(gfx::Size(kRowCircle, kRowCircle));
+  }
+
+  // views::View:
+  void OnPaint(gfx::Canvas* canvas) override {
+    const auto [fill, ink] = ColorsFor(index_, GetColorProvider());
+    gfx::ScopedCanvas scoped(canvas);
+    const float scale = canvas->UndoDeviceScaleFactor();
+    const bool whole = scale == std::floor(scale);
+    const float radius = (std::floor(kRowCircle * scale) - (whole ? 0 : 1)) / 2;
+    canvas->DrawCircle(gfx::PointF(radius, radius), radius, FillFlags(fill));
+    canvas->Scale(scale, scale);
+    canvas->DrawStringRectWithFlags(
+        initial_, Font(kRowInitialSize, gfx::Font::Weight::SEMIBOLD), ink,
+        gfx::Rect(kRowCircle, kRowCircle), gfx::Canvas::TEXT_ALIGN_CENTER);
+  }
+
+ private:
+  const std::u16string initial_;
+  const size_t index_;
+};
+
+BEGIN_METADATA(RowCircle)
+END_METADATA
 
 views::Label* AddLabel(views::View* parent,
                        const std::u16string& text,
@@ -452,15 +492,11 @@ void BoringAccountsButton::ShowPanel() {
     auto* row = rows->AddChildView(std::make_unique<views::View>());
     row->SetBorder(std::make_unique<RuleAbove>());
     auto* layout = row->SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kHorizontal,
-        gfx::Insets::TLBR(10, 10 - kRowCircleRoom, 10, 10), 12));
+        views::BoxLayout::Orientation::kHorizontal, gfx::Insets(10), 12));
     layout->set_cross_axis_alignment(
         views::BoxLayout::CrossAxisAlignment::kCenter);
-    row->AddChildView(
-           std::make_unique<views::ImageView>(
-               InitialImage(boring::accounts::Initial(account), i, kRowCircle,
-                            kRowInitialSize)))
-        ->SetBorder(views::CreateEmptyBorder(gfx::Insets(kRowCircleRoom)));
+    row->AddChildView(std::make_unique<RowCircle>(
+        boring::accounts::Initial(account), i));
     auto* text = row->AddChildView(std::make_unique<views::View>());
     text->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical));

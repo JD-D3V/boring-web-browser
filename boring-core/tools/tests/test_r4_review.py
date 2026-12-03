@@ -77,11 +77,13 @@ class PopupsTest(unittest.TestCase):
         self.assertEqual(text.count("SetBorder(std::make_unique<RuleAbove>());"), 3)
         self.assertIn("std::max(1, static_cast<int>(std::lround(scale)))", text)
 
-    def test_an_accounts_circle_has_room_round_it(self):
+    def test_an_accounts_circle_is_drawn_on_whole_pixels(self):
         text = ACCOUNTS.read_text(encoding="utf-8")
-        self.assertIn("constexpr int kRowCircleRoom = 1;", text)
-        self.assertIn("CreateEmptyBorder(gfx::Insets(kRowCircleRoom))", text)
-        self.assertIn("TLBR(10, 10 - kRowCircleRoom, 10, 10)", text)
+        self.assertNotIn("views::ImageView", text)
+        circle = text.split("class RowCircle", 1)[1].split("\n};", 1)[0]
+        self.assertIn("canvas->UndoDeviceScaleFactor()", circle)
+        self.assertIn("std::floor(kRowCircle * scale) - (whole ? 0 : 1)", circle)
+        self.assertIn("std::make_unique<RowCircle>(", text)
 
 
 class AddressFieldTest(unittest.TestCase):
@@ -100,6 +102,14 @@ class AddressFieldTest(unittest.TestCase):
 
 class PagesTest(unittest.TestCase):
     SETTINGS = "chrome/browser/resources/settings/"
+
+    def test_a_customize_rows_words_are_level_with_its_icon(self):
+        text = added(
+            "ui-polish.patch",
+            "chrome/browser/resources/side_panel/customize_chrome/"
+            "customize_toolbar/toolbar.css",
+        )
+        self.assertIn(".toggle-title {\n  line-height: 18px;", text)
 
     def test_the_line_in_the_email_row_has_room_on_both_sides(self):
         text = added(
