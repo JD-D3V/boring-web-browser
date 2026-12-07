@@ -1,6 +1,6 @@
 # The ungoogled-chromium-windows tag this branch builds on.
 # tools/bump.py writes it when a move to a newer tag compiles;
 # .github/workflows/upstream-watch.yml compares newer tags against it.
-158.0.8127.88-1.1
-# commit 6661c751b20f9f8a75732e2818a430d6e7a30286
-# tree E:\ung-158
+158.0.8127.107-1.1
+# commit 1beacf7de96951ea34d370a499b95a21ac31292e
+# tree E:\ung-158-107
