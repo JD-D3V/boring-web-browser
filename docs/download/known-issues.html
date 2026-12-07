@@ -1,15 +1,26 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Known issues · Boring Browser</title><link rel="icon" href="brand.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css"></head>
 <body><a class="skip" href="#main">Skip to content</a><header class="wrap header"><a class="wordmark" href="./"><img src="brand.svg" width="36" height="36" alt="">boring browser</a><nav aria-label="Main navigation"><a href="index.html#download">Download</a><a href="index.html#details">Before you try it</a><a href="privacy.html">Privacy &amp; notices</a></nav></header>
-<main id="main" class="wrap prose"><p class="eyebrow">RELEASE 3 / KNOWN ISSUES</p><h1>Known issues.</h1><p class="notice">Release 3 · 1 December 2026. Boring Browser 3 on Chromium 157.0.8103.50, Windows x64.</p>
+<main id="main" class="wrap prose"><p class="eyebrow">RELEASE 4 / KNOWN ISSUES</p><h1>Known issues.</h1><p class="notice">Release 4 · @@R4_DATE@@. Boring Browser 4 on Chromium 158.0.8127.107, Windows x64.</p>
+<!-- R4 CHECK: draft written while the .107 compile ran. Re-read every line against the final build's tests:
+     Install: the fresh install line is @@R4_FRESH_INSTALL@@ (clean Sandbox run of the 158.0.8127.107.1 installer; Release 3's said "installs for the current user ... Uninstalling removes the program, the shortcuts and the entry").
+     Updates: @@R4_UPDATE_TEST@@ is the Sandbox update from Release 3. The "may show a Windows warning" line is Release 3's; keep it only if the Release 4 test still served the update from the same PC.
+     Lists floor: LEDGER-r4 item 16, smoke_lists on the final build. Scam list in lists releases: tag "lists" of 2026-12-01 carries scamlist.txt.
+     Icon requests: net_audit scenario pages; Image Search and AI Mode: net_audit scenario google and smoke_app_menu (commit 3306e08).
+     Forget files: item 17, smoke_forget disk part (last session, recently closed with the encrypted copies, this session's tab groups; groups from before stay).
+     Pointer lock: still untested? Check the .107 window pass.
+     Registration date: item 15; endings without a server from rdap_bootstrap.inc (r4 passport-registry notes: no server for .de .io .co .eu .it .es and others); words in registry_rules.cc.
+     Look-alike: 101 names in lookalike_brands.inc; misses from r4 lookalike-sub notes ("Known misses" and "For later").
+     Split view white chips: Release 3's "still open" line; check whether the alignment round fixed it before keeping it.
+     r4-fill-fields.py removes these notes with --checked. -->
 <h2>Install</h2><ul>
 <li>The installer is not signed. SmartScreen will show “Windows protected your PC”. Do not turn SmartScreen or Defender off to get past it.</li>
-<li>Tested on a clean Windows 11 24H2 (build 26100) in Windows Sandbox: installs for the current user, into your own AppData folder, adds Start menu and desktop shortcuts and an entry in Installed apps. Uninstalling removes the program, the shortcuts and the entry.</li>
+<li>@@R4_FRESH_INSTALL@@</li>
 <li>Uninstalling leaves your profile behind: bookmarks, history and settings stay in <code>%LOCALAPPDATA%\BoringBrowser\User Data</code>. Delete that folder to remove them.</li>
 </ul>
 <h2>Updates</h2><ul>
-<li>Updating from release 2 to release 3 was tested in Windows Sandbox on the final build, from a test feed on the same machine, and passed (one run, 51 checks): the check, the prompt, the download and the install worked, the updated browser reports Chromium 157.0.8103.50, and the release 2 profile kept its settings. An altered update, or one signed by another key, was refused.</li>
-<li>Updating from release 1 to release 2 was tested in Windows Sandbox with a throwaway test key, not our release key. The check, the prompt, the download, the signature check and the install all worked, and the updated browser starts and browses. An installer changed after signing, or signed by another key, was refused.</li>
+<li>@@R4_UPDATE_TEST@@</li>
+<li>Updating from release 2 to release 3 was tested in Windows Sandbox on the final build of release 3, from a test feed on the same machine, and passed (one run, 51 checks). An altered update, or one signed by another key, was refused.</li>
 <li>If an update does not install, download the new version from the site and run it; your settings are kept.</li>
 <li>Only installed copies update. A copy run from the zip does not; install a new release yourself.</li>
 <li>If you turn the daily check off, you have to check for updates yourself on the Protection page.</li>
@@ -17,26 +28,30 @@
 </ul>
 <h2>Blocking</h2><ul>
 <li>Dangerous sites are blocked only if they are on the built-in scam list or Quad9 knows them. New sites get through.</li>
-<li>The scam list comes from CERT Polska and DurableNapkin only, so it is thin outside Poland. It changes only with a browser update.</li>
+<li>The scam list comes from CERT Polska and DurableNapkin only, so it is thin outside Poland. It updates with the block lists, when a lists release is published.</li>
 <li>A site on the scam list shows a warning page. So does a site on Quad9’s list of dangerous sites, with no way through, as long as Quad9 is the secure DNS provider. If the extra check cannot run, that site fails to open as before.</li>
 <li>Switching secure DNS away from Quad9, or turning it off, removes that protection.</li>
 <li>Secure DNS may be turned off on a managed network or when Windows uses a VPN or policy that sets its own DNS. Not tested.</li>
-<li>With Keep blocking lists up to date on, the browser checks about once a week for a published lists release on the project's GitHub releases page and downloads the newest one. It then uses those lists in place of the ones that came with the browser. It does not compare the two, so if the newest published lists are older than the ones that came with the browser, it still switches to them.</li>
+<li>With Keep blocking lists up to date on, the browser checks about once a week for a published lists release on the project's GitHub releases page, and downloads it if it is newer than the lists the browser came with. Older published lists are never used. Release 3 did not compare them; release 4 does.</li>
+<li>Lists update only when a lists release is published, and each one is approved by hand, so they can be weeks apart.</li>
 <li>Turning on Hide cookie notices or a regional list takes effect on the next page you load.</li>
 <li>Regional lists update with the other lists, when a lists release is published.</li>
 <li>Ad blocking can break parts of some sites.</li>
 <li>YouTube video ads are not fully blocked. Some are, but YouTube changes often.</li>
 </ul>
 <h2>Privacy</h2><ul>
-<li>Opening Settings, Search engine asks Google, Bing, Brave, DuckDuckGo and Ecosia for their icons. Opening the password manager asks each site you have a saved password for, for its icon. This happens even with everything under On its own turned off. Each of them sees your IP address, as with any request. We found this on 2 December 2026, after release 3 was out. It is fixed in release 4, which is not out yet. Until then, the only way to avoid it is not to open those two pages.</li>
+<li>Fixed in release 4. In release 3, opening Settings, Search engine asked Google, Bing, Brave, DuckDuckGo and Ecosia for their icons, and opening the password manager asked each site you have a saved password for, for its icon. This happened even with everything under On its own turned off, and each of them saw your IP address. We found it on 2 December 2026, after release 3 was out. Release 4 asks no one: those pages show the icon kept from your own visit to the site, or a globe.</li>
+<li>With Google as the search engine, release 4 has no “Search this tab with Image Search” row in its menus, and does not ask at start whether AI Mode may be shown.</li>
 </ul>
 <h2>Sessions and takeovers</h2><ul>
 <li>New profiles continue where you left off. Session cookies therefore survive closing the browser, and you stay signed in to sites. This is Chromium's own behaviour for that setting.</li>
-<li>After Forget this session, the file that holds the tabs you closed before stays on disk until the next start. Someone who has your profile folder can read the addresses in it until then. It is Chromium's own behaviour, and we plan to fix it in Release 4.</li>
+<li>Fixed in release 4: Forget this session now deletes the files your tabs were saved in at once, not at the next start. That covers recently closed tabs, the last session and tab groups made in this session. Tab groups from before stay, with the pages they had when the browser started.</li>
 <li>Pointer lock was not tested. Stop screen takeovers also handles it, but that needs a real person to click, and in our real-window test every request was refused. Keyboard lock and fullscreen takeovers were tested in a real window.</li>
 </ul>
 <h2>The Passport</h2><ul>
-<li>The Passport knows only what is on this computer. It cannot tell how old a site is or who runs it. A scam site you went to on two earlier days, by typing it or from a bookmark, reads Known site unless it is on the scam list.</li>
+<li>The Passport knows only what is on this computer, until you press Check registration date. It cannot tell who runs a site. A scam site you went to on two earlier days, by typing it or from a bookmark, reads Known site unless it is on the scam list.</li>
+<li>Check registration date is offered only on a site that is New to you, on a secure page. It is missing for endings whose registry has no public server in IANA's list, among them .de, .io, .co, .eu, .it and .es.</li>
+<li>Some registries leave the date out or do not answer. The Passport then says so. An old date does not mean a site is safe.</li>
 <li>A visit a site made by itself in another tab, before this tab first showed it, still counts toward Known site.</li>
 <li>A page can raise "You have visited this site N times" by loading itself again. That count is only shown; it does not decide Known site.</li>
 <li>The card details row looks for card fields marked the standard way. A page can hide its fields from it.</li>
@@ -48,9 +63,11 @@
 <li>A tab reopened from Earlier comes back without its scroll position or anything you typed into it.</li>
 <li>If you go back to an older version after a newer one has changed the Earlier tabs list, the older version only reads the list and moves no tabs. There, Clear earlier tabs, the 30 days and deleting part of your history do not remove entries; deleting all of your history does.</li>
 <li>Earlier tabs is off until you switch it on, in Settings, Appearance or on the Welcome page.</li>
+<li>In split view with side tabs, small white chips show at the corners of each pane.</li>
 </ul>
 <h2>Warnings</h2><ul>
 <li>"Report a mistake" opens our public issues page on GitHub. Posting there needs a GitHub account, and the issue is public. Nothing is sent unless you post it.</li>
+<li>The look-alike warning knows about 100 brand names. Release 4 also catches a brand's address put in front of another site's name, such as paypal.com.account-check.xyz. It still misses a brand name alone in front of an ordinary site's name, a brand inside a longer word, and one-letter typos.</li>
 </ul>
 <h2>Sites and media</h2><ul>
 <li>No Widevine. Netflix, Disney+, Spotify web and other DRM media will not play.</li>
@@ -69,7 +86,5 @@
 <li>A remote summary provider receives the page text. Use a local one, or none, for private pages.</li>
 </ul>
 <h2>Not yet</h2><p>A broad scam list, sync, Tor windows, code signing.</p>
-<h2>Found in testing</h2><p>The tests on this release found these, and they were fixed before release: the Protection page switches showed as off while the settings were on; the Protection and Forget this session menu rows were greyed out; the connection to release-assets.githubusercontent.com was missing from the list of what the browser connects to; a new profile showed a Web Store icon in the toolbar.</p>
-<p>Found while testing the new look and fixed before release: any https page could crash the browser once the site passport chip was added; opening the Shelf could crash it; typing the address of a site that was open in another tab and pressing Enter could run a search instead of going to the site; a tab left open on a site could come to read "Known site" from visits the page made itself; a profile that had picked Green or Beige in release 2 kept the old colours whatever Look was chosen. Still open: in split view with side tabs, small white chips show at the corners of each pane.</p>
-<p>Found in the clean machine test and fixed before release: the ad block engine needed the Visual C++ runtime, so on a PC without it, ad and tracker blocking was off. It now carries its own runtime, and blocking was checked on the clean install. The update prompt also showed the Chromium version without our release number, which read like a downgrade.</p>
-</main><footer class="wrap"><a href="index.html">Back to Boring Browser</a><span>Independent project by JD · Release 3</span></footer></body></html>
+<h2>Found in testing</h2>@@R4_FOUND_IN_TESTING@@
+</main><footer class="wrap"><a href="index.html">Back to Boring Browser</a><span>Independent project by JD · Release 4</span></footer></body></html>
