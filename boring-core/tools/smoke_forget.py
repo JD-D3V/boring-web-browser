@@ -79,6 +79,7 @@ from smoke_site_panel import (
     Window,
     browser_windows,
     find_panel,
+    foreground_is_ours,
     poll,
     press_shield,
     switch_to,
@@ -377,20 +378,105 @@ def is_app_menu_button(name):
     )
 
 
-def open_forget_dialog(b, frame):
-    """Press Forget this session in the app menu. The menu's window, the
-    dialog's window (None for one that did not come) and the dialog's names."""
+# Rows only the app menu has, whatever the profile: a window of ours with one
+# of them is the menu, open. A row's name can end with its shortcut.
+MENU_MARKS = ("New Incognito window", "About Boring Browser")
+
+# Chromium shuts an open menu as soon as any window becomes active, its own
+# frame included (MenuPreTargetHandlerAura::OnWindowActivated), and when a
+# click lands outside it, as it should for a person. Pressing the menu button
+# makes the browser window active, and the menu of a window off the screen
+# shows at the edge of the nearest monitor (MenuController keeps menus on a
+# display). On a desktop someone is using, another window can become active
+# or a click can come in the second before the row is pressed: a person's
+# Alt+Tab in the window pass of 2026-12-02, the foreground taken back from the
+# browser in one rerun of three on 2026-12-06. A menu that is gone before its
+# row took the press is opened again, up to MENU_TRIES times, and the log says
+# so each time. A menu that is open without the row, a menu that never shows,
+# and a row that takes the press and asks nothing still fail.
+MENU_TRIES = 4
+
+
+def app_menu(b, frame):
+    """The open app menu's window and names, or (None, []) when no menu of
+    ours is open."""
+    for hwnd in browser_windows(b.proc.pid):
+        if hwnd == frame:
+            continue
+        names = names_of(hwnd)
+        if MENU_ROW in names or any(
+            n.startswith(mark) for n in names for mark in MENU_MARKS
+        ):
+            return hwnd, names
+    return None, []
+
+
+def seen_menu(b, frame):
+    """app_menu() when a menu is open, None when not, for poll()."""
+    found = app_menu(b, frame)
+    return found if found[0] else None
+
+
+def row_in(menu):
+    """The menu window's names when Forget this session is among them."""
+    names = names_of(menu)
+    return names if MENU_ROW in names else None
+
+
+def foreground_word(b):
+    """Whose window is in front, without naming another program's window."""
     try:
-        with Window(frame) as w:
-            how = w.press(is_app_menu_button)
-        print(f"  app menu button pressed by {how}")
-    except Exception as e:
-        print(f"  could not press the app menu button: {e!r}")
-        with Window(frame) as w:
-            print(f"  frame names: {w.names()[:60]}")
-    menu, _ = window_with(b, frame, lambda ns: MENU_ROW in ns)
-    if menu:
-        press(menu, MENU_ROW)
+        ours, _title = foreground_is_ours(b.proc.pid)
+    except Exception:
+        return "unknown"
+    return "the test browser" if ours else "another program"
+
+
+def press_menu_row(b, frame):
+    """Open the app menu and press Forget this session. The menu's window
+    when it was open with the row and the row took the press, else None."""
+    for attempt in range(1, MENU_TRIES + 1):
+        try:
+            with Window(frame) as w:
+                how = w.press(is_app_menu_button)
+            print(f"  app menu button pressed by {how}")
+        except Exception as e:
+            print(f"  could not press the app menu button: {e!r}")
+            with Window(frame) as w:
+                print(f"  frame names: {w.names()[:60]}")
+        menu, names = poll(lambda: seen_menu(b, frame), step=0.1) or (None, [])
+        if menu and MENU_ROW not in names:
+            # Read again for a moment: a first reading can come early.
+            names = poll(lambda m=menu: row_in(m), timeout=2) or []
+            if not names and user32.IsWindowVisible(menu):
+                print(
+                    f"  the app menu is open without {MENU_ROW}: {names_of(menu)[:40]}"
+                )
+                return None
+        if not menu:
+            why = "no menu was open"
+        elif not names:
+            why = "it shut before its row was read"
+        else:
+            try:
+                press(menu, MENU_ROW)
+                return menu
+            except (OSError, LookupError, RuntimeError) as e:
+                if user32.IsWindowVisible(menu):
+                    print(f"  the open menu's row refused the press: {e!r}")
+                    return None
+                why = "it shut as its row was pressed"
+        print(f"  try {attempt} of {MENU_TRIES}: {why}; in front: {foreground_word(b)}")
+    return None
+
+
+def open_forget_dialog(b, frame):
+    """Press Forget this session in the app menu. The menu's window (None when
+    no menu with the row took the press), the dialog's window (None for one
+    that did not come) and the dialog's names."""
+    menu = press_menu_row(b, frame)
+    if not menu:
+        return None, None, []
     dialog, names = window_with(
         b, frame, lambda ns: DIALOG_TITLE in ns and "Cancel" in ns
     )
@@ -1040,7 +1126,21 @@ def main():
                 check("with Forget and Cancel", "Forget" in names and "Cancel" in names)
                 time.sleep(0.8)
                 shot(dialog, "fire-confirm")
-                check("nothing is closed while it asks", len(window_handles(b)) == 2)
+                # The same tabs, not only as many: a menu of a window off the
+                # screen shows on the nearest monitor (MenuController keeps it
+                # on a display), so a person's click can land in it and open
+                # a window. Said, and Forget must close that one too.
+                asking = set(safe(lambda: window_handles(b), []))
+                check(
+                    "nothing is closed while it asks",
+                    before <= asking,
+                    f"{len(before & asking)} of {len(before)} tabs left"
+                    + (
+                        f", {len(asking - before)} more opened meanwhile"
+                        if asking - before
+                        else ""
+                    ),
+                )
                 check(
                     "the question takes the press on Forget",
                     bool(dialog) and answer(dialog, "Forget"),
