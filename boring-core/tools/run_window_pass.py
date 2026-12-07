@@ -19,8 +19,9 @@ Steps, in order (a failed or stuck step does not stop the later ones):
   5  pictures, light and dark: Settings pages, tab strip states, toolbar,
      app menu, side tabs, Protection, Welcome, new tab, the four warning
      pages
-  6  measure_startup.py; test_update_local.py is NOT run here (it needs an
-     installed copy and belongs to the Sandbox test)
+  6  measure_startup.py, measure_memory.py and check_user_launch.py;
+     test_update_local.py is NOT run here (it needs an installed copy and
+     belongs to the Sandbox test)
 
 Safe to stop: every step ends by closing the browsers it started, and after
 each step anything left under the build folder is killed. Ctrl+C stops the
@@ -63,6 +64,8 @@ ARGPARSE_TOOLS = {
     "capture_lookalike.py",
     "net_audit.py",
     "measure_startup.py",
+    "measure_memory.py",
+    "check_user_launch.py",
     "smoke_site_panel.py",
     "smoke_forget.py",
     "smoke_app_menu.py",
@@ -542,7 +545,7 @@ def build_steps(out, net_seconds):
                 tool(
                     "measure_startup.py",
                     "--browser",
-                    "r3=@CHROME@",
+                    "r4=@CHROME@",
                     "--first-runs",
                     "3",
                     "--warm-runs",
@@ -553,7 +556,33 @@ def build_steps(out, net_seconds):
             ],
             900,
             "eight short browser launches off screen",
-            (r"^r3:", r"^  ", r"^FAIL"),
+            (r"^r4:", r"^  ", r"^FAIL"),
+        ),
+        Step(
+            "6c-memory",
+            "measure_memory.py (this build only)",
+            [
+                tool(
+                    "measure_memory.py",
+                    "--browser",
+                    "r4=@CHROME@",
+                    "--runs",
+                    "3",
+                    "--json",
+                    str(out / "memory.json"),
+                )
+            ],
+            600,
+            "three browser launches off screen, four tabs each",
+            (r"^r4:", r"^  ", r"^FAIL"),
+        ),
+        Step(
+            "6d-user-launch",
+            "check_user_launch.py: no restore, promo or default bar on a plain start",
+            [tool("check_user_launch.py", "--out", str(shots / "user-launch"))],
+            300,
+            "two plain browser starts off screen, as a shortcut would",
+            (r"^FAIL", r"^PASS", r"bookmarks bar hint"),
         ),
         Step(
             "6b-update-local",

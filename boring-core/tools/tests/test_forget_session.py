@@ -8,7 +8,9 @@ Usage:
   python -m unittest boring-core/tools/tests/test_forget_session.py -v
 """
 
+import contextlib
 import ctypes
+import io
 import re
 import sys
 import tempfile
@@ -158,7 +160,7 @@ class StepsTest(unittest.TestCase):
         )
         self.assertIn("tab groups", text)
         self.assertIn("from this session", text)
-        for word in ("Chrome", "Chromium", "—", "–"):
+        for word in ("Chrome", "Chromium", "â€”", "â€“"):
             self.assertNotIn(word, text)
 
 
@@ -395,6 +397,117 @@ class ReadingTheFilesTest(unittest.TestCase):
         self.assertNotIn("sleep", before)
         # And again with the browser closed, when the last of them can be.
         self.assertIn("close(proc, cdp)", part.split("disk: after it quit", 1)[0])
+
+
+@unittest.skipUnless(sys.platform == "win32", "smoke_forget drives Windows")
+class MenuRowTest(unittest.TestCase):
+    """press_menu_row: a menu that shut before its row took the press is
+    opened again, a few times; anything else that goes wrong fails at once."""
+
+    MENU = [
+        "New tab Ctrl+T",
+        "New Incognito window Ctrl+Shift+N",
+        "Forget this session",
+    ]
+
+    @classmethod
+    def setUpClass(cls):
+        import smoke_forget
+
+        cls.smoke = smoke_forget
+
+    def tries(self, shown, visible=True, refuse=False):
+        """`shown` is what each press of the menu button leaves open: None for
+        no menu, else the menu's names. press_menu_row's answer, the presses
+        in order and what it printed."""
+        sm = self.smoke
+        steps = []
+        shown = iter(shown)
+        now = {}
+
+        class FakeWindow:
+            def __init__(self, hwnd):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def press(self, wanted):
+                self.assert_button(wanted)
+                steps.append("button")
+                now["names"] = next(shown)
+                return "expand"
+
+            def names(self):
+                return []
+
+        FakeWindow.assert_button = staticmethod(
+            lambda wanted: self.assertTrue(wanted("Boring Browser"))
+        )
+
+        def press(hwnd, name):
+            steps.append(("row", hwnd, name))
+            if refuse:
+                raise OSError("the element is not available")
+
+        def patch(name, with_this):
+            patcher = mock.patch.object(sm, name, with_this)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        patch("Window", FakeWindow)
+        patch("press", press)
+        patch("poll", lambda fn, timeout=10.0, step=0.25: fn())
+        patch(
+            "seen_menu",
+            lambda b, frame: (
+                (5, now["names"]) if now.get("names") is not None else None
+            ),
+        )
+        patch("names_of", lambda hwnd: now.get("names") or [])
+        patch("user32", SimpleNamespace(IsWindowVisible=lambda hwnd: visible))
+        patch("foreground_is_ours", lambda pid: (False, "a title not to print"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            menu = sm.press_menu_row(SimpleNamespace(proc=SimpleNamespace(pid=1)), 9)
+        return menu, steps, out.getvalue()
+
+    def test_a_menu_that_shut_is_opened_again(self):
+        menu, steps, said = self.tries([None, None, self.MENU])
+        self.assertEqual(menu, 5)
+        self.assertEqual(
+            steps, ["button", "button", "button", ("row", 5, "Forget this session")]
+        )
+        self.assertIn("try 1 of 4: no menu was open; in front: another program", said)
+        self.assertIn("try 2 of 4", said)
+        self.assertNotIn("a title not to print", said)
+
+    def test_the_tries_end(self):
+        menu, steps, said = self.tries([None] * self.smoke.MENU_TRIES)
+        self.assertIsNone(menu)
+        self.assertEqual(steps, ["button"] * self.smoke.MENU_TRIES)
+
+    def test_an_open_menu_without_the_row_fails_at_once(self):
+        menu, steps, said = self.tries([self.MENU[:2], self.MENU])
+        self.assertIsNone(menu)
+        self.assertEqual(steps, ["button"])
+        self.assertIn("open without Forget this session", said)
+
+    def test_a_row_an_open_menu_refuses_fails_at_once(self):
+        menu, steps, said = self.tries([self.MENU, self.MENU], refuse=True)
+        self.assertIsNone(menu)
+        self.assertEqual(steps, ["button", ("row", 5, "Forget this session")])
+        self.assertIn("refused the press", said)
+
+    def test_a_menu_that_shut_as_its_row_was_pressed_is_opened_again(self):
+        tries = self.smoke.MENU_TRIES
+        menu, steps, said = self.tries([self.MENU] * tries, visible=False, refuse=True)
+        self.assertIsNone(menu)
+        self.assertEqual(steps, ["button", ("row", 5, "Forget this session")] * tries)
+        self.assertEqual(said.count("it shut as its row was pressed"), tries)
 
 
 if __name__ == "__main__":
