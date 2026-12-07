@@ -2,27 +2,30 @@
 
 What this release does not do, or has not proven yet.
 
+<!-- R4 CHECK: draft written while the .107 compile ran. The tested paragraph and the update
+     sentence are filled from the final build's results (unit suite, smoke_all, window pass,
+     net_audit, Sandbox install and update). The "Not tested" paragraph is Release 3's: check it
+     against the .107 window pass (pointer lock, hover, full screen with side tabs) and whether the
+     challenge-loop check ran again (r4 LEDGER item 2 measured on .38; Release 4 changed
+     fingerprint-uniform.patch: cpuPerformance follows the core count). Speed and memory: progress107.md
+     "[forget] Start and memory" (.88 build beside the public Release 3 zip; a quiet-machine rerun was
+     asked for before numbers are published, so no numbers here). r4-fill-fields.py removes these
+     notes when run with its checked flag. -->
+
 ## What was tested
 
-Release 3 is built on Chromium 157.0.8103.50.
+Release 4 is built on Chromium 158.0.8127.107.
 
-The whole test suite passed on the final build: 68 test scripts and 976 unit
-tests (23 more are skipped on this PC). The 31 steps that need a real window also passed on the final build,
-with the windows kept off screen. A network audit (90 seconds per scenario)
-saw nothing contacted with everything off, and nothing contacted by saved
-accounts. The installer, a first run, use and removal were tested on a clean
-Windows 11 install in Windows Sandbox, and the update from release 2 passed
-there on the final build.
+@@R4_WHAT_WAS_TESTED@@
 
 Not tested: pointer lock, which needs a real person to click. Button hover
 on the toolbar and full screen with side tabs were checked in the code only;
 they need a real mouse and keyboard. The check for challenge loops on outside
-sites last ran on the build before the new look, on Chromium 157.0.8103.38;
-the fingerprint code has not changed since.
+sites last ran on Chromium 157.0.8103.38.
 
-That clean install found a real bug: the ad block engine needed the
-Visual C++ runtime, so on a PC without it blocking was silently off.
-It was fixed and re-tested before release.
+Start time and memory were measured beside release 3 on a test build of
+this release, with the runs taken in turn: no difference beyond the spread
+between runs.
 
 ## Updates are new
 
@@ -32,11 +35,10 @@ installs only after you agree, and only with a valid EdDSA signature from
 our key. A copy run from the zip does not update. In a Sandbox test with a
 throwaway key, the prompt, download and signature check worked, and
 tampered or wrongly signed installers were refused. Updating from release 2
-to release 3 then passed in a Sandbox run on the final build (51 checks):
-the update installed, the browser reports Chromium 157.0.8103.50 and the
-release 2 profile kept its settings.
-The update came from a test feed on the same machine, not from our site,
-so an update over the internet is not proven. If it fails, an out-of-date
+to release 3 passed in a Sandbox run on release 3's final build (51
+checks), and after release 3 was published, a clean Sandbox with release 2
+was offered it from the live feed, downloaded it from GitHub and installed
+it. @@R4_UPDATE_TEST@@ If it fails, an out-of-date
 Chromium gets less safe every week, so check the release page yourself.
 
 ## Unsigned
@@ -53,7 +55,8 @@ feeds we tried first (URLhaus, OpenPhish) allow access but not
 redistribution inside an installer. The list that ships uses only the two
 we have permission for: the CERT Polska Warning List and the DurableNapkin
 Scam Blocklist. CERT Polska's list is aimed at Polish users, so coverage is
-thin elsewhere. The list changes only with a browser update.
+thin elsewhere. The list updates with the block lists, when a lists
+release is published.
 
 A site on the list opens a warning page. Secure DNS through Quad9 also
 refuses to look up known malware and phishing domains, and a site it
@@ -74,9 +77,9 @@ The ad and tracker lists can update between releases: about once a week
 the browser looks for a published lists release on the project's GitHub
 page, and uses the newest one only if its signature checks out. The project
 publishes lists releases from time to time, so they can be weeks apart. The
-browser does not compare a published release with the lists it shipped
-with: about a week after install it switches to the newest published one,
-even if that one is older. EasyList and EasyPrivacy are used under their own licence terms.
+browser takes a published release only when it is newer than the lists it
+already has, the ones it came with included. Release 3 did not compare
+them. EasyList and EasyPrivacy are used under their own licence terms.
 
 ## Extensions, spelling and import are new
 
@@ -115,8 +118,13 @@ browser:
   new tab page is tested through a history deletion from Settings, which
   uses the same code.
 
-The Passport works only from what is on this computer. It cannot tell how
-old a site is or who runs it. Its rules and their limits:
+The Passport works from what is on this computer. It cannot tell who
+runs a site. On a site that is new to you, Check registration date asks
+the registry of the site's ending when the site was registered, only when
+you press it. Endings whose registry has no public server in IANA's list
+(among them .de, .io, .co, .eu, .it and .es) get no button, and some
+registries leave the date out or do not answer. An old date does not mean
+a site is safe. Its rules and their limits:
 
 - "Known site" means you marked the site, or visited it on two or more
   earlier days. A day counts only for a visit you started, or one from
@@ -132,6 +140,25 @@ old a site is or who runs it. Its rules and their limits:
 Earlier tabs keeps each tab's address and title, not its scroll position
 or anything typed into it.
 
+## Release 4 fixes and what they leave
+
+- Forget this session deletes the files that hold recently closed tabs,
+  the last session and this session's tab groups at once. In release 3 the
+  closed tabs file stayed until the next start. Tab groups from before the
+  session stay, with the pages they had when the browser started.
+- The look-alike warning knows about 100 brand names. It now catches a
+  brand's address put in front of another site's name, written out or
+  misspelt, and a brand in front of a site named only with sign-in words.
+  It still misses a brand name alone in front of an ordinary site's name,
+  a brand inside a longer word, and one-letter typos. Translated pages and
+  school library gateways that show another site's address are not
+  warned about.
+- The alignment of icons, buttons and text was measured in the window,
+  pop-ups, side tabs, Settings and the browser's own pages, and the faults
+  found were fixed. The measuring tools take pictures of windows kept off
+  screen, so a real screen at another size or scale can still show
+  something off.
+
 ## Not in this release
 
 - Sync. `sync-server/` is a separate Go server. The browser does not use it.
@@ -142,9 +169,17 @@ or anything typed into it.
 ungoogled-chromium removes Google's background calls, and this project adds
 no telemetry. The browser still contacts some services on its own, such as
 Quad9 for DNS. Each release lists what a network audit saw on that build.
-That audit covers the paths it exercised, not every code path. Release 3's
-new parts add no connection of their own; the audit has a run with
+That audit covers the paths it exercised, not every code path. The parts
+added in release 3 make no connection of their own, except the Passport's
+Check registration date button when you press it; the audit has a run with
 accounts in the list for that.
+
+Release 3's audit missed something: opening Settings, Search engine asked
+five search engines for their icons, and opening the password manager
+asked each site with a saved password, even with everything turned off.
+We found it after release 3 was out. Release 4 fixes it, and the audit now
+opens every page of Settings and the browser's own pages, with a saved
+password, and checks that nothing is contacted.
 
 The common screen size reaches scripts only. A page that uses CSS media
 queries such as device-width can still read the real screen size.
