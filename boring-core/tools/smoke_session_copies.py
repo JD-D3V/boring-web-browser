@@ -34,7 +34,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from drive import CHROME
+from drive import CHROME, devtools_port
 from smoke_local import Checks
 from smoke_memory import Cdp
 
@@ -94,13 +94,7 @@ def launch(profile, extension, extra=()):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    deadline = time.monotonic() + 60
-    while not port_file.exists() or port_file.stat().st_size == 0:
-        if time.monotonic() > deadline or proc.poll() is not None:
-            proc.kill()
-            raise RuntimeError("the browser did not open DevTools")
-        time.sleep(0.1)
-    port, path = port_file.read_text().split()[:2]
+    port, path = devtools_port(port_file, proc, 60)
     return proc, Cdp(f"ws://127.0.0.1:{port}{path}")
 
 

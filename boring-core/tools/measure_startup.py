@@ -47,7 +47,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from drive import require_headful
+from drive import devtools_port, require_headful
 
 HISTOGRAMS = {
     "window": "Startup.BrowserWindow.FirstPaint",
@@ -158,12 +158,7 @@ def launch_once(exe, profile):
         stderr=subprocess.DEVNULL,
     )
     deadline = time.monotonic() + TIMEOUT
-    while not port_file.exists() or port_file.stat().st_size == 0:
-        if time.monotonic() > deadline:
-            proc.kill()
-            raise RuntimeError("no DevTools port")
-        time.sleep(0.1)
-    port, path = port_file.read_text().split()[:2]
+    port, path = devtools_port(port_file, proc, TIMEOUT)
     devtools = DevTools(f"ws://127.0.0.1:{port}{path}")
     result = {}
     try:

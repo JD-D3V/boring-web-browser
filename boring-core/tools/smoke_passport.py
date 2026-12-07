@@ -925,7 +925,8 @@ def run_windows(base, checks):
                 Browser(headful=True, user_data_dir=profile, args=flags + extra) as b:
             UNDER[0] = b.proc.pid  # chromedriver starts Chrome
             b.get(site)
-            found, windows = chip_names_of_ours(timeout=10)
+            # Polls until the chip shows; a guest window on a busy machine took over 10 s.
+            found, windows = chip_names_of_ours(timeout=30)
             checks(f"{label}: our window was found", windows > 0)
             checks(f"{label}: a new public site gets its chip", "New to you" in found, str(found))
     with tempfile.TemporaryDirectory(prefix="passport-", dir=r"E:\tmp") as tmp:

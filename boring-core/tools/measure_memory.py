@@ -44,7 +44,7 @@ from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from drive import children_of, require_headful
+from drive import children_of, devtools_port, require_headful
 from measure_startup import DevTools
 
 TIMEOUT = 60
@@ -237,9 +237,7 @@ def one_run(exe, site, settle):
     result = {}
     devtools = None
     try:
-        if not wait_for(lambda: port_file.stat().st_size > 0, TIMEOUT):
-            raise RuntimeError("no DevTools port")
-        port, path = port_file.read_text().split()[:2]
+        port, path = devtools_port(port_file, proc, TIMEOUT)
         devtools = DevTools(f"ws://127.0.0.1:{port}{path}")
         time.sleep(settle)
         result["newtab"] = read_memory(proc.pid)

@@ -619,6 +619,20 @@ def main():
         with Window(frame_window(CHROME, under=os.getpid())) as w:
             return list(w.names())
 
+    def extensions_shown(timeout=30):
+        """A new profile's toolbar settles once the bundled Web Store add-on is
+        installed and Chromium's Extensions button joins the row. On a busy
+        machine that is later than the hook's fixed 4 seconds, and the field
+        narrows after it, so pictures and boxes wait for it."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with contextlib.suppress(LookupError, RuntimeError, OSError):
+                if "Extensions" in frame_names():
+                    time.sleep(0.5)
+                    return True
+            time.sleep(0.5)
+        return False
+
     def page_count():
         return len([t for t in cdp.send("Target.getTargets")["targetInfos"] if t["type"] == "page"])
 
@@ -700,7 +714,8 @@ def main():
         # Ledger item 43 (JD, Q16): Chromium's own Extensions button stays.
         checks(
             "Chromium's own Extensions button stays on the toolbar",
-            any(e[0] == "button" and e[1] == "ExtensionsToolbarButton" for e in report or []),
+            any(e[0] == "button" and e[1] == "ExtensionsToolbarButton" for e in report or [])
+            or extensions_shown(),
             str(report),
         )
         check_row(checks, "light", read_boxes(profile))
@@ -969,6 +984,7 @@ def main():
         # 10. The field's glow, and a lit button at 125%.
         glow = new_profile("glow")
         start(glow)
+        checks("glow: the toolbar settled (Extensions button shown)", extensions_shown())
         picture = read_window("toolbar-glow")
         field = next((b for c, _, b in picture[0] if c == "LocationBarView"), None)
         if field:

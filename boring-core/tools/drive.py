@@ -127,6 +127,30 @@ def wait_for_exit(pid, seconds=20):
             kernel32.CloseHandle(handle)
 
 
+def devtools_port(port_file, proc=None, seconds=60):
+    """(port, path) from a profile's DevToolsActivePort, once the browser
+    `proc` has written it. Chromium writes it through a temporary file and a
+    rename; on a busy machine a read can meet the rename and be refused
+    (PermissionError) or see half of it, so it is read again until it holds
+    both. Kills `proc` and raises RuntimeError after `seconds` or when the
+    browser ends first."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            parts = port_file.read_text().split()
+        except OSError:
+            parts = []
+        if len(parts) >= 2:
+            return parts[0], parts[1]
+        if time.monotonic() > deadline or (
+            proc is not None and proc.poll() is not None
+        ):
+            if proc is not None:
+                proc.kill()
+            raise RuntimeError("the browser did not open DevTools")
+        time.sleep(0.1)
+
+
 # Far enough left and up that no window lands on any real monitor.
 OFFSCREEN = "-32000,-32000"
 
