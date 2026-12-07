@@ -62,7 +62,7 @@ def feature_name(entry):
     return re.split(r"[<:]", entry.removeprefix("*"), maxsplit=1)[0]
 
 
-def keep_off(always, default, enabled, disabled):
+def keep_off(always, default, enabled, disabled, default_on=()):
     """BoringKeepFeaturesOff, step for step, on lists of entries. The test
     above pins the C++ lines this follows."""
     enabled = [e for e in enabled if feature_name(e) not in always]
@@ -70,7 +70,24 @@ def keep_off(always, default, enabled, disabled):
     named = {feature_name(e) for e in enabled + disabled}
     disabled += list(always)
     disabled += [n for n in default if n not in named]
+    enabled += [n for n in default_on if n not in named]
     return enabled, disabled
+
+
+BLINK_FEATURES = (
+    TREE
+    / "third_party"
+    / "blink"
+    / "renderer"
+    / "platform"
+    / "runtime_enabled_features.json5"
+)
+
+
+def blink_entry(source, name):
+    """The json5 entry of Blink feature `name`, as text, or None."""
+    match = re.search(r'\{[^{}]*?name: "' + re.escape(name) + r'",?[^{}]*\}', source)
+    return match.group(0) if match else None
 
 
 class FeatureDefaultsTest(unittest.TestCase):
@@ -217,6 +234,74 @@ class FeatureDefaultsTest(unittest.TestCase):
         on, off = keep_off(always, default, ["PdfInfoBar"], [])
         self.assertIn("PdfInfoBar", on)
         self.assertNotIn("PdfInfoBar", off)
+
+    def test_default_on_as_on_158_0_8127_88(self):
+        # 158.0.8127.107 set the drag threshold defence from "stable" to
+        # "test" (upstream 38bf8f2f1e, Android lost clicks). Release 4 was
+        # proved on .88 with it on, so this build keeps it on.
+        self.assertEqual(
+            names(self.text, "kBoringDefaultOnFeatures"),
+            ["DragThresholdRequiresMouseMovement"],
+        )
+
+    def test_default_on_is_on_unless_named(self):
+        default = names(self.text, "kBoringDefaultOffFeatures")
+        always = names(self.text, "kBoringAlwaysOffFeatures")
+        on_list = names(self.text, "kBoringDefaultOnFeatures")
+        self.assertRegex(
+            self.text,
+            r"for \(const char\* name : kBoringDefaultOnFeatures\) \{\n"
+            r"    if \(!named\.contains\(name\)\) \{\n"
+            r"      enabled\.push_back\(name\);",
+        )
+        name = "DragThresholdRequiresMouseMovement"
+        on, off = keep_off(always, default, [], [], on_list)
+        self.assertIn(name, on)
+        self.assertNotIn(name, off)
+        on, off = keep_off(always, default, [], [name], on_list)
+        self.assertNotIn(name, on)
+        self.assertIn(name, off)
+        on, off = keep_off(always, default, [], ["*" + name], on_list)
+        self.assertNotIn(name, on)
+        # The new enables reach the command line even when none was given.
+        self.assertIn("if (!enabled.empty()) {", self.text)
+        self.assertLess(
+            self.text.index("kBoringDefaultOnFeatures) {"),
+            self.text.index("command_line->RemoveSwitch(switches::kEnableFeatures);"),
+        )
+
+    @unittest.skipUnless(BLINK_FEATURES.exists(), "no source tree (BORING_SRC)")
+    def test_drag_threshold_defence_is_on(self):
+        # Either Chromium ships it on, or our default-on list turns it on.
+        source = BLINK_FEATURES.read_text(encoding="utf-8")
+        entry = blink_entry(source, "DragThresholdRequiresMouseMovement")
+        self.assertIsNotNone(entry, "Blink no longer has the drag threshold feature")
+        if re.search(r'status:\s*"stable"', entry):
+            return
+        self.assertIn(
+            "DragThresholdRequiresMouseMovement",
+            names(self.text, "kBoringDefaultOnFeatures"),
+        )
+
+    @unittest.skipUnless(BLINK_FEATURES.exists(), "no source tree (BORING_SRC)")
+    def test_default_on_names_can_be_switched(self):
+        # --enable-features reaches a Blink feature only through the
+        # base::Feature generated with its name; base_feature: "none" has none.
+        source = BLINK_FEATURES.read_text(encoding="utf-8")
+        for name in names(self.text, "kBoringDefaultOnFeatures"):
+            with self.subTest(name=name):
+                entry = blink_entry(source, name)
+                self.assertIsNotNone(entry)
+                self.assertNotRegex(entry, r"base_feature:")
+
+    def test_blink_entry_reads_one_entry(self):
+        source = (
+            '{\n  name: "One",\n  status: "stable",\n},\n'
+            '{\n  // a note\n  name: "Two",\n  status: "test"\n},\n'
+        )
+        self.assertIn('status: "test"', blink_entry(source, "Two"))
+        self.assertNotIn('"One"', blink_entry(source, "Two"))
+        self.assertIsNone(blink_entry(source, "Three"))
 
     @unittest.skipUnless(ABOUT_FLAGS.exists(), "no source tree (BORING_SRC)")
     def test_always_off_flags_stay_plain_feature_value_type(self):

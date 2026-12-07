@@ -4,7 +4,10 @@ r"""Which Chromium features changed their default between two source trees.
 Extracts every BASE_FEATURE / BASE_RUNTIME_MUTABLE_FEATURE definition from
 both trees, evaluates #if conditions for the Windows x64 official
 ungoogled build as far as it can, joins by feature name and sorts the
-changes: off to on, on to off, new on, new off, removed.
+changes: off to on, on to off, new on, new off, removed. Blink's runtime
+features (runtime_enabled_features.json5) are read too: on 158.0.8127.107
+DragThresholdRequiresMouseMovement went from "stable" to "test" there, and
+a reader of BASE_FEATURE alone never saw it.
 
 Why it exists: on the 154 to 157 port, UseActionsForBrowserCommands went
 from off to on and silently disabled two of our menu commands, and
@@ -680,6 +683,138 @@ def collect(root):
     return paths
 
 
+# ------------------------------------------------------------ blink json5
+BLINK_JSON5 = "third_party/blink/renderer/platform/runtime_enabled_features.json5"
+
+
+def json5_code(text):
+    """`text` with every // and /* */ comment blanked (strings kept), so
+    offsets and line numbers stay the same."""
+    out = list(text)
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                out[i] = " "
+                i += 1
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            for k in range(i, end):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = end
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _platform_value(value, platform="Win"):
+    """A json5 status value: "x", or {"Win": "x", "default": "y"}."""
+    if value.startswith("{"):
+        pairs = dict(re.findall(r'"?(\w+)"?\s*:\s*"([^"]*)"', value))
+        return pairs.get(platform, pairs.get("default", ""))
+    return value.strip('"')
+
+
+def _top_value(body, key):
+    """The value of `key` at the top level of one entry, as text, or None."""
+    depth = 0
+    i, n = 0, len(body)
+    while i < n:
+        c = body[i]
+        if c == '"':
+            i += 1
+            while i < n and body[i] != '"':
+                i += 2 if body[i] == "\\" else 1
+        elif c in "{[":
+            depth += 1
+        elif c in "}]":
+            depth -= 1
+        elif depth == 0:
+            m = re.match(rf"\b{key}\s*:\s*", body[i:])
+            if m and (i == 0 or not (body[i - 1].isalnum() or body[i - 1] == "_")):
+                j = i + m.end()
+                if body[j] == "{":
+                    end = body.index("}", j)
+                    return body[j : end + 1]
+                v = re.match(r'"[^"]*"', body[j:])
+                return v.group(0) if v else None
+        i += 1
+    return None
+
+
+def blink_features(root):
+    """The Blink runtime features of one tree, in the rows run() gives.
+
+    State on Windows: base_feature_status when set (it is the default of
+    the base::Feature Chrome uses), else on only for status "stable". A
+    feature without a status is off. Missing file: no rows."""
+    path = os.path.join(root, BLINK_JSON5)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return []
+    code = json5_code(text)
+    data = re.search(r"^\s*data\s*:\s*\[", code, re.M)
+    if not data:
+        return []
+    rows = []
+    i, n = data.end(), len(code)
+    depth, start = 0, None
+    while i < n:
+        c = code[i]
+        if c == '"':
+            i += 1
+            while i < n and code[i] != '"':
+                i += 2 if code[i] == "\\" else 1
+        elif c == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0 and start is not None:
+                body = code[start + 1 : i]
+                name = _top_value(body, "name")
+                if name:
+                    base = _top_value(body, "base_feature_status")
+                    status = _top_value(body, "status")
+                    if base is not None and _platform_value(base):
+                        on = _platform_value(base) == "enabled"
+                    else:
+                        on = status is not None and _platform_value(status) == "stable"
+                    rows.append(
+                        {
+                            "name": name.strip('"'),
+                            "ident": "k" + name.strip('"'),
+                            "file": BLINK_JSON5,
+                            "line": code.count(
+                                "\n",
+                                0,
+                                start + 1 + re.search(r"(?<!\w)name\s*:", body).start(),
+                            )
+                            + 1,
+                            "state": "ENABLED" if on else "DISABLED",
+                            "flags": "blink",
+                            "mutable": "",
+                            "body": "",
+                        }
+                    )
+                start = None
+        elif c == "]" and depth == 0:
+            break
+        i += 1
+    return rows
+
+
 def run(root, flags_root=None):
     """Every feature definition in one tree.
 
@@ -704,6 +839,8 @@ def run(root, flags_root=None):
     with ThreadPoolExecutor(max_workers=24) as ex:
         for r in ex.map(work, paths, chunksize=64):
             results.extend(r)
+    # After the base::Feature rows: on a name both have, _pick takes those.
+    results.extend(blink_features(root))
     return results, ctx, note
 
 

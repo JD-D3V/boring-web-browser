@@ -106,6 +106,21 @@ UI_PREFIXES = (
 )
 
 
+def flip_touches(row, texts, our_dirs):
+    """Why a changed feature default touches us, as a list; empty when it
+    does not. texts maps each file we patch to its text in the new tree."""
+    ident = row["ident"].split("::")[-1]
+    why = []
+    if row["file"].startswith(UI_PREFIXES):
+        why.append("defined in UI code")
+    if str(Path(row["file"]).parent.as_posix()) in our_dirs:
+        why.append("defined next to a file we patch")
+    used = [f for f, t in texts.items() if re.search(rf"\b{re.escape(ident)}\b", t)]
+    if used:
+        why.append("used in " + ", ".join(sorted(used)[:3]))
+    return why
+
+
 class NeedsHuman(Exception):
     """A stage reached something a person has to decide or fix."""
 
@@ -973,27 +988,22 @@ class Bump:
             if (self.src / f).is_file():
                 texts[f] = (self.src / f).read_text(encoding="utf-8", errors="replace")
         lines = [note] if note else []
-        hits = 0
-        for kind in ("off_to_on", "on_to_off", "new_on"):
+        lines.append(
+            "Every default that changed on Windows. Lines marked TOUCHES US are"
+            " defined in UI code, next to a file we patch, or used in one; read"
+            " the rest too."
+        )
+        hits = total = 0
+        for kind in ("off_to_on", "on_to_off", "new_on", "new_off"):
             for row in changes[kind]:
-                ident = row["ident"].split("::")[-1]
-                why = []
-                if row["file"].startswith(UI_PREFIXES):
-                    why.append("defined in UI code")
-                if str(Path(row["file"]).parent.as_posix()) in our_dirs:
-                    why.append("defined next to a file we patch")
-                used = [
-                    f
-                    for f, t in texts.items()
-                    if re.search(rf"\b{re.escape(ident)}\b", t)
-                ]
-                if used:
-                    why.append("used in " + ", ".join(sorted(used)[:3]))
+                total += 1
+                why = flip_touches(row, texts, our_dirs)
                 if why:
                     hits += 1
-                    lines.append(
-                        f"{kind:<10} {row['name']}  ({row['file']}:{row['line']}) {'; '.join(why)}"
-                    )
+                mark = f"  TOUCHES US: {'; '.join(why)}" if why else ""
+                lines.append(
+                    f"{kind:<10} {row['name']}  ({row['file']}:{row['line']}){mark}"
+                )
         defaults = patch_path("feature-defaults.patch", self.set)
         names_now = {r["name"] for r in new}
         if defaults.exists():
@@ -1006,7 +1016,10 @@ class Bump:
         (self.dir / "flips.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         for line in lines:
             print(" ", line)
-        return f"{hits} flips touch our patches or the UI; {self.dir / 'flips.txt'}"
+        return (
+            f"{total} flips, {hits} touch our patches or the UI;"
+            f" {self.dir / 'flips.txt'}"
+        )
 
     def do_args(self):
         text = (self.root / "build.py").read_text(encoding="utf-8")

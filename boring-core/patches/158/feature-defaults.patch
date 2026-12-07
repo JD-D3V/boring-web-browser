@@ -1,7 +1,7 @@
 diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/browser/metrics/chrome_feature_list_creator.cc
 --- a/chrome/browser/metrics/chrome_feature_list_creator.cc
 +++ b/chrome/browser/metrics/chrome_feature_list_creator.cc
-@@ -58,6 +58,122 @@
+@@ -58,6 +58,136 @@
  #include "chromeos/ash/components/dbus/dbus_thread_manager.h"
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
@@ -68,6 +68,15 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
 +    "AimEnabled",
 +};
 +
++// On unless someone turns them off, as on 158.0.8127.88: a press and release
++// with the mouse held still stays a click, even when the page scrolls or moves
++// the window in between, so a page cannot turn it into a drag of something it
++// picked. Chromium 158.0.8127.107 turned this Blink defence off after Android
++// lost clicks.
++constexpr const char* kBoringDefaultOnFeatures[] = {
++    "DragThresholdRequiresMouseMovement",
++};
++
 +// "*Name<Trial:param/value" -> "Name".
 +std::string BoringFeatureName(std::string_view entry) {
 +  if (!entry.empty() && entry[0] == '*') {
@@ -109,6 +118,11 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
 +      disabled.push_back(name);
 +    }
 +  }
++  for (const char* name : kBoringDefaultOnFeatures) {
++    if (!named.contains(name)) {
++      enabled.push_back(name);
++    }
++  }
 +  command_line->RemoveSwitch(switches::kEnableFeatures);
 +  command_line->RemoveSwitch(switches::kDisableFeatures);
 +  if (!enabled.empty()) {
@@ -124,7 +138,7 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
  // static
  ChromeFeatureListCreator* ChromeFeatureListCreator::GetInstance() {
    static base::NoDestructor<ChromeFeatureListCreator> instance;
-@@ -219,6 +335,7 @@ void ChromeFeatureListCreator::ConvertFlagsToSwitches() {
+@@ -219,6 +349,7 @@ void ChromeFeatureListCreator::ConvertFlagsToSwitches() {
    about_flags::ConvertFlagsToSwitches(&flags_storage,
                                        base::CommandLine::ForCurrentProcess(),
                                        flags_ui::kAddSentinels);
