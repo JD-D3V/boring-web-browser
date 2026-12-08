@@ -9,7 +9,7 @@ import shutil
 import sys
 
 CORE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.environ.get("BORING_SRC", r"E:\ung-158\build\src")
+SRC = os.environ.get("BORING_SRC", r"E:\ung-158-107\build\src")
 import pristine  # noqa: E402
 
 

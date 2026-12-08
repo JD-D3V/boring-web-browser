@@ -3,7 +3,7 @@
 
 Usage:
   python boring-core/tools/check_compile.py <source.cc> --like <object path>
-      [--out E:/ung-158/build/src/out/Default] [--gen-include DIR]
+      [--out E:/ung-158-107/build/src/out/Default] [--gen-include DIR]
 
 Takes the compile command ninja already has for --like (a path relative to
 the out dir), points it at <source.cc>, puts boring-core's include roots
@@ -25,7 +25,7 @@ import ninja_guard  # noqa: E402
 
 TOOLS = Path(__file__).resolve().parent
 BORING_CORE = TOOLS.parent
-DEFAULT_OUT = Path("E:/ung-158/build/src/out/Default")
+DEFAULT_OUT = Path("E:/ung-158-107/build/src/out/Default")
 
 SOURCE_FLAGS = ("/c", "-c")
 # Options that name an output file or a listing. The check must write nothing.

@@ -209,7 +209,7 @@ OPENSSL_CANDIDATES = [
     r"C:\Program Files\Git\usr\bin\openssl.exe",
     r"C:\Program Files (x86)\Git\usr\bin\openssl.exe",
     os.path.join(
-        os.environ.get("BORING_SRC", r"E:\ung-158\build\src"),
+        os.environ.get("BORING_SRC", r"E:\ung-158-107\build\src"),
         "third_party",
         "git",
         "usr",

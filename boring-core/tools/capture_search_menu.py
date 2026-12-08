@@ -194,7 +194,7 @@ def main():
     binary = os.environ.get(
         "BORING_CHROME",
         os.path.join(
-            os.environ.get("BORING_OUT", r"E:\ung-158\build\src\out\Default"),
+            os.environ.get("BORING_OUT", r"E:\ung-158-107\build\src\out\Default"),
             "chrome.exe",
         ),
     )
