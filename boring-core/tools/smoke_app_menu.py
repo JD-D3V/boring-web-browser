@@ -55,7 +55,13 @@ from capture_native import frame_window
 from capture_search_menu import grab_raw, window_rect
 from drive import CHROME, Browser
 from net_audit import choose_engine
-from smoke_site_panel import COLLAPSE, Window, browser_windows, rect_of
+from smoke_site_panel import (
+    COLLAPSE,
+    Window,
+    browser_windows,
+    foreground_is_ours,
+    rect_of,
+)
 from smoke_siteoff import _call
 
 # The menu's height in DIP, border included, in a fresh profile with no
@@ -190,6 +196,61 @@ def open_menu(b, frame, tries=3):
         if menu:
             return menu, top
     raise SystemExit("the app menu did not open")
+
+
+# Chromium shuts an open menu as soon as another window becomes active
+# (MenuPreTargetHandlerAura::OnWindowActivated). Pressing the menu button
+# makes the browser window active, and on a desktop someone is using another
+# program can take the foreground back a moment later (smoke_forget.py found
+# the same, 2026-12-06). In smoke_all of 2026-12-08 the five rows pressed after
+# New tab all came back "no control with that name": each menu had shut before
+# its row took the press. WebDriver's switch to a tab activates the window too
+# (Target.activateTarget), so press_opens_tab reads the tabs before the menu
+# opens. A menu that shut before its row took the press is opened again, up to
+# MENU_TRIES times, and the log says so each time. A menu that is open without
+# the row, and a row that refuses the press in an open menu, still fail at once.
+MENU_TRIES = 4
+
+
+def menu_open(hwnd):
+    """Whether `hwnd` is still the app menu, open and showing its rows."""
+    if not ctypes.windll.user32.IsWindowVisible(hwnd):
+        return False
+    try:
+        with Window(hwnd) as w:
+            return "Downloads" in [plain(n) for n in w.names()]
+    except OSError:
+        return False
+
+
+def in_front(b):
+    """Whose window is in front, without naming another program's window."""
+    try:
+        ours, _title = foreground_is_ours(b.proc.pid)
+    except Exception:
+        return "unknown"
+    return "the test browser" if ours else "another program"
+
+
+def press_row(b, frame, name, verb="press"):
+    """Press `name` in the app menu, opening the menu when it is shut. None when
+    the row took the press, else what went wrong."""
+    for attempt in range(1, MENU_TRIES + 1):
+        menu, _ = open_menu(b, frame)
+        try:
+            with Window(menu) as w:
+                w.press(lambda n: plain(n) == name)
+            return None
+        except (LookupError, RuntimeError, OSError) as e:
+            # A menu on its way out can still be read for a moment.
+            time.sleep(0.3)
+            if menu_open(menu):
+                return f"could not {verb} {name}: {e}"
+        print(
+            f"  try {attempt} of {MENU_TRIES}: the menu shut before {name} "
+            f"took the press; in front: {in_front(b)}"
+        )
+    return f"could not {verb} {name}: the menu shut {MENU_TRIES} times"
 
 
 def row_heights(hwnd):
@@ -380,15 +441,12 @@ def press_opens_tab(b, frame, name, url_prefix):
     """Press `name` in the open menu; None when a tab came to show a page at
     the prefix (a new tab, the tab in front, or one that was already open,
     as Settings is), else what went wrong. The driver is left on that tab."""
-    menu, _ = window_names(b, frame, lambda ns: "Downloads" in ns, timeout=3)
-    if not menu:
-        menu, _ = open_menu(b, frame)
+    # Before the menu opens: switching tabs activates the window, which shuts
+    # an open menu.
     before = tab_urls(b)
-    try:
-        with Window(menu) as w:
-            w.press(lambda n: plain(n) == name)
-    except (LookupError, RuntimeError) as e:
-        return f"could not press {name}: {e}"
+    why = press_row(b, frame, name)
+    if why:
+        return why
     deadline = time.time() + 10
     now = before
     while time.time() < deadline:
@@ -479,20 +537,27 @@ def press_reading_mode(b, frame):
     opened, else what went wrong."""
     b.get(ARTICLE)
     time.sleep(1)
-    menu, _ = open_menu(b, frame)
-    try:
-        with Window(menu) as w:
-            w.press(lambda n: plain(n) == "More tools")
-    except (LookupError, RuntimeError, OSError) as e:
-        return f"could not open More tools: {e}"
-    sub, _ = window_names(b, frame, lambda ns: "Reading mode" in ns, timeout=5)
-    if not sub:
-        return "More tools did not show Reading mode"
-    try:
-        with Window(sub) as w:
-            w.press(lambda n: plain(n) == "Reading mode")
-    except (LookupError, RuntimeError, OSError) as e:
-        return f"could not press Reading mode: {e}"
+    for attempt in range(1, MENU_TRIES + 1):
+        why = press_row(b, frame, "More tools", verb="open")
+        if why:
+            return why
+        sub, _ = window_names(b, frame, lambda ns: "Reading mode" in ns, timeout=5)
+        if not sub:
+            return "More tools did not show Reading mode"
+        try:
+            with Window(sub) as w:
+                w.press(lambda n: plain(n) == "Reading mode")
+            break
+        except (LookupError, RuntimeError, OSError) as e:
+            time.sleep(0.3)
+            if ctypes.windll.user32.IsWindowVisible(sub):
+                return f"could not press Reading mode: {e}"
+        print(
+            f"  try {attempt} of {MENU_TRIES}: More tools shut before Reading "
+            f"mode took the press; in front: {in_front(b)}"
+        )
+    else:
+        return f"could not press Reading mode: the menu shut {MENU_TRIES} times"
     deadline = time.time() + 10
     while time.time() < deadline:
         if any("read-anything-side-panel" in url for _, url in targets(b)):
@@ -504,15 +569,10 @@ def press_reading_mode(b, frame):
 def press_forget(b, frame):
     """Press Forget this session; None when it asked first and Cancel kept
     every tab, else what went wrong. Forget itself is smoke_forget.py's."""
-    menu, _ = window_names(b, frame, lambda ns: FORGET_ROW in ns, timeout=3)
-    if not menu:
-        menu, _ = open_menu(b, frame)
     before = set(handles(b))
-    try:
-        with Window(menu) as w:
-            w.press(lambda n: plain(n) == FORGET_ROW)
-    except (LookupError, RuntimeError, OSError) as e:
-        return f"could not press {FORGET_ROW}: {e}"
+    why = press_row(b, frame, FORGET_ROW)
+    if why:
+        return why
     deadline = time.time() + 10
     dialog = None
     while time.time() < deadline and not dialog:

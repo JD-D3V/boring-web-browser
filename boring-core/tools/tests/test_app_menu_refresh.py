@@ -642,6 +642,116 @@ class SmokeLayoutTest(unittest.TestCase):
         self.assertEqual(self.smoke.check_upstream_names(menu), [])
 
 
+class PressRowTest(unittest.TestCase):
+    """press_row: a menu that shut before its row took the press is opened
+    again, a few times; a menu open without the row fails at once."""
+
+    def setUp(self):
+        self.smoke = smoke_module()
+
+    def run_press(self, outcomes, still_open=False, name="Settings"):
+        """`outcomes` is what each press of the row does: None takes it, an
+        exception is raised. `still_open` is what menu_open says after a
+        refused press. press_row's answer, the menus opened and the log."""
+        import contextlib
+        import io
+
+        sm = self.smoke
+        outcomes = iter(outcomes)
+        opened = []
+
+        class FakeWindow:
+            def __init__(self, hwnd):
+                self.hwnd = hwnd
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def press(self, wanted):
+                assert wanted(name)
+                what = next(outcomes)
+                if what is not None:
+                    raise what
+
+        def open_menu(b, frame, tries=3):
+            opened.append(len(opened) + 10)
+            return opened[-1], []
+
+        out = io.StringIO()
+        with (
+            mock.patch.object(sm, "Window", FakeWindow),
+            mock.patch.object(sm, "open_menu", open_menu),
+            mock.patch.object(sm, "menu_open", lambda hwnd: still_open),
+            mock.patch.object(sm, "time", mock.Mock()),
+            mock.patch.object(
+                sm, "foreground_is_ours", lambda pid: (False, "a title not to print")
+            ),
+            contextlib.redirect_stdout(out),
+        ):
+            why = sm.press_row(mock.Mock(), 9, name)
+        return why, opened, out.getvalue()
+
+    def test_a_row_that_takes_the_press_is_done(self):
+        why, opened, said = self.run_press([None])
+        self.assertIsNone(why)
+        self.assertEqual(opened, [10])
+        self.assertEqual(said, "")
+
+    def test_a_menu_that_shut_is_opened_again(self):
+        gone = LookupError("no control with that name")
+        why, opened, said = self.run_press([gone, gone, None])
+        self.assertIsNone(why)
+        self.assertEqual(opened, [10, 11, 12])
+        self.assertIn(
+            "try 1 of 4: the menu shut before Settings took the press; "
+            "in front: another program",
+            said,
+        )
+        self.assertIn("try 2 of 4", said)
+        self.assertNotIn("a title not to print", said)
+
+    def test_the_tries_end(self):
+        gone = LookupError("no control with that name")
+        why, opened, _ = self.run_press([gone] * self.smoke.MENU_TRIES)
+        self.assertEqual(len(opened), self.smoke.MENU_TRIES)
+        self.assertEqual(why, "could not press Settings: the menu shut 4 times")
+
+    def test_an_open_menu_without_the_row_fails_at_once(self):
+        why, opened, said = self.run_press(
+            [LookupError("no control with that name"), None], still_open=True
+        )
+        self.assertEqual(opened, [10])
+        self.assertEqual(why, "could not press Settings: no control with that name")
+        self.assertEqual(said, "")
+
+    def test_a_row_an_open_menu_refuses_fails_at_once(self):
+        why, opened, _ = self.run_press(
+            [RuntimeError("the control has no action to call"), None],
+            still_open=True,
+        )
+        self.assertEqual(opened, [10])
+        self.assertIn("no action", why)
+
+    def test_tabs_are_read_before_the_menu_opens(self):
+        # WebDriver's switch to a tab activates the window, which shuts an
+        # open menu, so the tab list is read first.
+        sm = self.smoke
+        calls = []
+        with (
+            mock.patch.object(sm, "tab_urls", lambda b: calls.append("tabs") or {}),
+            mock.patch.object(
+                sm, "press_row", lambda *a, **k: calls.append("press") or "stop"
+            ),
+        ):
+            self.assertEqual(
+                sm.press_opens_tab(mock.Mock(), 9, "Settings", "x"), "stop"
+            )
+        self.assertEqual(calls, ["tabs", "press"])
+
+
 class LookTest(unittest.TestCase):
     def test_checked_in_numbers_are_the_mockups(self):
         if not MOCK.exists():
