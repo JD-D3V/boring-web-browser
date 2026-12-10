@@ -89,7 +89,20 @@ def snake(const):
 class IconMapTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        ro_patch = mock.patch.object(pristine, "READ_ONLY", True)
+        ro_patch.start()
+        cls.addClassCleanup(ro_patch.stop)
         cls.resolved = icon_map.resolve(TREE)
+        orig_resolve = icon_map.resolve
+
+        def cached_resolve(tree_root):
+            if os.path.abspath(tree_root) == os.path.abspath(TREE):
+                return cls.resolved
+            return orig_resolve(tree_root)
+
+        res_patch = mock.patch.object(icon_map, "resolve", cached_resolve)
+        res_patch.start()
+        cls.addClassCleanup(res_patch.stop)
 
     def test_every_mapped_name_exists_in_the_tree(self):
         missing = [
@@ -157,12 +170,11 @@ class IconMapTest(unittest.TestCase):
 
     def test_menu_chevrons_keep_chromiums_rtl_flip_and_button_arrows_do_not(self):
         with tempfile.TemporaryDirectory() as out:
-            icon_map.generate(TREE, out)
             for dest in icon_map.generate(TREE, out):
                 rel = str(Path(dest).relative_to(out)).replace("\\", "/")
                 if Path(rel).name in icon_map.OURS_SUFFIXES:
                     continue  # ours alone, nothing to match
-                original = pristine.text(TREE, rel)
+                original = pristine.text(TREE, rel, read_only=True)
                 got = "FLIPS_IN_RTL" in Path(dest).read_text()
                 self.assertEqual(got, "FLIPS_IN_RTL" in original, rel)
 
@@ -191,7 +203,7 @@ class IconMapTest(unittest.TestCase):
                 # caller names none (vector_icon_utils.cc).
                 sizes = re.findall(
                     r"CANVAS_DIMENSIONS,\s*(\d+)",
-                    pristine.text(TREE, str(rel).replace("\\", "/")),
+                    pristine.text(TREE, str(rel).replace("\\", "/"), read_only=True),
                 )
                 want = min(map(int, sizes)) if sizes else 48  # the default grid
                 got = re.findall(r"CANVAS_DIMENSIONS,\s*(\d+)", Path(dest).read_text())
@@ -358,6 +370,33 @@ class CompiledSetTest(unittest.TestCase):
     def test_series_applies_the_patch(self):
         series = (TOOLS.parent / "patches" / "series").read_text().split()
         self.assertIn("compiled-icons.patch", series)
+
+    def test_pristine_read_only_never_creates_or_mutates_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            store = Path(tmp) / "store"
+            (src / "dir").mkdir(parents=True)
+            (src / "dir" / "a.icon").write_text(
+                "CANVAS_DIMENSIONS, 20,\n", encoding="utf-8", newline="\n"
+            )
+            got = pristine.text(
+                str(src), "dir/a.icon", store=str(store), read_only=True
+            )
+            self.assertEqual(got, "CANVAS_DIMENSIONS, 20,\n")
+            self.assertFalse(store.exists())
+            with mock.patch.object(pristine, "READ_ONLY", True):
+                got2 = pristine.text(str(src), "dir/a.icon", store=str(store))
+            self.assertEqual(got2, "CANVAS_DIMENSIONS, 20,\n")
+            self.assertFalse(store.exists())
+            # When the store already holds the original, read_only reads it.
+            (store / "dir").mkdir(parents=True)
+            (store / "dir" / "a.icon").write_text(
+                "CANVAS_DIMENSIONS, 16,\n", encoding="utf-8", newline="\n"
+            )
+            got3 = pristine.text(
+                str(src), "dir/a.icon", store=str(store), read_only=True
+            )
+            self.assertEqual(got3, "CANVAS_DIMENSIONS, 16,\n")
 
 
 if __name__ == "__main__":

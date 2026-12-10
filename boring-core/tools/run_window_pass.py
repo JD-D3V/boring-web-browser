@@ -14,7 +14,8 @@ Steps, in order (a failed or stuck step does not stop the later ones):
   2  the screen takeover checks headless cannot do: pointer lock and
      keyboard lock (smoke_takeover.py in a real window; the scam page takes
      the window fullscreen for a few seconds)
-  3  the add-on Remove question, Cancel and Remove (smoke_apps_rows.py)
+  3  the add-on Remove question, Cancel and Remove (smoke_apps_rows.py), and
+     Look and accent colours: Customize side panel and captures (smoke_colours.py)
   4  net_audit.py with every scenario including all-off, hosts printed
   5  pictures, light and dark: Settings pages, tab strip states, toolbar,
      app menu, side tabs, Protection, Welcome, new tab, the four warning
@@ -69,6 +70,7 @@ ARGPARSE_TOOLS = {
     "smoke_site_panel.py",
     "smoke_forget.py",
     "smoke_app_menu.py",
+    "smoke_colours.py",
     "smoke_tabs.py",
     "smoke_vtabs.py",
     "smoke_quick_buttons.py",
@@ -138,17 +140,23 @@ def build_steps(out, net_seconds):
         ),
         Step(
             "1c-site-panel",
-            "shield panel and site settings",
+            "shield panel and site settings, light and dark",
             [
                 tool(
                     "smoke_site_panel.py",
                     "--shots",
                     str(shots / "smoke" / "site-panel"),
-                )
+                ),
+                tool(
+                    "smoke_site_panel.py",
+                    "--dark",
+                    "--shots",
+                    str(shots / "smoke" / "site-panel"),
+                ),
             ],
-            1200,
-            "browser window off screen; the shield panel is opened through "
-            "UI Automation on our own window",
+            1800,
+            "browser windows off screen (light then dark); the shield panel is "
+            "opened through UI Automation on our own window",
             smoke_lines,
         ),
         Step(
@@ -161,18 +169,19 @@ def build_steps(out, net_seconds):
         ),
         Step(
             "1e-forget",
-            "forget this site",
-            [tool("smoke_forget.py", "--shots", str(shots / "smoke" / "forget"))],
-            1200,
-            "browser window off screen; panel pressed through UI Automation",
-            smoke_lines,
-        ),
-        Step(
-            "1e-app-menu",
-            "main menu entries and layout",
-            [tool("smoke_app_menu.py")],
-            300,
-            "browser window off screen; menu opened through UI Automation",
+            "forget this site, light and dark",
+            [
+                tool("smoke_forget.py", "--shots", str(shots / "smoke" / "forget")),
+                tool(
+                    "smoke_forget.py",
+                    "--dark",
+                    "--shots",
+                    str(shots / "smoke" / "forget"),
+                ),
+            ],
+            1800,
+            "browser windows off screen (light then dark); panel pressed through "
+            "UI Automation",
             smoke_lines,
         ),
         Step(
@@ -391,6 +400,15 @@ def build_steps(out, net_seconds):
             smoke_lines + (r"^remove", r"^pressed", r"^after "),
         ),
         Step(
+            "3b-colours",
+            "Look and accent colours: Customize side panel and captures, light and dark",
+            [tool("smoke_colours.py", "--captures", str(shots / "colours"))],
+            900,
+            "browser windows off screen; the Customize side panel is checked and "
+            "each Look is photographed in light and dark",
+            smoke_lines,
+        ),
+        Step(
             "4-net-audit",
             "net_audit.py, all scenarios including all-off",
             [
@@ -506,36 +524,6 @@ def build_steps(out, net_seconds):
             [tool("capture_lookalike.py", "--out", str(shots / "warnings"))],
             600,
             "two browser launches off screen",
-            smoke_lines,
-        ),
-        Step(
-            "5g-site-panel-dark",
-            "pictures: shield panel and site settings, dark",
-            [
-                tool(
-                    "smoke_site_panel.py",
-                    "--dark",
-                    "--shots",
-                    str(shots / "smoke" / "site-panel"),
-                )
-            ],
-            1200,
-            "the shield panel smoke again in dark mode, off screen",
-            smoke_lines,
-        ),
-        Step(
-            "5h-forget-dark",
-            "pictures: forget this site, dark",
-            [
-                tool(
-                    "smoke_forget.py",
-                    "--dark",
-                    "--shots",
-                    str(shots / "smoke" / "forget"),
-                )
-            ],
-            1200,
-            "the forget smoke again in dark mode, off screen",
             smoke_lines,
         ),
         Step(

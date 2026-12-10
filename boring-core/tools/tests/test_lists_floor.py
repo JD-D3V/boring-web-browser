@@ -33,6 +33,7 @@ for path in (str(TOOLS), str(TESTS)):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+import _probe_cache  # noqa: E402
 import check_package  # noqa: E402
 import get_filterlists as gf  # noqa: E402
 import get_scamlist  # noqa: E402
@@ -42,10 +43,6 @@ import test_ubo_lists  # noqa: E402
 from newest_set import patch as patch_file  # noqa: E402
 
 LISTS = CORE / "components" / "boring" / "lists"
-VCVARS = (
-    r"C:\Program Files\Microsoft Visual Studio\2022\Community"
-    r"\VC\Auxiliary\Build\vcvars64.bat"
-)
 
 NOW = datetime.datetime(2026, 12, 1, 7, 8, tzinfo=datetime.UTC)
 DAY = 334  # NOW, counted from 2026-01-01.
@@ -65,26 +62,11 @@ class Rules(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if not os.path.exists(VCVARS):
-            raise unittest.SkipTest("Visual Studio 2022 is not installed here")
-        cls.workdir = tempfile.mkdtemp(prefix="lists-floor-", dir=os.environ.get("TMP"))
-        cls.addClassCleanup(shutil.rmtree, cls.workdir, ignore_errors=True)
-        cls.exe = os.path.join(cls.workdir, "lists_floor_probe.exe")
-        bat = os.path.join(cls.workdir, "build.bat")
-        with open(bat, "w") as f:
-            f.write(
-                "@echo off\n"
-                f'call "{VCVARS}" >nul\n'
-                f'cd /d "{cls.workdir}"\n'
-                "cl /nologo /EHsc /std:c++20 /W3 /O1 "
-                f'/I "{CORE}" /Fe"{cls.exe}" '
-                f'"{TESTS / "lists_floor_probe.cc"}" "{LISTS / "list_versions.cc"}"\n'
-            )
-        done = subprocess.run(
-            ["cmd", "/c", bat], capture_output=True, text=True, timeout=300
+        cls.exe = _probe_cache.build_probe(
+            "lists_floor_probe",
+            [TESTS / "lists_floor_probe.cc", LISTS / "list_versions.cc"],
+            include_dirs=[CORE],
         )
-        if done.returncode != 0 or not os.path.exists(cls.exe):
-            raise AssertionError("probe did not build:\n" + done.stdout + done.stderr)
 
     def ask(self, question):
         done = subprocess.run(

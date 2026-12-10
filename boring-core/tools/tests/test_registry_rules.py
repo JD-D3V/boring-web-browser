@@ -12,15 +12,16 @@ Usage: python -m unittest tools.tests.test_registry_rules (from boring-core)
 
 import datetime
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(TESTS))
+for _p in (os.path.dirname(TESTS), TESTS):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+import _probe_cache  # noqa: E402
 import get_rdap_bootstrap  # noqa: E402
 
 CORE = os.path.dirname(os.path.dirname(TESTS))
@@ -30,10 +31,6 @@ SOURCES = [
     os.path.join(FOLDER, "registry_rules.cc"),
     os.path.join(FOLDER, "passport_words.cc"),
 ]
-VCVARS = (
-    r"C:\Program Files\Microsoft Visual Studio\2022\Community"
-    r"\VC\Auxiliary\Build\vcvars64.bat"
-)
 
 DAY = 86_400
 NO_ANSWER, NO_DATE, DATE = range(3)
@@ -53,29 +50,11 @@ NOW = unix(2026, 12, 1, 12)
 class RegistryRulesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not os.path.exists(VCVARS):
-            raise unittest.SkipTest("Visual Studio 2022 is not installed here")
-        cls.workdir = tempfile.mkdtemp(prefix="registry-", dir=os.environ.get("TMP"))
-        cls.exe = os.path.join(cls.workdir, "registry_probe.exe")
-        bat = os.path.join(cls.workdir, "build.bat")
-        sources = " ".join(f'"{s}"' for s in SOURCES)
-        with open(bat, "w") as f:
-            f.write(
-                "@echo off\n"
-                f'call "{VCVARS}" >nul\n'
-                f'cd /d "{cls.workdir}"\n'
-                "cl /nologo /EHsc /std:c++20 /W3 /O1 "
-                f'/I "{CORE}" /Fe"{cls.exe}" {sources}\n'
-            )
-        done = subprocess.run(
-            ["cmd", "/c", bat], capture_output=True, text=True, timeout=300
+        cls.exe = _probe_cache.build_probe(
+            "registry_probe",
+            SOURCES,
+            include_dirs=[CORE],
         )
-        if done.returncode != 0 or not os.path.exists(cls.exe):
-            raise AssertionError("probe did not build:\n" + done.stdout + done.stderr)
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.workdir, ignore_errors=True)
 
     def ask(self, *questions):
         done = subprocess.run(

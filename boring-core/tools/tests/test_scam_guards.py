@@ -17,18 +17,17 @@ Usage: python -m pytest boring-core/tools/tests/test_scam_guards.py
 """
 
 import os
-import shutil
 import subprocess
-import tempfile
+import sys
 import unittest
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(os.path.dirname(TESTS))
 GUARDS = os.path.join(CORE, "components", "boring", "guards")
-VCVARS = (
-    r"C:\Program Files\Microsoft Visual Studio\2022\Community"
-    r"\VC\Auxiliary\Build\vcvars64.bat"
-)
+if TESTS not in sys.path:
+    sys.path.insert(0, TESTS)
+
+import _probe_cache  # noqa: E402
 
 # (file name, host) -> the tool that should be named.
 TOOL_HITS = [
@@ -235,37 +234,18 @@ def hexed(text):
 
 class GuardMatchers(unittest.TestCase):
     exe = None
-    workdir = None
 
     @classmethod
     def setUpClass(cls):
-        if not os.path.exists(VCVARS):
-            raise unittest.SkipTest("Visual Studio 2022 is not installed here")
-        cls.workdir = tempfile.mkdtemp(prefix="guards-", dir=os.environ.get("TMP"))
-        exe = os.path.join(cls.workdir, "guard_probe.exe")
-        bat = os.path.join(cls.workdir, "build.bat")
-        with open(bat, "w") as f:
-            f.write(
-                "@echo off\n"
-                f'call "{VCVARS}" >nul\n'
-                f'cd /d "{cls.workdir}"\n'
-                "cl /nologo /EHsc /std:c++20 /W3 /O1 "
-                f'/I "{CORE}" /Fe"{exe}" '
-                f'"{os.path.join(TESTS, "guard_probe.cc")}" '
-                f'"{os.path.join(GUARDS, "remote_access_tools.cc")}" '
-                f'"{os.path.join(GUARDS, "shell_command.cc")}"\n'
-            )
-        done = subprocess.run(
-            ["cmd", "/c", bat], capture_output=True, text=True, timeout=300
+        cls.exe = _probe_cache.build_probe(
+            "guard_probe",
+            [
+                os.path.join(TESTS, "guard_probe.cc"),
+                os.path.join(GUARDS, "remote_access_tools.cc"),
+                os.path.join(GUARDS, "shell_command.cc"),
+            ],
+            include_dirs=[CORE],
         )
-        if done.returncode != 0 or not os.path.exists(exe):
-            raise AssertionError("probe did not compile:\n" + done.stdout + done.stderr)
-        cls.exe = exe
-
-    @classmethod
-    def tearDownClass(cls):
-        if cls.workdir:
-            shutil.rmtree(cls.workdir, ignore_errors=True)
 
     def ask(self, lines):
         """One answer per request line."""

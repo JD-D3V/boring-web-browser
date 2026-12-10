@@ -24,6 +24,8 @@ touched, and the text a copy would have put there is read from the log.
 Needs BORING_OUT, as the other smoke tests do.
 """
 
+import argparse
+import contextlib
 import functools
 import http.server
 import json
@@ -287,10 +289,8 @@ class Session:
         cdp(self.b, "Page.bringToFront", {})
 
     def accept_alert(self):
-        try:
+        with contextlib.suppress(RuntimeError):
             self.b._req("POST", f"/session/{self.b.sid}/alert/accept", {})
-        except RuntimeError:
-            pass
 
     def bars(self):
         """What the bars have said so far, in order."""
@@ -507,7 +507,7 @@ def answers(port, checks):
             s.diagnose("keep")
 
 
-def remote_page(port, checks):
+def remote_page(port, checks, real_clipboard=False):
     """Both test switches do nothing for a page that is not on localhost
     (ledger 61): the question bar stays unanswered, and a copy is not
     logged and dropped but goes through the real guard."""
@@ -520,6 +520,17 @@ def remote_page(port, checks):
         )
         if not checks["not localhost: nothing answers the bar"]:
             s.diagnose("remote")
+
+        if not real_clipboard:
+            # The non-localhost copy test deliberately bypasses the mock
+            # clipboard switch and writes to the real Windows clipboard. Skip
+            # it by default so parallel/background smoke runs never race with
+            # the user's clipboard; pass --real-clipboard to exercise it.
+            print(
+                "INFO not localhost: copy skipped by default so the real "
+                "Windows clipboard is not touched (pass --real-clipboard to run)"
+            )
+            return
 
         # The clipboard switch is on in this browser too. If it did anything
         # here, the copy would be logged and dropped, with no bar. With the
@@ -549,10 +560,8 @@ def localhost_error_page(port, checks):
     The download is started from the error page, as a browser navigation."""
     with Session("errorpage", port, answer="risk") as s:
         dead = f"http://guards.localhost:{free_port()}/"
-        try:
-            s.b.get(dead)
-        except RuntimeError:
-            pass  # the connection is refused: that is the error page
+        with contextlib.suppress(RuntimeError):
+            s.b.get(dead)  # the connection is refused: that is the error page
         shows_error = wait(
             lambda: "ERR_CONNECTION_REFUSED" in s.b.run("return document.body.innerText")
         )
@@ -598,7 +607,20 @@ def tripped_tab(port, checks):
         )
 
 
-def main():
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(
+        description='Check "Warn about scam tricks" in the built browser.'
+    )
+    ap.add_argument(
+        "--real-clipboard",
+        action="store_true",
+        help="also run the non-localhost copy check that writes and restores the real Windows clipboard",
+    )
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    opts = parse_args([] if argv is None else argv)
     checks = {}
     srv = serve()
     port = srv.server_address[1]
@@ -607,7 +629,7 @@ def main():
             downloads_and_copies(s, checks)
             switch_off(s, checks)
         answers(port, checks)
-        remote_page(port, checks)
+        remote_page(port, checks, real_clipboard=opts.real_clipboard)
         localhost_error_page(port, checks)
         tripped_tab(port, checks)
     finally:
@@ -621,4 +643,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

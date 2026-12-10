@@ -30,6 +30,20 @@ CORE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_SRC = r"E:\ung\build\src"
 DEFAULT_STORE = os.path.join(CORE, ".pristine")
 
+# When True (or when BORING_PRISTINE_READ_ONLY is truthy), text() reads from
+# the pristine store if present and otherwise reads directly from src without
+# creating directories or copying files into the store.
+READ_ONLY = False
+
+
+def is_read_only():
+    """Whether text() must avoid creating or writing to a pristine store."""
+    return READ_ONLY or os.environ.get("BORING_PRISTINE_READ_ONLY", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
 
 def store_for(src):
     """The pristine store belonging to one source tree.
@@ -50,16 +64,25 @@ def store_for(src):
     return DEFAULT_STORE + "-" + version
 
 
-def text(src, rel, store=None):
+def text(src, rel, store=None, read_only=None):
     """The original file as text, saving a copy the first time.
 
-    `rel` is a forward slash path relative to the source tree.
+    `rel` is a forward slash path relative to the source tree. When
+    `read_only` is True (or module/env read-only mode is active), reads
+    from the store if present and otherwise falls back to `src` without
+    writing anything to disk.
     """
-    keep = os.path.join(store or store_for(src), rel.replace("/", os.sep))
+    rel_os = rel.replace("/", os.sep)
+    keep = os.path.join(store or store_for(src), rel_os)
+    ro = is_read_only() if read_only is None else read_only
     if not os.path.exists(keep):
+        src_path = os.path.join(src, rel_os)
+        if ro:
+            with open(src_path, encoding="utf-8", newline="") as f:
+                return f.read()
         os.makedirs(os.path.dirname(keep), exist_ok=True)
         import shutil
 
-        shutil.copy2(os.path.join(src, rel.replace("/", os.sep)), keep)
+        shutil.copy2(src_path, keep)
     with open(keep, encoding="utf-8", newline="") as f:
         return f.read()

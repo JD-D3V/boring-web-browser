@@ -25,26 +25,22 @@ Usage: python -m pytest boring-core/tools/tests/test_lookalike.py -s
 
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(TESTS)
 CORE = os.path.dirname(TOOLS)
 SCAM = os.path.join(CORE, "components", "boring", "scam")
-if TOOLS not in sys.path:
-    sys.path.insert(0, TOOLS)
+for _p in (TOOLS, TESTS):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+import _probe_cache  # noqa: E402
 import get_scamlist  # noqa: E402
 import smoke_lookalike  # noqa: E402
 
-VCVARS = (
-    r"C:\Program Files\Microsoft Visual Studio\2022\Community"
-    r"\VC\Auxiliary\Build\vcvars64.bat"
-)
 # Chromium's own list of the most visited sites, the copy in tools/data. A
 # real, unbiased sample of ordinary addresses.
 TOP_DOMAINS = get_scamlist.TOP_DOMAINS_FILE
@@ -501,36 +497,17 @@ def mutations(name):
 
 class LookalikeMatcher(unittest.TestCase):
     exe = None
-    workdir = None
 
     @classmethod
     def setUpClass(cls):
-        if not os.path.exists(VCVARS):
-            raise unittest.SkipTest("Visual Studio 2022 is not installed here")
-        cls.workdir = tempfile.mkdtemp(prefix="lookalike-", dir=os.environ.get("TMP"))
-        exe = os.path.join(cls.workdir, "lookalike_probe.exe")
-        bat = os.path.join(cls.workdir, "build.bat")
-        with open(bat, "w") as f:
-            f.write(
-                "@echo off\n"
-                f'call "{VCVARS}" >nul\n'
-                f'cd /d "{cls.workdir}"\n'
-                "cl /nologo /EHsc /std:c++20 /W3 /O1 "
-                f'/I "{CORE}" /Fe"{exe}" '
-                f'"{os.path.join(TESTS, "lookalike_probe.cc")}" '
-                f'"{os.path.join(SCAM, "lookalike_brands.cc")}"\n'
-            )
-        done = subprocess.run(
-            ["cmd", "/c", bat], capture_output=True, text=True, timeout=300
+        cls.exe = _probe_cache.build_probe(
+            "lookalike_probe",
+            [
+                os.path.join(TESTS, "lookalike_probe.cc"),
+                os.path.join(SCAM, "lookalike_brands.cc"),
+            ],
+            include_dirs=[CORE],
         )
-        if done.returncode != 0 or not os.path.exists(exe):
-            raise AssertionError("probe did not compile:\n" + done.stdout + done.stderr)
-        cls.exe = exe
-
-    @classmethod
-    def tearDownClass(cls):
-        if cls.workdir:
-            shutil.rmtree(cls.workdir, ignore_errors=True)
 
     def ask(self, names):
         return run_probe(self.exe, names)

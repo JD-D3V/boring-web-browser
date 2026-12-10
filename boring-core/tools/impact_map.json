@@ -1,0 +1,790 @@
+{
+  "version": 1,
+  "always_run": [
+    "smoke_sandbox.py"
+  ],
+  "fallback_all": [
+    "boring-core/patches/series",
+    "boring-core/patches/*/chrome-browser-build-gn.patch",
+    "boring-core/patches/*/chrome-browser-client.patch",
+    "boring-core/patches/*/chrome-browser-prefs.patch",
+    "boring-core/patches/*/chrome-browser-receiver-bindings.patch",
+    "boring-core/patches/*/chrome-renderer-build-gn.patch",
+    "boring-core/patches/*/chrome-renderer-throttle-provider.patch",
+    "boring-core/patches/*/chrome-ui-build-gn.patch",
+    "boring-core/patches/*/chrome-ui-tab-helpers.patch",
+    "boring-core/patches/*/package-boring-files.patch",
+    "boring-core/patches/*/feature-defaults.patch",
+    "boring-core/patches/*/shell-defaults.patch",
+    "boring-core/patches/chrome-browser-build-gn.patch",
+    "boring-core/patches/chrome-browser-client.patch",
+    "boring-core/patches/chrome-browser-prefs.patch",
+    "boring-core/patches/chrome-browser-receiver-bindings.patch",
+    "boring-core/patches/chrome-renderer-build-gn.patch",
+    "boring-core/patches/chrome-renderer-throttle-provider.patch",
+    "boring-core/patches/chrome-ui-build-gn.patch",
+    "boring-core/patches/chrome-ui-tab-helpers.patch",
+    "boring-core/patches/package-boring-files.patch",
+    "boring-core/components/boring/core/",
+    "boring-core/tools/drive.py",
+    "boring-core/tools/safe_ports.py",
+    "boring-core/tools/smoke_local.py"
+  ],
+  "mappings": [
+    {
+      "prefix": "boring-core/rust/",
+      "smokes": [
+        "smoke_adblock.py",
+        "smoke_cosmetic.py",
+        "smoke_scriptlet.py",
+        "smoke_redirect.py",
+        "smoke_cookies.py",
+        "smoke_aggressive.py",
+        "smoke_custom_rules.py",
+        "smoke_picker.py",
+        "smoke_engine_cache.py",
+        "smoke_siteoff.py",
+        "smoke_site_panel.py",
+        "smoke_own_lists.py",
+        "smoke_lists.py",
+        "smoke_serp.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/adblock/",
+      "smokes": [
+        "smoke_adblock.py",
+        "smoke_cosmetic.py",
+        "smoke_scriptlet.py",
+        "smoke_redirect.py",
+        "smoke_cookies.py",
+        "smoke_aggressive.py",
+        "smoke_custom_rules.py",
+        "smoke_picker.py",
+        "smoke_engine_cache.py",
+        "smoke_siteoff.py",
+        "smoke_site_panel.py",
+        "smoke_own_lists.py",
+        "smoke_switches.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/accounts/",
+      "smokes": [
+        "smoke_accounts.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/ai/",
+      "smokes": [
+        "smoke_ai.py",
+        "smoke_ai_ui.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/assistance/",
+      "smokes": [
+        "smoke_assistance.py",
+        "smoke_assistance_gemini.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/branding/",
+      "smokes": [
+        "smoke_about.py",
+        "smoke_welcome.py",
+        "smoke_icons.py",
+        "smoke_ui_polish.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/earlier/",
+      "smokes": [
+        "smoke_earlier.py",
+        "smoke_sidetabs.py",
+        "smoke_shelf.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/folder_copy/",
+      "smokes": [
+        "smoke_folder_copy.py",
+        "smoke_session_copies.py",
+        "smoke_final_batch.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/guards/",
+      "smokes": [
+        "smoke_scam_guards.py",
+        "smoke_phone_banner.py",
+        "smoke_takeover.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/importer/",
+      "smokes": [
+        "smoke_import.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/lists/",
+      "smokes": [
+        "smoke_lists.py",
+        "smoke_own_lists.py",
+        "smoke_connections.py",
+        "smoke_engine_cache.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/newtab/",
+      "smokes": [
+        "smoke_newtab.py",
+        "smoke_final_batch.py",
+        "smoke_accounts.py",
+        "smoke_colours.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/notices/",
+      "smokes": [
+        "smoke_welcome.py",
+        "smoke_small_batch.py",
+        "smoke_r3_fixes.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/passport/",
+      "smokes": [
+        "smoke_passport.py",
+        "smoke_site_panel.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/performance/",
+      "smokes": [
+        "smoke_memory.py",
+        "smoke_site_panel.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/popunder/",
+      "smokes": [
+        "smoke_popups.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/privacy/",
+      "smokes": [
+        "smoke_privacy.py",
+        "smoke_fingerprint.py",
+        "smoke_debounce.py",
+        "smoke_forget.py",
+        "smoke_session_copies.py",
+        "smoke_r3_fixes.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/protection/",
+      "smokes": [
+        "smoke_protection.py",
+        "smoke_switches.py",
+        "smoke_connections.py",
+        "smoke_apps_rows.py",
+        "smoke_native_hosts.py",
+        "smoke_site_panel.py",
+        "smoke_r3_fixes.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/reader/",
+      "smokes": [
+        "smoke_reader.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/scam/",
+      "smokes": [
+        "smoke_scam.py",
+        "smoke_lookalike.py",
+        "smoke_dns_warning.py",
+        "smoke_warning_page.py",
+        "smoke_scam_guards.py",
+        "smoke_phone_banner.py",
+        "smoke_takeover.py",
+        "smoke_switches.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/search/",
+      "smokes": [
+        "smoke_search_menu.py",
+        "smoke_privacy.py",
+        "smoke_bar.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/serp/",
+      "smokes": [
+        "smoke_serp.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/update/",
+      "smokes": [
+        "smoke_connections.py",
+        "smoke_about.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/webstore/",
+      "smokes": [
+        "smoke_webstore.py",
+        "smoke_apps_rows.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/components/boring/welcome/",
+      "smokes": [
+        "smoke_welcome.py",
+        "smoke_small_batch.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/chromium_src/ui/webui/resources/cr_components/searchbox/",
+      "smokes": [
+        "smoke_bar.py",
+        "smoke_icons.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/chromium_src/components/vector_icons/",
+      "smokes": [
+        "smoke_icons.py",
+        "smoke_toolbar.py",
+        "smoke_app_menu.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/chromium_src/components/omnibox/browser/vector_icons/",
+      "smokes": [
+        "smoke_icons.py",
+        "smoke_toolbar.py",
+        "smoke_bar.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/chromium_src/ui/views/vector_icons/",
+      "smokes": [
+        "smoke_icons.py",
+        "smoke_toolbar.py",
+        "smoke_app_menu.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/chromium_src/ui/message_center/vector_icons/",
+      "smokes": [
+        "smoke_icons.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/chromium_src/components/resources/",
+      "smokes": [
+        "smoke_icons.py",
+        "smoke_about.py",
+        "smoke_newtab.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/chromium_src/ui/webui/resources/images/",
+      "smokes": [
+        "smoke_icons.py",
+        "smoke_about.py",
+        "smoke_newtab.py"
+      ]
+    },
+    {
+      "prefix": "boring-core/chromium_src/chrome/",
+      "smokes": [
+        "smoke_icons.py",
+        "smoke_toolbar.py",
+        "smoke_ui_polish.py",
+        "smoke_about.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*accounts*.patch",
+      "smokes": [
+        "smoke_accounts.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*ai-webui*.patch",
+      "smokes": [
+        "smoke_ai.py",
+        "smoke_ai_ui.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*app-menu*.patch",
+      "smokes": [
+        "smoke_app_menu.py",
+        "smoke_customize_toolbar.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*menu-*.patch",
+      "smokes": [
+        "smoke_app_menu.py",
+        "smoke_customize_toolbar.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*cui-menu*.patch",
+      "smokes": [
+        "smoke_app_menu.py",
+        "smoke_customize_toolbar.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*attribution-link*.patch",
+      "smokes": [
+        "smoke_about.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*bar.patch",
+      "smokes": [
+        "smoke_bar.py",
+        "smoke_toolbar.py",
+        "smoke_passport.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*omnibox-shape*.patch",
+      "smokes": [
+        "smoke_bar.py",
+        "smoke_toolbar.py",
+        "smoke_ui_polish.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*location-bar*.patch",
+      "smokes": [
+        "smoke_bar.py",
+        "smoke_toolbar.py",
+        "smoke_passport.py",
+        "smoke_ui_polish.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*bookmark-bar*.patch",
+      "smokes": [
+        "smoke_toolbar.py",
+        "smoke_quick_buttons.py",
+        "smoke_customize_toolbar.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*toolbar*.patch",
+      "smokes": [
+        "smoke_toolbar.py",
+        "smoke_quick_buttons.py",
+        "smoke_customize_toolbar.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*branding-resources*.patch",
+      "smokes": [
+        "smoke_about.py",
+        "smoke_icons.py",
+        "smoke_welcome.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*chrome-renderer-cosmetic*.patch",
+      "smokes": [
+        "smoke_cosmetic.py",
+        "smoke_picker.py",
+        "smoke_serp.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*chrome-browser-navigation-throttles*.patch",
+      "smokes": [
+        "smoke_scam.py",
+        "smoke_lookalike.py",
+        "smoke_dns_warning.py",
+        "smoke_debounce.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*chrome-browser-extensions-build-gn*.patch",
+      "smokes": [
+        "smoke_webstore.py",
+        "smoke_apps_rows.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*compiled-icons*.patch",
+      "smokes": [
+        "smoke_icons.py",
+        "smoke_toolbar.py",
+        "smoke_app_menu.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*vector-icon-round-joins*.patch",
+      "smokes": [
+        "smoke_icons.py",
+        "smoke_toolbar.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*ui-align-icons*.patch",
+      "smokes": [
+        "smoke_icons.py",
+        "smoke_toolbar.py",
+        "smoke_app_menu.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*cui-colours*.patch",
+      "smokes": [
+        "smoke_colours.py",
+        "smoke_ui_polish.py",
+        "smoke_settings_appearance.py",
+        "smoke_newtab.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*cui-old-colours*.patch",
+      "smokes": [
+        "smoke_colours.py",
+        "smoke_settings_appearance.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*cui-look-*.patch",
+      "smokes": [
+        "smoke_colours.py",
+        "smoke_ui_polish.py",
+        "smoke_settings_appearance.py",
+        "smoke_newtab.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*frame-color*.patch",
+      "smokes": [
+        "smoke_colours.py",
+        "smoke_ui_polish.py",
+        "smoke_toolbar.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*webui-palette*.patch",
+      "smokes": [
+        "smoke_colours.py",
+        "smoke_ui_polish.py",
+        "smoke_settings_appearance.py",
+        "smoke_settings_layout.py",
+        "smoke_newtab.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*ui-polish*.patch",
+      "smokes": [
+        "smoke_ui_polish.py",
+        "smoke_colours.py",
+        "smoke_toolbar.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*settings*.patch",
+      "smokes": [
+        "smoke_settings_appearance.py",
+        "smoke_settings_layout.py",
+        "smoke_protection.py",
+        "smoke_small_batch.py",
+        "smoke_passwords.py",
+        "smoke_privacy.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*cui-sheet*.patch",
+      "smokes": [
+        "smoke_passport.py",
+        "smoke_site_panel.py",
+        "smoke_accounts.py",
+        "smoke_app_menu.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*popover-shape*.patch",
+      "smokes": [
+        "smoke_passport.py",
+        "smoke_site_panel.py",
+        "smoke_search_menu.py",
+        "smoke_app_menu.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*ui-align-popups*.patch",
+      "smokes": [
+        "smoke_passport.py",
+        "smoke_site_panel.py",
+        "smoke_accounts.py",
+        "smoke_search_menu.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*default-search*.patch",
+      "smokes": [
+        "smoke_search_menu.py",
+        "smoke_privacy.py",
+        "smoke_bar.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*google-search*.patch",
+      "smokes": [
+        "smoke_search_menu.py",
+        "smoke_privacy.py",
+        "smoke_app_menu.py",
+        "smoke_bar.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*search-engine-menu*.patch",
+      "smokes": [
+        "smoke_search_menu.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*earlier*.patch",
+      "smokes": [
+        "smoke_earlier.py",
+        "smoke_sidetabs.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*extension-install-defaults*.patch",
+      "smokes": [
+        "smoke_webstore.py",
+        "smoke_apps_rows.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*fingerprint-uniform*.patch",
+      "smokes": [
+        "smoke_fingerprint.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*folder-copy*.patch",
+      "smokes": [
+        "smoke_folder_copy.py",
+        "smoke_session_copies.py",
+        "smoke_final_batch.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*forget-*.patch",
+      "smokes": [
+        "smoke_forget.py",
+        "smoke_session_copies.py",
+        "smoke_app_menu.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*import-chrome-edge*.patch",
+      "smokes": [
+        "smoke_import.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*chrome-importer-build-gn*.patch",
+      "smokes": [
+        "smoke_import.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*memory-saver*.patch",
+      "smokes": [
+        "smoke_memory.py",
+        "smoke_site_panel.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*performance-tab-sleeping*.patch",
+      "smokes": [
+        "smoke_memory.py",
+        "smoke_site_panel.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*tab-sleep-dim*.patch",
+      "smokes": [
+        "smoke_memory.py",
+        "smoke_tabs.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*native-hosts*.patch",
+      "smokes": [
+        "smoke_native_hosts.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*newtab-default*.patch",
+      "smokes": [
+        "smoke_newtab.py",
+        "smoke_final_batch.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*passport*.patch",
+      "smokes": [
+        "smoke_passport.py",
+        "smoke_site_panel.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*phone-banner*.patch",
+      "smokes": [
+        "smoke_phone_banner.py",
+        "smoke_scam_guards.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*privacy-defaults*.patch",
+      "smokes": [
+        "smoke_privacy.py",
+        "smoke_passwords.py",
+        "smoke_r3_fixes.py",
+        "smoke_connections.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*protection-*.patch",
+      "smokes": [
+        "smoke_protection.py",
+        "smoke_site_panel.py",
+        "smoke_siteoff.py",
+        "smoke_app_menu.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*reader-*.patch",
+      "smokes": [
+        "smoke_reader.py",
+        "smoke_app_menu.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*scam-guards*.patch",
+      "smokes": [
+        "smoke_scam_guards.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*session-restore-default*.patch",
+      "smokes": [
+        "smoke_tabs.py",
+        "smoke_final_batch.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*background-mode-keep-running*.patch",
+      "smokes": [
+        "smoke_r3_fixes.py",
+        "smoke_tabs.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*default-browser-prompts-off*.patch",
+      "smokes": [
+        "smoke_r3_fixes.py",
+        "smoke_welcome.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*shelf*.patch",
+      "smokes": [
+        "smoke_shelf.py",
+        "smoke_sidetabs.py",
+        "smoke_earlier.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*sidetabs*.patch",
+      "smokes": [
+        "smoke_sidetabs.py",
+        "smoke_vtabs.py",
+        "smoke_shelf.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*ui-align-side*.patch",
+      "smokes": [
+        "smoke_sidetabs.py",
+        "smoke_vtabs.py",
+        "smoke_shelf.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*site-rules*.patch",
+      "smokes": [
+        "smoke_site_panel.py",
+        "smoke_siteoff.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*spellcheck-dictionary-dir*.patch",
+      "smokes": [
+        "smoke_spellcheck.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*tab-groups*.patch",
+      "smokes": [
+        "smoke_tabgroups.py",
+        "smoke_forget.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*tab-*.patch",
+      "smokes": [
+        "smoke_tabs.py",
+        "smoke_vtabs.py",
+        "smoke_tabgroups.py",
+        "smoke_ui_polish.py",
+        "smoke_toolbar.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*ui-align-tabs*.patch",
+      "smokes": [
+        "smoke_tabs.py",
+        "smoke_vtabs.py",
+        "smoke_tabgroups.py",
+        "smoke_toolbar.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*takeover-*.patch",
+      "smokes": [
+        "smoke_takeover.py",
+        "smoke_warning_page.py",
+        "smoke_scam_guards.py"
+      ]
+    },
+    {
+      "glob": "boring-core/patches/*welcome-first-run*.patch",
+      "smokes": [
+        "smoke_welcome.py",
+        "smoke_small_batch.py"
+      ]
+    }
+  ]
+}

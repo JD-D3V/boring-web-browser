@@ -4,6 +4,7 @@
 import ctypes
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -124,6 +125,7 @@ class LaunchIsolationTest(unittest.TestCase):
 
     def test_suite_reports_blocked_native_checks_as_incomplete(self):
         with (
+            tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(
                 smoke_all,
                 "CHECKS",
@@ -136,10 +138,41 @@ class LaunchIsolationTest(unittest.TestCase):
             mock.patch("builtins.print") as printed,
         ):
             run.return_value.returncode = 0
-            self.assertEqual(smoke_all.main(), 1)
+            self.assertEqual(
+                smoke_all.main(["--include-headful", "--out-dir", tmp]), 1
+            )
         run.assert_called_once()
         self.assertTrue(run.call_args.args[0][1].endswith("smoke_scam.py"))
         self.assertIn("blocked", str(printed.call_args_list).lower())
+
+    def test_headless_default_skips_native_checks_and_strips_headful_env(self):
+        os.environ["BORING_ALLOW_HEADFUL"] = "1"
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(
+                smoke_all,
+                "CHECKS",
+                [
+                    ("native check", "smoke_tabs.py"),
+                    ("hybrid check", "smoke_colours.py"),
+                    ("headless check", "smoke_scam.py"),
+                ],
+            ),
+            mock.patch.object(smoke_all.subprocess, "run") as run,
+            mock.patch("builtins.print") as printed,
+        ):
+            run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+            self.assertEqual(smoke_all.main(["--out-dir", tmp, "--serial"]), 0)
+        self.assertEqual(
+            [Path(c.args[0][1]).name for c in run.call_args_list],
+            ["smoke_colours.py", "smoke_scam.py"],
+        )
+        for call in run.call_args_list:
+            self.assertNotIn("BORING_ALLOW_HEADFUL", call.kwargs["env"])
+        output = str(printed.call_args_list).lower()
+        self.assertNotIn("smoke_tabs.py", output)
+        self.assertNotIn("[blocked", output)
+        self.assertIn("0 failed/blocked", output)
 
 
 class ProbeReportTest(unittest.TestCase):

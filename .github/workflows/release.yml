@@ -193,14 +193,19 @@ jobs:
 
       # cmd does not stop at the first failing line and reports only the
       # last one, so every line that can fail says so itself.
+      # Invoke ninja directly through joblock.py (which routes through
+      # ninja_guard.py to third_party\ninja\ninja.exe) instead of build.py --ci,
+      # avoiding build.py's hardcoded 3.5-hour timeout and avoiding running
+      # package.py twice before signing.
       - name: Build
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           set TMP=E:\tmp
           set TEMP=E:\tmp
-          cd /d %UNG% || exit /b 1
-          python "%LOCK%" --owner "%LOCK_OWNER%" --job "ninja build" -- python3 build.py --ci || exit /b 1
+          set DEPOT_TOOLS_WIN_TOOLCHAIN=0
+          cd /d %UNG%\build\src || exit /b 1
+          python "%LOCK%" --owner "%LOCK_OWNER%" --job "ninja build" -- ninja -C out\Default chrome chromedriver mini_installer || exit /b 1
 
       - name: Check the build produced what it should have
         shell: pwsh

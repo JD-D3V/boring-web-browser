@@ -18,23 +18,20 @@ Usage: python -m pytest boring-core/tools/tests/test_quad9_answer.py -s
 
 import os
 import random
-import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import unittest
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(TESTS)
 CORE = os.path.dirname(TOOLS)
 SCAM = os.path.join(CORE, "components", "boring", "scam")
-VCVARS = (
-    r"C:\Program Files\Microsoft Visual Studio\2022\Community"
-    r"\VC\Auxiliary\Build\vcvars64.bat"
-)
-sys.path.insert(0, TOOLS)
+for _p in (TOOLS, TESTS):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+import _probe_cache  # noqa: E402
 import quad9_wire as wire  # noqa: E402
 
 BLOCKED = "blocked"
@@ -44,37 +41,18 @@ INVALID = "invalid"
 
 class Quad9Parser(unittest.TestCase):
     exe = None
-    workdir = None
 
     @classmethod
     def setUpClass(cls):
-        if not os.path.exists(VCVARS):
-            raise unittest.SkipTest("Visual Studio 2022 is not installed here")
-        cls.workdir = tempfile.mkdtemp(prefix="quad9-", dir=os.environ.get("TMP"))
-        exe = os.path.join(cls.workdir, "quad9_probe.exe")
-        bat = os.path.join(cls.workdir, "build.bat")
-        with open(bat, "w") as f:
-            f.write(
-                "@echo off\n"
-                f'call "{VCVARS}" >nul\n'
-                f'cd /d "{cls.workdir}"\n'
-                "cl /nologo /EHsc /std:c++20 /W3 /O1 "
-                f'/I "{CORE}" /Fe"{exe}" '
-                f'"{os.path.join(TESTS, "quad9_probe.cc")}" '
-                f'"{os.path.join(SCAM, "quad9_answer.cc")}"\n'
-            )
-        done = subprocess.run(
-            ["cmd", "/c", bat], capture_output=True, text=True, timeout=300
+        cls.exe = _probe_cache.build_probe(
+            "quad9_probe",
+            [
+                os.path.join(TESTS, "quad9_probe.cc"),
+                os.path.join(SCAM, "quad9_answer.cc"),
+            ],
+            include_dirs=[CORE],
         )
-        if done.returncode != 0 or not os.path.exists(exe):
-            raise AssertionError("probe did not compile:\n" + done.stdout + done.stderr)
-        cls.exe = exe
         cls.caps = wire.captures()
-
-    @classmethod
-    def tearDownClass(cls):
-        if cls.workdir:
-            shutil.rmtree(cls.workdir, ignore_errors=True)
 
     def run_lines(self, lines):
         done = subprocess.run(

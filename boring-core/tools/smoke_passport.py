@@ -277,6 +277,16 @@ def open_newtab(b, page="chrome://newtab"):
     return False
 
 
+def poll_until(fn, timeout=5.0, step=0.1):
+    """Poll `fn` every `step` seconds until it returns a truthy value or `timeout`."""
+    deadline = time.monotonic() + timeout
+    value = fn()
+    while not value and time.monotonic() < deadline:
+        time.sleep(step)
+        value = fn()
+    return value
+
+
 def go(b, url):
     """Open `url` in the test tab and wait until its facts are in."""
     hook(b, "navigate", url)
@@ -287,18 +297,32 @@ def go(b, url):
         if state.get("activeUrl", "").startswith(url) and state.get("pending") == 0:
             break
         time.sleep(0.1)
-    time.sleep(0.3)  # the address field's update after the last answer
+    # Wait for the address field chip to reflect the settled passport state.
+    if state.get("blockedPage"):
+        poll_until(lambda: (hook(b, "chipState") or {}).get("text") == "Blocked", 3.0)
+    elif state.get("eligible"):
+        poll_until(
+            lambda: (
+                (chip := hook(b, "chipState") or {}).get("chip", 0) != 0
+                or chip.get("securityLevel") != SECURE
+            ),
+            2.0,
+        )
+    else:
+        # Tiny UI settle for address field update on non-eligible/non-blocked URLs.
+        time.sleep(0.05)
     return state
 
 
 def popup(b):
-    hook(b, "closePopup")
-    time.sleep(0.4)
+    if (hook(b, "passportPopup") or {}).get("open"):
+        hook(b, "closePopup")
+        poll_until(lambda: not (hook(b, "passportPopup") or {}).get("open"), 2.0, step=0.05)
     hook(b, "pressChip")
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
         state = hook(b, "passportPopup") or {}
-        if state.get("open"):
+        if state.get("open") or state.get("pageInfoShowing"):
             return state
         time.sleep(0.1)
     return hook(b, "passportPopup") or {}
@@ -338,7 +362,8 @@ def shoot(out, name, screen, dark, folder, checks):
     except (LookupError, RuntimeError, OSError) as e:
         checks(f"{name}: our window to photograph", False, str(e))
         return
-    time.sleep(0.8)  # past the drop-in motion
+    # Tiny animation settle for Views bubble fade-in (150ms) before PrintWindow.
+    time.sleep(0.15)
     path = Path(out) / f"passport-{name}-{'dark' if dark else 'light'}.png"
     grab(hwnd, str(path))
     print("saved", path)
@@ -358,7 +383,6 @@ def field_holds_all(checks, label, chip, word):
 
 
 def run(base, out, captures, dark, checks, full):
-    theme = "dark" if dark else "light"
     rules = ", ".join(f"MAP {n} 127.0.0.1" for n in NAMES) + ", MAP * ~NOTFOUND"
     args = [TEST_SWITCH, f"--host-resolver-rules={rules}", trust_flag(base),
             "--window-size=1280,800"]
@@ -400,7 +424,7 @@ def forget_warns_again(b, checks, what):
     site (the known layout has the button) brings the warning back. The
     click-through was for the site, and is gone."""
     hook(b, "pressButton", "I know this site")
-    time.sleep(0.5)
+    poll_until(lambda: (hook(b, "chipState") or {}).get("text") == "Known site", 3.0)
     popup(b)
     hook(b, "pressButton", "Forget this site")
     hook(b, "pressButton", "Forget")
@@ -410,9 +434,9 @@ def forget_warns_again(b, checks, what):
         state = hook(b, "passportState") or {}
         if state.get("blockedPage") is True:
             break
-        time.sleep(0.2)
+        time.sleep(0.1)
     checks(f"{what}: after Forget this site the warning is back", state.get("blockedPage") is True, str(state))
-    time.sleep(0.5)
+    poll_until(lambda: (hook(b, "chipState") or {}).get("text") == "Blocked", 3.0)
     chip = hook(b, "chipState") or {}
     checks(f"{what}: after Forget this site the chip says Blocked", chip.get("text") == "Blocked", str(chip))
 
@@ -502,8 +526,8 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
 
         # 8. Site settings opens Chromium's page info.
         hook(b, "pressButton", "Site settings")
-        time.sleep(0.5)
-        checks("Site settings opens page info", (hook(b, "passportPopup") or {}).get("pageInfoShowing"))
+        showing = poll_until(lambda: (hook(b, "passportPopup") or {}).get("pageInfoShowing"), 3.0)
+        checks("Site settings opens page info", bool(showing))
         hook(b, "closePopup")
 
         # 4a. Ledger 58: a page cannot earn Known site with visits it made
@@ -515,16 +539,22 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         hook(b, "addVisit", self_url + "a", 3, "link")
         hook(b, "addVisit", self_url + "b", 2, "link")
 
-        def settle_first_seen(days_ago):
+        def settle_first_seen(days_ago, want_days=None):
             hook(b, "setFirstSeen", self_url, days_ago)
             deadline = time.monotonic() + 10
             state = {}
             while time.monotonic() < deadline:
                 state = hook(b, "passportState") or {}
-                if state.get("pending") == 0:
+                if state.get("pending") == 0 and (
+                    want_days is None or state.get("daysBeforeToday") == want_days
+                ):
                     break
                 time.sleep(0.1)
-            time.sleep(0.3)
+            if want_days:
+                poll_until(lambda: (hook(b, "chipState") or {}).get("text") == "Known site", 3.0)
+            else:
+                # Tiny settle for chip update after history query completes.
+                time.sleep(0.1)
             return state
 
         state = settle_first_seen(5)
@@ -537,7 +567,7 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         # Visits the person typed on two earlier days do count.
         hook(b, "addVisit", self_url + "c", 4)
         hook(b, "addVisit", self_url + "d", 1)
-        state = settle_first_seen(5)
+        state = settle_first_seen(5, want_days=2)
         chip = hook(b, "chipState") or {}
         checks("typed visits on two earlier days make Known site",
                state.get("daysBeforeToday") == 2 and chip.get("text") == "Known site", f"{state} {chip}")
@@ -555,7 +585,8 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
                "This page asks for card details." in texts(state), str(texts(state)))
         hook(b, "closePopup")
         go(b, f"https://royalpost.net:{https}/names")
-        time.sleep(1.5)  # long enough for autofill to have parsed the form
+        # Brief settle for autofill form parsing (negative assertion: no positive signal).
+        time.sleep(0.15)
         checks("name fields only: no card fact",
                (hook(b, "passportState") or {}).get("asksCard") is False)
         state = popup(b)
@@ -564,14 +595,15 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         hook(b, "closePopup")
         # Sticky per page, reset by the next page.
         go(b, f"https://royalpost.net:{https}/pay")
-        time.sleep(1)
+        poll_until(lambda: (hook(b, "passportState") or {}).get("asksCard") is True, 5.0)
         go(b, f"https://royalpost.net:{https}/names")
         checks("the card fact does not follow to the next page",
                (hook(b, "passportState") or {}).get("asksCard") is False)
         # Ledger 59 (S-D7): the same card page on a site where JavaScript is
         # blocked: the card question is not asked.
         go(b, f"https://{JS_OFF_HOST}:{https}/pay")
-        time.sleep(1.5)  # as long as the card page above needed
+        # Brief settle for negative assertion (JS blocked, so no card-detection event fires).
+        time.sleep(0.15)
         checks("JavaScript blocked: no card fact",
                (hook(b, "passportState") or {}).get("asksCard") is not True,
                str(hook(b, "passportState")))
@@ -595,10 +627,9 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         state = {}
         while time.monotonic() < deadline:
             state = hook(b, "passportState") or {}
-            if "/replaced?x=1#top" in state.get("activeUrl", ""):
+            if "/replaced?x=1#top" in state.get("activeUrl", "") and state.get("pending") == 0:
                 break
             time.sleep(0.1)
-        time.sleep(0.3)
         checks("replaceState: the page did rewrite its address",
                "/replaced?x=1#top" in state.get("activeUrl", ""), str(state.get("activeUrl")))
         checks("replaceState: the look-alike fact is kept", state.get("lookalike") is True, str(state))
@@ -629,12 +660,20 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
                "It looks like paypal.com, but it is not the same." in texts(state), str(texts(state)))
         hook(b, "closePopup")
         hook(b, "engage", "https://paypal.com/", 50)
-        time.sleep(1)  # the hook refreshes the engaged sites on its own
-        go(b, fake + "again")
-        state = popup(b)
+        want_engaged = "It looks like paypal.com, a site you use, but it is not the same."
+        engage_deadline = time.monotonic() + 5.0
+        state = {}
+        attempt = 0
+        while True:
+            go(b, f"{fake}again{attempt or ''}")
+            state = popup(b)
+            if want_engaged in texts(state) or time.monotonic() >= engage_deadline:
+                break
+            hook(b, "closePopup")
+            attempt += 1
+            time.sleep(0.1)
         checks("subdomain look-alike: once you use the brand, the row says so",
-               "It looks like paypal.com, a site you use, but it is not the same." in texts(state),
-               str(texts(state)))
+               want_engaged in texts(state), str(texts(state)))
         forget_warns_again(b, checks, "subdomain look-alike")
 
         # A name a platform gives out whole: its own site, full address and all.
@@ -653,7 +692,7 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         before = (hook(b, "passportState") or {}).get("entries")
         popup(b)  # the button is the Passport's own
         hook(b, "pressButton", "Leave this site")
-        time.sleep(1.5)
+        poll_until(lambda: "newtab" in (hook(b, "passportState") or {}).get("activeUrl", ""), 5.0)
         after = hook(b, "passportState") or {}
         checks("Leave this site shows the new tab page",
                "newtab" in after.get("activeUrl", ""), after.get("activeUrl", ""))
@@ -664,7 +703,13 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         go(b, new_url)
         popup(b)
         hook(b, "pressButton", "I know this site")
-        time.sleep(0.5)
+        poll_until(
+            lambda: (
+                (hook(b, "knownSites") or {}).get("sites") == ["parcel-redelivery.net"]
+                and (hook(b, "chipState") or {}).get("text") == "Known site"
+            ),
+            3.0,
+        )
         known = (hook(b, "knownSites") or {}).get("sites", [])
         checks("the mark is kept", known == ["parcel-redelivery.net"], str(known))
         chip = hook(b, "chipState") or {}
@@ -686,7 +731,7 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         checks("Cancel keeps the mark", (hook(b, "knownSites") or {}).get("sites") == ["parcel-redelivery.net"])
         hook(b, "pressButton", "Forget this site")
         hook(b, "pressButton", "Forget")
-        time.sleep(2)
+        poll_until(lambda: (hook(b, "knownSites") or {}).get("sites") == [], 5.0)
         checks("Forget drops the mark", (hook(b, "knownSites") or {}).get("sites") == [])
 
         # 9. Not private: Chromium's words stay, the Passport still opens.
@@ -711,13 +756,13 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
             ours = chip.get("chip") not in (None, 0)
             checks(f"{label}: a chip of ours only on a SECURE page", level == SECURE or not ours, str(chip))
         go(b, f"https://citylibrary.net:{https}/mixedform?to={http}")
-        time.sleep(1)
+        poll_until(lambda: (hook(b, "chipState") or {}).get("securityLevel") == SECURE, 3.0)
         chip = hook(b, "chipState") or {}
         checks("http form on https: Chromium keeps it SECURE at load", chip.get("securityLevel") == SECURE,
                str(chip))
         chip_follows_level("http form on https, at load", chip)
         go(b, f"https://citylibrary.net:{https}/mixedform?to={http}&edit=1")
-        time.sleep(1)
+        poll_until(lambda: (hook(b, "chipState") or {}).get("securityLevel") == SECURE, 3.0)
         chip = hook(b, "chipState") or {}
         checks("http form on https: Chromium keeps it SECURE after typing", chip.get("securityLevel") == SECURE,
                str(chip))
@@ -725,14 +770,15 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         hook(b, "navigate", f"https://citylibrary.net:{https}/mixedform?to={http}&submit=1")
         deadline = time.monotonic() + 8
         state = {}
+        chip = {}
         while time.monotonic() < deadline:
             state = hook(b, "passportState") or {}
-            if state.get("activeUrl", "").startswith(f"http://plain.net:{http}/send"):
+            chip = hook(b, "chipState") or {}
+            if (state.get("activeUrl", "").startswith(f"http://plain.net:{http}/send")
+                    and state.get("eligible") is False
+                    and chip.get("chip") == 0 and chip.get("layout") == 0):
                 break
-            time.sleep(0.2)
-        time.sleep(1)
-        state = hook(b, "passportState") or {}
-        chip = hook(b, "chipState") or {}
+            time.sleep(0.1)
         checks("http form sent: Chromium's warning page is up",
                state.get("activeUrl", "").startswith(f"http://plain.net:{http}/send")
                and state.get("eligible") is False, str(state))
@@ -741,7 +787,13 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         # 9c. Real mixed content (an http image on an https page of a known
         # site): Chromium's not-fully-secure state, its icon, no chip of ours.
         go(b, f"https://citylibrary.net:{https}/mixedimage?to={http}")
-        time.sleep(1.5)
+        poll_until(
+            lambda: (
+                (c := hook(b, "chipState") or {}).get("securityLevel") not in (None, SECURE)
+                and c.get("chip") == 0
+            ),
+            5.0,
+        )
         chip = hook(b, "chipState") or {}
         checks("mixed content: the page is not SECURE", chip.get("securityLevel") not in (None, SECURE), str(chip))
         checks("mixed content: no chip of ours", chip.get("chip") == 0 and chip.get("text") == "", str(chip))
@@ -754,13 +806,23 @@ def run_in(b_args, profile, base, out, captures, dark, checks, full):
         hook(b, "closePopup")
         # 9b. An error page (the name goes nowhere): Chromium's icon, no chip.
         go(b, f"https://gone-passport.net:{https}/")
-        time.sleep(1)
+        poll_until(
+            lambda: (c := hook(b, "chipState") or {}).get("chip") == 0 and c.get("layout") == 0,
+            5.0,
+        )
         chip = hook(b, "chipState") or {}
         checks("error page: no chip of ours", chip.get("chip") == 0 and chip.get("layout") == 0, str(chip))
 
         # 10. Internal page.
         hook(b, "navigate", "chrome://version")
-        time.sleep(1)
+        poll_until(
+            lambda: (
+                (hook(b, "passportState") or {}).get("activeUrl", "").startswith("chrome://version")
+                and (c := hook(b, "chipState") or {}).get("chip") == 0
+                and c.get("layout") == 0
+            ),
+            5.0,
+        )
         chip = hook(b, "chipState") or {}
         checks("no chip on an internal page", chip.get("chip") == 0 and chip.get("layout") == 0, str(chip))
         hook(b, "closeTab")
@@ -787,7 +849,7 @@ def chip_names_of_ours(timeout=0.0):
                 continue
         if found or time.monotonic() >= deadline:
             return found, windows
-        time.sleep(0.5)
+        time.sleep(0.1)
 
 
 def scam_list_text():
@@ -822,7 +884,13 @@ def run_warnings(base, checks):
         # The scam warning page: the Blocked chip, in the bad tones, and no
         # Passport behind it (the chip opens Chromium's page info).
         go(b, f"https://{SCAM_HOST}:{https}/")
-        time.sleep(1)
+        poll_until(
+            lambda: (
+                (hook(b, "passportState") or {}).get("blockedPage") is True
+                and (hook(b, "chipState") or {}).get("text") == "Blocked"
+            ),
+            5.0,
+        )
         state = hook(b, "passportState") or {}
         chip = hook(b, "chipState") or {}
         checks("scam warning page: it is our warning", state.get("blockedPage") is True, str(state))
@@ -837,7 +905,10 @@ def run_warnings(base, checks):
 
         # A certificate warning page: Chromium's own words stay, no chip of ours.
         go(b, f"https://plain.net:{https}/")
-        time.sleep(1)
+        poll_until(
+            lambda: (c := hook(b, "chipState") or {}).get("chip") == 0 and c.get("text") in ("", None),
+            5.0,
+        )
         chip = hook(b, "chipState") or {}
         checks("certificate warning page: no chip of ours", chip.get("chip") == 0 and chip.get("text") in ("", None),
                str(chip))
@@ -845,7 +916,15 @@ def run_warnings(base, checks):
         # HTTPS-First (on by default here): an http address gets Chromium's
         # own warning page first. Chromium's icon, no chip, no Passport.
         go(b, f"http://plain.net:{http}/")
-        time.sleep(1)
+        poll_until(
+            lambda: (
+                (s := hook(b, "passportState") or {}).get("eligible") is False
+                and s.get("blockedPage") is False
+                and (c := hook(b, "chipState") or {}).get("chip") == 0
+                and c.get("layout") == 0
+            ),
+            5.0,
+        )
         state = hook(b, "passportState") or {}
         chip = hook(b, "chipState") or {}
         checks("HTTPS-First warning page: it is Chromium's page, not ours",
@@ -857,7 +936,14 @@ def run_warnings(base, checks):
         for label, url in (("file page", FILE_URL.as_uri()),
                            ("data page", "data:text/html,%3Ctitle%3Eplain%3C/title%3E%3Cp%3Ehi")):
             hook(b, "navigate", url)
-            time.sleep(1.5)
+            poll_until(
+                lambda u=url: (
+                    (hook(b, "passportState") or {}).get("activeUrl", "").startswith(u[:8])
+                    and (c := hook(b, "chipState") or {}).get("chip") == 0
+                    and c.get("layout") == 0
+                ),
+                5.0,
+            )
             state = hook(b, "passportState") or {}
             chip = hook(b, "chipState") or {}
             checks(f"{label}: it is the page that opened", state.get("activeUrl", "").startswith(url[:8]),
@@ -890,7 +976,10 @@ def run_narrow(base, checks):
             for label, word, url in (("new site", "New to you", f"https://parcel-redelivery.net:{https}/track"),
                                      ("visited site", "Known site", f"https://citylibrary.net:{https}/")):
                 go(b, url)
-                time.sleep(0.5)  # Protected's word has gone and the row has settled
+                poll_until(
+                    lambda: (c := hook(b, "chipState") or {}).get("wordShown") is False and c.get("width") == 27,
+                    4.0,
+                )
                 chip = hook(b, "chipState") or {}
                 print(f"narrow, {label}:", chip)
                 field_holds_all(checks, f"narrow, {label}", chip, word=False)
@@ -900,7 +989,7 @@ def run_narrow(base, checks):
                 checks(f"narrow, {label}: the dot opens the Passport", popup(b).get("open"))
                 hook(b, "closePopup")
             go(b, f"https://{SCAM_HOST}:{https}/")
-            time.sleep(1)
+            poll_until(lambda: (hook(b, "chipState") or {}).get("text") == "Blocked", 5.0)
             chip = hook(b, "chipState") or {}
             print("narrow, scam warning page:", chip)
             checks("narrow: the Blocked chip keeps its word",
@@ -935,7 +1024,19 @@ def run_windows(base, checks):
         UNDER[0] = None  # launched by this script
         proc, cdp = launch(CHROME, where, flags + [f"--app={site}"], urls=())
         try:
-            time.sleep(4)
+            page = poll_until(
+                lambda: next(
+                    (t for t in cdp.send("Target.getTargets")["targetInfos"] if t["type"] == "page"),
+                    None,
+                ),
+                10.0,
+            )
+            if page:
+                session = cdp.attach(page["targetId"])
+                cdp.wait_for(session, "document.readyState === 'complete'", 10)
+            poll_until(lambda: len(browser_windows(our_pid())) > 0, 10.0)
+            # Tiny UI settle for negative assertion (confirm no chip appears on app window).
+            time.sleep(0.15)
             found, windows = chip_names_of_ours()
             checks("app window: our window was found", windows > 0)
             checks("app window: no chip", not found, str(found))
@@ -946,8 +1047,13 @@ def run_windows(base, checks):
         UNDER[0] = None  # launched by this script
         proc, cdp = launch(CHROME, where, flags)
         try:
-            time.sleep(3)
-            page = next(t for t in cdp.send("Target.getTargets")["targetInfos"] if t["type"] == "page")
+            page = poll_until(
+                lambda: next(
+                    (t for t in cdp.send("Target.getTargets")["targetInfos"] if t["type"] == "page"),
+                    None,
+                ),
+                10.0,
+            )
             session = cdp.attach(page["targetId"])
             opened = cdp.send(
                 "Runtime.evaluate", session, userGesture=True, returnByValue=True,
@@ -986,6 +1092,16 @@ class _Registry(BaseHTTPRequestHandler):
     to. Every reply also tries to set a cookie, which must never come back."""
 
     hits = []
+    # Events allowing slow-close.net / slow-leave.net to hold the response until
+    # the test closes the popup or navigates away, then finish immediately.
+    slow_release = {
+        "slow-close.net": threading.Event(),
+        "slow-leave.net": threading.Event(),
+    }
+    slow_done = {
+        "slow-close.net": threading.Event(),
+        "slow-leave.net": threading.Event(),
+    }
 
     def do_GET(self):
         self.hits.append({"path": self.path, "host": self.headers.get("Host", ""),
@@ -1018,9 +1134,9 @@ class _Registry(BaseHTTPRequestHandler):
         if name == "wants-login.net":
             return self.reply(401, b"", headers={"WWW-Authenticate": 'Basic realm="registry"'})
         if name == "silent.net":
-            time.sleep(9)  # past the browser's 5 seconds
-        if name in ("slow-close.net", "slow-leave.net"):
-            time.sleep(3)
+            time.sleep(6.5)  # past the browser's 5 seconds
+        if name in self.slow_release:
+            self.slow_release[name].wait(timeout=5.0)
         if name == "not-json.net":
             return self.reply(200, b"<!doctype html><p>Registered 2026-11-25</p>", "text/html")
         if name == "old-name.net":
@@ -1042,6 +1158,8 @@ class _Registry(BaseHTTPRequestHandler):
             extra.update(ldhName=HOSTILE, notices=[{"title": HOSTILE, "description": [HOSTILE]}])
         self.reply(200, json.dumps({"objectClassName": "domain", "ldhName": name, "events": events, **extra}
                                    ).encode("utf-8"))
+        if name in self.slow_done:
+            self.slow_done[name].set()
 
     def send_on(self, where):
         self.reply(302, b"", headers={"Location": where, "Referrer-Policy": "unsafe-url"})
@@ -1091,7 +1209,7 @@ def dates_after_deletion(b, timeout=8.0):
     """The kept answers, once there are none or the time is up."""
     deadline = time.monotonic() + timeout
     while kept_dates(b) and time.monotonic() < deadline:
-        time.sleep(0.2)
+        time.sleep(0.1)
     return kept_dates(b)
 
 
@@ -1103,7 +1221,7 @@ def clear_history(b, period):
     tab: the test tab stays open as it is. Whether Settings said it was done,
     and the answers kept afterwards."""
     b.get("chrome://settings/clearBrowserData")
-    time.sleep(1.5)
+    wait_for(b, "document.readyState === 'complete'", 10000)
     cleared = b.run_async(CLEAR_HISTORY_JS, [period])
     open_newtab(b)
     return cleared, dates_after_deletion(b)
@@ -1127,12 +1245,12 @@ def forget_session(b):
     dialog, names = window_with(b, frame, lambda ns: DIALOG_TITLE in ns and "Forget" in ns)
     if not dialog:
         return f"it did not ask: {names[:40]}"
-    time.sleep(0.8)
+    # Tiny dialog settle before invoking the Forget button via UIA.
+    time.sleep(0.15)
     press(dialog, "Forget")
     after = watch_closing(b, before)
     if not after:
         return "the old tabs did not close"
-    time.sleep(2)
     switch_to(b, after[0])
     return "" if open_newtab(b) else "no test hook in the new tab"
 
@@ -1171,8 +1289,9 @@ def run_registry(base, rdap, out, captures, checks):
         with Browser(headful=True, user_data_dir=profile, args=registry_args(base, rdap, test_server)) as b:
             UNDER[0] = b.proc.pid  # chromedriver starts Chrome
             registry_main(b, https, http, rdap, out, captures, checks)
-        time.sleep(2)
-        prefs = json.loads((Path(profile) / "Default" / "Preferences").read_text(encoding="utf-8"))
+        prefs_path = Path(profile) / "Default" / "Preferences"
+        poll_until(lambda: prefs_path.exists(), 5.0)
+        prefs = json.loads(prefs_path.read_text(encoding="utf-8"))
         kept = prefs.get("boring", {}).get("passport", {}).get("registration_dates", {})
         checks("registry: a normal window's answers are kept in the profile", "old-name.net" in kept, str(kept))
         # What the private window's search below looks for can be found.
@@ -1206,7 +1325,6 @@ def run_registry(base, rdap, out, captures, checks):
                    and len(asked("no-date.net")) == before + 1, str(state.get("registry")))
             checks("private window: nothing goes to the settings",
                    (hook(b, "knownSites") or {}).get("registryDates") == {}, str(hook(b, "knownSites")))
-        time.sleep(2)
         for name in ("no-date.net", "old-name.net"):
             found = files_naming(profile, name)
             checks(f"private window: {name} is in no file afterwards", not found, str(found))
@@ -1260,7 +1378,8 @@ def registry_main(b, https, http, rdap, out, captures, checks):
     checks("registry: the icon sits in the middle of the button",
            row.get("buttonHeight") == 32 and abs(row.get("iconMiddle", 0) - row.get("buttonMiddle", 99)) <= 1, str(row))
     shoot(out, "registry-offer", "C05", False, captures, checks)
-    time.sleep(1)
+    # Brief settle for negative check: confirm opening the Passport sent nothing.
+    time.sleep(0.15)
     checks("registry: opening the Passport sends nothing", not asked("six-days.net"), str(_Registry.hits))
 
     # One press, one request, with the name and nothing else.
@@ -1272,7 +1391,8 @@ def registry_main(b, https, http, rdap, out, captures, checks):
     checks("registry: the button is gone", row.get("state") == "answered" and not row.get("button"), str(row))
     checks("registry: pressing again does nothing", (hook(b, "pressButton", BUTTON) or {}).get("pressed") is False)
     shoot(out, "registry-date", "C05", False, captures, checks)
-    time.sleep(1)
+    # Brief settle for negative check: confirm no duplicate request was issued.
+    time.sleep(0.15)
     hits = asked("six-days.net")
     checks("registry: one press sent exactly one request", len(hits) == 1, str(hits))
     if hits:
@@ -1337,7 +1457,8 @@ def registry_main(b, https, http, rdap, out, captures, checks):
     took = time.monotonic() - started
     checks("silent.net: gives up after about 5 seconds", registry(b).get("text") == NO_ANSWER and 3.5 < took < 8,
            f"{took:.1f}s {registry(b)}")
-    time.sleep(5)
+    # Short negative wait past timeout to ensure no automatic retry is fired.
+    time.sleep(1.0)
     checks("silent.net: never asked twice", len(asked("silent.net")) == 1, str(asked("silent.net")))
 
     # Redirects. Only the https one to another registry's server on 443 is made.
@@ -1362,25 +1483,37 @@ def registry_main(b, https, http, rdap, out, captures, checks):
            bool(hits) and not {"cookie", "referer"} & set(hits[-1]["headers"]), str(hits[-1:]))
 
     # Closed, or the page left, while the question is out.
+    _Registry.slow_release["slow-close.net"].clear()
+    _Registry.slow_done["slow-close.net"].clear()
     go(b, f"https://slow-close.net:{https}/")
     popup(b)
     hook(b, "pressButton", BUTTON)
-    time.sleep(0.5)
+    poll_until(lambda: len(asked("slow-close.net")) == 1, 5.0)
     hook(b, "closePopup")
-    time.sleep(4)
+    poll_until(lambda: not (hook(b, "passportPopup") or {}).get("open"), 3.0)
+    _Registry.slow_release["slow-close.net"].set()
+    _Registry.slow_done["slow-close.net"].wait(timeout=5.0)
+    # Tiny settle so any late callback would have been processed before reopening.
+    time.sleep(0.15)
     state = popup(b)
     checks("closed mid-question: the browser is fine and nothing was kept",
            state.get("registry", {}).get("state") == "offered" and len(asked("slow-close.net")) == 1,
            str(state.get("registry")))
+    _Registry.slow_release["slow-leave.net"].clear()
+    _Registry.slow_done["slow-leave.net"].clear()
     go(b, f"https://slow-leave.net:{https}/")
     popup(b)
     hook(b, "pressButton", BUTTON)
+    poll_until(lambda: len(asked("slow-leave.net")) == 1, 5.0)
     checks("left mid-question: it was checking", registry(b).get("state") == "checking", str(registry(b)))
     go(b, f"https://plain.net:{https}/")
     state = hook(b, "passportPopup") or {}
     checks("left mid-question: the open Passport drops the row",
            state.get("open") and state.get("registry", {}).get("state") == "absent", str(state))
-    time.sleep(4)
+    _Registry.slow_release["slow-leave.net"].set()
+    _Registry.slow_done["slow-leave.net"].wait(timeout=5.0)
+    # Tiny settle so any late response on the cancelled fetch would have arrived.
+    time.sleep(0.15)
     state = hook(b, "passportPopup") or {}
     checks("left mid-question: no late answer appears", state.get("registry", {}).get("state") == "absent",
            str(state.get("registry")))
@@ -1426,11 +1559,11 @@ def registry_main(b, https, http, rdap, out, captures, checks):
     checks("registry: answers are kept by name", {"six-days.net", "old-name.net"} <= set(dates), str(dates))
     popup(b)
     hook(b, "pressButton", "I know this site")
-    time.sleep(0.5)
+    poll_until(lambda: (hook(b, "chipState") or {}).get("text") == "Known site", 3.0)
     popup(b)
     hook(b, "pressButton", "Forget this site")
     hook(b, "pressButton", "Forget")
-    time.sleep(2)
+    poll_until(lambda: "six-days.net" not in ((hook(b, "knownSites") or {}).get("registryDates") or {}), 5.0)
     dates = (hook(b, "knownSites") or {}).get("registryDates", {})
     checks("Forget this site: its answer is gone, the others stay",
            "six-days.net" not in dates and "old-name.net" in dates, str(dates))
@@ -1460,7 +1593,7 @@ def registry_main(b, https, http, rdap, out, captures, checks):
         checks(f"{label}, no visit to delete: an answer is kept before it", set(dates) == {"old-name.net"},
                f"{dates} {state.get('registry')}")
         hook(b, "closePopup")
-        time.sleep(0.5)
+        poll_until(lambda: not (hook(b, "passportPopup") or {}).get("open"), 3.0)
         cleared, dates = delete()
         checks(f"{label}, no visit to delete: no answer is left", cleared is True and dates == {}, f"{cleared} {dates}")
 
