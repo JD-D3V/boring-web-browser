@@ -1,25 +1,14 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Known issues · Boring Browser</title><link rel="icon" href="brand.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css"></head>
 <body><a class="skip" href="#main">Skip to content</a><header class="wrap header"><a class="wordmark" href="./"><img src="brand.svg" width="36" height="36" alt="">boring browser</a><nav aria-label="Main navigation"><a href="index.html#download">Download</a><a href="index.html#details">Before you try it</a><a href="privacy.html">Privacy &amp; notices</a></nav></header>
-<main id="main" class="wrap prose"><p class="eyebrow">RELEASE 4 / KNOWN ISSUES</p><h1>Known issues.</h1><p class="notice">Release 4 · @@R4_DATE@@. Boring Browser 4 on Chromium 158.0.8127.107, Windows x64.</p>
-<!-- R4 CHECK: draft written while the .107 compile ran. Re-read every line against the final build's tests:
-     Install: the fresh install line is the FRESH_INSTALL field (clean Sandbox run of the 158.0.8127.107.1 installer; Release 3's said "installs for the current user ... Uninstalling removes the program, the shortcuts and the entry").
-     Updates: the UPDATE_TEST field is the Sandbox update from Release 3. The "may show a Windows warning" line is Release 3's; keep it only if the Release 4 test still served the update from the same PC.
-     Lists floor: LEDGER-r4 item 16, smoke_lists on the final build. Scam list in lists releases: tag "lists" of 2026-12-01 carries scamlist.txt.
-     Icon requests: net_audit scenario pages; Image Search and AI Mode: net_audit scenario google and smoke_app_menu (commit 3306e08).
-     Forget files: item 17, smoke_forget disk part (last session, recently closed with the encrypted copies, this session's tab groups; groups from before stay).
-     Pointer lock: still untested? Check the .107 window pass.
-     Registration date: item 15; endings without a server from rdap_bootstrap.inc (r4 passport-registry notes: no server for .de .io .co .eu .it .es and others); words in registry_rules.cc.
-     Look-alike: 101 names in lookalike_brands.inc; misses from r4 lookalike-sub notes ("Known misses" and "For later").
-     Split view white chips: Release 3's "still open" line; check whether the alignment round fixed it before keeping it.
-     r4-fill-fields.py removes these notes when run with its checked flag. -->
+<main id="main" class="wrap prose"><p class="eyebrow">RELEASE 4 / KNOWN ISSUES</p><h1>Known issues.</h1><p class="notice">Release 4 · 15 December 2026. Boring Browser 4 on Chromium 158.0.8127.107, Windows x64.</p>
 <h2>Install</h2><ul>
 <li>The installer is not signed. SmartScreen will show “Windows protected your PC”. Do not turn SmartScreen or Defender off to get past it.</li>
-<li>@@R4_FRESH_INSTALL@@</li>
+<li>Tested on a clean Windows 11 24H2 (build 26100.10251) in Windows Sandbox (25 checks, 0 fail): installs for the current user, into your own AppData folder, adds Start menu and desktop shortcuts and an entry in Installed apps, passes ad-block, scam-warning and sandbox smokes on the installed copy, and uninstalling removes the program, the shortcuts and the entry.</li>
 <li>Uninstalling leaves your profile behind: bookmarks, history and settings stay in <code>%LOCALAPPDATA%\BoringBrowser\User Data</code>. Delete that folder to remove them.</li>
 </ul>
 <h2>Updates</h2><ul>
-<li>@@R4_UPDATE_TEST@@</li>
+<li>Updating from release 3 to release 4 was tested in Windows Sandbox on clean Windows 11 24H2 (build 26100.10251) from a test feed on the same machine and passed (one run, 54 checks, 0 fail, setup exit 0): the check, prompt, download, signature check and install worked, the updated browser reports Chromium 158.0.8127.107, saved settings and open tabs carried over, and an altered or wrongly signed update was refused.</li>
 <li>Updating from release 2 to release 3 was tested in Windows Sandbox on the final build of release 3, from a test feed on the same machine, and passed (one run, 51 checks). An altered update, or one signed by another key, was refused.</li>
 <li>If an update does not install, download the new version from the site and run it; your settings are kept.</li>
 <li>Only installed copies update. A copy run from the zip does not; install a new release yourself.</li>
@@ -86,5 +75,7 @@
 <li>A remote summary provider receives the page text. Use a local one, or none, for private pages.</li>
 </ul>
 <h2>Not yet</h2><p>A broad scam list, sync, Tor windows, code signing.</p>
-<h2>Found in testing</h2>@@R4_FOUND_IN_TESTING@@
+<h2>Found in testing</h2><p>Found after release 3 and fixed before release 4: opening Settings, Search engine asked five search engines for their icons, and opening the password manager asked each site with a saved password for its icon, even with everything under On its own turned off. With Google chosen as the search engine, menus offered Image Search and the browser attempted an AI Mode request at start. All of these are fixed and covered by the release 4 network audit.</p>
+<p>Found in the alignment audit (127 measured items) and fixed or improved before release: off-centre icons, buttons and text across the window, pop-ups, side tabs, Settings and the browser's own pages; letter descenders clipped in the Bar at 125% to 200% scale; the Extensions menu opening 44 pixels too short on first open; the Customize panel starting scrolled down; and the side tab list opening one tab high when started with several addresses.</p>
+<p>Found when moving to Chromium 158.0.8127.107 and fixed before release: Chromium flipped its mouse-movement drag threshold check off by default; release 4 keeps it on and checks it in the smoke suite.</p>
 </main><footer class="wrap"><a href="index.html">Back to Boring Browser</a><span>Independent project by JD · Release 4</span></footer></body></html>

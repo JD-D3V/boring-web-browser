@@ -4,10 +4,6 @@ A plain, private Windows browser. It is Chromium's engine, de-Googled by
 ungoogled-chromium, with a small patch layer on top for blocking, privacy
 defaults and a calmer UI. It is not a new engine.
 
-<!-- R4 CHECK: draft written while the .107 compile ran. Sources: LEDGER-r4 items 15 to 18, 21, 22;
-     r4 build progress158.md and progress107.md; Google's Stable update post of 2026-12-01 says
-     "This update includes 229 security fixes". r4-fill-fields.py removes these notes when run with its checked flag. -->
-
 ## Release 4
 
 - Chromium 158.0.8127.107, via ungoogled-chromium 158.0.8127.107-1.1.
@@ -16,7 +12,7 @@ defaults and a calmer UI. It is not a new engine.
   SHA-256 from the release page instead.
 - Downloads: the [release 4 page](https://github.com/JD-D3V/boring-web-browser/releases/tag/v158.0.8127.107.1),
   with the installer, the zip and `SHA256SUMS.txt`.
-- Installer SHA-256: `@@R4_SHA256_INSTALLER@@`
+- Installer SHA-256: `5182f4b67eb027f43743f1faf5c70c64afe79b716fa98efdb6eca55bca92221c`
 
 New in release 4:
 
@@ -181,7 +177,7 @@ Protection page.
 | --- | --- |
 | Blink, V8, the sandbox, site isolation | Chromium, untouched |
 | De-Googling | [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium) |
-| `boring-core/patches/` (@@R4_PATCH_COUNT@@ patches) | Ours. UI shape, settings, new pages, privacy defaults, packaging |
+| `boring-core/patches/` (108 patches) | Ours. UI shape, settings, new pages, privacy defaults, packaging |
 | `boring-core/components/boring/` | Ours. Blocking, per-site blocking off, Protection page, new tab, welcome, reader, summaries, tracking parameters, updater glue, Chrome and Edge import, store helper setup, accounts, the Passport's rules and its registration date check, Earlier tabs' list |
 | `boring-core/chromium_src/` | Ours. Files copied into the Chromium tree: the Bar, the Passport, the Shelf, Earlier tabs, the accounts button, colours and icons |
 | Store helper | [chromium-web-store](https://github.com/NeverDecaf/chromium-web-store) by NeverDecaf, bundled with its self-update address removed and its check interval set to 5 hours |
@@ -220,20 +216,17 @@ about 100 GB free on an SSD.
 4. Run a headless smoke check, for example
    `python boring-core/tools/smoke_scam.py`.
 
-The full suite (`python boring-core/tools/smoke_all.py`) includes native
-Windows checks. In a dedicated Windows test session, set
-`BORING_ALLOW_HEADFUL=1` before running the suite or native capture tools.
-Native browser windows can take focus even when positioned off screen.
-Without that opt-in, the suite runs headless checks, reports native checks
-as blocked, and returns a failing status. Build and release CI also require
-that opt-in in their test session to complete the full suite.
+The headless smoke suite (`python boring-core/tools/smoke_all.py`) runs
+headless checks in parallel (`--jobs 6` by default) and skips native
+Windows checks unless you opt in. For real-window checks, run
+`python boring-core/tools/run_window_pass.py` or pass `--include-headful`
+to `smoke_all.py` in a dedicated Windows test session with
+`BORING_ALLOW_HEADFUL=1` set. Native browser windows can take focus even
+when positioned off screen.
 
 More detail is in [docs/portfolio/BUILD.md](docs/portfolio/BUILD.md).
 
 ## Screenshots
-
-<!-- R4 CHECK: fresh pictures of the Release 4 build would go here, in place of the four below
-     (same names in docs/portfolio/images, new profile, Soft white). Until then the text says Release 3. -->
 
 Captured from the Release 3 build (Chromium 157.0.8103.50) on a new
 profile, in the Soft white Look.

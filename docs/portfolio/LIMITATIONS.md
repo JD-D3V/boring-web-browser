@@ -2,21 +2,11 @@
 
 What this release does not do, or has not proven yet.
 
-<!-- R4 CHECK: draft written while the .107 compile ran. The tested paragraph and the update
-     sentence are filled from the final build's results (unit suite, smoke_all, window pass,
-     net_audit, Sandbox install and update). The "Not tested" paragraph is Release 3's: check it
-     against the .107 window pass (pointer lock, hover, full screen with side tabs) and whether the
-     challenge-loop check ran again (r4 LEDGER item 2 measured on .38; Release 4 changed
-     fingerprint-uniform.patch: cpuPerformance follows the core count). Speed and memory: progress107.md
-     "[forget] Start and memory" (.88 build beside the public Release 3 zip; a quiet-machine rerun was
-     asked for before numbers are published, so no numbers here). r4-fill-fields.py removes these
-     notes when run with its checked flag. -->
-
 ## What was tested
 
 Release 4 is built on Chromium 158.0.8127.107.
 
-@@R4_WHAT_WAS_TESTED@@
+The test suite passed on the release build on Windows 11 26H2 (build 26300): 1,479 unit tests passed (8 skipped on this PC) and 50 headless smoke checks passed (Widevine is marked n/a). In the real-window pass with windows kept off screen, 34 steps passed and the screen takeover step passed with its pointer-lock check skipped. A network audit (9 runs of 90 seconds each: a control run plus 8 scenarios) saw nothing contacted with everything off, saved accounts, Google as the search engine, or every page of Settings and the browser's own pages with a saved password, and reached only `dns.quad9.net` on default runs (plus `github.com` and `release-assets.githubusercontent.com` during the forced list check). On clean Windows 11 24H2 (build 26100.10251) in Windows Sandbox, both a fresh install of the packaged release 4 installer (25 checks, 0 fail: install, first run, browse, settings persist, ad-block, scam-warning and sandbox smokes, and removal) and an update from release 3 through the browser's own updater (54 checks, 0 fail, setup exit 0: signature checks, settings and open tabs carried over, smokes, and removal) passed.
 
 Not tested: pointer lock, which needs a real person to click. Button hover
 on the toolbar and full screen with side tabs were checked in the code only;
@@ -38,7 +28,7 @@ tampered or wrongly signed installers were refused. Updating from release 2
 to release 3 passed in a Sandbox run on release 3's final build (51
 checks), and after release 3 was published, a clean Sandbox with release 2
 was offered it from the live feed, downloaded it from GitHub and installed
-it. @@R4_UPDATE_TEST@@ If it fails, an out-of-date
+it. Updating from release 3 to release 4 was tested in Windows Sandbox on clean Windows 11 24H2 (build 26100.10251) from a test feed on the same machine and passed (one run, 54 checks, 0 fail, setup exit 0): the check, prompt, download, signature check and install worked, the updated browser reports Chromium 158.0.8127.107, saved settings and open tabs carried over, and an altered or wrongly signed update was refused. If it fails, an out-of-date
 Chromium gets less safe every week, so check the release page yourself.
 
 ## Unsigned
