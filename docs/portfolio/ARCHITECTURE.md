@@ -8,8 +8,8 @@ which is itself a patch set over stock Chromium that strips Google's
 services, telemetry and background calls. Chromium's Blink engine, V8, the
 sandbox and site isolation are all upstream and untouched.
 
-Release 3 base: **Chromium 157.0.8103.50** (ungoogled-chromium tag
-`157.0.8103.50-1.1`). See [LIMITATIONS.md](LIMITATIONS.md).
+Release 4 base: **Chromium 158.0.8127.107** (ungoogled-chromium tag
+`158.0.8127.107-1.1`). See [LIMITATIONS.md](LIMITATIONS.md).
 
 ## The layers
 
@@ -74,7 +74,8 @@ a new upstream version.
 - **List refresh**, `components/boring/lists/list_updater.*`, which
   fetches newer blocking lists about once a week and verifies a signed
   manifest first. Until a newer lists release is published, the browser
-  keeps the lists it shipped with.
+  keeps the lists it shipped with. Every list carries the day it was
+  made, and the browser never goes back to an older one.
 - **UI shape changes**: toolbar, tab shape, omnibox shape, settings page
   layout, colours, icons and the main menu, all applied as patches against
   Chromium's own UI code rather than a bolted-on overlay.
@@ -86,7 +87,11 @@ a new upstream version.
   engagement, and a chip in the location bar), the Shelf side panel, side
   tabs in it, and Earlier tabs (a per-profile service that moves idle tabs
   into a file in the profile and back). None of them makes a network
-  request of its own.
+  request of its own, except the Passport's Check registration date
+  button: one RDAP request for the site's registrable name, sent only
+  when pressed, to the registry IANA's bootstrap file names for the
+  ending (`components/boring/passport/registry_check.*`). The bootstrap
+  file is compiled into the browser and refreshed for each release.
 - **Branding**: the name, icon and colour scheme, applied through
   `branding-resources.patch` and `boring-core/tools/rebrand.py`.
 

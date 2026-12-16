@@ -62,7 +62,7 @@ the project (no marketing language).
    navigation, showing it's a normal, readable settings surface, not
    hiding anything unusual.
 
-9. **Close** (~10s). A title card: release 3, Chromium 157.0.8103.50,
+9. **Close** (~10s). A title card: release 4, Chromium 158.0.8127.107,
    unsigned, link to this repo.
 
 ## What must not be on screen
