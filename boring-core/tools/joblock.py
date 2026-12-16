@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """One writer at a time for the shared Chromium build tree.
 
-Everything that writes into E:\\ung takes this lock first, including a
+Everything that writes into the build tree takes this lock first, including a
 build JD starts by hand at a developer prompt. Two ninja runs against
-one out\\Default corrupt each other quietly, and the damage only shows
+one output dir corrupt each other quietly, and the damage only shows
 up hours later in a half linked chrome.exe.
 
 A ninja command goes through ninja_guard: a bare `ninja` becomes the tree's own
@@ -41,13 +41,33 @@ BUSY_EXIT = 75
 POLL_SECONDS = 5.0
 
 
+DEFAULT_TREE = Path(r"E:\ung-158-107")
+
+
+def _tree_from_upstream_version() -> Path | None:
+    """Read '# tree <path>' from boring-core/UPSTREAM_VERSION if present."""
+    version_file = Path(__file__).resolve().parents[1] / "UPSTREAM_VERSION"
+    if not version_file.is_file():
+        return None
+    for line in version_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith("# tree "):
+            raw = line[len("# tree ") :].strip()
+            if raw:
+                return Path(raw)
+    return None
+
+
 def default_lock_path() -> Path:
     """Where the lock lives, next to the tree it guards."""
     from_env = os.environ.get("BORING_JOBLOCK")
     if from_env:
         return Path(from_env)
+    from_root = os.environ.get("BORING_ROOT")
+    if from_root:
+        return Path(from_root) / "boring-build.lock"
     if os.name == "nt":
-        return Path(r"E:\ung\boring-build.lock")
+        tree = _tree_from_upstream_version() or DEFAULT_TREE
+        return tree / "boring-build.lock"
     return Path(tempfile.gettempdir()) / "boring-build.lock"
 
 
@@ -203,6 +223,38 @@ class JobLock:
         if holder and holder.get("owner") == self.owner and not lease_is_live(holder):
             with contextlib.suppress(OSError):
                 _holder_path(self.path).unlink()
+        _drop(self._fd)
+        os.close(self._fd)
+        self._fd = None
+
+    def hand_over(self, owner: str, job: str, lease: float) -> None:
+        """Pass the tree to a command about to start with --owner OWNER.
+
+        The holder note names OWNER with a short lease BEFORE the operating
+        system lock is dropped, so there is no moment when the tree looks
+        free: anyone else who gets the lock sees a live lease that is not
+        theirs and is refused, while the command, which passes as OWNER,
+        walks straight in. If it never starts, the lease runs out.
+        """
+        if self._fd is None:
+            raise RuntimeError("hand_over without holding the lock")
+        expires = time.time() + float(lease)
+        _holder_path(self.path).write_text(
+            json.dumps(
+                {
+                    "owner": owner,
+                    "job": job,
+                    "pid": os.getpid(),
+                    "host": socket.gethostname(),
+                    "started": datetime.now(UTC).isoformat(timespec="seconds"),
+                    "expires": _iso(expires),
+                    "expires_epoch": expires,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         _drop(self._fd)
         os.close(self._fd)
         self._fd = None

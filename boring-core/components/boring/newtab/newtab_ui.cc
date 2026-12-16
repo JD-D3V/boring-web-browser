@@ -81,7 +81,9 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     --line: var(--color-toolbar-separator, light-dark(#e2dfd9, #2d2d2a));
     --edge: var(--color-boring-edge, light-dark(#8a867d, #77756d));
     --ink: var(--color-toolbar-text, light-dark(#1f1e1c, #ecebe7));
-    --ink2: var(--color-toolbar-button-icon-inactive, light-dark(#5d5a54, #a9a79f));
+    /* Not the inactive icon's colour, which is the same in our windows but a
+       disabled grey in private ones. */
+    --ink2: var(--color-omnibox-text-dimmed, light-dark(#5d5a54, #a9a79f));
     --ok: light-dark(#1a7f55, #4cc38a);
     --bad: light-dark(#a3271c, #ff9a8f);
     --bad-tint: light-dark(#fbe6e3, #3b1c1a);
@@ -98,14 +100,16 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   [hidden] { display: none !important; }
   button { font: inherit; color: inherit; border: 0; background: none;
            padding: 0; cursor: pointer; text-align: start; }
-  /* The account chips (Accounts, below). */
-  .top { align-self: stretch; height: 56px; flex: none; display: flex;
-         align-items: center; justify-content: flex-end; gap: 6px;
-         padding: 0 20px; }
+  /* The account chips (Accounts, below). One row is 56px as drawn: 11 above
+     and below a 34px chip. Chips that do not fit start another row. */
+  .top { align-self: stretch; min-height: 56px; flex: none; display: flex;
+         flex-wrap: wrap; align-items: center; justify-content: flex-end;
+         gap: 6px; padding: 11px 20px; }
   /* boring: Accounts. A chip per account, as drawn (PageNewTab), then Add
      account. The circle colours are set from the script. */
   .chip { height: 34px; display: flex; align-items: center; gap: 9px;
-          padding: 0 12px 0 5px; border-radius: 17px; min-width: 0;
+          padding: 0 12px 0 5px; border-radius: 17px; flex: none;
+          max-width: 100%;
           background: var(--surface); box-shadow: inset 0 0 0 1px var(--line);
           color: var(--ink); text-decoration: none; white-space: nowrap;
           transition: background-color 150ms ease-out,
@@ -115,9 +119,12 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .chip-mark { width: 24px; height: 24px; flex: none; display: grid;
                place-items: center; border-radius: 12px; font-size: 12px;
                font-weight: 600; color: var(--solid-ink); }
-  .chip .name { font-weight: 500; max-width: 160px; overflow: hidden;
-                text-overflow: ellipsis; }
-  .chip .provider { color: var(--ink2); }
+  /* Only a chip wider than the page is cut: first the name, then the
+     company or address. */
+  .chip .name { font-weight: 500; max-width: 160px; flex-shrink: 99;
+                overflow: hidden; text-overflow: ellipsis; }
+  .chip .provider { color: var(--ink2); overflow: hidden;
+                    text-overflow: ellipsis; }
   .chip.add { gap: 6px; padding: 0 12px; background: transparent;
               color: var(--ink2); box-shadow: inset 0 0 0 1px var(--edge); }
   @media (prefers-reduced-motion: reduce) {
@@ -136,9 +143,18 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .label { margin: 0; font-size: 12.5px; font-weight: 500; color: var(--ink2); }
   .edit { font-size: 12.5px; color: var(--ink2); border-radius: 5px; }
   @media (hover: hover) { .edit:hover { color: var(--ink); } }
-  .shortcuts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* As wide as the heading above and the list below: one, two or three tiles
+     share the whole row, and from four on there are four to a row and the
+     rest stand under the first ones. data-sites is set by the script. */
+  .shortcuts { --columns: 4; display: grid;
+               grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
                gap: 10px; margin: 0; padding: 0; list-style: none; }
-  .shortcuts li { position: relative; min-width: 0; }
+  .shortcuts[data-sites="1"] { --columns: 1; }
+  .shortcuts[data-sites="2"] { --columns: 2; }
+  .shortcuts[data-sites="3"] { --columns: 3; }
+  .shortcuts li { position: relative; }
+  /* Add a site is a row of its own there, so Edit moves no tile. */
+  .shortcuts[data-sites] .add-cell { grid-column: 1 / -1; }
   /* Tiles arrive once per page load, a few ms apart. */
   @keyframes tile-in { from { opacity: 0; transform: translateY(6px); } }
   @keyframes tile-fade { from { opacity: 0; } }
@@ -147,7 +163,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .shortcut { width: 100%; height: 52px; display: flex; align-items: center;
               gap: 12px; padding: 0 12px; border-radius: 9px;
               text-decoration: none; color: var(--ink);
-              background: var(--surface); box-shadow: inset 0 0 0 1px var(--edge);
+              background: var(--surface); box-shadow: 0 0 0 1px var(--line);
               transition: background-color 150ms ease-out,
                           transform 120ms ease-out; }
   .shortcut:active { transform: scale(0.98); }
@@ -159,16 +175,20 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .shortcut .name { min-width: 0; overflow: hidden; text-overflow: ellipsis;
                     white-space: nowrap; font-weight: 500; }
   .shortcut.add { color: var(--ink2); background: transparent;
-                  box-shadow: inset 0 0 0 1px var(--edge); }
+                  box-shadow: 0 0 0 1px var(--edge); }
   /* Remove and Add a site show while editing; Add a site also shows when
-     there is nothing pinned, so the grid is never an empty box. */
+     there is nothing pinned, so the grid is never an empty box. Its whole
+     cell goes, or the grid would keep its place and a gap. */
   .pinned:not(.editing) .remove,
-  .pinned:not(.editing):not(.empty) .shortcut.add { display: none; }
-  .remove { position: absolute; top: -8px; right: -8px; width: 24px;
-            height: 24px; border-radius: 12px; display: grid;
+  .pinned:not(.editing):not(.empty) .add-cell { display: none; }
+  /* 6 past the tile with its ring, of the 10 to the next one: never on the
+     tile beside or above. It is pressed 4 further out all round. */
+  .remove { position: absolute; top: -5px; right: -5px; width: 20px;
+            height: 20px; border-radius: 10px; display: grid;
             place-items: center; line-height: 1; color: var(--ink2);
             background: var(--surface); box-shadow: 0 0 0 1px var(--line);
             transition: transform 120ms ease-out; }
+  .remove::after { content: ""; position: absolute; inset: -4px; }
   .remove:active { transform: scale(0.92); }
   @media (hover: hover) { .remove:hover { color: var(--ink); } }
   .editor { display: grid; gap: 10px; padding: 16px 18px;
@@ -212,7 +232,8 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .protection.off svg { color: var(--bad); }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (max-width: 560px) {
-    .shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .shortcuts, .shortcuts[data-sites="3"] { --columns: 2; }
+    .shortcuts[data-sites="3"] .add-cell { grid-column: auto; }
   }
   @media (prefers-reduced-motion: reduce) {
     .shortcut, .remove, .primary, .secondary { transition: none; }
@@ -294,6 +315,8 @@ function glyph(d, size) {
   svg.append(path);
   return svg;
 }
+var PLUS_ICON = 'M12 5v14M5 12h14';
+var CROSS_ICON = 'M6.5 6.5l11 11M17.5 6.5l-11 11';
 
 var shortcutCount = 0;
 var tilesShown = false;
@@ -307,6 +330,9 @@ function showShortcuts(list) {
   ul.classList.toggle('appear', !tilesShown);
   tilesShown = true;
   el('pinned').classList.toggle('empty', list.length === 0);
+  // Fewer than a full row: the tiles share it. Add a site alone is one too.
+  if (list.length < 4) ul.dataset.sites = list.length || 1;
+  else delete ul.dataset.sites;
   list.forEach(function(item, index) {
     var li = node('li');
     li.style.setProperty('--i', index);
@@ -316,8 +342,9 @@ function showShortcuts(list) {
     a.append(node('span', 'shortcut-mark', (name || '?').charAt(0).toUpperCase()),
              node('span', 'name', name));
     a.setAttribute('aria-label', name);
-    var remove = node('button', 'remove', '×');
+    var remove = node('button', 'remove');
     remove.type = 'button';
+    remove.append(glyph(CROSS_ICON, 14));
     remove.setAttribute('aria-label', 'Remove ' + name);
     remove.addEventListener('click', function() {
       chrome.send('removeShortcut', [index]);
@@ -326,13 +353,14 @@ function showShortcuts(list) {
     ul.append(li);
   });
   if (list.length < 8) {
-    var li = node('li');
+    var li = node('li', 'add-cell');
     li.style.setProperty('--i', list.length);
     var add = node('button', 'shortcut add');
     add.type = 'button';
     add.id = 'add-open';
-    add.append(node('span', 'shortcut-mark', '+'),
-               node('span', 'name', 'Add a site'));
+    var mark = node('span', 'shortcut-mark');
+    mark.append(glyph(PLUS_ICON, 14));
+    add.append(mark, node('span', 'name', 'Add a site'));
     add.addEventListener('click', openForm);
     li.append(add);
     ul.append(li);
@@ -449,7 +477,6 @@ var ACCOUNT_COLOURS = [
   'var(--color-tab-group-tab-strip-frame-active-purple, light-dark(#6b45b8, #c3a6f5))',
   'var(--color-tab-group-tab-strip-frame-active-orange, light-dark(#9c4700, #f5a35c))'
 ];
-var PLUS_ICON = 'M12 5v14M5 12h14';
 window.loadAccounts = function(list) {
   var row = el('accounts');
   row.replaceChildren();
@@ -847,7 +874,7 @@ class NewTabMessageHandler : public content::WebUIMessageHandler {
     }
     web_ui()->GetWebContents()->OpenURL(
         content::OpenURLParams(account->links.mail, content::Referrer(),
-                               WindowOpenDisposition::CURRENT_TAB,
+                               WindowOpenDisposition::kCurrentTab,
                                ui::PAGE_TRANSITION_AUTO_BOOKMARK,
                                /*is_renderer_initiated=*/false),
         /*navigation_handle_callback=*/{});

@@ -2,6 +2,9 @@
 
 #include "chrome/browser/ui/views/toolbar/boring_accounts_button.h"
 
+#include <algorithm>
+#include <cmath>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -21,8 +24,10 @@
 #include "cc/paint/paint_flags.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "components/boring/accounts/accounts_store.h"
@@ -39,9 +44,12 @@
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/canvas_image_source.h"
 #include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/scoped_canvas.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/animation/ink_drop.h"
 #include "ui/views/background.h"
@@ -51,12 +59,12 @@
 #include "ui/views/controls/button/image_button.h"
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/highlight_path_generator.h"
-#include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
-#include "ui/views/controls/separator.h"
+#include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/style/typography.h"
 #include "ui/views/view.h"
+#include "ui/views/view_class_properties.h"
 #include "ui/views/view_utils.h"
 #include "url/gurl.h"
 
@@ -75,7 +83,6 @@ constexpr int kPanelWidth = 360;
 constexpr int kPanelCorner = 12;
 constexpr int kButtonCircle = 24;
 constexpr int kButtonInitialSize = 12;
-constexpr int kGlyphSize = 18;
 constexpr int kRowCircle = 32;
 constexpr int kRowInitialSize = 13;
 constexpr int kLinkButton = 30;
@@ -108,6 +115,31 @@ gfx::FontList Font(int size, gfx::Font::Weight weight) {
       .DeriveWithWeight(weight);
 }
 
+struct CircleColors {
+  SkColor fill;
+  SkColor ink;
+};
+
+CircleColors ColorsFor(size_t index, const ui::ColorProvider* colors) {
+  if (index == 0) {
+    // The accent, with the text colour the palette made readable on it,
+    // whatever accent was picked.
+    return {colors->GetColor(ui::kColorSysPrimary),
+            colors->GetColor(ui::kColorSysOnPrimary)};
+  }
+  const SkColor fill =
+      colors->GetColor(kGroupCircles[(index - 1) % std::size(kGroupCircles)]);
+  return {fill, color_utils::GetColorWithMaxContrast(fill)};
+}
+
+cc::PaintFlags FillFlags(SkColor fill) {
+  cc::PaintFlags flags;
+  flags.setAntiAlias(true);
+  flags.setStyle(cc::PaintFlags::kFill_Style);
+  flags.setColor(fill);
+  return flags;
+}
+
 // A filled circle with one letter in the middle.
 class InitialSource : public gfx::CanvasImageSource {
  public:
@@ -124,11 +156,7 @@ class InitialSource : public gfx::CanvasImageSource {
 
   void Draw(gfx::Canvas* canvas) override {
     const float radius = size().width() / 2.0f;
-    cc::PaintFlags flags;
-    flags.setAntiAlias(true);
-    flags.setStyle(cc::PaintFlags::kFill_Style);
-    flags.setColor(fill_);
-    canvas->DrawCircle(gfx::PointF(radius, radius), radius, flags);
+    canvas->DrawCircle(gfx::PointF(radius, radius), radius, FillFlags(fill_));
     canvas->DrawStringRectWithFlags(
         initial_, Font(font_size_, gfx::Font::Weight::SEMIBOLD), ink_,
         gfx::Rect(size()), gfx::Canvas::TEXT_ALIGN_CENTER);
@@ -151,24 +179,47 @@ ui::ImageModel InitialImage(std::u16string initial,
       base::BindRepeating(
           [](const std::u16string& initial, size_t index, int diameter,
              int font_size, const ui::ColorProvider* colors) {
-            SkColor fill;
-            SkColor ink;
-            if (index == 0) {
-              // The accent, with the text colour the palette made readable
-              // on it, whatever accent was picked.
-              fill = colors->GetColor(ui::kColorSysPrimary);
-              ink = colors->GetColor(ui::kColorSysOnPrimary);
-            } else {
-              fill = colors->GetColor(
-                  kGroupCircles[(index - 1) % std::size(kGroupCircles)]);
-              ink = color_utils::GetColorWithMaxContrast(fill);
-            }
+            const auto [fill, ink] = ColorsFor(index, colors);
             return gfx::CanvasImageSource::MakeImageSkia<InitialSource>(
                 initial, fill, ink, diameter, font_size);
           },
           std::move(initial), index, diameter, font_size),
       gfx::Size(diameter, diameter));
 }
+
+// The same in a row of the panel. At 125 and 150% a view's edges fall on whole
+// pixels, so it can be a pixel smaller than its picture and cut it flat. This
+// one is drawn on whole pixels, and a pixel smaller there.
+class RowCircle : public views::View {
+  METADATA_HEADER(RowCircle, views::View)
+
+ public:
+  RowCircle(std::u16string initial, size_t index)
+      : initial_(std::move(initial)), index_(index) {
+    SetPreferredSize(gfx::Size(kRowCircle, kRowCircle));
+  }
+
+  // views::View:
+  void OnPaint(gfx::Canvas* canvas) override {
+    const auto [fill, ink] = ColorsFor(index_, GetColorProvider());
+    gfx::ScopedCanvas scoped(canvas);
+    const float scale = canvas->UndoDeviceScaleFactor();
+    const bool whole = scale == std::floor(scale);
+    const float radius = (std::floor(kRowCircle * scale) - (whole ? 0 : 1)) / 2;
+    canvas->DrawCircle(gfx::PointF(radius, radius), radius, FillFlags(fill));
+    canvas->Scale(scale, scale);
+    canvas->DrawStringRectWithFlags(
+        initial_, Font(kRowInitialSize, gfx::Font::Weight::SEMIBOLD), ink,
+        gfx::Rect(kRowCircle, kRowCircle), gfx::Canvas::TEXT_ALIGN_CENTER);
+  }
+
+ private:
+  const std::u16string initial_;
+  const size_t index_;
+};
+
+BEGIN_METADATA(RowCircle)
+END_METADATA
 
 views::Label* AddLabel(views::View* parent,
                        const std::u16string& text,
@@ -183,10 +234,27 @@ views::Label* AddLabel(views::View* parent,
   return label;
 }
 
-void AddRule(views::View* parent) {
-  auto* rule = parent->AddChildView(std::make_unique<views::Separator>());
-  rule->SetColorId(ui::kColorBubbleBorder);
-}
+// The line over a row, inside the row and the same number of pixels over every
+// one. A separator is a view of its own, and at 125% its edges round to one
+// pixel or two, depending on where it falls.
+class RuleAbove : public views::Border {
+ public:
+  RuleAbove() = default;
+
+  // views::Border:
+  void Paint(const views::View& view, gfx::Canvas* canvas) override {
+    gfx::ScopedCanvas scoped(canvas);
+    const float scale = canvas->UndoDeviceScaleFactor();
+    canvas->FillRect(
+        gfx::Rect(static_cast<int>(std::ceil(view.width() * scale)),
+                  std::max(1, static_cast<int>(std::lround(scale)))),
+        view.GetColorProvider()->GetColor(ui::kColorBubbleBorder));
+  }
+  gfx::Insets GetInsets() const override {
+    return gfx::Insets::TLBR(1, 0, 0, 0);
+  }
+  gfx::Size GetMinimumSize() const override { return gfx::Size(1, 1); }
+};
 
 // A 30px square with a 1px ring and a 15px glyph: Mail, Calendar, Files.
 void AddLinkButton(views::View* parent,
@@ -252,10 +320,13 @@ void Describe(views::View* view, std::string* out) {
 
 }  // namespace
 
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(BoringAccountsButton, kElementId);
+
 BoringAccountsButton::BoringAccountsButton(BrowserWindowInterface* browser)
     : ToolbarButton(base::BindRepeating(&BoringAccountsButton::OnPressed,
                                         base::Unretained(this))),
       browser_(browser) {
+  SetProperty(views::kElementIdentifierKey, kElementId);
   SetTooltipText(u"Your accounts");
   GetViewAccessibility().SetName(u"Your accounts");
   GetViewAccessibility().SetHasPopup(ax::mojom::HasPopup::kDialog);
@@ -330,10 +401,16 @@ bool BoringAccountsButton::HandleAccessibleAction(
 void BoringAccountsButton::PaintInitial() {
   const std::vector<Account> accounts = boring::accounts::GetAccounts(
       *browser_->GetProfile()->GetPrefs());
+  // The button keeps the row's size whichever it shows, the row's 20 glyph
+  // (6 round it) or the 24 circle (4 round it).
+  const int image_size = accounts.empty() ? GetIconSize() : kButtonCircle;
+  SetLayoutInsets(gfx::Insets(
+      (GetLayoutConstant(LayoutConstant::kToolbarButtonHeight) - image_size) /
+      2));
   if (accounts.empty()) {
     SetImageModel(views::Button::STATE_NORMAL,
                   ui::ImageModel::FromVectorIcon(
-                      kBoringAccountIcon, kColorToolbarButtonIcon, kGlyphSize));
+                      kBoringAccountIcon, kColorToolbarButtonIcon, image_size));
     return;
   }
   SetImageModel(views::Button::STATE_NORMAL,
@@ -362,8 +439,19 @@ void BoringAccountsButton::ShowPanel() {
       *browser_->GetProfile()->GetPrefs());
   const bool full = accounts.size() >= boring::accounts::kMaxAccounts;
 
+  // In a toolbar too short for the button the panel hangs from the overflow
+  // button, whose menu opened it.
+  views::View* anchor = this;
+  if (!GetVisible()) {
+    if (views::View* overflow =
+            views::ElementTrackerViews::GetInstance()->GetUniqueView(
+                kToolbarOverflowButtonElementId,
+                views::ElementTrackerViews::GetContextForView(this))) {
+      anchor = overflow;
+    }
+  }
   panel_delegate_ = std::make_unique<views::BubbleDialogDelegate>(
-      this, views::BubbleBorder::TOP_RIGHT);
+      anchor, views::BubbleBorder::TOP_RIGHT);
   // The dialog's name for a screen reader; the heading inside shows it.
   panel_delegate_->SetTitle(u"Your accounts");
   panel_delegate_->SetShowTitle(false);
@@ -401,15 +489,14 @@ void BoringAccountsButton::ShowPanel() {
       views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(0, 8)));
   for (size_t i = 0; i < accounts.size(); ++i) {
     const Account& account = accounts[i];
-    AddRule(rows);
     auto* row = rows->AddChildView(std::make_unique<views::View>());
+    row->SetBorder(std::make_unique<RuleAbove>());
     auto* layout = row->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kHorizontal, gfx::Insets(10), 12));
     layout->set_cross_axis_alignment(
         views::BoxLayout::CrossAxisAlignment::kCenter);
-    row->AddChildView(std::make_unique<views::ImageView>(
-        InitialImage(boring::accounts::Initial(account), i, kRowCircle,
-                     kRowInitialSize)));
+    row->AddChildView(std::make_unique<RowCircle>(
+        boring::accounts::Initial(account), i));
     auto* text = row->AddChildView(std::make_unique<views::View>());
     text->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical));
@@ -436,8 +523,8 @@ void BoringAccountsButton::ShowPanel() {
   }
 
   // Add an account: the five companies and Other, three to a row.
-  AddRule(contents.get());
   auto* add = contents->AddChildView(std::make_unique<views::View>());
+  add->SetBorder(std::make_unique<RuleAbove>());
   add->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical,
       gfx::Insets::TLBR(12, 18, 14, 18), 8));
@@ -477,8 +564,8 @@ void BoringAccountsButton::ShowPanel() {
   }
 
   // The footer band, in the page colour, with the panel's bottom corners.
-  AddRule(contents.get());
   auto* footer = contents->AddChildView(std::make_unique<views::View>());
+  footer->SetBorder(std::make_unique<RuleAbove>());
   footer->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(10, 18)));
   footer->SetBackground(views::CreateRoundedRectBackground(
@@ -556,7 +643,7 @@ void BoringAccountsButton::OnAddOther() {
 
 void BoringAccountsButton::OpenInNewTab(const GURL& url) {
   NavigateParams params(browser_, url, ui::PAGE_TRANSITION_AUTO_BOOKMARK);
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.disposition = WindowOpenDisposition::kNewForegroundTab;
   Navigate(&params);
 }
 

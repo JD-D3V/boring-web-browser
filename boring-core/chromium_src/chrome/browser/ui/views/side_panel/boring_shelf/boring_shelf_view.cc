@@ -44,6 +44,11 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
+#include "ui/gfx/canvas.h"
+#include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/scoped_canvas.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/border.h"
 #include "ui/views/controls/scroll_view.h"
@@ -100,6 +105,34 @@ struct SavedRow {
   ShelfItem item;
 };
 
+// The Shelf's edge on the side next to the page: a 1 px line, as drawn, in
+// whole pixels: one at 125% and 150%, as the line under the toolbar has. Not a
+// border with only one side: at 125% that one also colours a strip along the
+// Shelf's foot.
+class ShelfEdge : public views::Border {
+ public:
+  ShelfEdge() { set_color(kColorBoringShelfEdge); }
+
+  // views::Border:
+  void Paint(const views::View& view, gfx::Canvas* canvas) override {
+    gfx::ScopedCanvas scoped(canvas);
+    const float scale = canvas->UndoDeviceScaleFactor();
+    gfx::Rect line = gfx::ScaleToEnclosingRect(view.GetLocalBounds(), scale);
+    const int width = std::max(1, static_cast<int>(scale));
+    if (!base::i18n::IsRTL()) {
+      line.set_x(line.right() - width);
+    }
+    line.set_width(width);
+    canvas->FillRect(line, color().ResolveToSkColor(view.GetColorProvider()));
+  }
+  gfx::Insets GetInsets() const override {
+    return base::i18n::IsRTL() ? gfx::Insets::TLBR(0, 1, 0, 0)
+                               : gfx::Insets::TLBR(0, 0, 0, 1);
+  }
+  gfx::Size GetMinimumSize() const override { return gfx::Size(1, 0); }
+  void OnViewThemeChanged(views::View* view) override { view->SchedulePaint(); }
+};
+
 }  // namespace
 
 BoringShelfView::BoringShelfView(BrowserWindowInterface* browser)
@@ -111,11 +144,7 @@ BoringShelfView::BoringShelfView(BrowserWindowInterface* browser)
   // their own height. Unbounded, it leaves them 0 by 0: nothing is drawn and
   // no tile or row can be pressed.
   ClipHeightTo(0, std::numeric_limits<int>::max());
-  // The Shelf's edge on the side next to the page: a 1 px line, as drawn.
-  const bool rtl = base::i18n::IsRTL();
-  SetBorder(views::CreateSolidSidedBorder(
-      rtl ? gfx::Insets::TLBR(0, 1, 0, 0) : gfx::Insets::TLBR(0, 0, 0, 1),
-      kColorBoringShelfEdge));
+  SetBorder(std::make_unique<ShelfEdge>());
   GetViewAccessibility().SetRole(ax::mojom::Role::kPane);
   GetViewAccessibility().SetName(u"The Shelf");
 
@@ -528,7 +557,7 @@ void BoringShelfView::OpenUrl(const GURL& url, bool switch_to_open_tab) {
     }
   }
   NavigateParams params(browser_, url, ui::PAGE_TRANSITION_AUTO_BOOKMARK);
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.disposition = WindowOpenDisposition::kNewForegroundTab;
   Navigate(&params);
 }
 

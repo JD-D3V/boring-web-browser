@@ -16,6 +16,12 @@
     state call only knows a short fixed list, so this is the one proof.
   - So is the "Set as default PDF viewer" infobar feature (PdfInfoBar),
     which follows the default browser bar on a later start (Q56).
+  - And two that Chromium 158 turned on: the Windows notification that asks
+    to be the default browser again, and the Reading mode chip in the bar.
+  - The drag threshold defence that 158.0.8127.107 turned off stays on: a
+    press, the page moving a frame under the pointer, and a move to the same
+    point start no drag. With the feature turned off by hand the same steps
+    do start one, so the check sees the difference.
 
 What only a real window shows (the app menu rows enabled, the bookmarks
 bar drawn, no restore infobar) is left to the real-window pass.
@@ -106,6 +112,50 @@ def base_name(entry):
     return entry.lstrip("*").split("<")[0].split(":")[0]
 
 
+# A link in a frame; pressing it makes the page move the frame 40 px down.
+DRAG_INNER = (
+    "<body style=margin:0><a id=l href=https://example.invalid/ style=font-size:40px>drag me</a>"
+    "<script>window.drags=0;addEventListener(`dragstart`,()=>{window.drags++});"
+    "addEventListener(`mousedown`,()=>{setTimeout(()=>{"
+    "parent.document.getElementById(`f`).style.top=`140px`},0)});</script>"
+)
+DRAG_PAGE = (
+    "data:text/html,<body style='margin:0'><iframe id=f style='position:absolute;"
+    "top:100px;left:100px;width:400px;height:200px;border:0' srcdoc='" + DRAG_INNER + "'></iframe>"
+)
+
+
+def drags_without_moving(b):
+    """Press the link, let the page move its frame, move the mouse to the same
+    point. Returns (dragstart count, frame moved)."""
+
+    def mouse(kind, x, y, buttons):
+        params = {"type": kind, "x": x, "y": y, "buttons": buttons}
+        if kind != "mouseMoved" or buttons:
+            params["button"] = "left"
+        if kind in ("mousePressed", "mouseReleased"):
+            params["clickCount"] = 1
+        b._req("POST", f"/session/{b.sid}/goog/cdp/execute",
+               {"cmd": "Input.dispatchMouseEvent", "params": params})
+
+    b.get(DRAG_PAGE)
+    wait_for(b, "(function(){var f=document.getElementById('f');"
+                "return !!(f && f.contentDocument && f.contentDocument.getElementById('l'));})()",
+             10000)
+    x, y = b.run("var f=document.getElementById('f');"
+                 "var r=f.contentDocument.getElementById('l').getBoundingClientRect();"
+                 "var o=f.getBoundingClientRect();return [o.x+r.x+r.width/2, o.y+r.y+r.height/2]")
+    mouse("mouseMoved", x, y, 0)
+    mouse("mousePressed", x, y, 1)
+    moved = wait_for(b, "document.getElementById('f').style.top === '140px'", 5000)
+    time.sleep(0.3)
+    mouse("mouseMoved", x, y, 1)
+    time.sleep(0.5)
+    drags = b.run("return document.getElementById('f').contentWindow.drags")
+    mouse("mouseReleased", x, y, 0)
+    return drags, moved
+
+
 def main():
     failures = []
 
@@ -117,13 +167,13 @@ def main():
     tmp = os.environ.get("TMP") or None
     ids = list(TOGGLES)
 
-    with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp) as profile:
+    with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp, ignore_cleanup_errors=True) as profile:
         with Browser(user_data_dir=profile) as b:
             # --- 118: Protection switches -----------------------------------
             b.get("chrome://settings/protection")
             wait_for(b, "document.readyState === 'complete'", 10000)
             found = wait_for(
-                b, FIND + "; (function(){var t = find(document, "
+                b, "(function(){" + FIND + "var t = find(document, "
                 "'settings-toggle-button#stopTakeoversToggle'); return t && t.pref;})()",
                 15000)
             check("protection: the switches get their prefs", found)
@@ -149,15 +199,16 @@ def main():
                   after is (not before), f"{before} -> {after}")
             b.run_async(SET_PREF, [key, before])
             moved = wait_for(
-                b, FIND + "find(document, 'settings-toggle-button#stopTakeoversToggle')"
-                f".checked === {'true' if before else 'false'}", 5000)
+                b, "(function(){" + FIND
+                + "return find(document, 'settings-toggle-button#stopTakeoversToggle')"
+                f".checked === {'true' if before else 'false'};}})()", 5000)
             check("protection: a pref changed elsewhere moves the switch", moved)
 
             # --- 118: Page summaries note -----------------------------------
             b.get("chrome://settings/summaries")
             wait_for(b, "document.readyState === 'complete'", 10000)
             has_note = wait_for(
-                b, FIND + "(function(){var n = find(document, 'boring-summaries-page');"
+                b, "(function(){" + FIND + "var n = find(document, 'boring-summaries-page');"
                 "var box = n && n.shadowRoot.querySelector('.boring-information');"
                 "return box && box.textContent.trim().length > 0;})()", 15000)
             note = b.run(FIND + "var n = find(document, 'boring-summaries-page');"
@@ -184,8 +235,18 @@ def main():
             for name in ("UseActionsForBrowserCommands", "ExtensionsPinnedByDefault",
                          "NtpSimplificationBookmarkBar", "SessionRestoreInfobar",
                          "IPH_VerticalTabsExpandOnHoverFeature", "ContextualTasks",
-                         "SeparateDefaultAndPinPrompt", "PdfInfoBar"):
+                         "SeparateDefaultAndPinPrompt", "PdfInfoBar",
+                         "DefaultBrowserChangedOsNotification",
+                         "ReadAnythingOmniboxChip"):
                 check(f"command line: {name} is off", name in disabled, cl[-400:])
+            enabled = feature_list(cl, "--enable-features")
+            check("command line: DragThresholdRequiresMouseMovement is on",
+                  "DragThresholdRequiresMouseMovement" in enabled
+                  and "DragThresholdRequiresMouseMovement" not in disabled, cl[-400:])
+            drags, moved = drags_without_moving(b)
+            check("drag threshold: the page moved the frame under the pointer", moved)
+            check("drag threshold: no drag without moving the mouse", drags == 0,
+                  f"{drags} dragstart")
 
         time.sleep(1.0)
         prefs_path = os.path.join(profile, "Default", "Preferences")
@@ -203,9 +264,11 @@ def main():
         check("fresh profile: bookmarks bar not turned off", show in (None, True), str(show))
 
     # --- 113: asked for on the command line, still off ----------------------
-    with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp) as profile:
+    with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp, ignore_cleanup_errors=True) as profile:
         with Browser(user_data_dir=profile,
                      args=["--enable-features=ContextualTasks,ContextualTasksSidePanel,"
+                           "ContextualTasksRearchitecture,"
+                           "ContextualTasksSidePanelRearchitecture,"
                            "UseActionsForBrowserCommands,ExtensionsPinnedByDefault"]) as b:
             b.get("chrome://version")
             wait_for(b, "document.readyState === 'complete'", 10000)
@@ -213,6 +276,8 @@ def main():
             enabled = feature_list(cl, "--enable-features")
             disabled = feature_list(cl, "--disable-features")
             for name in ("ContextualTasks", "ContextualTasksSidePanel",
+                         "ContextualTasksRearchitecture",
+                         "ContextualTasksSidePanelRearchitecture",
                          "UseActionsForBrowserCommands"):
                 check(f"forced on: {name} still off",
                       name not in enabled and name in disabled, cl[-400:])
@@ -228,7 +293,7 @@ def main():
                   not app, f"{url} {body!r}")
 
     # --- 127: "*Name" (use the default), a trial or params, still off -------
-    with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp) as profile:
+    with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp, ignore_cleanup_errors=True) as profile:
         with Browser(user_data_dir=profile,
                      args=["--disable-features=*UseActionsForBrowserCommands,"
                            "AppMenuGlowUp<Trial",
@@ -246,6 +311,14 @@ def main():
                       not [e for e in enabled if base_name(e) == name]
                       and [e for e in disabled if base_name(e) == name] == [name],
                       cl[-400:])
+
+    # --- the drag check sees the difference -----------------------------------
+    with tempfile.TemporaryDirectory(prefix="r3-fixes-", dir=tmp, ignore_cleanup_errors=True) as profile:
+        with Browser(user_data_dir=profile,
+                     args=["--disable-features=DragThresholdRequiresMouseMovement"]) as b:
+            drags, moved = drags_without_moving(b)
+            check("drag threshold off by hand: the same steps start a drag",
+                  moved and drags == 1, f"moved {moved}, {drags} dragstart")
 
     print("FAILED: " + ", ".join(failures) if failures else "ALL PASS")
     return 1 if failures else 0

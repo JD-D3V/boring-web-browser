@@ -55,9 +55,17 @@ What it asserts (nothing is asserted that was not looked at):
      the side list with no tab in the top 40 DIP band, or the top row with
      no list, never both; no tab is lost; every tab but the open one is
      named once in UI Automation.
-Not checked here: the pinned grid (four tiles to a row; a tab cannot be
-pinned without input and no pin hook exists), the group heading row. The
-Earlier section is checked by smoke_earlier.py (scenario_side).
+ 12. Places and sizes (run_places, check_wide, check_narrow), with four
+     pinned tabs, a group of two and two loose tabs, from UI Automation
+     bounds and our window's own pixels. Wide: the tiles are one width and
+     end where the tab rows end; 8 DIP under Pinned, 6 under Open tabs and
+     the group's label, 18 between the sections; the label is 22 high; the
+     group's line is under the label's leading edge and touches its tabs;
+     no line under the Shelf button, which is filled with its icon on its
+     middle; the New tab row's plus and shortcut are level with its words.
+     Narrow: the group is a filled 32 by 26 chip with its arrow; New tab
+     stays at the foot, outlined, with its plus on its middle.
+The Earlier section is checked by smoke_earlier.py (scenario_side).
 
 Usage: python boring-core/tools/smoke_sidetabs.py [--out DIR] [--captures DIR]
 """
@@ -69,10 +77,12 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import page_checks
+import strip_checks
 from capture_native import frame_window, grab
 from drive import CHROME, Browser
 from smoke_local import Checks
@@ -141,6 +151,7 @@ def shortcut_of(under, name):
     The shortcut a button draws is inside the button, so it is not a name of
     its own; the button carries it as its key shortcut."""
     import ctypes
+
     from smoke_site_panel import _call, oleaut32
     found = None
     with Window(frame_window(CHROME, under=under)) as w:
@@ -166,6 +177,7 @@ def rects_of(under):
     window, in screen pixels, read through UI Automation."""
     import ctypes
     from ctypes import wintypes
+
     from smoke_site_panel import _call  # noqa: PLC0415
 
     out = []
@@ -177,6 +189,13 @@ def rects_of(under):
             _call(element, 43, ctypes.addressof(r))  # get_CurrentBoundingRectangle
             out.append((text, (r.left, r.top, r.right, r.bottom)))
     return out
+
+
+def buttons_off(under, out, name):
+    """How far in DIP the Maximize or Restore mark is below the middle of
+    the toolbar's menu button, or None."""
+    hwnd = frame_window(CHROME, under=under)
+    return strip_checks.window_buttons_off(*strip_checks.read_window(hwnd, Path(out) / name))
 
 
 def first_rect(rects, wanted):
@@ -250,6 +269,7 @@ def _print_window(hwnd):
     """(width, height, BGRA bytes, window rect) of our window, drawn by
     PrintWindow (our window only, never a screen grab)."""
     import ctypes
+
     from capture_native import BITMAPINFOHEADER, RECT, gdi32, user32  # noqa: PLC0415
 
     r = RECT()
@@ -309,6 +329,22 @@ def rounded_corners(w, bgra, box, colour, inset):
     return count
 
 
+def _wait_painted(under, b, *, paint=True, ms=200, hwnd=None, timeout=5.0):
+    """Paint the active page magenta (when `paint` is true) and return
+    `(hwnd, w, h, bgra, wr, box)` once PrintWindow sees magenta pixels."""
+    if paint and b is not None:
+        b.run(PAINT_PAGE_JS)
+        draw_again(b, ms=ms)
+    hwnd = hwnd or frame_window(CHROME, under=under)
+    deadline = time.monotonic() + timeout
+    while True:
+        w, h, bgra, wr = _print_window(hwnd)
+        box = colour_box(w, h, bgra, MAGENTA)
+        if box or time.monotonic() >= deadline:
+            return hwnd, w, h, bgra, wr, box
+        time.sleep(0.1)
+
+
 def page_from_pixels(under, b):
     """The page's rectangle on screen, found by painting it magenta and
     reading our window's own pixels, plus the window's client rectangle,
@@ -316,18 +352,14 @@ def page_from_pixels(under, b):
     import ctypes
     from ctypes import wintypes
 
-    b.run(PAINT_PAGE_JS)
-    time.sleep(0.8)
-    hwnd = frame_window(CHROME, under=under)
+    hwnd, w, h, bgra, wr, box = _wait_painted(under, b, paint=True)
     user32 = ctypes.windll.user32
-    w, h, bgra, wr = _print_window(hwnd)
     rc = wintypes.RECT()
     user32.GetClientRect(hwnd, ctypes.byref(rc))
     origin = wintypes.POINT(0, 0)
     user32.ClientToScreen(hwnd, ctypes.byref(origin))
     client = (origin.x, origin.y, origin.x + rc.right, origin.y + rc.bottom)
     scale = (user32.GetDpiForWindow(hwnd) or 96) / 96
-    box = colour_box(w, h, bgra, MAGENTA)
     if not box:
         return None, client, scale, 0
     page = (wr[0] + box[0], wr[1] + box[1], wr[0] + box[2], wr[1] + box[3])
@@ -342,7 +374,66 @@ def pixel(w, bgra, x, y):
 
 def near(a, b, tol=4):
     """Two RGB colours within `tol` on every channel. Pure."""
-    return bool(a and b) and all(abs(p - q) <= tol for p, q in zip(a, b))
+    return bool(a and b) and all(abs(p - q) <= tol for p, q in zip(a, b, strict=False))
+
+
+def is_dip(px, dip, scale):
+    """A length of `px` pixels is `dip` DIP. The pixel and a half is for the
+    two edges, which round to whole pixels at 125 and 150 %. Pure."""
+    return abs(px - dip * scale) <= 1.5
+
+
+def solid_box(w, bgra, area, colour, run=8, tol=6):
+    """(left, top, right, bottom) of the block of `colour` in `area` (the same
+    four, in the bitmap): every row with `run` such pixels side by side, from
+    the first such row down to the last one before a row without, and from
+    their first to their last pixel of the colour. None when there is none.
+    Pure."""
+    left = top = right = bottom = None
+    for y in range(area[1], area[3]):
+        hits = [near(pixel(w, bgra, x, y), colour, tol) for x in range(area[0], area[2])]
+        together = best = 0
+        for hit in hits:
+            together = together + 1 if hit else 0
+            best = max(best, together)
+        if best < run:
+            if top is not None:
+                break
+            continue
+        first = area[0] + hits.index(True)
+        last = area[2] - 1 - hits[::-1].index(True)
+        top = y if top is None else top
+        bottom = y + 1
+        left = first if left is None else min(left, first)
+        right = last + 1 if right is None else max(right, last + 1)
+    return None if top is None else (left, top, right, bottom)
+
+
+def ink_box(w, bgra, area, tol=40):
+    """(left, top, right, bottom) of what is drawn in `area`: the pixels more
+    than `tol` away, on some channel, from the colour most of it has. None
+    when nothing is. Pure."""
+    pixels = {(x, y): pixel(w, bgra, x, y)
+              for y in range(area[1], area[3]) for x in range(area[0], area[2])}
+    if not pixels:
+        return None
+    ground = Counter(pixels.values()).most_common(1)[0][0]
+    drawn = [at for at, c in pixels.items() if not near(c, ground, tol)]
+    if not drawn:
+        return None
+    xs, ys = [x for x, _ in drawn], [y for _, y in drawn]
+    return (min(xs), min(ys), max(xs) + 1, max(ys) + 1)
+
+
+def off_middle(box, around):
+    """(right, down) pixels from the middle of `around` to the middle of
+    `box`. Pure."""
+    return ((box[0] + box[2] - around[0] - around[2]) / 2,
+            (box[1] + box[3] - around[1] - around[3]) / 2)
+
+
+def inset(box, px):
+    return (box[0] + px, box[1] + px, box[2] - px, box[3] - px)
 
 
 def sheet_facts(w, bgra, ox, oy, cw, ch, scale, page):
@@ -426,18 +517,13 @@ def look_of(under, b=None, paint=True, hwnd=None):
     import ctypes
     from ctypes import wintypes
 
-    if paint and b is not None:
-        b.run(PAINT_PAGE_JS)
-        time.sleep(0.8)
-    hwnd = hwnd or frame_window(CHROME, under=under)
+    hwnd, w, _h, bgra, wr, box = _wait_painted(under, b, paint=paint, hwnd=hwnd)
     user32 = ctypes.windll.user32
-    w, h, bgra, wr = _print_window(hwnd)
     rc = wintypes.RECT()
     user32.GetClientRect(hwnd, ctypes.byref(rc))
     origin = wintypes.POINT(0, 0)
     user32.ClientToScreen(hwnd, ctypes.byref(origin))
     scale = (user32.GetDpiForWindow(hwnd) or 96) / 96
-    box = colour_box(w, h, bgra, MAGENTA)
     if not box:
         return None
     return sheet_facts(w, bgra, origin.x - wr[0], origin.y - wr[1], rc.right, rc.bottom, scale, box)
@@ -505,13 +591,30 @@ def press(under, name):
         return w.press(lambda text: text == name)
 
 
-def wait_for(fn, timeout=15.0, step=0.4):
+def wait_for(fn, timeout=15.0, step=0.1):
     deadline = time.monotonic() + timeout
     value = fn()
     while not value and time.monotonic() < deadline:
         time.sleep(step)
         value = fn()
     return value
+
+
+def wait_stable(fn, timeout=4.0, step=0.1, hits=2):
+    """Poll `fn` until it returns the same value `hits` consecutive times."""
+    deadline = time.monotonic() + timeout
+    last = fn()
+    same = 1
+    while same < hits and time.monotonic() < deadline:
+        time.sleep(step)
+        now = fn()
+        same = same + 1 if now == last else 1
+        last = now
+    return last
+
+
+def wait_doc_ready(b, timeout=10.0):
+    return bool(wait_for(lambda: b.run("return document.readyState") == "complete", timeout))
 
 
 def handles(b):
@@ -535,7 +638,8 @@ def shoot(out, dark, folder, checks):
     except (LookupError, RuntimeError, OSError) as e:
         checks("our window to photograph", False, str(e))
         return
-    time.sleep(0.8)
+    # Tiny DWM settle so the latest frame is present for PrintWindow.
+    time.sleep(0.15)
     theme = "dark" if dark else "light"
     path = Path(out) / f"sidetabs-{theme}.png"
     grab(hwnd, str(path))
@@ -558,13 +662,15 @@ def run_main(port, out, captures, dark, checks, full):
             DRIVER_PID[0] = b.proc.pid  # chromedriver starts Chrome
             b.get(base + "/")
             for n in range(3):
+                want_count = len(handles(b)) + 1
                 b.run("window.open(arguments[0])", [f"{base}/Page{n}"])
-                time.sleep(0.4)
+                wait_for(lambda c=want_count: len(handles(b)) >= c, 10)
             # Measure in the tab a person sees: WebDriver stays on the first
             # tab, which window.open sent to the background, and a background
             # tab is not resized when the list narrows. Switching to a tab
             # makes it the active one.
             b._req("POST", f"/session/{b.sid}/window", {"handle": handles(b)[-1]})
+            wait_doc_ready(b, 10)
             under = DRIVER_PID[0]
             # 2. The list and its parts.
             ready = wait_for(lambda: TOGGLE in names_of(under), 20)
@@ -609,7 +715,11 @@ def run_main(port, out, captures, dark, checks, full):
                    " (series has cui-sheet.patch: " + str(want == "sheet") + ")",
                    got == want, f"right, bottom gap DIP {gaps}; page {page}; client {client}")
             if want == "sheet":
-                check_sheet(checks, f"{theme}, info bar", look_of(under, b), infobar=True, bar=True)
+                check_sheet(checks, f"{theme}, info bar", look_of(under, b, paint=False), infobar=True, bar=True)
+            # The window buttons share the toolbar's row and its middle line.
+            off = buttons_off(under, out, f"sidetabs-buttons-{theme}.png")
+            checks(f"{theme}: the window buttons are on the toolbar icons' line",
+                   off is not None and abs(off) <= 0.75, f"{off} DIP lower")
             if not full:
                 return
             # 5. The toggle narrows the list and widens it again.
@@ -620,9 +730,10 @@ def run_main(port, out, captures, dark, checks, full):
                 # T10: the sheet holds beside the narrow list. The page is
                 # drawn again first, so it is measured where the narrowing
                 # left it, not mid-way.
-                time.sleep(1.0)
+                wait_stable(lambda: width_taken(b), timeout=4.0)
                 b.run("location.reload()")
-                time.sleep(1.5)
+                wait_doc_ready(b, 10)
+                draw_again(b, ms=250)
                 grab(frame_window(CHROME, under=under), str(Path(out) / f"sidetabs-collapsed-{theme}.png"))
                 check_sheet(checks, "list narrowed", look_of(under, b), infobar=True, bar=True)
             press(under, TOGGLE)
@@ -641,16 +752,27 @@ def run_main(port, out, captures, dark, checks, full):
             rect = b._req("GET", f"/session/{b.sid}/window/rect")["value"]
             try:
                 b._req("POST", f"/session/{b.sid}/window/maximize", {})
-                time.sleep(1.5)
+                wait_for(
+                    lambda: b._req("GET", f"/session/{b.sid}/window/rect")["value"]["width"] != rect["width"],
+                    5.0,
+                )
+                wait_stable(lambda: b._req("GET", f"/session/{b.sid}/window/rect")["value"], timeout=3.0)
                 b.run("location.reload()")
-                time.sleep(1.0)
+                wait_doc_ready(b, 10)
+                draw_again(b, ms=250)
                 grab(frame_window(CHROME, under=under), str(Path(out) / f"sidetabs-maximised-{theme}.png"))
                 check_sheet(checks, "maximised", look_of(under, b), infobar=True, bar=True)
+                off = buttons_off(under, out, "sidetabs-buttons-maximised.png")
+                checks("maximised: the window buttons are on the toolbar icons' line",
+                       off is not None and abs(off) <= 0.75, f"{off} DIP lower")
             except RuntimeError as e:
                 checks("maximised: WebDriver could maximise the window", False, str(e)[:200])
             b._req("POST", f"/session/{b.sid}/window/rect",
                    {k: rect[k] for k in ("x", "y", "width", "height")})
-            time.sleep(1.5)
+            wait_for(
+                lambda: abs(b._req("GET", f"/session/{b.sid}/window/rect")["value"]["width"] - rect["width"]) <= 4,
+                5.0,
+            )
             run_new_tab(b, under, checks)
 
 
@@ -658,14 +780,24 @@ SPLIT_JS = r"""
 // cui-sheet: two tabs in one split view, the split in front (Chromium's own
 // chrome.tabs.createSplit, as smoke_tabs.py makes one).
 window.sceneSplit = async () => {
+  await clear();
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const [a, b] = await open(['Left page', 'Right page']);
-  await wait(1200);
+  const loadDeadline = Date.now() + 5000;
+  while (Date.now() < loadDeadline) {
+    const [ta, tb] = await Promise.all([chrome.tabs.get(a), chrome.tabs.get(b)]);
+    if (ta.status === 'complete' && tb.status === 'complete') break;
+    await wait(100);
+  }
   const s = await chrome.tabs.createSplit([a, b]);
   await chrome.tabs.update(a, {active: true});
-  await wait(800);
-  const x = await chrome.tabs.get(a);
-  const y = await chrome.tabs.get(b);
+  const splitDeadline = Date.now() + 3000;
+  let x, y;
+  while (Date.now() < splitDeadline) {
+    [x, y] = await Promise.all([chrome.tabs.get(a), chrome.tabs.get(b)]);
+    if (x.splitViewId && x.splitViewId === y.splitViewId) break;
+    await wait(100);
+  }
   return {made: Number.isInteger(s), same: !!x.splitViewId && x.splitViewId === y.splitViewId};
 };
 """
@@ -695,11 +827,74 @@ def row_and_list(under):
     return frame, [pixel(w, bgra, x, y) for x in xs]
 
 
+def gaps_along(w, bgra, y, start, end):
+    """(first, last) runs of the colour at `start` along row y from start to
+    end, in pixels: how far the frame goes right of the page before the side
+    panel begins, and how far it goes from the panel to the window's edge.
+    Pure."""
+    ground = pixel(w, bgra, start, y)
+    first = start
+    while first < end and near(pixel(w, bgra, first, y), ground):
+        first += 1
+    last = end
+    while last > first and near(pixel(w, bgra, last - 1, y), ground):
+        last -= 1
+    return first - start, end - last
+
+
+def panel_gaps(under, b, paint=True):
+    """gaps_along half way down, in DIP, with the page painted magenta."""
+    if paint and b is not None:
+        b.run(PAINT_PAGE_JS)
+        draw_again(b, ms=200)
+    deadline = time.monotonic() + 5.0
+    while True:
+        w, bgra, _rects, client, s = picture_of(under)
+        h = len(bgra) // (4 * w)
+        page = colour_box(w, h, bgra, MAGENTA)
+        if page or time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    if not page:
+        return None, None
+    first, last = gaps_along(w, bgra, (page[1] + page[3]) // 2, page[2] + 1, client[2])
+    return round((first + 1) / s, 1), round(last / s, 1)
+
+
+def set_pref(b, pref, value):
+    """Write a Chromium pref via chrome.settingsPrivate from the Settings page."""
+    b.get("chrome://settings/appearance")
+    wait_for(lambda: b.run("return !!(window.chrome && chrome.settingsPrivate)"), 10)
+    return b.run_async(
+        "const done = arguments[arguments.length - 1];"
+        "chrome.settingsPrivate.setPref(arguments[0], arguments[1], '', ok => {"
+        "  chrome.settingsPrivate.getPref(arguments[0], p => done([ok, p.value]));"
+        "});",
+        [pref, value],
+    )
+
+
+def _check_inactive_sheet(b, under, base, out, theme, label, checks):
+    """Put a small pop-up window in front and verify the inactive main window's sheet."""
+    from smoke_site_panel import browser_windows  # noqa: PLC0415
+
+    main = frame_window(CHROME, under=under)
+    before_wins = len(browser_windows(under))
+    b.run("window.open(arguments[0], 'other', 'popup,width=420,height=320')", [base + "/Other"])
+    wait_for(lambda: len(browser_windows(under)) > before_wins, 10)
+    # Tiny DWM settle for inactive frame repaint after the popup takes focus.
+    time.sleep(0.15)
+    check_sheet(checks, f"{label}, another window in front",
+                look_of(under, b, paint=False, hwnd=main))
+    grab(main, str(Path(out) / f"sheet-{theme}-inactive.png"))
+
+
 def run_sheet_plain(port, out, captures, dark, checks, bookmarks, extras=None):
     """The sheet with no info bar (no automation bar): the page alone, four
     rounded corners, the bookmarks bar shown or not. `extras` "panel":
     Chromium's reading side panel opened (T6); "inactive": the window put
-    behind a second window."""
+    behind a second window; "panel_then_nobookmarks_inactive": runs panel,
+    hides the bookmarks bar in the same browser session, and checks inactive."""
     theme = "dark" if dark else "light"
     label = f"{theme}, no info bar, bookmarks bar {'on' if bookmarks else 'off'}"
     base = f"http://127.0.0.1:{port}"
@@ -712,47 +907,97 @@ def run_sheet_plain(port, out, captures, dark, checks, bookmarks, extras=None):
             under = DRIVER_PID[0] = b.proc.pid
             b.get(base + "/Sheet")
             wait_for(lambda: OPEN_HEADING in names_of(under), 20)
-            time.sleep(1.0)
+            wait_doc_ready(b, 10)
+            # Tiny DWM settle so PrintWindow captures the settled window.
+            time.sleep(0.15)
+            chrome_h = b.run("return window.outerHeight - window.innerHeight")
             name = f"sheet-{theme}" + ("" if bookmarks else "-nobookmarks") + ".png"
             grab(frame_window(CHROME, under=under), str(Path(out) / name))
             check_sheet(checks, label, look_of(under, b), infobar=False, bar=bookmarks)
-            if extras == "panel":
+            if extras in ("panel", "panel_then_nobookmarks_inactive"):
                 # T6: one of Chromium's side panels, Customize toolbar, opened
                 # from Settings, Appearance (as smoke_settings_appearance.py
                 # opens it); then the tab goes back to the plain page.
                 import smoke_settings_appearance as sa  # noqa: PLC0415
                 b.get("chrome://settings/appearance")
-                time.sleep(2.0)
+                wait_for(lambda: b.run(sa.PAGE + "return !!(r && r.querySelector('#customizeToolbar'));"), 10)
                 b.run(sa.CLICK, ["#customizeToolbar"])
                 checks("side panel: Customize toolbar opened Chromium's side panel", sa.panel_open(b))
                 b.get(base + "/Sheet")
-                time.sleep(2.5)
-                shown = "Close side panel" in names_of(under)
+                wait_doc_ready(b, 10)
+                shown = bool(wait_for(lambda: "Close side panel" in names_of(under), 10))
                 checks("side panel: still open on the plain page", shown)
                 grab(frame_window(CHROME, under=under), str(Path(out) / f"sidepanel-{theme}.png"))
                 f = look_of(under, b)
                 if f is None:
                     checks("side panel: the page was found by its pixels", False, "no magenta")
+                else:
+                    checks("side panel: the toolbar row stays the list's colour (left, middle, window buttons)",
+                           f["row_ok"], f"list {f['list']} row {f['row']}")
+                    checks("side panel: the page keeps four rounded corners", f["corners"] == 4,
+                           f"{f['corner_map']}; sheet {f['sheet']}")
+                    checks("side panel: the page keeps 8 DIP of frame below it", 6 <= f["gaps"][1] <= 10,
+                           f"gaps {f['gaps']}")
+                    # One gap round the panel: from the page to the panel's own
+                    # edge as from that to the window's edge (8 and its line).
+                    between, after = panel_gaps(under, b, paint=False)
+                    checks("side panel: the gap before the panel is the gap after it",
+                           between is not None and 6 <= between <= 11 and abs(between - after) <= 2,
+                           f"{between} DIP before, {after} DIP after")
+                    checks("side panel: no line above the page or beside the list",
+                           not f["top_line"] and not f["left_line"], str(f["sheet"]))
+                if extras == "panel_then_nobookmarks_inactive":
+                    if shown:
+                        press(under, "Close side panel")
+                        wait_for(lambda: "Close side panel" not in names_of(under), 10)
+                    set_pref(b, "bookmark_bar.show_on_all_tabs", False)
+                    b.get(base + "/Sheet")
+                    wait_doc_ready(b, 10)
+                    wait_for(lambda: b.run("return window.outerHeight - window.innerHeight") < chrome_h - 15, 5.0)
+                    draw_again(b, ms=200)
+                    nobar_label = f"{theme}, no info bar, bookmarks bar off"
+                    grab(frame_window(CHROME, under=under), str(Path(out) / f"sheet-{theme}-nobookmarks.png"))
+                    check_sheet(checks, nobar_label, look_of(under, b), infobar=False, bar=False)
+                    _check_inactive_sheet(b, under, base, out, theme, nobar_label, checks)
                     return
-                checks("side panel: the toolbar row stays the list's colour (left, middle, window buttons)",
-                       f["row_ok"], f"list {f['list']} row {f['row']}")
-                checks("side panel: the page keeps four rounded corners", f["corners"] == 4,
-                       f"{f['corner_map']}; sheet {f['sheet']}")
-                checks("side panel: the page keeps 8 DIP of frame below it", 6 <= f["gaps"][1] <= 10,
-                       f"gaps {f['gaps']}")
-                checks("side panel: no line above the page or beside the list",
-                       not f["top_line"] and not f["left_line"], str(f["sheet"]))
+                return
             if extras != "inactive":
                 return
             # The window not in front: the row and the list change together.
             # A small pop-up window takes the front; our window is measured
             # by its own handle, taken before.
-            main = frame_window(CHROME, under=under)
-            b.run("window.open(arguments[0], 'other', 'popup,width=420,height=320')", [base + "/Other"])
-            time.sleep(2.0)
-            check_sheet(checks, f"{label}, another window in front",
-                        look_of(under, b, paint=False, hwnd=main))
-            grab(main, str(Path(out) / f"sheet-{theme}-inactive.png"))
+            _check_inactive_sheet(b, under, base, out, theme, label, checks)
+
+
+def _check_split(b, under, out, checks):
+    import ctypes
+    from ctypes import wintypes
+
+    import smoke_tabgroups as tg  # noqa: PLC0415
+
+    made = tg.call(b, "sceneSplit")
+    checks("split: two tabs in one split view", isinstance(made, dict) and made.get("made")
+           and made.get("same"), str(made))
+    wait_for(lambda: any(n.startswith("Left page") for n in names_of(under))
+             and any(n.startswith("Right page") for n in names_of(under)), 10)
+    draw_again(b, ms=250)
+    grab(frame_window(CHROME, under=under), str(Path(out) / "split-light.png"))
+    frame, row = row_and_list(under)
+    checks("split: the toolbar row stays the list's colour (left, middle, window buttons)",
+           all(near(c, frame) for c in row), f"list {frame} row {row}")
+    # The gap below the two pages, 4 DIP above the client's bottom, at
+    # a quarter and three quarters across the page area: frame colour.
+    hwnd = frame_window(CHROME, under=under)
+    w, h, bgra, wr = _print_window(hwnd)
+    rc = wintypes.RECT()
+    ctypes.windll.user32.GetClientRect(hwnd, ctypes.byref(rc))
+    origin = wintypes.POINT(0, 0)
+    ctypes.windll.user32.ClientToScreen(hwnd, ctypes.byref(origin))
+    ox, oy = origin.x - wr[0], origin.y - wr[1]
+    y = oy + rc.bottom - 4
+    gap = [pixel(w, bgra, ox + x, y) for x in (400, 700, 1000)]
+    checks("split: the room below the pages is the frame colour, no light strip",
+           all(near(c, frame) for c in gap), f"list {frame} below {gap}")
 
 
 def run_split(port, out, checks):
@@ -774,32 +1019,10 @@ def run_split(port, out, checks):
                      keep_switches=["enable-automation"]) as b:
             under = DRIVER_PID[0] = b.proc.pid
             tg.run_page(b)
-            made = tg.call(b, "sceneSplit")
-            checks("split: two tabs in one split view", isinstance(made, dict) and made.get("made")
-                   and made.get("same"), str(made))
-            time.sleep(2.0)
-            grab(frame_window(CHROME, under=under), str(Path(out) / "split-light.png"))
-            frame, row = row_and_list(under)
-            checks("split: the toolbar row stays the list's colour (left, middle, window buttons)",
-                   all(near(c, frame) for c in row), f"list {frame} row {row}")
-            # The gap below the two pages, 4 DIP above the client's bottom, at
-            # a quarter and three quarters across the page area: frame colour.
-            import ctypes
-            from ctypes import wintypes
-            hwnd = frame_window(CHROME, under=under)
-            w, h, bgra, wr = _print_window(hwnd)
-            rc = wintypes.RECT()
-            ctypes.windll.user32.GetClientRect(hwnd, ctypes.byref(rc))
-            origin = wintypes.POINT(0, 0)
-            ctypes.windll.user32.ClientToScreen(hwnd, ctypes.byref(origin))
-            ox, oy = origin.x - wr[0], origin.y - wr[1]
-            y = oy + rc.bottom - 4
-            gap = [pixel(w, bgra, ox + x, y) for x in (400, 700, 1000)]
-            checks("split: the room below the pages is the frame colour, no light strip",
-                   all(near(c, frame) for c in gap), f"list {frame} below {gap}")
+            _check_split(b, under, out, checks)
 
 
-def run_private(port, out, checks):
+def run_private(port, out, checks, check_variant=False):
     """T11: a private window with side tabs, the sheet in its own frame
     colour."""
     with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
@@ -811,12 +1034,18 @@ def run_private(port, out, checks):
             under = DRIVER_PID[0] = b.proc.pid
             b.get(f"http://127.0.0.1:{port}/Private")
             wait_for(lambda: TOGGLE in names_of(under), 20)
-            time.sleep(1.0)
+            wait_doc_ready(b, 10)
+            if check_variant:
+                names = names_of(under)
+                state = side_tabs_state(names)
+                checks("private window: toggle is True", state["toggle"] is True, str(sorted(names))[:300])
+            # Tiny DWM settle before PrintWindow capture.
+            time.sleep(0.15)
             grab(frame_window(CHROME, under=under), str(Path(out) / "private-light.png"))
             check_sheet(checks, "private window", look_of(under, b), infobar=False)
 
 
-def run_top_tabs(port, out, checks):
+def run_top_tabs(port, out, checks, check_default=False):
     """T7: a top tabs window keeps its own look: the toolbar row is not the
     frame colour of the tab strip above it, and the page runs to the
     window's edges (no sheet). cap_t7-style pixel compares live with the
@@ -831,11 +1060,14 @@ def run_top_tabs(port, out, checks):
                      keep_switches=["enable-automation"]) as b:
             under = DRIVER_PID[0] = b.proc.pid
             b.get(f"http://127.0.0.1:{port}/Top")
-            time.sleep(2.0)
-            b.run(PAINT_PAGE_JS)
-            time.sleep(0.8)
-            hwnd = frame_window(CHROME, under=under)
-            w, h, bgra, wr = _print_window(hwnd)
+            wait_for(lambda: TOGGLE in names_of(under), 20)
+            wait_doc_ready(b, 10)
+            if check_default:
+                names = names_of(under)
+                state = side_tabs_state(names)
+                for key, want in (("open_heading", False), ("toggle", True)):
+                    checks(f"default profile: {key} is {want}", state[key] == want, str(sorted(names))[:300])
+            hwnd, w, h, bgra, wr, box = _wait_painted(under, b, paint=True)
             rc = wintypes.RECT()
             ctypes.windll.user32.GetClientRect(hwnd, ctypes.byref(rc))
             origin = wintypes.POINT(0, 0)
@@ -845,7 +1077,6 @@ def run_top_tabs(port, out, checks):
             toolbar = pixel(w, bgra, ox + rc.right // 2, oy + 44)
             checks("top tabs: the toolbar row keeps its own colour, not the frame's",
                    not near(toolbar, strip), f"strip {strip} toolbar {toolbar}")
-            box = colour_box(w, h, bgra, MAGENTA)
             flush = bool(box) and box[2] >= ox + rc.right - 1 and box[3] >= oy + rc.bottom - 1
             checks("top tabs: the page runs to the window's right and bottom edges", flush,
                    f"page {box} client {(ox, oy, ox + rc.right, oy + rc.bottom)}")
@@ -855,7 +1086,7 @@ def run_new_tab(b, under, checks):
     # 6. New tab opens a tab.
     before = len(handles(b))
     press(under, NEW_TAB)
-    time.sleep(1.5)
+    wait_for(lambda: len(handles(b)) == before + 1, 8)
     after = len(handles(b))
     checks("New tab opens a tab", after == before + 1, f"{before} -> {after}")
 
@@ -869,6 +1100,29 @@ window.sceneGroupFirst = async () => {
   return finish();
 };
 """
+
+
+def _check_groups(b, under, checks):
+    import smoke_tabgroups as tg  # noqa: PLC0415
+
+    groups = tg.call(b, "sceneGroupFirst")
+    checks("groups: the Trip group was made",
+           isinstance(groups, list) and len(groups) == 1 and groups[0].get("tabs") == 3, str(groups))
+    wait_for(
+        lambda: (
+            first_rect(rects_of(under), lambda t: t == OPEN_HEADING) is not None
+            and first_rect(rects_of(under), lambda t: t.startswith("City map")) is not None
+            and first_rect(rects_of(under), lambda t: t.startswith("Local news")) is not None
+        ),
+        10,
+    )
+    rects = rects_of(under)
+    head = first_rect(rects, lambda t: t == OPEN_HEADING)
+    last_group_tab = first_rect(rects, lambda t: t.startswith("City map"))
+    first_loose = first_rect(rects, lambda t: t.startswith("Local news"))
+    checks("groups: Open tabs sits between the group and the loose tabs",
+           heading_between(head, last_group_tab, first_loose),
+           f"heading {head}, City map {last_group_tab}, Local news {first_loose}")
 
 
 def run_groups(checks):
@@ -889,19 +1143,353 @@ def run_groups(checks):
         args = ["--window-size=1280,800", SRGB, "--load-extension=" + str(ext)]
         with Browser(headful=True, user_data_dir=str(profile), args=args,
                      keep_switches=["enable-automation"]) as b:
-            DRIVER_PID[0] = b.proc.pid  # chromedriver starts Chrome
+            under = DRIVER_PID[0] = b.proc.pid  # chromedriver starts Chrome
             tg.run_page(b)
-            groups = tg.call(b, "sceneGroupFirst")
-            checks("groups: the Trip group was made",
-                   isinstance(groups, list) and len(groups) == 1 and groups[0].get("tabs") == 3, str(groups))
-            time.sleep(1.5)
-            rects = rects_of(DRIVER_PID[0])
-            head = first_rect(rects, lambda t: t == OPEN_HEADING)
-            last_group_tab = first_rect(rects, lambda t: t.startswith("City map"))
-            first_loose = first_rect(rects, lambda t: t.startswith("Local news"))
-            checks("groups: Open tabs sits between the group and the loose tabs",
-                   heading_between(head, last_group_tab, first_loose),
-                   f"heading {head}, City map {last_group_tab}, Local news {first_loose}")
+            _check_groups(b, under, checks)
+
+
+PLACES_JS = r"""
+// Four pinned tiles, a group of two, two loose tabs, then this page.
+window.scenePlaces = async () => {
+  await clear();
+  for (const id of await open(['Mail', 'Calendar', 'Bank', 'Recipes'])) {
+    await chrome.tabs.update(id, {pinned: true});
+  }
+  await group(await open(['Train times', 'Hotel booking']), 'Trip', 'cyan');
+  await open(['Local news', 'Weather']);
+  return finish();
+};
+"""
+# The Shelf button while the list is wide (kColorBoringShelfToggleOn, light).
+TOGGLE_ON = (0xD0, 0xCC, 0xC4)
+
+
+def check_wide(checks, w, bgra, rects, client, s, group_rgb):
+    """Places and sizes in the wide list. `rects`: names and boxes in the
+    bitmap; `client`: our client area in it; `s`: the scale. Pure apart from
+    `checks`."""
+    def box(start):
+        return first_rect(rects, lambda t: t.startswith(start))
+
+    tiles = [box(t) for t in ("Mail", "Calendar", "Bank", "Recipes")]
+    train, hotel = box("Train times"), box("Hotel booking")
+    news, weather = box("Local news"), box("Weather")
+    pinned = first_rect(rects, lambda t: t == PINNED_HEADING)
+    opened = first_rect(rects, lambda t: t == OPEN_HEADING)
+    toggle = first_rect(rects, lambda t: t == TOGGLE)
+    row = first_rect(rects, lambda t: t.lower() == NEW_TAB.lower())
+    found = {"tiles": all(tiles), "group": bool(train and hotel), "loose": bool(news and weather),
+             "headings": bool(pinned and opened), "toggle": bool(toggle), "New tab": bool(row)}
+    checks("places: every part of the list was found", all(found.values()), str(found))
+    if not all(found.values()):
+        return
+
+    # Pinned: one width, and the row ends where the tab rows end.
+    widths = [t[2] - t[0] for t in tiles]
+    checks("places: the pinned tiles are one width", max(widths) - min(widths) <= (0 if s == int(s) else 1),
+           str(widths))
+    checks("places: the pinned tiles end where the tab rows end", abs(tiles[3][2] - weather[2]) <= 1,
+           f"tiles {tiles[3][2]}, rows {weather[2]}")
+    for name, tile in zip(("Mail", "Calendar", "Bank", "Recipes"), tiles, strict=False):
+        icon = ink_box(w, bgra, inset(tile, round(5 * s)))
+        off = off_middle(icon, tile) if icon else None
+        checks(f"places: the icon is on the middle of the {name} tile",
+               bool(off) and abs(off[0]) <= 1 and abs(off[1]) <= 1, f"off by {off} px")
+
+    # Rooms: 8 under Pinned, 6 under the label and Open tabs, 18 between
+    # sections. A heading's text line is the 20 at the top of its box.
+    label = solid_box(w, bgra, (toggle[0], tiles[0][3] + 1, weather[2], train[1]), group_rgb)
+    checks("places: the group's label was found", bool(label))
+    if not label:
+        return
+    for what, px, want in (
+        ("from the Pinned text to the tiles", tiles[0][1] - pinned[1] - 20 * s, 8),
+        ("from the tiles to the group's label", label[1] - tiles[0][3], 18),
+        ("from the label to its first tab", train[1] - label[3], 6),
+        ("from the group to Open tabs", opened[1] - hotel[3], 18),
+        ("from the Open tabs text to the first tab", news[1] - opened[1] - 20 * s, 6),
+        ("the label's height", label[3] - label[1], 22),
+    ):
+        checks(f"places: {what} is {want} DIP", is_dip(px, want, s), f"{px / s:.1f} DIP")
+
+    # The group's line: under the label's leading edge, against its tabs.
+    line = solid_box(w, bgra, (client[0], train[1] + 2, train[0] + 2, hotel[3] - 2), group_rgb, run=2)
+    checks("places: the group's line starts under its label", bool(line) and abs(line[0] - label[0]) <= 1,
+           f"line {line}, label {label}")
+    checks("places: the group's line touches its tabs", bool(line) and abs(line[2] - train[0]) <= 1,
+           f"line {line}, tab {train}")
+
+    # The Shelf button: filled, its icon on its middle, no line under it.
+    middle = (toggle[1] + toggle[3]) // 2
+    fill = pixel(w, bgra, toggle[0] + round(3 * s), middle)
+    checks("places: the Shelf button is filled while the list is wide", near(fill, TOGGLE_ON, 6), str(fill))
+    icon = ink_box(w, bgra, inset(toggle, round(4 * s)))
+    off = off_middle(icon, toggle) if icon else None
+    checks("places: its icon is on its middle", bool(off) and abs(off[0]) <= 1 and abs(off[1]) <= 1,
+           f"off by {off} px")
+    checks("places: its icon is drawn at 16, as over the tabs",
+           bool(icon) and (icon[2] - icon[0]) <= 14 * s, f"ink {icon}")
+    ground = pixel(w, bgra, client[0] + round(4 * s), middle)
+    x = (toggle[2] + weather[2]) // 2
+    lines = [y for y in range(toggle[3] + 1, pinned[1]) if not near(pixel(w, bgra, x, y), ground)]
+    checks("places: no line under the Shelf button", not lines, f"other pixels at y {lines[:3]}")
+
+    # The New tab row: 1 + 10 to the plus, its 15 and 10 to the words.
+    top, bottom = row[1] + round(4 * s), row[3] - round(4 * s)
+    words = row[0] + round(35 * s)
+    plus = ink_box(w, bgra, (row[0] + round(6 * s), top, words - round(3 * s), bottom), 70)
+    capital = ink_box(w, bgra, (words, top, words + round(10 * s), bottom), 70)
+    note = ink_box(w, bgra, (row[2] - round(45 * s), top, row[2] - round(8 * s), bottom), 70)
+    level = abs(off_middle(plus, capital)[1]) if plus and capital else None
+    checks("places: the New tab row's plus is level with its words", level is not None and level <= 0.75 * s,
+           f"plus {plus}, N {capital}")
+    # The plus of "Ctrl+T" and its letters stand on the line.
+    step = abs(note[3] - capital[3]) if note and capital else None
+    checks("places: its shortcut stands on the words' line", step is not None and step <= (0 if s == int(s) else 1),
+           f"Ctrl+T {note}, N {capital}")
+
+
+def check_narrow(checks, w, bgra, rects, client, s, group_rgb):
+    """The list narrowed to icons. As check_wide."""
+    button = first_rect(rects, lambda t: t.lower() == NEW_TAB.lower())
+    toggle = first_rect(rects, lambda t: t == TOGGLE)
+    checks("narrow: the Shelf and New tab buttons were found", bool(button and toggle))
+    if not (button and toggle):
+        return
+    # The group: a chip over the column of icons, not three dots.
+    chip = solid_box(w, bgra, (toggle[0] - 2, toggle[3], toggle[2] + 2, button[1]), group_rgb)
+    ok = bool(chip) and is_dip(chip[2] - chip[0], 32, s) and is_dip(chip[3] - chip[1], 26, s)
+    checks("narrow: the group is a filled chip, 32 by 26", ok, str(chip))
+    if chip:
+        arrow = ink_box(w, bgra, inset(chip, round(4 * s)))
+        off = off_middle(arrow, chip) if arrow else None
+        checks("narrow: the chip has its arrow on its middle", bool(off) and abs(off[0]) <= 1, f"{arrow} in {chip}")
+    # New tab: at the foot, where the wide row was, with its outline.
+    checks("narrow: New tab stays at the foot of the list", is_dip(client[3] - button[3], 12, s),
+           f"{(client[3] - button[3]) / s:.1f} DIP under it")
+    ground = pixel(w, bgra, client[0] + round(4 * s), (button[1] + button[3]) // 2)
+    middle = (button[1] + button[3]) // 2
+    edge = pixel(w, bgra, button[0], middle)
+    inside = pixel(w, bgra, button[0] + round(4 * s), middle)
+    checks("narrow: New tab has the row's outline and no fill",
+           not near(edge, ground, 40) and near(inside, ground), f"edge {edge}, inside {inside}, list {ground}")
+    plus = ink_box(w, bgra, inset(button, round(4 * s)))
+    off = off_middle(plus, button) if plus else None
+    checks("narrow: the plus is on the button's middle", bool(off) and abs(off[0]) <= 1 and abs(off[1]) <= 1,
+           f"off by {off} px")
+    fill = pixel(w, bgra, toggle[0] + round(3 * s), (toggle[1] + toggle[3]) // 2)
+    checks("narrow: the Shelf button is not filled", near(fill, ground), str(fill))
+
+
+DRAW_JS = """
+const ms = arguments[0];
+const done = arguments[arguments.length - 1];
+if (document.visibilityState !== 'visible') { done(false); return; }
+const dot = document.createElement('div');
+dot.style.cssText = 'position:fixed;left:50%;top:50%;width:2px;height:2px;background:#888';
+document.documentElement.append(dot);
+const end = performance.now() + ms;
+const step = () => {
+  dot.style.opacity = dot.style.opacity === '1' ? '0.5' : '1';
+  if (performance.now() < end) { requestAnimationFrame(step); return; }
+  dot.remove();
+  requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+};
+step();
+"""
+
+
+def draw_again(b, ms=600):
+    """Lets the page in front of each window draw for `ms` milliseconds; says how
+    many there were. Call it before a picture that is measured after something
+    has moved. Windows does not keep up with a window that is on no monitor:
+    the browser's last few frames, and so the end of a slide, are not in
+    PrintWindow's picture until newer ones come (a list narrowed to 56 was
+    photographed at 64 or 90 for as long as we looked, while a trace had every
+    frame drawn and handed over). It goes through the tabs, so the keyboard
+    does not stay where it was in the browser's own controls."""
+    here = b._req("GET", f"/session/{b.sid}/window")["value"]
+    drew = 0
+    try:
+        for handle in b._req("GET", f"/session/{b.sid}/window/handles")["value"]:
+            b._req("POST", f"/session/{b.sid}/window", {"handle": handle})
+            drew += bool(b.run_async(DRAW_JS, [ms]))
+    finally:
+        b._req("POST", f"/session/{b.sid}/window", {"handle": here})
+    # Tiny DWM settle for final frame handover to PrintWindow.
+    time.sleep(0.15)
+    return drew
+
+
+def picture_of(under):
+    """(width, BGRA, names and boxes in it, client box in it, scale) of our
+    window, drawn by PrintWindow. After anything has moved: draw_again()
+    first."""
+    import ctypes
+    from ctypes import wintypes
+
+    hwnd = frame_window(CHROME, under=under)
+    user32 = ctypes.windll.user32
+    rects = rects_of(under)
+    w, _h, bgra, wr = _print_window(hwnd)
+    rc = wintypes.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(rc))
+    origin = wintypes.POINT(0, 0)
+    user32.ClientToScreen(hwnd, ctypes.byref(origin))
+    scale = (user32.GetDpiForWindow(hwnd) or 96) / 96
+
+    def here(r):
+        return (r[0] - wr[0], r[1] - wr[1], r[2] - wr[0], r[3] - wr[1])
+
+    client = here((origin.x, origin.y, origin.x + rc.right, origin.y + rc.bottom))
+    return w, bgra, [(t, here(r)) for t, r in rects], client, scale
+
+
+def _check_places(b, under, out, checks, group_rgb):
+    import smoke_tabgroups as tg  # noqa: PLC0415
+
+    groups = tg.call(b, "scenePlaces")
+    checks("places: the Trip group was made",
+           isinstance(groups, list) and len(groups) == 1 and groups[0].get("tabs") == 2, str(groups))
+    wait_for(
+        lambda: (
+            first_rect(rects_of(under), lambda t: t == PINNED_HEADING) is not None
+            and first_rect(rects_of(under), lambda t: t.startswith("Weather")) is not None
+        ),
+        10,
+    )
+    draw_again(b)
+    grab(frame_window(CHROME, under=under), str(Path(out) / "places-wide.png"))
+    check_wide(checks, *picture_of(under), group_rgb)
+    press(under, TOGGLE)
+    checks("narrow: the list narrowed", bool(wait_for(lambda: width_taken(b) < LIST_WIDTH - 40, 8)),
+           str(width_taken(b)))
+    wait_stable(lambda: width_taken(b), timeout=4.0)
+    draw_again(b)
+    grab(frame_window(CHROME, under=under), str(Path(out) / "places-narrow.png"))
+    check_narrow(checks, *picture_of(under), group_rgb)
+
+
+def run_places(out, checks):
+    """12. Where things are and how big, wide and narrow (light)."""
+    import smoke_tabgroups as tg  # noqa: PLC0415
+
+    group_rgb = tg.group_colours()["cyan"][0]
+    with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
+        profile = Path(tmp) / "profile"
+        seed_profile(profile, True)
+        ext = Path(tmp) / "ext"
+        ext.mkdir()
+        tg.write_extension(ext)
+        run_js = ext / "run.js"
+        run_js.write_text(run_js.read_text(encoding="utf-8") + PLACES_JS, encoding="utf-8")
+        args = ["--window-size=1280,800", SRGB, "--load-extension=" + str(ext)]
+        with Browser(headful=True, user_data_dir=str(profile), args=args,
+                     keep_switches=["enable-automation"]) as b:
+            under = DRIVER_PID[0] = b.proc.pid
+            tg.run_page(b)
+            _check_places(b, under, out, checks, group_rgb)
+
+
+def run_tabgroup_scenes(out, checks, include_split=False):
+    """Share one extension-enabled browser across groups, split (when sheet is
+    expected) and places (wide + narrow); each scene starts by clearing tabs."""
+    import smoke_tabgroups as tg  # noqa: PLC0415
+
+    group_rgb = tg.group_colours()["cyan"][0]
+    with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
+        profile = Path(tmp) / "profile"
+        seed_profile(profile, True)
+        ext = Path(tmp) / "ext"
+        ext.mkdir()
+        tg.write_extension(ext)
+        run_js = ext / "run.js"
+        run_js.write_text(
+            run_js.read_text(encoding="utf-8") + GROUP_FIRST_JS + SPLIT_JS + PLACES_JS,
+            encoding="utf-8",
+        )
+        args = ["--window-size=1280,800", SRGB, "--load-extension=" + str(ext)]
+        with Browser(headful=True, user_data_dir=str(profile), args=args,
+                     keep_switches=["enable-automation"]) as b:
+            under = DRIVER_PID[0] = b.proc.pid
+            run_handle = tg.run_page(b)
+            _check_groups(b, under, checks)
+            if include_split:
+                b._req("POST", f"/session/{b.sid}/window", {"handle": run_handle})
+                _check_split(b, under, out, checks)
+                b._req("POST", f"/session/{b.sid}/window", {"handle": run_handle})
+            _check_places(b, under, out, checks, group_rgb)
+
+
+def run_start_with_three(port, checks):
+    """13. A window started with three addresses shows three tabs at once, at
+    100 and 200%, in normal and private windows: the list is as high as its
+    tabs. Nothing is resized or opened after the start, which would lay the
+    window out again."""
+    from smoke_memory import close, launch  # noqa: PLC0415
+
+    titles = ("Alpha", "Beta", "Gamma")
+    for scale in (1, 2):
+        for kind, extra in (("window", []), ("private window", ["--incognito"])):
+            with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp", ignore_cleanup_errors=True) as tmp:
+                profile = Path(tmp) / "profile"
+                seed_profile(profile, True)
+                args = ["--window-size=1280,800", f"--force-device-scale-factor={scale}", *extra]
+                proc, cdp = launch(CHROME, profile, args, [f"http://127.0.0.1:{port}/{t}" for t in titles])
+                try:
+                    wait_for(
+                        lambda: (
+                            NEW_TAB in names_of(os.getpid())
+                            and all(any(n.startswith(t) for n in names_of(os.getpid())) for t in titles)
+                        ),
+                        20,
+                    )
+                    # Tiny DWM settle before reading the window pixels.
+                    time.sleep(0.15)
+                    hwnd = frame_window(CHROME, under=os.getpid())
+                    controls, _, s = strip_checks.read_window(hwnd, Path(tmp) / "start.png")
+                    tabs = [b for c, _, b in controls if c == "TabView"]
+                    row = next((b for c, _, b in controls if c == "BoringNewTabRow"), None)
+                    heights = [round((b[3] - b[1]) / s, 1) for b in tabs]
+                    apart = len(tabs) == 3 and all(b[1] >= a[3] - s for a, b in zip(tabs, tabs[1:], strict=False))
+                    checks(f"{kind} started with three tabs at {scale * 100}%: all three are there, whole",
+                           apart and min(heights) >= 30 and row is not None and tabs[-1][3] < row[1],
+                           f"heights {heights} tabs {tabs} New tab {row}")
+                finally:
+                    close(proc, cdp)
+
+
+def run_small(port, out, checks):
+    """14. In a window of 640 the list is 126 wide and the New tab row keeps its
+    words: the shortcut gives way."""
+    with tempfile.TemporaryDirectory(prefix="sidetabs-", dir=r"E:\tmp") as tmp:
+        profile = Path(tmp) / "profile"
+        seed_profile(profile, True)
+        with Browser(headful=True, user_data_dir=str(profile), args=["--window-size=640,700", SRGB],
+                     keep_switches=["enable-automation"]) as b:
+            under = DRIVER_PID[0] = b.proc.pid
+            b.get(f"http://127.0.0.1:{port}/Small")
+            wait_for(lambda: NEW_TAB in names_of(under), 20)
+            wait_doc_ready(b, 10)
+            for idx, (width, both) in enumerate(((640, False), (1280, True))):
+                if idx:
+                    rect = b._req("GET", f"/session/{b.sid}/window/rect")["value"]
+                    b._req("POST", f"/session/{b.sid}/window/rect",
+                           {"x": rect["x"], "y": rect["y"], "width": width, "height": 700})
+                    wait_for(lambda w=width, br=b: abs(br.run("return window.outerWidth") - w) <= 16, 8)
+                    wait_stable(lambda br=b: width_taken(br), timeout=4.0)
+                    draw_again(b, ms=250)
+                else:
+                    # Tiny DWM settle before reading the window pixels.
+                    time.sleep(0.15)
+                hwnd = frame_window(CHROME, under=under)
+                controls, rows, s = strip_checks.read_window(hwnd, Path(out) / f"small-{width}.png")
+                row = next((box for c, _, box in controls if c == "BoringNewTabRow"), None)
+                # Past the plus: the words, then the shortcut 10 or more on.
+                ink = row and strip_checks.ink_runs(rows, (row[0] + 32 * s, row[1] + 4 * s, row[2] - 4 * s, row[3] - 4 * s), 8 * s)
+                wide = [round((r - left) / s) for left, r in ink or []]
+                checks(f"{width} wide: the New tab row says New tab" + (", then the shortcut" if both else " and nothing else"),
+                       len(wide) == (2 if both else 1) and wide[0] >= 38, f"row {row} ink {wide}")
 
 
 LIVE_TITLES = ["Live1", "Live2", "Live3", "Live4"]
@@ -910,15 +1498,7 @@ LIVE_TITLES = ["Live1", "Live2", "Live3", "Live4"]
 def set_side_tabs(b, value):
     """Write vertical_tabs.enabled the way Settings, Appearance, Tabs does
     (chrome.settingsPrivate from the Settings page, in the running window)."""
-    b.get("chrome://settings/appearance")
-    time.sleep(1.5)
-    return b.run_async(
-        "const done = arguments[arguments.length - 1];"
-        "chrome.settingsPrivate.setPref(arguments[0], arguments[1], '', ok => {"
-        "  chrome.settingsPrivate.getPref(arguments[0], p => done([ok, p.value]));"
-        "});",
-        ["vertical_tabs.enabled", value],
-    )
+    return set_pref(b, "vertical_tabs.enabled", value)
 
 
 def frames_of(pid):
@@ -1025,8 +1605,9 @@ def run_live_switch(port, out, checks):
             pid = b.proc.pid
             b.get(base + "/Home")
             for t in LIVE_TITLES:
+                want_count = len(handles(b)) + 1
                 b.run("window.open(arguments[0])", [f"{base}/{t}"])
-                time.sleep(0.4)
+                wait_for(lambda c=want_count: len(handles(b)) >= c, 10)
             tabs_before = len(handles(b))
             check_layout(checks, "live, at start", pid, LIVE_TITLES, "top")
             ok = set_side_tabs(b, True)
@@ -1034,7 +1615,8 @@ def run_live_switch(port, out, checks):
             check_layout(checks, "live, switched to side", pid, LIVE_TITLES, "side")
             checks("live, switched to side: no tab lost", len(handles(b)) == tabs_before,
                    f"{tabs_before} -> {len(handles(b))}")
-            time.sleep(1.0)
+            # Tiny DWM settle before PrintWindow capture.
+            time.sleep(0.15)
             try:
                 path = Path(out) / "sidetabs-live-light.png"
                 grab(frame_window(CHROME, under=pid), str(path))
@@ -1043,15 +1625,13 @@ def run_live_switch(port, out, checks):
                 checks("live: our window to photograph", False, str(e))
             # A second window, opened with side tabs on.
             b._req("POST", f"/session/{b.sid}/window/new", {"type": "window"})
-            time.sleep(2.0)
-            two = wait_for(lambda: len(frames_of(pid)) >= 2, 10)
+            two = wait_for(lambda: len(frames_of(pid)) >= 2, 12)
             checks("live: a second window opened", bool(two), str(len(frames_of(pid))))
             # Give the second window a tab of its own, so a top strip drawn in
             # it would show that title in the top band of that window.
             first_handle = handles(b)[0]
             b._req("POST", f"/session/{b.sid}/window", {"handle": handles(b)[-1]})
             b.get(base + "/" + SECOND_TITLE)
-            time.sleep(1.5)
             check_second_window(checks, "live, second window, side", pid, "side")
             check_layout(checks, "live, two windows, side", pid, LIVE_TITLES, "side")
             b._req("POST", f"/session/{b.sid}/window", {"handle": first_handle})
@@ -1069,8 +1649,9 @@ def run_live_switch(port, out, checks):
             DRIVER_PID[0] = b.proc.pid
             b.get(base + "/Restart1")
             for t in ("Restart2", "Restart3"):
+                want_count = len(handles(b)) + 1
                 b.run("window.open(arguments[0])", [f"{base}/{t}"])
-                time.sleep(0.5)
+                wait_for(lambda c=want_count: len(handles(b)) >= c, 10)
             check_layout(checks, "after a restart", b.proc.pid, ["Restart2", "Restart3"], "side")
 
 
@@ -1080,8 +1661,24 @@ def run_variant(name, extra_args, vertical, checks, expect):
         seed_profile(profile, vertical)
         with Browser(headful=True, user_data_dir=str(profile), args=["--window-size=1280,800", SRGB, *extra_args]) as b:
             DRIVER_PID[0] = b.proc.pid  # chromedriver starts Chrome
-            time.sleep(8)
-            names = names_of(DRIVER_PID[0])
+            under = DRIVER_PID[0]
+
+            def ready():
+                try:
+                    names = names_of(under)
+                except (LookupError, RuntimeError, OSError):
+                    return False
+                if not names:
+                    return False
+                if expect.get("toggle") is True:
+                    return TOGGLE in names
+                return b.run("return document.readyState") == "complete"
+
+            wait_for(ready, 15)
+            # Tiny UI settle when checking absence of controls (e.g. app window).
+            if not expect.get("toggle"):
+                time.sleep(0.15)
+            names = names_of(under)
             state = side_tabs_state(names)
             for key, want in expect.items():
                 checks(f"{name}: {key} is {want}", state[key] == want, str(sorted(names))[:300])
@@ -1097,26 +1694,29 @@ def main():
     server = serve()
     port = server.server_address[1]
     try:
-        # 1. Top tabs stay the default.
-        run_variant("default profile", [], False, checks, {"open_heading": False, "toggle": True})
+        # 1. Top tabs stay the default, and keep their look untouched.
+        run_top_tabs(port, args.out, checks, check_default=True)
         run_main(port, args.out, args.captures, False, checks, full=True)
         run_main(port, args.out, args.captures, True, checks, full=False)
-        if sheet_expected():
+        has_sheet = sheet_expected()
+        if has_sheet:
             # 10. The sheet without an info bar, light and dark, with and
             # without the bookmarks bar; another window in front; a side
-            # panel; split view; a private window; top tabs untouched.
-            run_sheet_plain(port, args.out, args.captures, False, checks, bookmarks=True, extras="panel")
-            run_sheet_plain(port, args.out, args.captures, False, checks, bookmarks=False,
-                            extras="inactive")
+            # panel; split view; a private window.
+            run_sheet_plain(port, args.out, args.captures, False, checks, bookmarks=True,
+                            extras="panel_then_nobookmarks_inactive")
             run_sheet_plain(port, args.out, args.captures, True, checks, bookmarks=True)
-            run_split(port, args.out, checks)
-            run_private(port, args.out, checks)
-        run_top_tabs(port, args.out, checks)
-        run_groups(checks)
+            run_private(port, args.out, checks, check_variant=True)
+        else:
+            run_variant("private window", ["--incognito"], True, checks, {"toggle": True})
+        # 9, 10 (split), 12. Groups, split view (when sheet expected), and places
+        # (wide + narrow), sharing one extension-loaded browser session.
+        run_tabgroup_scenes(args.out, checks, include_split=has_sheet)
+        run_start_with_three(port, checks)
+        run_small(port, args.out, checks)
         # 11. Ledger 60: side tabs replace the top row, at start and live.
         run_live_switch(port, args.out, checks)
-        # 7. Private window shows a working window; an app window has no list.
-        run_variant("private window", ["--incognito"], True, checks, {"toggle": True})
+        # 7. An app window has no list.
         run_variant("app window", [f"--app=http://127.0.0.1:{port}/"], True, checks,
                     {"open_heading": False, "new_tab": False})
     finally:

@@ -12,6 +12,8 @@ import re
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 BORING = CORE / "components" / "boring"
 PATCHES = CORE / "patches"
@@ -104,13 +106,15 @@ class MigrationTest(unittest.TestCase):
         for path in (
             PATCHES / "chrome-browser-prefs.patch",
             PATCHES / "154" / "chrome-browser-prefs.patch",
+            patch_file("chrome-browser-prefs.patch"),
         ):
             text = read(path)
             self.assertIn(
                 "+  boring::MigrateObsoleteProfilePrefs(profile_prefs);", text
             )
             self.assertRegex(
-                text, r"BEGIN_MIGRATE_OBSOLETE_PROFILE_PREFS\n[^\n]*\n\+\n\+  // boring"
+                text,
+                r"BEGIN_MIGRATE_OBSOLETE_PROFILE_PREFS\n[^\n]*\n[+ ]\n\+  // boring",
             )
 
 
@@ -174,10 +178,10 @@ class PagesTest(unittest.TestCase):
                 self.assertIn(f'(*s_allowlist)["{pref}"]', text)
                 self.assertIn('pref="{{prefs.' + pref + '}}"', text)
 
-    def test_157_settings_page_binds_through_pref_key(self):
-        # On 157 nothing passes a prefs object down to settings-main's pages,
+    def test_settings_page_binds_through_pref_key(self):
+        # Since 157 nothing passes a prefs object down to settings-main's pages,
         # so a {{prefs.x}} binding shows every toggle off (ledger 118).
-        text = read(PATCHES / "157" / "settings-boring-pages.patch")
+        text = read(patch_file("settings-boring-pages.patch"))
         for pref in (
             "boring.protection.stop_takeovers",
             "boring.protection.no_scam_bypass",

@@ -6,7 +6,7 @@ same way of photographing as capture_native.py: a PrintWindow of our own
 browser window, never the screen.
 
 Usage: python capture_lookalike.py [--out DIR]
-Writes DIR/lookalike-<site|no-site>-<light|dark>.png, by default into
+Writes DIR/lookalike-<site|subdomain|no-site>-<light|dark>.png, by default into
 artifacts/lookalike/ at the repository root.
 """
 
@@ -23,6 +23,7 @@ from smoke_local import wait_for
 from smoke_lookalike import (
     NO_TARGET,
     PLAIN,
+    SUB,
     WARNED,
     Recorder,
     browser_args,
@@ -34,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # (file word, extra browser arguments)
 SCHEMES = [("light", []), ("dark", ["--force-dark-mode"])]
 # (file word, host)
-PAGES = [("site", PLAIN[0]), ("no-site", NO_TARGET)]
+PAGES = [("site", PLAIN[0]), ("subdomain", SUB[3][0]), ("no-site", NO_TARGET)]
 
 
 def main():

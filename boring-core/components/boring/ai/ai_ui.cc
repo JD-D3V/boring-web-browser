@@ -51,6 +51,9 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     --warning-soft: light-dark(#fbebe4, #412f28);
   }
   * { box-sizing: border-box; }
+  /* The page gets longer and shorter as a service is chosen. The scroll
+     bar's room is kept on both sides, so the column never moves. */
+  html { scrollbar-gutter: stable both-edges; }
   body { font: 14px/1.6 "Segoe UI", system-ui, sans-serif; margin: 0;
          background: var(--surface); color: var(--ink);
          padding: 3em 1.5em; display: flex; justify-content: center; }
@@ -70,11 +73,16 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     border: 1px solid var(--field); background: var(--paper);
     color: var(--ink); border-radius: 6px; font: inherit; font-weight: normal;
     margin-top: 0.4em; padding: 0.6em 0.8em; width: 100%; height: 40px; }
-  .radio { align-items: flex-start; display: flex; gap: 0.7em;
-           margin: 0.8em 0; cursor: pointer; }
-  .radio input { margin-top: 0.3em; accent-color: var(--accent); }
-  .radio .what { font-weight: 600; font-size: 13px; }
+  /* The same rows as .check-row on the Protection page. */
+  .radio { align-items: center; display: flex; gap: 10px; margin: 12px 0;
+           font-size: 13px; cursor: pointer; }
+  .radio input { width: 18px; height: 18px; margin: 0; flex: none;
+                 accent-color: var(--accent); cursor: pointer; }
   .why { color: var(--muted); font-size: 0.85em; }
+  /* What ends a panel leaves the space under it to the panel's padding. */
+  .panel > .radio:last-child, .panel > .field-row:last-child,
+  .panel > .why { margin-bottom: 0; }
+  #forget-key { margin-top: 12px; }
   .warn-text { color: var(--warning); font-size: 12px; margin: 0.6em 0 0; }
   .saved { color: var(--accent); font-weight: 600; font-size: 13px;
            margin-inline-start: 1em; }
@@ -89,7 +97,8 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                  text-align: left; min-height: 0; }
   .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px;
              align-items: center; }
-  .information { padding: 16px 18px; background: var(--soft);
+  /* 22px: a panel's 21px (1.5em) and its 1px edge, so the words line up. */
+  .information { padding: 16px 22px; background: var(--soft);
                  border-radius: 8px; color: var(--ink); font-size: 13px;
                  line-height: 1.6; margin-top: 24px; }
   .warning-note { background: var(--warning-soft); }
@@ -117,7 +126,8 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                                border-radius: 9px; margin: 24px 0; }
   #ask .summary-destination p { margin: 8px 0 0; font-size: 13px; }
   #summary { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 16px; }
-  #summary-settings { margin-bottom: 1.5em; }
+  /* The settings open under the buttons. */
+  #ask { margin-bottom: 2em; }
   @media (prefers-reduced-motion: reduce) {
     .primary, .secondary, .text-button { transition: none; }
     .primary:active, .secondary:active, .text-button:active { transform: none; }
@@ -146,27 +156,27 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     <h2>Service</h2>
     <div class="radio">
       <input type="radio" name="provider" id="p-off" value="off">
-      <label for="p-off"><span class="what">Off</span></label>
+      <label for="p-off">Off</label>
     </div>
     <div class="radio">
       <input type="radio" name="provider" id="p-ollama" value="ollama">
-      <label for="p-ollama"><span class="what">Ollama on this computer</span></label>
+      <label for="p-ollama">Ollama on this computer</label>
     </div>
     <div class="radio">
       <input type="radio" name="provider" id="p-gemini" value="gemini">
-      <label for="p-gemini"><span class="what">Google Gemini</span></label>
+      <label for="p-gemini">Google Gemini</label>
     </div>
     <div class="radio">
       <input type="radio" name="provider" id="p-openai" value="openai">
-      <label for="p-openai"><span class="what">OpenAI</span></label>
+      <label for="p-openai">OpenAI</label>
     </div>
     <div class="radio">
       <input type="radio" name="provider" id="p-openrouter" value="openrouter">
-      <label for="p-openrouter"><span class="what">OpenRouter</span></label>
+      <label for="p-openrouter">OpenRouter</label>
     </div>
     <div class="radio">
       <input type="radio" name="provider" id="p-groq" value="groq">
-      <label for="p-groq"><span class="what">Groq</span></label>
+      <label for="p-groq">Groq</label>
     </div>
   </div>
 
@@ -316,7 +326,10 @@ var summaryState = 'nothing';
 // every second, and redrawing the same thing each time would throw away
 // keyboard focus.
 var lastDrawn = null;
-el('summary-settings').addEventListener('click', function() {
+// One button for every state, so it keeps whether the settings are open. It
+// stands in the row with the state's own buttons.
+var summarySettings = el('summary-settings');
+summarySettings.addEventListener('click', function() {
   var hidden = el('settings-panel').classList.toggle('hidden');
   this.setAttribute('aria-expanded', String(!hidden));
   this.textContent = hidden ? 'Settings' : 'Hide settings';
@@ -333,7 +346,7 @@ function showSummaryState(s) {
   if (!s || s.state === 'nothing') {
     box.classList.add('hidden');
     box.replaceChildren();
-    el('summary-settings').classList.add('hidden');
+    summarySettings.classList.add('hidden');
     el('settings-panel').classList.remove('hidden');
     summaryState = 'nothing';
     if (previous !== 'nothing') {
@@ -344,12 +357,13 @@ function showSummaryState(s) {
   }
   if (previous === 'nothing') {
     el('settings-panel').classList.add('hidden');
-    el('summary-settings').setAttribute('aria-expanded', 'false');
-    el('summary-settings').textContent = 'Settings';
+    summarySettings.setAttribute('aria-expanded', 'false');
+    summarySettings.textContent = 'Settings';
   }
   summaryState = s.state;
-  el('summary-settings').classList.remove('hidden');
+  summarySettings.classList.remove('hidden');
   box.classList.remove('hidden');
+  var onSettings = document.activeElement === summarySettings;
   box.replaceChildren();
   // The browser tells us where this would really go. Ollama pointed at
   // another machine is named as such rather than called local.
@@ -364,12 +378,8 @@ function showSummaryState(s) {
   source.append(summaryNode('strong', s.title || 'This page'));
   source.append(summaryNode('p', s.url || ''));
   box.append(source);
+  var buttons = summaryNode('div', '', 'actions');
   function addButton(label, id, secondary, action) {
-    var buttons = box.querySelector('.actions');
-    if (!buttons) {
-      buttons = summaryNode('div', '', 'actions');
-      box.append(buttons);
-    }
     var button = summaryNode('button', label, secondary ? 'secondary' : 'primary');
     button.type = 'button';
     button.id = id;
@@ -425,8 +435,12 @@ function showSummaryState(s) {
     });
   }
 
+  buttons.append(summarySettings);
+  box.append(buttons);
+
   // Only a change of state is news. A new title on the same state is
   // redrawn without being announced or taking focus.
+  if (s.state === previous && onSettings) summarySettings.focus();
   if (s.state !== previous) {
     var said = {
       waiting: heading.textContent,

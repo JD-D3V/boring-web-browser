@@ -13,8 +13,10 @@ Usage:
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
-PATCH = CORE / "patches" / "157" / "cui-colours.patch"
+PATCH = patch_file("cui-colours.patch")
 
 
 def look_observer():

@@ -34,6 +34,8 @@ const char* FactName(Fact f) {
       return "connection";
     case Fact::kPassword:
       return "password";
+    case Fact::kRegistry:
+      return "registry";
   }
   return "?";
 }
@@ -78,7 +80,7 @@ int main() {
       int layout;
       FactInputs f;
       in >> layout >> f.lookalike >> f.asks_card >> f.connection_private >>
-          f.saved_password;
+          f.saved_password >> f.registry;
       for (Fact fact : FactsFor(static_cast<Chip>(layout), f)) {
         std::cout << FactName(fact) << ";";
       }

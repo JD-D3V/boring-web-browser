@@ -45,6 +45,14 @@ inline constexpr char kLookalikeAllowedSites[] =
 // marks are read through and new ones stay in memory.
 inline constexpr char kPassportKnownSites[] = "boring.passport.known_sites";
 
+// boring: r4 passport-registry. What the registries answered to "Check
+// registration date", by site name (components/boring/passport/
+// registry_answers.cc). Emptied with history and Forget this session, one
+// name by Forget this site. Never written from a private window. Per
+// profile, never synced and never sent anywhere.
+inline constexpr char kPassportRegistryDates[] =
+    "boring.passport.registration_dates";
+
 // boring: cui-earlier. Earlier tabs: a tab not used for a day moves off the
 // tab strip into a list kept for 30 days. Off by default, for new and
 // existing profiles; while it is off nothing is recorded. Per profile and

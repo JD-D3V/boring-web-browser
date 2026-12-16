@@ -153,7 +153,22 @@ FACTS = r"""
   var secondary = q('button.secondary');
   var card = q('.warning-page');
   var sym = q('.warning-symbol');
+  // The widths of an element's lines of text.
+  var lines = e => {
+    var r = document.createRange(), at = {};
+    r.selectNodeContents(e);
+    for (var c of r.getClientRects()) {
+      var k = Math.round(c.top), v = at[k] || [c.left, c.right];
+      at[k] = [Math.min(v[0], c.left), Math.max(v[1], c.right)];
+    }
+    return Object.values(at).map(v => Math.round(v[1] - v[0]));
+  };
+  var report = q('#report');
   return {
+    calmLines: lines(q('.calm')),
+    reportLines: report ? lines(report).length : 0,
+    reportEnd: report && card.getBoundingClientRect().right
+        - parseFloat(cs(card, 'paddingRight')) - report.getBoundingClientRect().right,
     heading: q('h1') && q('h1').textContent,
     headings: document.querySelectorAll('h1').length,
     title: document.title,
@@ -276,6 +291,18 @@ def words_checks(b, checks, f):
     )
     checks["symbol is 44 px, buttons are 40 px high"] = (
         f["symbol"] == [44, 44] and f["primaryHeight"] == 40 and f["secondaryHeight"] == 40
+    )
+
+
+def line_checks(checks, label, f):
+    """Report a mistake on one line at the end of the footer, and the calm
+    line in even lines, never with one word left over."""
+    print(f"  {label}: calm lines {f['calmLines']}, report lines {f['reportLines']}, short of the end {f['reportEnd']}")
+    checks[f"{label}: Report a mistake is one line, at the end of the footer"] = (
+        f["reportLines"] == 1 and abs(f["reportEnd"]) <= 0.5
+    )
+    checks[f"{label}: the calm line breaks into even lines"] = (
+        len(f["calmLines"]) == 1 or min(f["calmLines"]) * 2 >= max(f["calmLines"])
     )
 
 
@@ -413,6 +440,7 @@ def no_way_checks(profile, lists, pages, checks):
             and f["why"] is None
         )
         checks["no way past: the footer says so"] = f["note"] == NO_WAY
+        line_checks(checks, "no way past", f)
         checks["no way past: Report a mistake is still in the footer"] = (
             f["footerLinks"] == ["Report a mistake"]
         )
@@ -473,6 +501,7 @@ def main():
                     facts = b.run(FACTS)
                     print("  facts:", json.dumps(facts)[:600])
                     words_checks(b, checks, facts)
+                    line_checks(checks, "warning", facts)
                     look_checks(b, checks, "light", LIGHT, facts)
                     why_checks(b, checks, facts)
                     behaviour_checks(b, pages, checks)

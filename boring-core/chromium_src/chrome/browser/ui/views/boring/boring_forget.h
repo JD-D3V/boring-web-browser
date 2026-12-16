@@ -33,9 +33,12 @@ void ForgetSite(Profile* profile,
 
 // "Forget this session", from the app menu. Asks once with a plain
 // dialog. On yes it closes every tab and window of the profile without
-// running their unload prompts, deletes the history, cookies, site data
-// and cache made since the browser started (what was there before is
-// kept, sign-ins included), and opens one new tab.
+// running their unload prompts, deletes the files their addresses were
+// saved in (the last session, recently closed and tab groups), then the
+// history, cookies, site data and cache made since the browser started
+// (what was there before is kept, sign-ins included), and opens one new
+// tab. That window is how it says it is done: it waits for the files, and a
+// file that could not be deleted is in the log.
 void ShowForgetSessionDialog(BrowserWindowInterface* browser);
 
 }  // namespace boring

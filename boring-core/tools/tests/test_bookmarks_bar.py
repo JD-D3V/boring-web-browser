@@ -24,10 +24,14 @@ MIXER = (
     / "color"
     / "boring_color_mixer.cc"
 )
-HOOK = PATCHES / "location-bar-test-hook.patch"
 TOOLS = CORE / "tools"
 
 sys.path.insert(0, str(TOOLS))
+
+from newest_set import NEWEST  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
+
+HOOK = patch_file("location-bar-test-hook.patch")
 
 
 def added(text):
@@ -36,7 +40,7 @@ def added(text):
 
 class DefaultOnTest(unittest.TestCase):
     def test_every_engine_set_keeps_the_pref_default_true(self):
-        for sub in ("", "154", "153"):
+        for sub in ("", NEWEST, "154", "153"):
             p = PATCHES / sub / "shell-defaults.patch"
             text = p.read_text(encoding="utf-8")
             self.assertRegex(
@@ -73,7 +77,7 @@ class SavedTabGroupsTest(unittest.TestCase):
     bar with the pref on)."""
 
     def test_registered_default_is_off(self):
-        text = (PATCHES / "157" / "cui-toolbar.patch").read_text(encoding="utf-8")
+        text = patch_file("cui-toolbar.patch").read_text(encoding="utf-8")
         self.assertRegex(text, r"(?m)^-\s+prefs::kShowTabGroupsInBookmarkBar, true,")
         self.assertRegex(text, r"(?m)^\+\s+prefs::kShowTabGroupsInBookmarkBar, false,")
 

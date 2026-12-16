@@ -31,6 +31,18 @@ diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_co
      case LayoutConstant::kVerticalTabMinWidth:
        return 32;
      case LayoutConstant::kVerticalTabStripHorizontalPadding:
+@@ -178,8 +181,10 @@
+       return 8;
+     case LayoutConstant::kVerticalTabStripComboButtonIconSize:
+       return 18;
++    // boring: 16, the Shelf button's icon over the tabs and the site icons
++    // in the narrow list, above the New tab button (screen C09).
+     case LayoutConstant::kVerticalTabStripButtonIconSize:
+-      return 20;
++      return 16;
+     case LayoutConstant::kVerticalTabStripTopButtonPadding:
+       return 4;
+     case LayoutConstant::kVerticalTabStripFlatEdgeButtonPadding:
 diff --git a/chrome/browser/ui/tabs/vertical_tab_strip_state.h b/chrome/browser/ui/tabs/vertical_tab_strip_state.h
 --- a/chrome/browser/ui/tabs/vertical_tab_strip_state.h
 +++ b/chrome/browser/ui/tabs/vertical_tab_strip_state.h
@@ -120,19 +132,30 @@ diff --git a/chrome/browser/ui/views/tabs/common/BUILD.gn b/chrome/browser/ui/vi
 diff --git a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
 --- a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
-@@ -26,7 +26,10 @@
+@@ -26,7 +26,11 @@
  #include "ui/views/view_utils.h"
  
  namespace {
 -constexpr int kTabPadding = 4;
-+// boring: 6, the gap between pinned tiles in the design (screen C09).
++// boring: 6, the gap between pinned tiles in the design (screen C09). The
++// wide list's gaps can be a little more, see CalculateVerticalLayout().
 +constexpr int kTabPadding = 6;
 +// boring: the wide list shows its pinned tiles four to a row.
 +constexpr int kBoringExpandedColumns = 4;
  }  // namespace
  
  PinnedTabContainerView::PinnedTabContainerView(
-@@ -418,6 +421,9 @@
+@@ -380,6 +384,9 @@
+   int x = 0;
+   int y = 0;
+   int children_on_row = children.size();
++  // boring: the gap between tiles, and how many gaps of a row are 1 wider.
++  int tile_gap = kTabPadding;
++  int wider_gaps = 0;
+ 
+   if (children_on_row == 0) {
+     layouts.host_size = gfx::Size(0, 0);
+@@ -418,11 +425,29 @@
                    static_cast<int>(std::floor((available_width - child_width) /
                                                (child_width + kTabPadding)) +
                                     1));
@@ -142,6 +165,53 @@ diff --git a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc b/
  
      // Allocate extra space to the tabs.
      available_width -=
+         (children_on_row * child_width) + (kTabPadding * (children_on_row - 1));
+     child_width += std::floor(available_width / children_on_row);
++
++    // boring: in the wide list every tile is the same even width, so the 22
++    // wide icon sits on its middle, and the gaps take what is left over, so
++    // a row ends where the tab rows end. At the default width 206 / 4 is
++    // 51.5: tiles of 50 and gaps of 8, 4 x 50 + 3 x 8 = 224.
++    if (collapse_state == tabs::VerticalTabStripCollapseState::kExpanded &&
++        children_on_row > 1 && available_width >= 0) {
++      int spare = available_width % children_on_row;
++      if (child_width % 2 != 0) {
++        child_width -= 1;
++        spare += children_on_row;
++      }
++      tile_gap += spare / (children_on_row - 1);
++      wider_gaps = spare % (children_on_row - 1);
++    }
+   }
+ 
+   int row_index = 0;
+@@ -441,13 +466,15 @@
+     bounds.set_y(drag_data ? drag_data->offset.y() : y);
+     bounds.set_x(drag_data ? drag_data->offset.x() : x);
+ 
++    // boring: the row's own gap.
++    const int gap_before = tile_gap + (row_index <= wider_gaps ? 1 : 0);
+     if (row_index != 0) {
+-      bounds.set_x(bounds.x() + kTabPadding);
++      bounds.set_x(bounds.x() + gap_before);
+     }
+ 
+     if (!drag_data || !drag_data->should_float) {
+       if (row_index != 0) {
+-        x += kTabPadding;
++        x += gap_before;
+       }
+       x += bounds.width();
+       total_width = std::max(total_width, x);
+@@ -455,7 +482,7 @@
+ 
+       row_index++;
+       if (row_index >= children_on_row) {
+-        y = total_height + kTabPadding;
++        y = total_height + tile_gap;
+         row_index = 0;
+         x = 0;
+       }
 diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
@@ -153,7 +223,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc b/chrome/brow
  #include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h"
  #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
  #include "chrome/browser/ui/views/tabs/common/tab_group_view.h"
-@@ -190,6 +191,16 @@
+@@ -190,6 +191,17 @@
        views::ScrollView::ScrollWithLayers::kEnabled));
    SetScrollViewProperties(unpinned_tabs_scroll_view_);
  
@@ -162,7 +232,8 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc b/chrome/brow
 +    // layout shows them when the list is wide and there is something under
 +    // them.
 +    boring_pinned_heading_ =
-+        AddChildView(std::make_unique<BoringSideTabHeading>(u"Pinned"));
++        AddChildView(std::make_unique<BoringSideTabHeading>(
++            u"Pinned", BoringSideTabHeading::kRoomAboveTiles));
 +    boring_open_heading_ =
 +        AddChildView(std::make_unique<BoringSideTabHeading>(u"Open tabs"));
 +  }
@@ -186,7 +257,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.h b/chrome/brows
 diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
-@@ -259,11 +259,33 @@
+@@ -259,11 +259,48 @@
                                       unpinned_preferred_height != 0 &&
                                       is_collapsed;
  
@@ -210,6 +281,21 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc b/chro
 +          ? open_heading->GetPreferredSize(views::SizeBounds(heading_width, {}))
 +                .height()
 +          : 0;
++  // boring: 18 from the pinned tiles to what follows them, the gap between
++  // the Shelf's sections (screen C09). The list's own room is 8, and a
++  // group's label is 6 down in its group (tab_group_view_layout.cc).
++  int section_gap = 0;
++  if (show_pinned_heading && unpinned_preferred_height != 0) {
++    const TabCollectionNode* const unpinned =
++        tab_strip_view->collection_node_
++            ? tab_strip_view->collection_node_->GetChildNodeOfType(
++                  TabCollectionNode::Type::UNPINNED)
++            : nullptr;
++    const bool group_first = unpinned && !unpinned->children().empty() &&
++                             unpinned->children().front()->type() ==
++                                 TabCollectionNode::Type::GROUP;
++    section_gap = 18 - region_vertical_padding - (group_first ? 6 : 0);
++  }
 +
    // If the height is bounded, calculate the available space for laying out the
    // pinned and unpinned containers.
@@ -217,11 +303,11 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc b/chro
    if (size_bounds.height().is_bounded()) {
 -    remaining_height = size_bounds.height().value();
 +    remaining_height = size_bounds.height().value() - pinned_heading_height -
-+                       open_heading_height;
++                       open_heading_height - section_gap;
      if (pinned_preferred_height != 0 && unpinned_preferred_height != 0) {
        remaining_height -= region_vertical_padding;
      }
-@@ -274,6 +296,17 @@
+@@ -274,6 +311,17 @@
      // Clamp the remaining height to 0 if we have less space.
      remaining_height = std::max(remaining_height, 0);
    }
@@ -239,11 +325,12 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc b/chro
  
    // Place the pinned container.
    int pinned_container_height = pinned_preferred_height;
-@@ -316,6 +349,17 @@
+@@ -316,6 +364,18 @@
    }
    layouts.child_layouts.emplace_back(tabs_separator, should_show_separator,
                                       separator_bounds);
 +
++  y += section_gap;
 +  // boring: the "Open tabs" heading, above the whole list of tabs.
 +  if (open_heading) {
 +    layouts.child_layouts.emplace_back(
@@ -287,7 +374,11 @@ diff --git a/chrome/browser/ui/views/tabs/vertical/BUILD.gn b/chrome/browser/ui/
 diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
 --- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
 +++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
-@@ -9,6 +9,7 @@
+@@ -6,13 +6,16 @@
+ 
+ #include "base/functional/bind.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
  #include "chrome/browser/ui/layout_constants.h"
  #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
  #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -295,7 +386,12 @@ diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_con
  #include "chrome/browser/ui/views/tabs/shared/new_tab_button.h"
  #include "chrome/browser/ui/views/tabs/shared/tab_strip_flat_edge_button.h"
  #include "ui/actions/actions.h"
-@@ -40,6 +41,7 @@
+ #include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/views/border.h"
+ #include "ui/views/view_class_properties.h"
+ 
+ VerticalTabStripBottomContainer::VerticalTabStripBottomContainer(
+@@ -40,6 +43,7 @@
            record_new_tab_button_pressed);
  
    new_tab_button_ = AddChildView(std::move(new_tab_button));
@@ -303,7 +399,7 @@ diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_con
  
    OnCollapseStateChanged(state_controller->GetCollapseState());
    collapsed_state_change_subscription_ =
-@@ -105,6 +107,21 @@
+@@ -105,6 +109,33 @@
    new_tab_button_->SetInsets(GetLayoutInsets(
        collapsed ? LayoutInset::VERTICAL_TAB_STRIP_BOTTOM_BUTTON_COLLAPSED
                  : LayoutInset::VERTICAL_TAB_STRIP_BOTTOM_BUTTON_UNCOLLAPSED));
@@ -321,6 +417,18 @@ diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_con
 +          views::MinimumFlexSizeRule::kPreferred));
 +  if (!collapsed) {
 +    SetCrossAxisAlignment(views::LayoutAlignment::kEnd);
++  }
++
++  // boring: narrow, the button stays at the foot of the list, where the row
++  // was, with the row's outline and no fill, so it is one control that
++  // loses its words. The room above it still moves the window.
++  SetMainAxisAlignment(collapsed ? views::LayoutAlignment::kEnd
++                                 : views::LayoutAlignment::kStart);
++  if (collapsed) {
++    new_tab_button_->SetPaintTransparent(true);
++    new_tab_button_->SetCornerRadius(BoringNewTabRow::kRadius);
++    new_tab_button_->SetBorder(views::CreateRoundedRectBorder(
++        1, BoringNewTabRow::kRadius, kColorBoringSideNewTabRing));
 +  }
  }
  
@@ -348,7 +456,26 @@ diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_con
 diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.cc b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.cc
 --- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.cc
 +++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.cc
-@@ -67,6 +67,10 @@
+@@ -29,6 +29,7 @@
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/views/actions/action_view_controller.h"
+ #include "ui/views/controls/button/label_button.h"
++#include "ui/views/controls/highlight_path_generator.h"
+ #include "ui/views/controls/menu/menu_runner.h"
+ #include "ui/views/layout/delegating_layout_manager.h"
+ #include "ui/views/layout/layout_types.h"
+@@ -55,6 +56,10 @@
+   collapse_button_->set_context_menu_controller(this);
+   collapse_button_->SetProperty(views::kElementIdentifierKey,
+                                 kVerticalTabStripCollapseButtonElementId);
++  // boring: the Shelf button's keyboard ring and hover wash follow its 7
++  // cornered fill, not a circle (screen C09).
++  views::InstallRoundRectHighlightPathGenerator(collapse_button_,
++                                                gfx::Insets(), 7);
+ 
+   if (base::FeatureList::IsEnabled(features::kTabGroupsFocusing)) {
+     unfocus_button_ = AddChildButtonFor(kActionUnfocusTabGroup);
+@@ -67,6 +72,10 @@
        combo_button_orientation_ = state_controller->IsCollapsed()
                                        ? views::LayoutOrientation::kVertical
                                        : views::LayoutOrientation::kHorizontal);
@@ -359,7 +486,7 @@ diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_contai
  
    if (organizer_panel::IsOrganizerPanelFeatureEnabled()) {
      segmented_control_ = AddChildView(
-@@ -598,6 +602,13 @@
+@@ -598,6 +607,13 @@
        combo_button_->SetVisible(true);
      }
    }

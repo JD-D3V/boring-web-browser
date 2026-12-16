@@ -135,17 +135,27 @@ class ConvertSymbolTest(unittest.TestCase):
         self.assertIn("MOVE_TO, 19.2, 12,", body)
 
 
+GRIDS = {
+    svg_to_icon.icon_file_name(sid): int(size)
+    for sid, size in re.findall(
+        r'<symbol id="([^"]+)" viewBox="0 0 (\d+) ',
+        ICONS_SVG.read_text(encoding="utf-8"),
+    )
+}
+
+
 def grid(path):
-    """The grid a converted symbol was drawn on: 24 for the compiled set."""
-    return 24 if Path(path).name.startswith("c_") else 20
+    """The grid a converted symbol was drawn on: 24 for the set in use."""
+    return GRIDS[Path(path).stem]
 
 
 class ConvertFileTest(unittest.TestCase):
-    def test_all_111_symbols_convert(self):
-        # 58 of the older set on a 20 grid, 53 of the compiled UI's (c-) on 24.
+    def test_all_117_symbols_convert(self):
+        # 39 of the older set on a 20 grid, 78 in use on 24.
+        self.assertEqual(sorted(GRIDS.values()), [20] * 39 + [24] * 78)
         with tempfile.TemporaryDirectory() as out:
             paths = svg_to_icon.convert_file(str(ICONS_SVG), out)
-            self.assertEqual(len(paths), 111)
+            self.assertEqual(len(paths), 117)
             for p in paths:
                 text = Path(p).read_text(encoding="utf-8")
                 self.assertTrue(text.startswith("// Copyright 2026 boring."), p)

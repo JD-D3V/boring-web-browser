@@ -3,7 +3,9 @@
 
 The mock is the "In context" menu in design/v7/icons-dotted. Its numbers are
 read from the page's own CSS, and the patch and colour mixer are checked
-against them, so the real menu cannot drift from what was approved.
+against them, so the real menu cannot drift from what was approved. The corners
+are the compiled design's (design/v12-compiled, Window.dc.html), which came later
+and draws the menu and every pop-up with the same ones.
 
 Usage:
   python -m unittest boring-core/tools/tests/test_menu_style.py -v
@@ -12,6 +14,8 @@ Usage:
 import re
 import unittest
 from pathlib import Path
+
+from newest_set import patch as patch_file
 
 CORE = Path(__file__).resolve().parents[2]
 REPO = CORE.parent
@@ -48,6 +52,8 @@ MIXER = (
     / "boring_color_mixer.cc"
 )
 MOCK = REPO / "design" / "v7" / "icons-dotted" / "src" / "template.html"
+COMPILED = REPO / "design" / "v12-compiled" / "canvas-source" / "Window.dc.html"
+POPUP_CORNER = 12
 
 
 def mock_css():
@@ -73,10 +79,14 @@ class MenuStyleTest(unittest.TestCase):
         names = [ln.strip() for ln in SERIES.read_text().splitlines()]
         self.assertIn("menu-style.patch", names)
 
-    def test_corner_radius_is_the_mocks(self):
-        menu, _, _ = mock_css()
-        radius = int(re.search(r"border-radius:(\d+)px", menu).group(1))
-        self.assertEqual(patch_value("corner_radius"), radius)
+    def test_corner_radius_is_the_other_popups(self):
+        self.assertEqual(patch_value("corner_radius"), POPUP_CORNER)
+        if COMPILED.exists():  # design/ is kept out of the repository
+            page = COMPILED.read_text(encoding="utf-8")
+            drawn = re.findall(
+                r'role="(?:menu|dialog)"[^>]*?border-radius: (\d+)px', page
+            )
+            self.assertEqual(set(drawn), {str(POPUP_CORNER)})
 
     def test_outer_padding_is_the_mocks(self):
         menu, _, _ = mock_css()
@@ -113,10 +123,12 @@ class MenuStyleTest(unittest.TestCase):
         text = WIDTH_PATCH.read_text(encoding="utf-8")
         self.assertIn("menu-width.patch", SERIES.read_text().split())
         self.assertIn("set_minimum_preferred_width(360)", text)
-        # The main menu then narrows it to the compiled design's 320
+        # The main menu then narrows it to the compiled design's 320 and 1
+        # more, so that its three top buttons divide it evenly
         # (boring::StyleAppMenu runs right after).
         views = MENU_VIEWS.read_text(encoding="utf-8")
-        self.assertIn("constexpr int kMenuWidth = 320;", views)
+        self.assertIn("constexpr int kMenuWidth = 321;", views)
+        self.assertEqual((321 - 2 * 6 - 2 * 6) % 3, 0)  # padding, gaps
         self.assertIn("submenu->set_minimum_preferred_width(kMenuWidth);", views)
         self.assertIn(
             "max_minor_text_width_ += 2 * config.item_horizontal_padding;", text
@@ -133,9 +145,7 @@ class MenuStyleTest(unittest.TestCase):
     def test_forget_label_is_the_protection_chips_weight(self):
         # Ledger item 35: Forget and Protected side by side in one weight,
         # the drawn 500.
-        patch = (CORE / "patches" / "157" / "cui-toolbar.patch").read_text(
-            encoding="utf-8"
-        )
+        patch = patch_file("cui-toolbar.patch").read_text(encoding="utf-8")
         forget = patch[patch.index('+    SetText(u"Forget");') :]
         forget = forget[: forget.index("+  }")]
         self.assertIn("DeriveWithWeight(gfx::Font::Weight::MEDIUM)", forget)

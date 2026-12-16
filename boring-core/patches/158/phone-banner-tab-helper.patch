@@ -1,0 +1,19 @@
+diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -267,6 +267,7 @@
+ #include "components/blocked_content/popup_blocker_tab_helper.h"
+ #include "components/blocked_content/popup_opener_tab_helper.h"
+ #include "components/boring/lists/list_updater.h"
++#include "components/boring/scam/phone/phone_scam_tab_helper.h"
+ #include "components/boring/scam/takeover/takeover_tab_helper.h"
+ #include "components/boring/serp/serp_tab_helper.h"
+ #include "components/boring/update/browser_updater.h"
+@@ -426,6 +427,7 @@ void AttachBoringTabHelpers(content::WebContents* web_contents,
+   // when an update has been downloaded, checked and started.
+   boring::BrowserUpdater::StartOnce(base::BindRepeating(&chrome::AttemptExit));
+   boring::TakeoverTabHelper::CreateForWebContents(web_contents);
++  boring::PhoneScamTabHelper::CreateForWebContents(web_contents);
+ }
+ 
+ }  // namespace

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check extension installs and the bundled Chromium Web Store (feature 12).
 
-Two checks, neither of which goes near the real Chrome Web Store: every
+Three checks, none of which goes near the real Chrome Web Store: every
 host except 127.0.0.1 resolves to nothing for the whole run.
 
 1. Chromium Web Store is installed into a new profile on its own, is
@@ -16,6 +16,10 @@ host except 127.0.0.1 resolves to nothing for the whole run.
    over WebDriver, and the prompt is found by the accessible names in
    our own browser's windows (UI Automation, read only: no mouse, keys
    or screen capture). The prompt is left unanswered; the browser quits.
+
+3. The toolbar's Extensions menu grows when an extension arrives while it is
+   open, as the bundled one does on a first start. A menu that keeps the size
+   it opened with cuts its last row, Manage extensions, in half.
 
 Exit 0 pass, 1 fail.
 """
@@ -34,8 +38,10 @@ from ctypes import wintypes
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import get_chromium_web_store as cws
-from capture_native import chrome_pids, parents_of
+from capture_native import chrome_pids, frame_window, parents_of
 from drive import CHROME, OUT, Browser, free_port, require_headful
+from measure_startup import DevTools
+from smoke_site_panel import Window, rect_of
 
 TEST_NAME = "Boring Smoke Test Extension"
 PROMPT_TITLE = f'Add "{TEST_NAME}"?'
@@ -59,6 +65,14 @@ chrome.developerPrivate.getExtensionsInfo(
 def scratch(prefix):
     base = r"E:\tmp" if os.path.isdir(r"E:\tmp") else os.environ.get("TMP")
     return tempfile.mkdtemp(prefix=prefix, dir=base)
+
+
+def write_test_extension(work):
+    src = os.path.join(work, "smoke-ext")
+    os.makedirs(src)
+    with open(os.path.join(src, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump({"manifest_version": 3, "name": TEST_NAME, "version": "1.0"}, f)
+    return src
 
 
 def extensions_info(b):
@@ -109,14 +123,115 @@ def check_bundled(check):
         shutil.rmtree(profile, ignore_errors=True)
 
 
+# --- the toolbar's Extensions menu -----------------------------------------
+
+MANAGE = "Manage extensions"
+# Chromium's inspector for its own windows, so the button gets its press inside
+# the browser. UI Automation's one is a press and a let go on the button, which
+# opens this menu and shuts it.
+INSPECTOR = [
+    "--enable-ui-devtools=0",
+    "--enable-features=ui-debug-tools-enable-synthetic-events",
+]
+BUTTON = "ExtensionsToolbarButton"
+ROW = 44
+SET_ENABLED = """
+var done = arguments[arguments.length - 1];
+chrome.management.setEnabled(arguments[0], arguments[1]).then(
+    function() { done('ok'); }, function(err) { done('error:' + err); });
+"""
+
+
+def press_button(profile):
+    with open(os.path.join(profile, "UIDevToolsActivePort"), encoding="utf-8") as f:
+        port = int(f.read().split()[0])
+    inspector = DevTools(f"ws://127.0.0.1:{port}/0")
+    try:
+        inspector.call("DOM.enable")
+        todo = [inspector.call("DOM.getDocument")["result"]["root"]]
+        while todo:
+            node = todo.pop()
+            if BUTTON in node.get("attributes", []):
+                break
+            todo += node.get("children", [])
+        else:
+            raise LookupError(BUTTON)
+        for kind in ("mousePressed", "mouseReleased"):
+            event = {"type": kind, "x": 14, "y": 14, "button": "left"}
+            event["wheelDirection"] = "none"
+            inspector.call("DOM.dispatchMouseEvent", nodeId=node["nodeId"], event=event)
+    finally:
+        inspector.close()
+
+
+def extensions_menu(pid, frame):
+    """The height of the menu's window, the height of its last row, and the
+    room under that row, at 100%. None when no menu is open."""
+    for hwnd in our_windows(pid):
+        if hwnd == frame:
+            continue
+        with contextlib.suppress(OSError, LookupError), Window(hwnd) as w:
+            row = rect_of(w.elements(lambda n: n == MANAGE)[0])
+            box = wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(box))
+            scale = user32.GetDpiForWindow(hwnd) / 96
+            heights = (
+                box.bottom - box.top,
+                row.bottom - row.top,
+                box.bottom - row.bottom,
+            )
+            return [round(h / scale) for h in heights]
+    return None
+
+
+def check_menu(check):
+    require_headful()
+    work = scratch("boring-extmenu-")
+    # The toolbar has no Extensions button without an extension that is on.
+    args = [NO_NETWORK, "--load-extension=" + write_test_extension(work), *INSPECTOR]
+    profile = os.path.join(work, "profile")
+    try:
+        with Browser(user_data_dir=profile, args=args, headful=True) as b:
+            b.get("chrome://extensions")
+            ext, _ = wait_for_extension(b, lambda e: e["id"] == cws.EXTENSION_ID)
+            check("there is an extension for the Extensions menu", ext is not None)
+            if not ext:
+                return
+            off = b.run_async(SET_ENABLED, [cws.EXTENSION_ID, False])
+            time.sleep(1)
+            frame = frame_window(CHROME, under=b.proc.pid)
+            press_button(profile)
+            before = None
+            deadline = time.time() + 10
+            while before is None and time.time() < deadline:
+                time.sleep(0.3)
+                before = extensions_menu(b.proc.pid, frame)
+            on = b.run_async(SET_ENABLED, [cws.EXTENSION_ID, True])
+            time.sleep(2)
+            after = extensions_menu(b.proc.pid, frame)
+            found = f"{off}, {on}: window, last row, under it {before}, then {after}"
+            check(
+                "the Extensions menu opens and stays open",
+                bool(before and after),
+                found,
+            )
+            if not (before and after):
+                return
+            check("it grows for a new extension", after[0] >= before[0] + 30, found)
+            check(
+                "its last row is whole",
+                after[1] == ROW and 0 <= after[2] == before[2],
+                found,
+            )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 # --- the test extension and the page that offers it -----------------------
 
 
 def pack_test_extension(work):
-    src = os.path.join(work, "smoke-ext")
-    os.makedirs(src)
-    with open(os.path.join(src, "manifest.json"), "w", encoding="utf-8") as f:
-        json.dump({"manifest_version": 3, "name": TEST_NAME, "version": "1.0"}, f)
+    src = write_test_extension(work)
     packer_profile = os.path.join(work, "packer-profile")
     subprocess.run(
         [
@@ -369,6 +484,7 @@ def main():
 
     check_bundled(check)
     check_prompt(check)
+    check_menu(check)
     print()
     print("FAIL" if failures else "PASS", f"{len(failures)} check(s) failed")
     return 1 if failures else 0

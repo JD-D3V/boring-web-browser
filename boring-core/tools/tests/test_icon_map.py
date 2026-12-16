@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Tests for icon_map.py against the Chromium 154 tree.
+"""Tests for icon_map.py against the newest patch set's Chromium tree.
 
 Usage:
   python -m unittest boring-core/tools/tests/test_icon_map.py -v
-Set BORING_TREE to use a tree other than E:/ung-154/build/src.
+Set BORING_TREE to use another tree.
 """
 
 import os
@@ -12,14 +12,17 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 
 import icon_map  # noqa: E402
 import pristine  # noqa: E402
+from newest_set import TREE as NEWEST_TREE  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
 
-TREE = os.environ.get("BORING_TREE", r"E:\ung-154\build\src")
+TREE = os.environ.get("BORING_TREE", str(NEWEST_TREE))
 CHROMIUM_SRC = TOOLS.parent / "chromium_src"
 
 # Where the default (non-rounded-flag) toolbar, tab strip and address bar
@@ -82,11 +85,24 @@ def snake(const):
     return re.sub(r"(?<!^)(?=[A-Z0-9])", "_", name).lower().replace("__", "_")
 
 
-@unittest.skipUnless(os.path.isdir(TREE), "Chromium 154 tree not present")
+@unittest.skipUnless(os.path.isdir(TREE), "no Chromium tree here")
 class IconMapTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        ro_patch = mock.patch.object(pristine, "READ_ONLY", True)
+        ro_patch.start()
+        cls.addClassCleanup(ro_patch.stop)
         cls.resolved = icon_map.resolve(TREE)
+        orig_resolve = icon_map.resolve
+
+        def cached_resolve(tree_root):
+            if os.path.abspath(tree_root) == os.path.abspath(TREE):
+                return cls.resolved
+            return orig_resolve(tree_root)
+
+        res_patch = mock.patch.object(icon_map, "resolve", cached_resolve)
+        res_patch.start()
+        cls.addClassCleanup(res_patch.stop)
 
     def test_every_mapped_name_exists_in_the_tree(self):
         missing = [
@@ -154,12 +170,11 @@ class IconMapTest(unittest.TestCase):
 
     def test_menu_chevrons_keep_chromiums_rtl_flip_and_button_arrows_do_not(self):
         with tempfile.TemporaryDirectory() as out:
-            icon_map.generate(TREE, out)
             for dest in icon_map.generate(TREE, out):
                 rel = str(Path(dest).relative_to(out)).replace("\\", "/")
                 if Path(rel).name in icon_map.OURS_SUFFIXES:
                     continue  # ours alone, nothing to match
-                original = pristine.text(TREE, rel)
+                original = pristine.text(TREE, rel, read_only=True)
                 got = "FLIPS_IN_RTL" in Path(dest).read_text()
                 self.assertEqual(got, "FLIPS_IN_RTL" in original, rel)
 
@@ -183,16 +198,16 @@ class IconMapTest(unittest.TestCase):
                 if rel.name in icon_map.OURS_SUFFIXES:  # ours, not Chromium's
                     continue
                 # The tree holds our overlays once apply.py has run; the
-                # originals are in the pristine store.
-                m = re.search(
+                # originals are in the pristine store. One that holds
+                # drawings for several sizes is drawn at the smallest when a
+                # caller names none (vector_icon_utils.cc).
+                sizes = re.findall(
                     r"CANVAS_DIMENSIONS,\s*(\d+)",
-                    pristine.text(TREE, str(rel).replace("\\", "/")),
+                    pristine.text(TREE, str(rel).replace("\\", "/"), read_only=True),
                 )
-                want = m.group(1) if m else "48"  # Chromium's default grid
-                got = re.search(
-                    r"CANVAS_DIMENSIONS,\s*(\d+)", Path(dest).read_text()
-                ).group(1)
-                self.assertEqual(got, want, str(rel))
+                want = min(map(int, sizes)) if sizes else 48  # the default grid
+                got = re.findall(r"CANVAS_DIMENSIONS,\s*(\d+)", Path(dest).read_text())
+                self.assertEqual(got, [str(want)], str(rel))
 
     def test_back_forward_reload_and_home_are_solid_strokes_without_the_dot(self):
         # JD chose solid arrows over the dotted set for these four (2026-10-14).
@@ -248,7 +263,7 @@ class IconMapTest(unittest.TestCase):
 
 
 SVG = TOOLS.parents[1] / "design" / "v7" / "icons-dotted" / "icons.svg"
-PATCH = TOOLS.parent / "patches" / "157" / "compiled-icons.patch"
+PATCH = patch_file("compiled-icons.patch")
 
 
 def compiled_symbols():
@@ -304,6 +319,33 @@ class CompiledSetTest(unittest.TestCase):
         self.assertIn("shield", icon_map.ICON_MAP["c-shield-plain"])
         self.assertEqual(icon_map.ICON_MAP["c-shield"], ["boring_protection_on"])
 
+    def test_default_size_is_the_smallest_drawing_of_the_original(self):
+        with tempfile.TemporaryDirectory() as store:
+            for sizes, want in (((20, 16), 16), ((25, 24, 20), 20), ((), 48)):
+                rel = f"{len(sizes)}.icon"
+                (Path(store) / rel).write_text(
+                    "\n\n".join(f"CANVAS_DIMENSIONS, {s}," for s in sizes)
+                )
+                with mock.patch.object(pristine, "store_for", lambda _src: store):
+                    self.assertEqual(icon_map.original_canvas(store, rel), want)
+
+    def test_the_symbols_in_use_are_the_ones_on_the_24_grid(self):
+        svg = SVG.read_text(encoding="utf-8")
+        on_24 = re.findall(r'<symbol id="([^"]+)" viewBox="0 0 24 24"', svg)
+        self.assertEqual(sorted(on_24), sorted(icon_map.ICON_MAP))
+
+    def test_one_idea_has_one_drawing(self):
+        # The list of a menu shows them side by side, so a second, heavier
+        # person or folder reads as a size fault.
+        for sid, names in {
+            "c-folder": ["tab_group_old"],
+            "c-account": ["account_circle", "account_circle_chrome_refresh_old"],
+            "c-card": ["credit_card", "credit_card_chrome_refresh_old"],
+            "c-qr": ["qr_code", "qr_code_chrome_refresh_old"],
+            "b-reader": ["menu_book", "menu_book_chrome_refresh_old"],
+        }.items():
+            self.assertLessEqual(set(names), set(icon_map.ICON_MAP[sid]), sid)
+
     def test_forget_does_not_take_over_chromiums_delete_icon(self):
         # kDeleteIcon is also autofill's, the tab group editor's and site
         # data's delete button; Forget draws boring_erase instead.
@@ -328,6 +370,33 @@ class CompiledSetTest(unittest.TestCase):
     def test_series_applies_the_patch(self):
         series = (TOOLS.parent / "patches" / "series").read_text().split()
         self.assertIn("compiled-icons.patch", series)
+
+    def test_pristine_read_only_never_creates_or_mutates_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            store = Path(tmp) / "store"
+            (src / "dir").mkdir(parents=True)
+            (src / "dir" / "a.icon").write_text(
+                "CANVAS_DIMENSIONS, 20,\n", encoding="utf-8", newline="\n"
+            )
+            got = pristine.text(
+                str(src), "dir/a.icon", store=str(store), read_only=True
+            )
+            self.assertEqual(got, "CANVAS_DIMENSIONS, 20,\n")
+            self.assertFalse(store.exists())
+            with mock.patch.object(pristine, "READ_ONLY", True):
+                got2 = pristine.text(str(src), "dir/a.icon", store=str(store))
+            self.assertEqual(got2, "CANVAS_DIMENSIONS, 20,\n")
+            self.assertFalse(store.exists())
+            # When the store already holds the original, read_only reads it.
+            (store / "dir").mkdir(parents=True)
+            (store / "dir" / "a.icon").write_text(
+                "CANVAS_DIMENSIONS, 16,\n", encoding="utf-8", newline="\n"
+            )
+            got3 = pristine.text(
+                str(src), "dir/a.icon", store=str(store), read_only=True
+            )
+            self.assertEqual(got3, "CANVAS_DIMENSIONS, 16,\n")
 
 
 if __name__ == "__main__":

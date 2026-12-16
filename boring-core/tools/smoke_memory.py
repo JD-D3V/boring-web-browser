@@ -42,7 +42,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from drive import CHROME, OFFSCREEN, require_headful
+from drive import CHROME, OFFSCREEN, devtools_port, require_headful
 from measure_startup import DevTools
 from smoke_local import Checks, set_local_state, set_profile_pref
 
@@ -232,14 +232,12 @@ def launch(exe, profile, extra, urls=("about:blank",)):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    deadline = time.monotonic() + 60
-    while not port_file.exists() or port_file.stat().st_size == 0:
-        if time.monotonic() > deadline or proc.poll() is not None:
-            proc.kill()
-            raise RuntimeError("the browser did not open DevTools")
-        time.sleep(0.1)
-    port, path = port_file.read_text().split()[:2]
-    return proc, Cdp(f"ws://127.0.0.1:{port}{path}")
+    port, path = devtools_port(port_file, proc, 60)
+    try:
+        return proc, Cdp(f"ws://127.0.0.1:{port}{path}")
+    except Exception:
+        proc.kill()
+        raise
 
 
 def close(proc, cdp):

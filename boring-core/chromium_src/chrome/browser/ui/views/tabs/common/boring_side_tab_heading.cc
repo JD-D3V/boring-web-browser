@@ -12,11 +12,11 @@
 
 namespace {
 constexpr int kSideInset = 8;
-constexpr int kBottomInset = 4;
 constexpr int kFontSize = 12;
 }  // namespace
 
-BoringSideTabHeading::BoringSideTabHeading(const std::u16string& text)
+BoringSideTabHeading::BoringSideTabHeading(const std::u16string& text,
+                                           int room_below)
     : views::Label(text) {
   SetEnabledColor(kColorBoringShelfHeading);
   SetAutoColorReadabilityEnabled(false);
@@ -29,7 +29,7 @@ BoringSideTabHeading::BoringSideTabHeading(const std::u16string& text)
   // antialiasing draws it as the Shelf does (screen C09).
   SetSubpixelRenderingEnabled(false);
   SetBorder(views::CreateEmptyBorder(
-      gfx::Insets::TLBR(0, kSideInset, kBottomInset, kSideInset)));
+      gfx::Insets::TLBR(0, kSideInset, room_below, kSideInset)));
   // A heading names what is under it; it is not a control.
   GetViewAccessibility().SetRole(ax::mojom::Role::kHeading);
   GetViewAccessibility().SetName(text);

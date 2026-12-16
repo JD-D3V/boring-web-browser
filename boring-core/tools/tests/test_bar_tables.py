@@ -9,12 +9,13 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 CORE = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
+
 import smoke_bar  # noqa: E402
+from newest_set import SET, TREE  # noqa: E402
 
 PROVIDER = CORE / "chromium_src/chrome/browser/autocomplete/boring_bar_provider.cc"
 RUNNER = CORE / "chromium_src/chrome/browser/ui/omnibox/boring_bar_run.cc"
-PATCHES = CORE / "patches/157"
-TREE = Path(r"E:\ung-157\build\src")
+PATCHES = SET
 ROUTES = TREE / "chrome/browser/resources/settings/route.ts"
 COMMAND_IDS = TREE / "chrome/app/chrome_command_ids.h"
 
@@ -106,6 +107,46 @@ class Tables(unittest.TestCase):
         self.assertIn("ACMatchClassification::DIM", tabs)
         self.assertIn('u"Switch to tab"', tabs)
 
+    def test_text_at_a_rows_right_end_is_quiet(self):
+        # "Open" and "Switch to tab" are the contents of a row shown swapped.
+        # From 158 the popup draws text with no style in the full ink, so they
+        # are marked dim. A Do row's contents are its title and stay plain.
+        text = PROVIDER.read_text(encoding="utf-8")
+
+        def body(name):
+            start = text.index(f"void BoringBarProvider::{name}(")
+            return text[start : text.index("\n}\n", start)]
+
+        quiet = text[text.index("void SetQuietContents(") :]
+        self.assertRegex(
+            quiet[: quiet.index("\n}\n")],
+            r"match\.contents_class = \{ACMatchClassification\(0, "
+            r"ACMatchClassification::DIM\)\};",
+        )
+        for name in ("AddSettingsRows", "AddOpenTabRows"):
+            with self.subTest(name):
+                rows = body(name)
+                self.assertEqual(rows.count("SetQuietContents(match);"), 1)
+                self.assertLess(
+                    rows.index("SetPlainText("), rows.index("SetQuietContents(")
+                )
+        self.assertNotIn("SetQuietContents(", body("AddDoRows"))
+
+    def test_high_contrast_gives_the_glyphs_the_systems_colour(self):
+        # 158 set ButtonText where our rule for the glyphs' ink beats it.
+        patch = (PATCHES / "bar.patch").read_text(encoding="utf-8")
+        css = patch[patch.index("/searchbox_match.css\n") :]
+        css = "\n".join(ln[1:] for ln in css.splitlines() if ln.startswith("+"))
+        ours = css.index("    var(--color-searchbox-results-foreground);\n")
+        block = css.index("@media (forced-colors: active) {")
+        self.assertLess(ours, block, "the later of two equal rules wins")
+        rules = css[block : css.index("\n}\n", block)]
+        self.assertIn(
+            "  :host([is-top-chrome-searchbox_]) #icon {\n"
+            "    --color-searchbox-search-icon-background: ButtonText;\n  }",
+            rules,
+        )
+
     def test_open_tab_row_never_erases_the_match_enter_takes(self):
         # Ledger 57 (S-D1): in bar.patch, our Open tabs row loses deduplication
         # to a match that may be the default, before Chromium's kOpenTab rule.
@@ -142,7 +183,7 @@ class Tables(unittest.TestCase):
                 url, r"^chrome://(settings/[a-z]+|password-manager)$", title
             )
 
-    @unittest.skipUnless(ROUTES.is_file(), "no 157 tree")
+    @unittest.skipUnless(ROUTES.is_file(), "no source tree")
     def test_settings_routes_exist(self):
         text = ROUTES.read_text(encoding="utf-8")
         for patch in PATCHES.glob("*.patch"):
@@ -152,7 +193,7 @@ class Tables(unittest.TestCase):
             if url.startswith("chrome://settings/"):
                 self.assertIn("/" + url.rsplit("/", 1)[1], paths, title)
 
-    @unittest.skipUnless(COMMAND_IDS.is_file(), "no 157 tree")
+    @unittest.skipUnless(COMMAND_IDS.is_file(), "no source tree")
     def test_commands_exist(self):
         text = COMMAND_IDS.read_text(encoding="utf-8")
         for patch in PATCHES.glob("*.patch"):

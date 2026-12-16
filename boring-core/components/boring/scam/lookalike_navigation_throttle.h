@@ -17,7 +17,8 @@ namespace boring {
 // looks only after the site has answered. This one asks Chromium's own
 // matching code (components/lookalikes) for the cases it warns about with
 // a full page, and adds lookalike_brands.h for plain-letter copies such as
-// paypa1.com, which Chromium only counts. Nothing is looked up online.
+// paypa1.com, which Chromium only counts, and for a brand put in front of
+// another site's name. Nothing is looked up online.
 //
 // Switched by "Warn about scam tricks" (boring.protection.warn_scam_tricks).
 class LookalikeNavigationThrottle : public content::NavigationThrottle {

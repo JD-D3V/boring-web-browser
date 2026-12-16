@@ -31,6 +31,42 @@ namespace boring {
 // tools/tests/test_lookalike.py can build it without Chromium.
 std::string FindLookalikeBrand(std::string_view registrable_domain);
 
+// The same question for a whole address: first the site's own name, as
+// above, then what stands in front of it. `host` is the full name in lower
+// case and `registrable_domain` its end, as above, or all of it for a name
+// given out whole ("paypa1.user.fm", see GetBlockingSite()).
+//
+// Three things in front of another site's name count:
+//   the brand's whole address, written out with dots or hyphens
+//     ("paypal.com.account-check.xyz", "paypal-com.account-check.xyz",
+//     "royalbank.com-verify.top");
+//   a misspelt copy of its name ("paypa1.secure-check.com");
+//   its name spelt right, where the site is called nothing but words for
+//     signing in ("www-paypal.secure-login.top").
+// The name spelt right is not enough anywhere else. That is how real
+// addresses are made: apple.stackexchange.com, paypal.zendesk.com,
+// target.questrade.com. The word lists are in lookalike_brands.cc.
+std::string FindLookalikeBrandInAddress(std::string_view host,
+                                        std::string_view registrable_domain);
+
+// True when `address` ("paypal.com") is written out in `host`, with dots or
+// hyphens, because a service there shows that site: a translator or a
+// company's or a library's gateway ("www-paypal-com.translate.goog",
+// "paypal.com.mcas.ms", "www-paypal-com.ezproxy.library.ubc.ca"). That is not
+// a copy. The service's name has to come after the address, so nothing is
+// shown at "www.lib.paypal.com.evil.top", and the address has to be all that
+// is shown: "www-paypal-com-evil-top.translate.goog" is the stranger's
+// www.paypal.com.evil.top. FindLookalikeBrandInAddress() asks this itself.
+bool ShowsSite(std::string_view host,
+               std::string_view registrable_domain,
+               std::string_view address);
+
+// The site to name beside `host` when what is in front of its name could
+// pass for the site itself: `registrable_domain`, or an empty string when
+// `host` is that name, with or without "www.".
+std::string SiteBehindAddress(std::string_view host,
+                              std::string_view registrable_domain);
+
 }  // namespace boring
 
 #endif  // COMPONENTS_BORING_SCAM_LOOKALIKE_BRANDS_H_

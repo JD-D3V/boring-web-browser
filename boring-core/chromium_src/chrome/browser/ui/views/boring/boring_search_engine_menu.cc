@@ -64,6 +64,7 @@
 #include "ui/gfx/animation/tween.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/color_utils.h"
+#include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/image/image.h"
@@ -79,6 +80,7 @@
 #include "ui/views/controls/scroll_view.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/layout/box_layout.h"
+#include "ui/views/layout/fill_layout.h"
 #include "ui/views/style/platform_style.h"
 #include "ui/views/style/typography.h"
 #include "ui/views/view.h"
@@ -92,6 +94,16 @@ namespace {
 constexpr int kMenuWidth = 300;
 constexpr int kMaxListHeight = 360;
 constexpr int kIconSize = 16;
+// The title, the icons and the words on the right all keep 18 to the panel's
+// edge, as in our other pop-ups: 2 around the contents, 4 around a row, and 12
+// inside every button and label.
+constexpr int kContentsInset = 2;
+constexpr int kRowInset = 4;
+constexpr int kButtonInset = 12;
+// Rows are 28: the 20 line of 13px text, as in our other pop-ups, and 4 above
+// and below.
+constexpr views::style::TextStyle kTextStyle = views::style::STYLE_BODY_3;
+constexpr gfx::Insets kButtonInsets = gfx::Insets::VH(4, kButtonInset);
 // How tall the rolled edge is while the menu unrolls.
 constexpr int kCurlHeight = 10;
 
@@ -163,7 +175,7 @@ void PickFromLocationBar(views::ViewTracker* tracker,
   bar->omnibox_view()->RevertAll();
   contents->OpenURL(
       content::OpenURLParams(
-          url, content::Referrer(), WindowOpenDisposition::CURRENT_TAB,
+          url, content::Referrer(), WindowOpenDisposition::kCurrentTab,
           ui::PageTransitionFromInt(ui::PAGE_TRANSITION_GENERATED |
                                     ui::PAGE_TRANSITION_FROM_ADDRESS_BAR),
           /*is_renderer_initiated=*/false),
@@ -389,12 +401,7 @@ void BoringSearchEngineMenu::BuildContents(
   for (size_t i = 0; i < rows_.size(); ++i) {
     Row& row = rows_[i];
     auto* line = list->AddChildView(std::make_unique<views::View>());
-    auto* line_layout =
-        line->SetLayoutManager(std::make_unique<views::BoxLayout>(
-            views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(0, 4),
-            4));
-    line_layout->set_cross_axis_alignment(
-        views::BoxLayout::CrossAxisAlignment::kCenter);
+    line->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(0, kRowInset)));
 
     // The icon: the engine's own favicon when the browser has it, a plain
     // search glyph until then.
@@ -419,16 +426,35 @@ void BoringSearchEngineMenu::BuildContents(
     }
     // Rounded hover, as in the browser's main menu.
     views::InstallRoundRectHighlightPathGenerator(pick, gfx::Insets(), 10);
-    line_layout->SetFlexForView(pick, 1);
+    pick->SetLabelStyle(kTextStyle);
+    pick->SetBorder(views::CreateEmptyBorder(kButtonInsets));
     row.pick = pick;
     row.make_default = nullptr;
 
     if (row.is_default) {
+      // The button is the whole row, so its highlight is too, and the word
+      // lies over its end, on a layer of its own above that highlight. A long
+      // engine name stops short of it.
+      line->SetLayoutManager(std::make_unique<views::FillLayout>());
       auto* label = line->AddChildView(std::make_unique<views::Label>(
-          u"Default", views::style::CONTEXT_LABEL,
-          views::style::STYLE_SECONDARY));
-      label->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(0, 12)));
-    } else if (row.can_be_default) {
+          u"Default", views::style::CONTEXT_LABEL, kTextStyle));
+      label->SetEnabledColor(ui::kColorLabelForegroundSecondary);
+      label->SetHorizontalAlignment(gfx::ALIGN_RIGHT);
+      label->SetBorder(views::CreateEmptyBorder(kButtonInsets));
+      label->SetCanProcessEventsWithinSubtree(false);
+      label->SetSubpixelRenderingEnabled(false);
+      label->SetPaintToLayer();
+      label->layer()->SetFillsBoundsOpaquely(false);
+      pick->SetBorder(views::CreateEmptyBorder(
+          kButtonInsets +
+          gfx::Insets::TLBR(
+              0, 0, 0, label->GetPreferredSize().width() - kButtonInset)));
+    } else {
+      line->SetLayoutManager(std::make_unique<views::BoxLayout>(
+              views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 4))
+          ->SetFlexForView(pick, 1);
+    }
+    if (!row.is_default && row.can_be_default) {
       // A quiet text link, not a filled pill.
       auto* make_default =
           line->AddChildView(std::make_unique<views::LabelButton>(
@@ -436,7 +462,8 @@ void BoringSearchEngineMenu::BuildContents(
                                   base::Unretained(this), i),
               u"Make default"));
       make_default->SetEnabledTextColors(ui::kColorLinkForeground);
-      make_default->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(6, 10)));
+      make_default->SetLabelStyle(kTextStyle);
+      make_default->SetBorder(views::CreateEmptyBorder(kButtonInsets));
       views::InstallRoundRectHighlightPathGenerator(make_default, gfx::Insets(), 8);
       make_default->GetViewAccessibility().SetName(u"Make " + row.name +
                                                    u" the default");
@@ -469,18 +496,30 @@ void BoringSearchEngineMenu::Open(views::View* anchor_view,
     delegate_->SetAnchorRect(anchor_rect);
     delegate_->set_parent_window(bar_->GetWidget()->GetNativeView());
   }
+  // The heading inside shows it, in the type of our other pop-ups.
   delegate_->SetTitle(u"Search with");
-  delegate_->SetShowTitle(true);
+  delegate_->SetShowTitle(false);
   delegate_->SetAccessibleTitle(u"Search engines");
   delegate_->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   delegate_->SetEnableArrowKeyTraversal(true);
-  delegate_->set_margins(gfx::Insets::TLBR(4, 0, 12, 0));
-  delegate_->set_corner_radius(14);
+  delegate_->set_margins(gfx::Insets::TLBR(0, 0, 8, 0));
+  delegate_->set_corner_radius(12);
   delegate_->set_highlight_button_when_shown(true);
 
   auto contents = std::make_unique<views::View>();
   contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
-      views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(0, 8), 4));
+      views::BoxLayout::Orientation::kVertical,
+      gfx::Insets::VH(0, kContentsInset), 4));
+  auto* heading =
+      contents->AddChildView(std::make_unique<views::Label>(u"Search with"));
+  const gfx::FontList& heading_font = heading->font_list();
+  heading->SetFontList(
+      heading_font.DeriveWithSizeDelta(14 - heading_font.GetFontSize())
+          .DeriveWithWeight(gfx::Font::Weight::SEMIBOLD));
+  heading->SetEnabledColor(ui::kColorLabelForeground);
+  heading->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  heading->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(
+      16, kRowInset + kButtonInset, 4, kRowInset + kButtonInset)));
   auto* scroll = contents->AddChildView(std::make_unique<views::ScrollView>());
   scroll->SetHorizontalScrollBarMode(
       views::ScrollView::ScrollBarMode::kDisabled);
@@ -495,15 +534,18 @@ void BoringSearchEngineMenu::Open(views::View* anchor_view,
   if (profile()->IsOffTheRecord()) {
     auto* note = contents->AddChildView(std::make_unique<views::Label>(
         u"Change the default in a normal window.", views::style::CONTEXT_LABEL,
-        views::style::STYLE_SECONDARY));
+        kTextStyle));
+    note->SetEnabledColor(ui::kColorLabelForegroundSecondary);
     note->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-    note->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(4, 12)));
+    note->SetBorder(views::CreateEmptyBorder(
+        gfx::Insets::VH(4, kRowInset + kButtonInset)));
   }
 
   auto* done_row = contents->AddChildView(std::make_unique<views::View>());
   auto* done_layout =
       done_row->SetLayoutManager(std::make_unique<views::BoxLayout>(
-          views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(4, 8)));
+          views::BoxLayout::Orientation::kHorizontal,
+          gfx::Insets::VH(4, kRowInset)));
   done_layout->set_main_axis_alignment(
       views::BoxLayout::MainAxisAlignment::kEnd);
   auto* done = done_row->AddChildView(std::make_unique<views::LabelButton>(
@@ -511,7 +553,8 @@ void BoringSearchEngineMenu::Open(views::View* anchor_view,
                           base::Unretained(this)),
       u"Done"));
   done->SetEnabledTextColors(ui::kColorLinkForeground);
-  done->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(6, 10)));
+  done->SetLabelStyle(kTextStyle);
+  done->SetBorder(views::CreateEmptyBorder(kButtonInsets));
   views::InstallRoundRectHighlightPathGenerator(done, gfx::Insets(), 8);
 
   delegate_->set_fixed_width(kMenuWidth);
@@ -653,12 +696,28 @@ void BoringSearchEngineMenu::OnFaviconFetched(const std::u16string& keyword,
 base::DictValue BoringSearchEngineMenu::StateForTesting() const {
   base::ListValue engines;
   for (const Row& row : rows_) {
-    engines.Append(base::DictValue()
-                       .Set("name", row.name)
-                       .Set("keyword", row.keyword)
-                       .Set("isDefault", row.is_default)
-                       .Set("canBeDefault", row.can_be_default)
-                       .Set("hasMakeDefault", !!row.make_default));
+    auto engine = base::DictValue()
+                      .Set("name", row.name)
+                      .Set("keyword", row.keyword)
+                      .Set("isDefault", row.is_default)
+                      .Set("canBeDefault", row.can_be_default)
+                      .Set("hasMakeDefault", !!row.make_default);
+    if (row.pick && contents_) {
+      // Where the row's icon starts and its last word ends, from the panel's
+      // edges, and how much of the row the engine's button is.
+      const views::View* line = row.pick->parent();
+      const views::View* last = line->children().back();
+      engine.Set("start", views::View::ConvertRectToTarget(
+                              row.pick, contents_, row.pick->GetContentsBounds())
+                              .x());
+      engine.Set("end", contents_->width() -
+                            views::View::ConvertRectToTarget(
+                                last, contents_, last->GetContentsBounds())
+                                .right());
+      engine.Set("pickWidth", row.pick->width());
+      engine.Set("rowWidth", line->GetContentsBounds().width());
+    }
+    engines.Append(std::move(engine));
   }
   const gfx::Rect bounds =
       widget_ ? widget_->GetWindowBoundsInScreen() : gfx::Rect();
@@ -833,27 +892,27 @@ base::Value RunSearchEngineMenuTestCommand(content::WebContents* page,
             icon->GetFocusBehavior() != views::View::FocusBehavior::NEVER);
     out.Set("placeholder",
             std::u16string(bar->omnibox_view()->GetPlaceholderText()));
-    out.Set("pageInfoShowing", PageInfoBubbleViewBase::GetShownBubbleType() !=
-                                   PageInfoBubbleViewBase::BUBBLE_NONE);
+    out.Set("pageInfoShowing", PageInfoBubbleViewBase::IsShowing(active));
     out.Set("menuShowing", !!menu);
   } else if (command == "pressIcon" && bar) {
     // What a keyboard press on the icon does, on whatever page is there.
     const ui::KeyEvent press(ui::EventType::kKeyPressed, ui::VKEY_RETURN,
                              ui::EF_NONE);
     out.Set("handled", bar->location_icon_view()->ShowBubble(press));
-    out.Set("pageInfoShowing", PageInfoBubbleViewBase::GetShownBubbleType() !=
-                                   PageInfoBubbleViewBase::BUBBLE_NONE);
+    out.Set("pageInfoShowing",
+            PageInfoBubbleViewBase::IsShowing(bar->GetWebContents()));
     out.Set("menuShowing", !!BoringSearchEngineMenu::GetShowing());
-  } else if (command == "closePageInfo") {
+  } else if (command == "closePageInfo" && bar) {
     if (views::BubbleDialogDelegateView* bubble =
-            PageInfoBubbleViewBase::GetPageInfoBubbleForTesting()) {
+            PageInfoBubbleViewBase::GetPageInfoBubbleForTesting(
+                bar->GetWebContents())) {
       bubble->GetWidget()->CloseNow();
     }
   } else if (command == "openTab" && page && args.size() > 1 &&
              args[1].is_string()) {
     content::WebContents* tab = page->OpenURL(
         content::OpenURLParams(GURL(args[1].GetString()), content::Referrer(),
-                               WindowOpenDisposition::NEW_FOREGROUND_TAB,
+                               WindowOpenDisposition::kNewForegroundTab,
                                ui::PAGE_TRANSITION_TYPED,
                                /*is_renderer_initiated=*/false),
         /*navigation_handle_callback=*/{});

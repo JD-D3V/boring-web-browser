@@ -18,7 +18,11 @@ A connection to an address the person typed in (their own filter lists)
 has no host that can be written down. It goes under "user_connections":
 the check wants its code claimed, so a fetch cannot hide there, and
 expects no host literal in that code. Its hosts are shown at run time,
-one row each, on the Protection page.
+one row each, on the Protection page. "Check registration date" on the
+Passport goes there too: it is made only by a press of that button, to
+whichever of about a thousand registries runs the site's ending. Those hosts
+are in the data file the entry names as "hosts_file", and every address in
+it must be https.
 
 Usage:
   python check_connections.py            check, exit 1 on any problem
@@ -58,6 +62,7 @@ SKIP_PARTS = ("chromium-web-store", "third_party", ".pristine")
 KINDS = {"local_state", "profile", "updater", "extension"}
 
 URL_HOST = re.compile(r"[\"'](?:https?|wss?)://([A-Za-z0-9.-]+)")
+ADDRESS = re.compile(r"[\"']([a-z][a-z0-9+.-]*)://")
 BARE_HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|io|org|dev)")
 
 # The control scenario deliberately loads a host that is not ours.
@@ -206,6 +211,16 @@ def check(core=CORE):
         ids.add(name)
         for rel in entry.get("code", []):
             claimed[rel] = entry
+        if "hosts_file" in entry:
+            hosts_file = core / entry["hosts_file"]
+            schemes = set()
+            if hosts_file.is_file():
+                schemes = set(ADDRESS.findall(hosts_file.read_text(encoding="utf-8")))
+            if schemes != {"https"}:
+                errors.append(
+                    f"{name}: {entry['hosts_file']} must hold https addresses "
+                    f"only, found {sorted(schemes) or 'none'}"
+                )
 
     if "all-off" not in scenarios:
         errors.append("net_audit.py has no 'all-off' scenario")

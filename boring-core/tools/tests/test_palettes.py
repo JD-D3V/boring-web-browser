@@ -14,6 +14,8 @@ import re
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 MIXER = (
     CORE
@@ -24,7 +26,7 @@ MIXER = (
     / "color"
     / "boring_color_mixer.cc"
 )
-FRAME_PATCH = CORE / "patches" / "frame-color.patch"
+FRAME_PATCH = patch_file("frame-color.patch")
 
 FIELDS = [
     "window",
@@ -95,7 +97,7 @@ DUSK = {
 }
 PREFS_H = CORE / "components" / "boring" / "core" / "boring_prefs.h"
 PREFS_CC = CORE / "components" / "boring" / "core" / "boring_prefs.cc"
-COLOURS_PATCH = CORE / "patches" / "157" / "cui-colours.patch"
+COLOURS_PATCH = patch_file("cui-colours.patch")
 SERIES = CORE / "patches" / "series"
 
 RGB = re.compile(
@@ -659,6 +661,7 @@ class AccentTest(unittest.TestCase):
         for name in (
             "ui::kColorFocusableBorderFocused",
             "ui::kColorSysStateFocusRing",
+            "kColorNewTabButtonFocusRing",
             "kColorOmniboxResultsIconSelected",
         ):
             self.assertRegex(src, rf"mixer\[{name}\]\s*=\s*\{{accent_ring\}}")

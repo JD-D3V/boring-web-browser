@@ -20,22 +20,24 @@ namespace boring {
 
 namespace {
 
-// Calm on purpose, big text, one button. Shares its colours with the
-// scam warning page.
+// Calm on purpose, big text, one button. The colours are the window's own,
+// as on our other pages, with the design's as fallbacks.
 constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Your computer is fine</title>
+<link rel="stylesheet" href="chrome://theme/colors.css?sets=ui,chrome">
 <style>
   :root { color-scheme: light dark;
-    --surface: light-dark(#faf9f6, #1c2422);
-    --paper: light-dark(#ffffff, #252e2b);
-    --ink: light-dark(#242e2d, #e8ede7);
-    --muted: light-dark(#5d6966, #adb9b2);
-    --line: light-dark(#d8ddd7, #414e47);
-    --accent: light-dark(#4f46e5, #9d9aff);
+    --surface: var(--color-new-tab-page-background, light-dark(#f8f7f4, #151514));
+    --paper: var(--color-toolbar, light-dark(#ffffff, #1c1c1a));
+    --ink: var(--color-toolbar-text, light-dark(#1f1e1c, #ecebe7));
+    --muted: var(--color-omnibox-text-dimmed, light-dark(#5d5a54, #a9a79f));
+    --line: var(--color-toolbar-separator, light-dark(#e2dfd9, #2d2d2a));
+    --accent: var(--color-sys-primary, light-dark(#4f46e5, #9b98ff));
+    --on-accent: var(--color-sys-on-primary, light-dark(#ffffff, #111110));
   }
   * { box-sizing: border-box; }
   body { background: var(--surface); color: var(--ink);
@@ -54,7 +56,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
            border: none; border-radius: 12px; cursor: pointer;
            font: inherit; font-size: 24px; font-weight: 650;
            background: var(--accent);
-           color: light-dark(#ffffff, #1b1a4a);
+           color: var(--on-accent);
            transition: transform 150ms ease-out; }
   button:active { transform: scale(0.98); }
   :focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }

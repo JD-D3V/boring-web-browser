@@ -26,13 +26,16 @@ import re
 import unittest
 from pathlib import Path
 
+from newest_set import SET
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 SERIES = CORE / "patches" / "series"
 OLD_PATCH = "colour-picker-schemes.patch"
-NEW_PATCH = CORE / "patches" / "157" / "cui-old-colours.patch"
-COLOURS_PATCH = CORE / "patches" / "157" / "cui-colours.patch"
-SETTINGS_PATCH = CORE / "patches" / "157" / "cui-settings.patch"
-FRAME_PATCH = CORE / "patches" / "157" / "frame-color.patch"
+NEW_PATCH = patch_file("cui-old-colours.patch")
+COLOURS_PATCH = patch_file("cui-colours.patch")
+SETTINGS_PATCH = patch_file("cui-settings.patch")
+FRAME_PATCH = patch_file("frame-color.patch")
 MIXER = (
     CORE
     / "chromium_src"
@@ -155,7 +158,7 @@ class D2NoSwatchesInTheSidePanel(unittest.TestCase):
     def test_the_swatch_patch_is_gone(self):
         self.assertNotIn(OLD_PATCH, series())
         self.assertFalse((CORE / "patches" / OLD_PATCH).exists())
-        self.assertFalse((CORE / "patches" / "157" / OLD_PATCH).exists())
+        self.assertFalse((SET / OLD_PATCH).exists())
 
     def test_the_appearance_card_and_its_line_are_not_shown(self):
         self.assertIn("cui-old-colours.patch", series())
@@ -195,9 +198,9 @@ class D3UpgradedProfilesStartFresh(unittest.TestCase):
         self.assertIn("ResetRetiredColourPrefs(prefs);", body[: body.index("\n}\n")])
         # chrome-browser-prefs.patch calls it from Chromium's own migration,
         # which profile_impl.cc runs before any keyed service is made.
-        prefs_patch = (
-            CORE / "patches" / "157" / "chrome-browser-prefs.patch"
-        ).read_text(encoding="utf-8")
+        prefs_patch = (patch_file("chrome-browser-prefs.patch")).read_text(
+            encoding="utf-8"
+        )
         self.assertIn(
             "+  boring::MigrateObsoleteProfilePrefs(profile_prefs);", prefs_patch
         )

@@ -559,15 +559,17 @@ void AdblockService::LoadMain() {
     fail("the filter lists could not be read");
     return;
   }
-  int64_t newest_us = 0;
+  base::Time made_at;
   for (const auto& [path, mtime_us] : read) {
-    newest_us = std::max(newest_us, mtime_us);
+    made_at = std::max(
+        made_at, GetListMadeAt(path, base::Time::FromDeltaSinceWindowsEpoch(
+                                         base::Microseconds(mtime_us))));
   }
   {
     base::AutoLock lock(lock_);
     main_ = std::move(built);
     main_sources_ = std::move(read);
-    loaded_mtime_us_ = newest_us;
+    list_time_ = made_at;
     status_ = Status::kReady;
     status_message_.clear();
   }
@@ -805,11 +807,7 @@ std::string AdblockService::status_message() const {
 
 base::Time AdblockService::list_time() const {
   base::AutoLock lock(lock_);
-  if (loaded_mtime_us_ == 0) {
-    return base::Time();
-  }
-  return base::Time::FromDeltaSinceWindowsEpoch(
-      base::Microseconds(loaded_mtime_us_));
+  return list_time_;
 }
 
 AdblockService::Decision AdblockService::Check(const GURL& url,

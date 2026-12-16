@@ -46,6 +46,7 @@
 #include "ui/gfx/font.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size.h"
@@ -58,10 +59,12 @@
 #include "ui/views/controls/menu/menu_config.h"
 #include "ui/views/controls/menu/menu_controller.h"
 #include "ui/views/controls/menu/menu_item_view.h"
+#include "ui/views/controls/menu/menu_scroll_view_container.h"
 #include "ui/views/controls/menu/submenu_view.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
+#include "ui/views/view_tracker.h"
 #include "ui/views/view_utils.h"
 
 namespace boring {
@@ -74,9 +77,12 @@ namespace {
 // The numbers of the compiled design's menu (design/v12-compiled,
 // Window.dc.html, screen C07), in DIP. tools/tests/test_app_menu_refresh.py
 // reads them back, so keep one per line.
-constexpr int kMenuWidth = 320;   // Menu width.
+// The design's 320 and 1 more: the top buttons are then 99 each (321 less the
+// padding 12 and the gaps 12, by 3), and a 19 icon has a true middle in 99.
+constexpr int kMenuWidth = 321;
 constexpr int kMenuPadding = 6;   // Menu padding: cards and rows inset.
 constexpr int kCardPadding = 3;   // Card padding.
+constexpr int kRowInset = 19;     // Row content: 6 and 3 above, row padding 10.
 constexpr int kCardRadius = 8;    // Card border-radius.
 constexpr int kRowRadius = 6;     // Row border-radius (the hover).
 // Row height 30: the 13px font's 18 line and 6 above and below.
@@ -85,6 +91,10 @@ constexpr int kTileHeight = 54;   // Top button height.
 constexpr int kTileRadius = 8;    // Top button border-radius.
 constexpr int kTileGap = 6;       // Top buttons gap.
 constexpr int kTileIconGap = 5;   // Top button gap, icon to label.
+// The label's 20 line has 3 more under its letters than the icon has over
+// its drawing, so icon and label together sit 1 lower than the boxes say: 2
+// on top of a centred pair moves it by 1.
+constexpr int kTileDrop = 2;
 constexpr int kTileIconSize = 19;  // Top button icon.
 constexpr int kTileFontSize = 12;  // 12.5 in the design; whole pixels only.
 constexpr int kTileBelow = 0;      // The first heading follows at once.
@@ -101,6 +111,8 @@ constexpr int kBarButtonHeight = 34;  // Settings and Exit height.
 constexpr int kBarButtonRadius = 7;   // Their border-radius.
 constexpr int kBarButtonPadding = 10;  // Their padding.
 constexpr int kBarIconGap = 10;        // Their gap, icon to label.
+// Above and below their label: the height 34 less the label's 20 line, by 2.
+constexpr int kBarVerticalPadding = 7;
 constexpr int kBarIconSize = 16;  // Their icons.
 constexpr int kRowFontSize = 13;  // The rows' text.
 constexpr int kRowIconSize = 16;  // The rows' icons.
@@ -175,12 +187,17 @@ class MenuButton : public views::Button {
     auto layout = std::make_unique<views::BoxLayout>(
         bar ? views::BoxLayout::Orientation::kHorizontal
             : views::BoxLayout::Orientation::kVertical,
-        bar ? gfx::Insets::VH(0, kBarButtonPadding) : gfx::Insets(),
+        bar ? gfx::Insets::VH(0, kBarButtonPadding)
+            : gfx::Insets::TLBR(kTileDrop, 0, 0, 0),
         bar ? kBarIconGap : kTileIconGap);
     layout->set_main_axis_alignment(
         views::BoxLayout::MainAxisAlignment::kCenter);
+    // In a tile the icon and the label are each as wide as the button and
+    // centre what they draw in it. Centred by the layout, the icon would be
+    // centred in the label and the label in the button, rounded twice.
     layout->set_cross_axis_alignment(
-        views::BoxLayout::CrossAxisAlignment::kCenter);
+        bar ? views::BoxLayout::CrossAxisAlignment::kCenter
+            : views::BoxLayout::CrossAxisAlignment::kStretch);
     SetLayoutManager(std::move(layout));
 
     icon_view_ = AddChildView(std::make_unique<views::ImageView>());
@@ -252,10 +269,11 @@ class MenuButton : public views::Button {
         views::Button::CalculatePreferredSize(available_size);
     return bar_ ? gfx::Size(content.width(),
                             std::max(kBarButtonHeight,
-                                     content.height() + 2 * kBarIconGap))
+                                     content.height() +
+                                         2 * kBarVerticalPadding))
                 : gfx::Size(content.width(),
-                            std::max(kTileHeight,
-                                     content.height() + 2 * kTileIconGap));
+                            std::max(kTileHeight, content.height() - kTileDrop +
+                                                      2 * kTileIconGap));
   }
 
   void AddedToWidget() override {
@@ -382,14 +400,13 @@ class ButtonRow : public views::View {
       }
       return;
     }
-    // Equal tiles that stretch to the row; the last takes any odd pixel.
+    // Equal tiles that stretch to the row; any odd pixels are shared out.
     const int n = static_cast<int>(children().size());
-    const int w = std::max(0, (width() - (n - 1) * kTileGap) / n);
     int x = 0;
     for (int i = 0; i < n; ++i) {
-      const int tile_width = i == n - 1 ? std::max(0, width() - x) : w;
-      children()[i]->SetBounds(x, 0, tile_width, height());
-      x += w + kTileGap;
+      const int end = (i + 1) * (width() + kTileGap) / n - kTileGap;
+      children()[i]->SetBounds(x, 0, std::max(0, end - x), height());
+      x = end + kTileGap;
     }
   }
 
@@ -496,6 +513,56 @@ void WalkKeysForTest() {
           std::move(report)));
 }
 
+// The same for the mouse, with --boring-open-app-menu=click or =drag: mouse
+// events go to the open menu inside the browser. "click" presses and lets go
+// on Settings. "drag" is the mouse held since the menu button, taken over
+// the first tile to Settings and let go there. Both open Settings.
+void MouseToSettingsForTest(bool click,
+                            std::unique_ptr<views::ViewTracker> menu) {
+  views::MenuController* active = views::MenuController::GetActiveInstance();
+  auto* root = views::AsViewClass<views::MenuItemView>(menu->view());
+  if (!active || !root) {
+    return;
+  }
+  base::WeakPtr<views::MenuController> controller = active->AsWeakPtr();
+  views::SubmenuView* submenu = root->GetSubmenu();
+  // The middle of a row's first button, where the menu takes its events.
+  const auto first_button = [root, submenu](int row_id) {
+    for (views::View* child : root->GetMenuItemByID(row_id)->children()) {
+      if (views::IsViewClass<ButtonRow>(child)) {
+        return views::View::ConvertPointFromScreen(
+            submenu->GetScrollViewContainer(),
+            child->children().front()->GetBoundsInScreen().CenterPoint());
+      }
+    }
+    return gfx::Point();
+  };
+  const auto event = [](ui::EventType type, const gfx::Point& at,
+                        int changed_button) {
+    return ui::MouseEvent(type, at, at, base::TimeTicks::Now(),
+                          ui::EF_LEFT_MOUSE_BUTTON, changed_button);
+  };
+  const gfx::Point tile = first_button(IDC_BORING_APP_MENU_TILES);
+  const gfx::Point settings = first_button(IDC_BORING_APP_MENU_BAR);
+  if (click) {
+    controller->OnMousePressed(
+        submenu, event(ui::EventType::kMousePressed, settings,
+                       ui::EF_LEFT_MOUSE_BUTTON));
+  } else {
+    controller->OnMouseDragged(
+        submenu, event(ui::EventType::kMouseDragged, tile, ui::EF_NONE));
+    if (controller) {
+      controller->OnMouseDragged(
+          submenu, event(ui::EventType::kMouseDragged, settings, ui::EF_NONE));
+    }
+  }
+  if (controller) {
+    controller->OnMouseReleased(
+        submenu, event(ui::EventType::kMouseReleased, settings,
+                       ui::EF_LEFT_MOUSE_BUTTON));
+  }
+}
+
 }  // namespace
 
 void AddAppMenuButtonRow(views::MenuItemView* item,
@@ -520,9 +587,11 @@ void StyleAppMenu(views::MenuItemView* root) {
   if (!submenu) {
     return;
   }
-  // The compiled design's menu is 320 wide; this overrides menu-width.patch's
-  // 360, set just before this is called.
+  // This overrides menu-width.patch's 360, set just before this is called.
   submenu->set_minimum_preferred_width(kMenuWidth);
+  // Where the rows' icons start and their shortcuts end. The submenus hang
+  // off their own items and keep the usual padding.
+  root->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(0, kRowInset)));
   // A card is a run of rows. A separator, a heading, the tile row, the bar
   // or a row that paints its own background (the update row) ends it.
   std::vector<views::MenuItemView*> card;
@@ -576,6 +645,20 @@ void StyleAppMenu(views::MenuItemView* root) {
     keys_posted = true;
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE, base::BindOnce(&WalkKeysForTest), base::Milliseconds(600));
+  }
+
+  // The mouse test hook, once per process (see MouseToSettingsForTest).
+  static bool mouse_posted = false;
+  const std::string mouse =
+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+          "boring-open-app-menu");
+  if (!mouse_posted && (mouse == "click" || mouse == "drag")) {
+    mouse_posted = true;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&MouseToSettingsForTest, mouse == "click",
+                       std::make_unique<views::ViewTracker>(root)),
+        base::Milliseconds(600));
   }
 }
 

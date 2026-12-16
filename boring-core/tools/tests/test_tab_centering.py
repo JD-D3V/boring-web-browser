@@ -15,10 +15,12 @@ import re
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
-PATCH = CORE / "patches" / "tab-center-content.patch"
+PATCH = patch_file("tab-center-content.patch")
 SERIES = CORE / "patches" / "series"
-METRICS = CORE / "patches" / "tab-mock-metrics.patch"
+METRICS = patch_file("tab-mock-metrics.patch")
 
 # Chromium's own layout constants for the tab strip (layout_constants.cc).
 STRIP_PADDING = 6
@@ -75,14 +77,12 @@ class TabCenteringTest(unittest.TestCase):
         )
 
     def test_only_the_two_tab_files_change(self):
-        files = sorted(ln for ln in patch_text().splitlines() if ln.startswith("+++ "))
-        self.assertEqual(
-            files,
-            [
-                "+++ b/chrome/browser/ui/views/tabs/horizontal_tab_style_views.cc",
-                "+++ b/chrome/browser/ui/views/tabs/tab.cc",
-            ],
+        files = sorted(
+            ln.rsplit("/", 1)[1]
+            for ln in patch_text().splitlines()
+            if ln.startswith("+++ ")
         )
+        self.assertEqual(files, ["horizontal_tab_style_views.cc", "tab.cc"])
 
 
 if __name__ == "__main__":

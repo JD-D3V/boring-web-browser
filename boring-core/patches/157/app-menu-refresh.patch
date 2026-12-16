@@ -89,7 +89,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
  
    if (!browser_->GetProfile()->IsGuestSession()) {
      sub_menus_.push_back(
-@@ -2131,14 +2132,19 @@
+@@ -2131,14 +2132,18 @@
                                          : kTrashCanRefreshOldIcon);
    SetElementIdentifierAt(GetIndexOfCommandId(IDC_CLEAR_BROWSING_DATA).value(),
                           kClearBrowsingDataMenuItem);
@@ -102,7 +102,6 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
 +  AddTitle(u"Page");
    CreateZoomMenu();
 -  AddSeparator(ui::NORMAL_SEPARATOR);
-+  AddSeparator(ui::SPACING_SEPARATOR);
  
    AddItemWithStringIdAndVectorIcon(
        this, IDC_PRINT, IDS_PRINT,
@@ -112,7 +111,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
  
    if (glic::GlicEnabling::IsEnabledForProfile(browser_->GetProfile())) {
      AddItemWithStringIdAndVectorIcon(this, IDC_OPEN_GLIC,
-@@ -2230,6 +2236,8 @@
+@@ -2230,6 +2235,8 @@
  
    AddItemWithStringIdAndVectorIcon(this, IDC_SHOW_TRANSLATE, IDS_SHOW_TRANSLATE,
                                     vector_icons::kGTranslateIcon);
@@ -121,7 +120,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
  
    CreateFindAndEditSubMenu();
  
-@@ -2269,7 +2277,23 @@
+@@ -2269,7 +2276,23 @@
    SetElementIdentifierAt(GetIndexOfCommandId(kMoreToolsMenuPlaceholder).value(),
                           kMoreToolsMenuItem);
  
@@ -146,7 +145,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
  // The help submenu is only displayed on official Chrome builds. As the
  // 'About' item has been moved to this submenu, it's reinstated here for
  // Chromium builds.
-@@ -2291,35 +2315,12 @@
+@@ -2291,35 +2314,12 @@
  #endif
  #endif
  
@@ -184,7 +183,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
      AddItemWithIcon(
          IDC_SHOW_MANAGEMENT_PAGE,
          GetManagedUiMenuItemLabel(browser_->GetProfile()),
-@@ -2338,6 +2339,16 @@
+@@ -2338,6 +2338,16 @@
  #endif  // BUILDFLAG(IS_LINUX)
    }
  #endif  // !BUILDFLAG(IS_CHROMEOS)
@@ -221,31 +220,44 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
  
    int32_t types = views::MenuRunner::HAS_MNEMONICS;
    if (for_drop()) {
-@@ -1070,6 +1073,11 @@
+@@ -1070,17 +1073,23 @@
  }
  
  const gfx::FontList* AppMenu::GetLabelFontList(int command_id) const {
 +  // boring: the main menu's own headings (boring::StyleAppMenu gives them
-+  // this id) are small and quiet. Titles in submenus keep the look below.
++  // this id) are small and quiet, and so are the titles in its submenus.
 +  if (command_id == boring::kAppMenuHeadingId) {
 +    return &boring::AppMenuHeadingFont();
 +  }
    ui::MenuModel* model = model_;
    size_t index = 0;
    ui::MenuModel::GetModelAndIndexForCommandId(command_id, &model, &index);
-@@ -1081,6 +1089,11 @@
+   if (model->GetTypeAt(index) == ui::MenuModel::TYPE_TITLE) {
+-    return &views::TypographyProvider::Get().GetFont(
+-        views::style::CONTEXT_LABEL, views::style::STYLE_HEADLINE_5);
++    return &boring::AppMenuHeadingFont();
+   }
+   return model->GetLabelFontListAt(index);
  }
  
  std::optional<SkColor> AppMenu::GetLabelColor(int command_id) const {
-+  // boring: the main menu's headings are in the colour of the shortcuts.
-+  if (command_id == boring::kAppMenuHeadingId) {
-+    return root_->GetSubmenu()->GetColorProvider()->GetColor(
-+        ui::kColorMenuItemForegroundSecondary);
-+  }
++  // boring: the headings, here and in the submenus, are in the colour of the
++  // shortcuts.
    // Only return a color if there's a font list - otherwise this method will
    // return a color for every recent tab item, not just the header.
    // Ensure that we call GetColor() using the `root_`'s SubmenuView as this is
-@@ -1233,7 +1246,9 @@
+@@ -1091,9 +1100,7 @@
+   return GetLabelFontList(command_id)
+              ? std::make_optional(
+                    root_->GetSubmenu()->GetColorProvider()->GetColor(
+-                       views::TypographyProvider::Get().GetColorId(
+-                           views::style::CONTEXT_MENU,
+-                           views::style::STYLE_PRIMARY)))
++                       ui::kColorMenuItemForegroundSecondary))
+              : std::nullopt;
+ }
+ 
+@@ -1233,7 +1240,9 @@
    // (increment/decrement/reset) and extension toolbar view are always enabled.
    // The child views of these items enabled state updates appropriately.
    if (command_id == AppMenuModel::kEditMenuPlaceholder ||
@@ -256,7 +268,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
      return true;
    }
  
-@@ -1271,7 +1286,9 @@
+@@ -1271,7 +1280,9 @@
    }
  
    if (command_id == AppMenuModel::kEditMenuPlaceholder ||
@@ -267,7 +279,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
      // These items are represented by child views. If ExecuteCommand is invoked
      // it means the user clicked on the area around the buttons and we should
      // not do anyting.
-@@ -1307,7 +1324,9 @@
+@@ -1307,7 +1318,9 @@
    }
  
    if (command_id == AppMenuModel::kEditMenuPlaceholder ||
@@ -278,7 +290,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
      // These have special child views; don't show the accelerator for them.
      return false;
    }
-@@ -1605,6 +1624,16 @@
+@@ -1605,6 +1618,16 @@
          break;
        }
  

@@ -15,6 +15,7 @@ rather than one per engine version.
 
 import argparse
 import filecmp
+import hashlib
 import os
 import shutil
 import subprocess
@@ -26,12 +27,40 @@ import pristine
 from rebrand import STRING_FILES, rebrand
 
 CORE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_SRC = r"E:\ung\build\src"
+
+
+def _default_tree_root():
+    """Tree root recorded on '# tree ' in UPSTREAM_VERSION, else E:\\ung-158-107."""
+    version_path = os.path.join(CORE, "UPSTREAM_VERSION")
+    if os.path.exists(version_path):
+        with open(version_path, encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("# tree "):
+                    tree = line[len("# tree ") :].strip()
+                    if tree:
+                        return tree
+    return r"E:\ung-158-107"
+
+
+DEFAULT_SRC = os.path.join(_default_tree_root(), "build", "src")
 # Originals of every Chromium file we replace, so --restore can put the
 # tree back. One store per source tree: a copy saved from Chromium 151
 # is not what a 153 tree wants back, and restoring the wrong one looks
 # like a working restore until something fails to compile hours later.
 PRISTINE = os.path.join(CORE, ".pristine")
+
+REBRAND_FILES = (
+    *STRING_FILES,
+    "chrome/app/theme/chromium/BRANDING",
+    "chrome/install_static/chromium_install_modes.h",
+)
+
+RUST_OUT = os.path.join(CORE, "rust", "target", "release")
+RUST_HASH_STAMP = ".boring-rust-inputs.sha256"
+RUST_ARTIFACTS = (
+    os.path.join("adblock", "lib", "boring_adblock.dll"),
+    os.path.join("adblock", "lib", "boring_adblock.dll.lib"),
+)
 
 
 def patch_path(name, patch_set):
@@ -70,7 +99,9 @@ GENERATED = {
     os.path.join("update", "lib", "NOTICES-WinSparkle.txt"): os.path.join(
         WINSPARKLE, "NOTICES-WinSparkle.txt"
     ),
+    **{rel: os.path.join(RUST_OUT, os.path.basename(rel)) for rel in RUST_ARTIFACTS},
 }
+RUST_GENERATED = frozenset(RUST_ARTIFACTS)
 
 
 # Said in the licence file that ships, because the MIT text above it
@@ -97,10 +128,101 @@ LICENCE_SUFFIX = {
 }
 
 
+def _is_safe_relpath(rel):
+    """True when rel stays strictly inside the source tree."""
+    return not (
+        not rel
+        or os.path.isabs(rel)
+        or os.path.splitdrive(rel)[0]  # C:foo is not absolute but names a drive
+        or rel.startswith(("/", os.sep))
+        or ".." in rel.replace("\\", "/").split("/")
+    )
+
+
+def file_sha256(path):
+    """SHA-256 hex digest of a file's raw bytes."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def snapshot_mtimes(src, relpaths):
+    """Record (sha256, atime_ns, mtime_ns) for every existing file in relpaths.
+
+    Used so Ninja never sees bogus mtime bumps on files whose final content
+    after rewind/patch/overlay/rebrand is byte-identical to what was already
+    in the build tree.
+    """
+    state = {}
+    for raw in relpaths:
+        rel = os.path.normpath(raw.replace("/", os.sep))
+        if rel in state or not _is_safe_relpath(rel):
+            continue
+        full = os.path.join(src, rel)
+        if not os.path.isfile(full):
+            continue
+        st = os.stat(full)
+        state[rel] = (file_sha256(full), st.st_atime_ns, st.st_mtime_ns)
+    return state
+
+
+def restore_unchanged_mtimes(src, before):
+    """Restore (atime_ns, mtime_ns) on every file whose content stayed identical.
+
+    Returns the number of files whose timestamps were restored.
+    """
+    restored = 0
+    for rel, (old_hash, atime_ns, mtime_ns) in before.items():
+        full = os.path.join(src, rel)
+        if not os.path.isfile(full):
+            continue
+        if file_sha256(full) != old_hash:
+            continue
+        st = os.stat(full)
+        if st.st_mtime_ns != mtime_ns or st.st_atime_ns != atime_ns:
+            os.utime(full, ns=(atime_ns, mtime_ns))
+            restored += 1
+    return restored
+
+
+def collect_affected_relpaths(src, patch_set=None, include_patches=True):
+    """All tree-relative paths that an apply run may read, rewrite, or rewind."""
+    rels = set()
+    boring_dst = os.path.join(src, "components", "boring")
+    if os.path.isdir(boring_dst):
+        for root, _dirs, files in os.walk(boring_dst):
+            for f in files:
+                rels.add(os.path.relpath(os.path.join(root, f), src))
+    overlay = os.path.join(CORE, "chromium_src")
+    if os.path.isdir(overlay):
+        for root, _dirs, files in os.walk(overlay):
+            for f in files:
+                rels.add(os.path.relpath(os.path.join(root, f), overlay))
+    if include_patches:
+        for name in series_names():
+            patch = patch_path(name, patch_set)
+            if os.path.exists(patch):
+                rels.update(patched_files(patch))
+        for rel in REBRAND_FILES:
+            rels.add(rel.replace("/", os.sep))
+    return rels
+
+
+def resolve_out_dir(src, out_dir=None):
+    """Resolve the build output directory from --out-dir, BORING_OUT, or out\\Default."""
+    chosen = out_dir or os.environ.get("BORING_OUT") or os.path.join("out", "Default")
+    if os.path.isabs(chosen):
+        return chosen
+    return os.path.join(src, chosen)
+
+
 def sync_tree(src_dir, dst_dir, keep=()):
     """Copy src_dir over dst_dir, removing files that no longer exist."""
     if not os.path.isdir(src_dir):
         return
+    keep_norm = {os.path.normpath(p.replace("/", os.sep)) for p in keep}
     for root, _dirs, files in os.walk(src_dir):
         rel = os.path.relpath(root, src_dir)
         out_root = os.path.join(dst_dir, rel) if rel != "." else dst_dir
@@ -118,16 +240,13 @@ def sync_tree(src_dir, dst_dir, keep=()):
         for root, _dirs, files in os.walk(dst_dir):
             rel = os.path.relpath(root, dst_dir)
             for f in files:
-                s = (
-                    os.path.join(src_dir, rel, f)
-                    if rel != "."
-                    else os.path.join(src_dir, f)
-                )
+                rel_file = f if rel == "." else os.path.join(rel, f)
+                s = os.path.join(src_dir, rel_file)
                 if not os.path.exists(s):
-                    if os.path.join(rel, f) in keep:
+                    if os.path.normpath(rel_file) in keep_norm:
                         continue
                     os.remove(os.path.join(root, f))
-                    print("remove stale", os.path.join(rel, f))
+                    print("remove stale", rel_file)
 
 
 def pristine_for(src):
@@ -312,45 +431,51 @@ def apply_patches(src, patch_set=None, pristine=PRISTINE):
     if not names:
         return
     series = [patch_path(name, patch_set) for name in names]
+    before = snapshot_mtimes(src, {rel for p in series for rel in patched_files(p)})
     seed_pristine(src, series, pristine)
     # A rewind puts back every patch on its files (see rewind), and they
     # go on again in order in the second pass. That pass takes only them:
     # the rest are in, and one whose lines a later patch has since edited
     # around would not reverse to show it.
     rewound = set()
-    for attempt in range(2):
-        for name in names:
-            patch = patch_path(name, patch_set)
-            # The first pass leaves a patch on rewound files to the second.
-            if bool(rewound & set(patched_files(patch))) != (attempt == 1):
-                continue
-            # Skip a patch that is already in.
-            r = subprocess.run(
-                ["git", "apply", "--reverse", "--check", patch],
-                cwd=src,
-                capture_output=True,
-            )
-            if r.returncode == 0:
-                print("already applied", name)
-                continue
-            r = subprocess.run(
-                ["git", "apply", "--whitespace=nowarn", patch],
-                cwd=src,
-                capture_output=True,
-                text=True,
-            )
-            if r.returncode == 0:
-                print("applied", name)
-                continue
-            back = rewind(src, patch, pristine, series) if attempt == 0 else []
-            if not back:
-                print("FAILED to apply", name)
-                print(r.stderr)
-                sys.exit(1)
-            print("rewound", name, "->", ", ".join(back))
-            rewound.update(back)
-        if not rewound:
-            return
+    try:
+        for attempt in range(2):
+            for name in names:
+                patch = patch_path(name, patch_set)
+                # The first pass leaves a patch on rewound files to the second.
+                if bool(rewound & set(patched_files(patch))) != (attempt == 1):
+                    continue
+                # Skip a patch that is already in.
+                r = subprocess.run(
+                    ["git", "apply", "--reverse", "--check", patch],
+                    cwd=src,
+                    capture_output=True,
+                )
+                if r.returncode == 0:
+                    print("already applied", name)
+                    continue
+                r = subprocess.run(
+                    ["git", "apply", "--whitespace=nowarn", patch],
+                    cwd=src,
+                    capture_output=True,
+                    text=True,
+                )
+                if r.returncode == 0:
+                    print("applied", name)
+                    continue
+                back = rewind(src, patch, pristine, series) if attempt == 0 else []
+                if not back:
+                    print("FAILED to apply", name)
+                    print(r.stderr)
+                    sys.exit(1)
+                print("rewound", name, "->", ", ".join(back))
+                rewound.update(back)
+            if not rewound:
+                break
+    finally:
+        restored = restore_unchanged_mtimes(src, before)
+        if restored:
+            print(f"preserved mtimes on {restored} unchanged patched file(s)")
 
 
 def overlay_chromium_src(src, pristine=PRISTINE):
@@ -363,10 +488,14 @@ def overlay_chromium_src(src, pristine=PRISTINE):
             s = os.path.join(root, f)
             rel = os.path.relpath(s, overlay)
             d = os.path.join(src, rel)
-            if os.path.exists(d):
+            same = os.path.exists(d) and filecmp.cmp(s, d, shallow=False)
+            # Never snapshot a file that already matches our overlay: on a
+            # second run with a fresh pristine store that would record our own
+            # copy as Chromium's original.
+            if os.path.exists(d) and not same:
                 snapshot(src, rel, pristine)
             os.makedirs(os.path.dirname(d), exist_ok=True)
-            if not os.path.exists(d) or not filecmp.cmp(s, d, shallow=False):
+            if not same:
                 shutil.copy(s, d)  # fresh mtime, see sync_tree
                 print("overlay", rel)
 
@@ -394,16 +523,72 @@ def restore(src, patch_set=None, pristine=PRISTINE):
         print("removed components/boring")
 
 
-def build_rust(src):
-    rust = os.path.join(CORE, "rust")
+def rust_inputs_hash(rust_dir):
+    """Content hash of Cargo.toml, Cargo.lock, build.rs, .cargo/config.toml, and src/**."""
+    files = []
+    for name in (
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+        os.path.join(".cargo", "config.toml"),
+    ):
+        path = os.path.join(rust_dir, name)
+        if os.path.isfile(path):
+            files.append((name.replace(os.sep, "/"), path))
+    src_dir = os.path.join(rust_dir, "src")
+    if os.path.isdir(src_dir):
+        for root, dirs, names in os.walk(src_dir):
+            dirs.sort()
+            for name in sorted(names):
+                path = os.path.join(root, name)
+                rel = os.path.relpath(path, rust_dir).replace(os.sep, "/")
+                files.append((rel, path))
+    h = hashlib.sha256()
+    for rel, path in sorted(files):
+        with open(path, "rb") as f:
+            data = f.read()
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        h.update(str(len(data)).encode("ascii"))
+        h.update(b"\0")
+        h.update(data)
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def build_rust(src, force=False, rust_dir=None):
+    """Build the Rust adblock library unless its inputs and outputs are unchanged.
+
+    Returns True when cargo ran, False when skipped or no Cargo.toml exists.
+    """
+    rust = rust_dir or os.path.join(CORE, "rust")
     if not os.path.exists(os.path.join(rust, "Cargo.toml")):
-        return
+        return False
+    release_dir = os.path.join(rust, "target", "release")
+    stamp_path = os.path.join(release_dir, RUST_HASH_STAMP)
+    expected_outputs = [
+        os.path.join(release_dir, os.path.basename(rel)) for rel in RUST_ARTIFACTS
+    ]
+    digest = rust_inputs_hash(rust)
+    if (
+        not force
+        and os.path.isfile(stamp_path)
+        and all(os.path.isfile(p) for p in expected_outputs)
+    ):
+        with open(stamp_path, encoding="utf-8") as f:
+            if f.read().strip() == digest:
+                print("cargo build skipped (rust inputs unchanged)")
+                return False
     r = subprocess.run(["cargo", "build", "--release"], cwd=rust)
     if r.returncode != 0:
         sys.exit(1)
+    os.makedirs(release_dir, exist_ok=True)
+    with open(stamp_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(digest + "\n")
+    return True
 
 
-def stage_scam_list(src):
+def stage_scam_list(src, out_dir=None):
     """Leaves a scam list in the tree's output folder if it has none.
 
     The lists beside chrome.exe are fetched by tools (get_filterlists.py,
@@ -414,7 +599,12 @@ def stage_scam_list(src):
     which is replaced by the current one (an old one is under the floor the
     browser accepts).
     """
-    out = os.path.join(src, "out", "Default")
+    if out_dir is None:
+        out = os.path.join(src, "out", "Default")
+    elif os.path.isabs(out_dir):
+        out = out_dir
+    else:
+        out = os.path.join(src, out_dir)
     path = os.path.join(out, "boring", "scamlist.txt")
     if not os.path.isdir(out):
         return
@@ -435,8 +625,18 @@ def stage_scam_list(src):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=DEFAULT_SRC)
+    ap.add_argument(
+        "--out-dir",
+        default=None,
+        help="build output dir (relative to --src or absolute; defaults to BORING_OUT or out\\Default)",
+    )
     ap.add_argument("--restore", action="store_true")
     ap.add_argument("--no-rust", action="store_true")
+    ap.add_argument(
+        "--force-rust",
+        action="store_true",
+        help="run cargo build --release even when boring-core/rust inputs are unchanged",
+    )
     ap.add_argument(
         "--patch-set",
         help="subdirectory of patches/ holding rebased copies, e.g. 153",
@@ -463,46 +663,52 @@ def main():
         restore(args.src, args.patch_set, pristine)
         return
 
-    if not args.no_rust:
-        build_rust(args.src)
-    boring_dst = os.path.join(args.src, "components", "boring")
-    sync_tree(
-        os.path.join(CORE, "components", "boring"),
-        boring_dst,
-        keep=GENERATED,
+    before_mtimes = snapshot_mtimes(
+        args.src,
+        collect_affected_relpaths(
+            args.src, args.patch_set, include_patches=not args.no_patches
+        ),
     )
-    for rel, source in GENERATED.items():
-        if not os.path.exists(source):
-            sys.exit(f"missing {source}; run tools/get_winsparkle.py first")
-        d = os.path.join(boring_dst, rel)
-        os.makedirs(os.path.dirname(d), exist_ok=True)
-        with open(source, "rb") as f:
-            data = f.read()
-        data += LICENCE_SUFFIX.get(rel, b"")
-        current = None
-        if os.path.exists(d):
-            with open(d, "rb") as f:
-                current = f.read()
-        if current != data:
-            with open(d, "wb") as f:
-                f.write(data)
-            print("copy", rel)
-    # Stage the cargo build products where GN expects them.
-    rust_out = os.path.join(CORE, "rust", "target", "release")
-    lib_dir = os.path.join(args.src, "components", "boring", "adblock", "lib")
-    os.makedirs(lib_dir, exist_ok=True)
-    for name in ("boring_adblock.dll", "boring_adblock.dll.lib"):
-        built = os.path.join(rust_out, name)
-        if os.path.exists(built):
-            shutil.copy2(built, os.path.join(lib_dir, name))
-            print("stage", name)
-    stage_scam_list(args.src)
-    overlay_chromium_src(args.src, pristine)
-    if args.no_patches:
-        print("stopped before the patches, as asked")
-        return
-    apply_patches(args.src, args.patch_set, pristine)
-    rebrand(args.src)
+
+    try:
+        if not args.no_rust:
+            build_rust(args.src, force=args.force_rust)
+        boring_dst = os.path.join(args.src, "components", "boring")
+        sync_tree(
+            os.path.join(CORE, "components", "boring"),
+            boring_dst,
+            keep=GENERATED,
+        )
+        for rel, source in GENERATED.items():
+            if not os.path.exists(source):
+                if rel in RUST_GENERATED:
+                    continue
+                sys.exit(f"missing {source}; run tools/get_winsparkle.py first")
+            d = os.path.join(boring_dst, rel)
+            os.makedirs(os.path.dirname(d), exist_ok=True)
+            with open(source, "rb") as f:
+                data = f.read()
+            data += LICENCE_SUFFIX.get(rel, b"")
+            current = None
+            if os.path.exists(d):
+                with open(d, "rb") as f:
+                    current = f.read()
+            if current != data:
+                with open(d, "wb") as f:
+                    f.write(data)
+                label = "stage" if rel in RUST_GENERATED else "copy"
+                print(label, os.path.basename(rel) if rel in RUST_GENERATED else rel)
+        stage_scam_list(args.src, out_dir=resolve_out_dir(args.src, args.out_dir))
+        overlay_chromium_src(args.src, pristine)
+        if args.no_patches:
+            print("stopped before the patches, as asked")
+            return
+        apply_patches(args.src, args.patch_set, pristine)
+        rebrand(args.src)
+    finally:
+        restored = restore_unchanged_mtimes(args.src, before_mtimes)
+        if restored:
+            print(f"preserved mtimes on {restored} unchanged file(s)")
     print("done")
 
 

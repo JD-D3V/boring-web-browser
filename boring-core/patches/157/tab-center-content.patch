@@ -1,6 +1,20 @@
 --- a/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
 +++ b/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
-@@ -406,6 +406,13 @@
+@@ -114,6 +114,13 @@
+     float left = aligned_bounds.x() + extension_corner_radius;
+     float top = aligned_bounds.y() +
+                 GetLayoutConstant(LayoutConstant::kTabStripPadding) * scale;
++    // boring: the shape behind a hovered or picked tab, which is also the
++    // tab's focus ring, sits round the contents (see GetContentsInsets()).
++    // The tab body is 34 DIP and the shape 28, so 3 above and 3 below.
++    if (path_type == TabStyle::PathType::kHighlight) {
++      top += std::round(
++          GetLayoutConstant(LayoutConstant::kTabStripPadding) / 2 * scale);
++    }
+ 
+     float right = aligned_bounds.right() - extension_corner_radius;
+     const int bottom = top + tab_height;
+@@ -420,6 +427,13 @@
    // anyway, so this asymmetry is inert there either way.
    base_style_insets.set_left(12);
    base_style_insets.set_right(30);

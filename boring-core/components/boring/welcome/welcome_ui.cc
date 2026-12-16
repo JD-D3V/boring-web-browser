@@ -46,6 +46,9 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     --soft: var(--color-sys-primary-container, light-dark(#e5f1eb, #273f35));
   }
   * { box-sizing: border-box; }
+  /* A switch that is turned on shortens the page. The scroll bar's room is
+     kept on both sides, so the column never moves. */
+  html { scrollbar-gutter: stable both-edges; }
   body { font: 14px/1.6 "Segoe UI", system-ui, sans-serif; margin: 0;
          background: var(--surface); color: var(--ink);
          padding: 4em 1.5em; display: flex; justify-content: center; }

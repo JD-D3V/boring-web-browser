@@ -34,10 +34,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install test runner
+        run: python -m pip install pytest pytest-xdist
       - name: Check the list of connections
         run: python boring-core/tools/check_connections.py
       - name: Run the tests
-        run: python -m unittest discover -s boring-core/tools/tests -v
+        run: pytest -n auto boring-core/tools/tests -v
 
   # The adblock engine the browser links in. Pure Rust, no Chromium tree, so
   # a Linux runner is enough and starts faster than a Windows one. --locked
@@ -51,3 +53,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --locked
+
+  # The optional sync server. Pure Go, no Chromium tree.
+  go:
+    name: Go (go test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sync-server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sync-server/go.mod
+          cache-dependency-path: sync-server/go.sum
+      - run: go test ./...

@@ -100,6 +100,10 @@ def unified(old_path, new_path, rel, created):
     for line in result.stdout.splitlines():
         if line.startswith("diff --git "):
             out.append(f"diff --git a/{rel} b/{rel}")
+            if created:
+                # Without this line git reads the header as a change to a
+                # file called /dev/null and refuses the patch.
+                out.append("new file mode 100644")
         elif line.startswith("--- "):
             out.append("--- /dev/null" if created else f"--- a/{rel}")
         elif line.startswith("+++ "):

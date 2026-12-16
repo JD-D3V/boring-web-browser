@@ -1,0 +1,34 @@
+diff --git a/chrome/browser/ui/views/download/bubble/download_bubble_row_view.cc b/chrome/browser/ui/views/download/bubble/download_bubble_row_view.cc
+--- a/chrome/browser/ui/views/download/bubble/download_bubble_row_view.cc
++++ b/chrome/browser/ui/views/download/bubble/download_bubble_row_view.cc
+@@ -367,8 +367,9 @@ DownloadBubbleRowView::DownloadBubbleRowView(
+ 
+   SetLayoutManager(std::make_unique<views::TableLayout>())
+       // Download Icon
++      // boring: in the middle of the name and status lines it spans.
+       ->AddColumn(views::LayoutAlignment::kCenter,
+-                  views::LayoutAlignment::kStart,
++                  views::LayoutAlignment::kCenter,
+                   views::TableLayout::kFixedSize,
+                   views::TableLayout::ColumnSize::kUsePreferred, 0, 0)
+       // Download name label (primary_label_)
+diff --git a/ui/views/controls/menu/menu_scroll_view_container.cc b/ui/views/controls/menu/menu_scroll_view_container.cc
+--- a/ui/views/controls/menu/menu_scroll_view_container.cc
++++ b/ui/views/controls/menu/menu_scroll_view_container.cc
+@@ -108,14 +108,9 @@ class MenuScrollButton : public View {
+   }
+ 
+   void OnPaint(gfx::Canvas* canvas) override {
+-    // The background.
++    // boring: no background of its own. The menu's is behind it already, and
++    // a rectangle here squares off the menu's rounded corners.
+     const auto* const color_provider = GetColorProvider();
+-    GetNativeTheme()->Paint(
+-        canvas->sk_canvas(), color_provider,
+-        ui::NativeTheme::kMenuItemBackground, ui::NativeTheme::kNormal,
+-        GetLocalBounds(),
+-        ui::NativeTheme::ExtraParams(
+-            std::in_place_type<ui::NativeTheme::MenuItemExtraParams>));
+ 
+     // Then the arrow.
+     const int x = width() / 2;

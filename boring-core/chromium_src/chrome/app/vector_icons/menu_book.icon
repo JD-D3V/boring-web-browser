@@ -1,0 +1,17 @@
+// Copyright 2026 boring. BSD style license.
+
+// menu_book, from the rounded icon set (design/v7/icons-full/icons.svg).
+// 2 px stroke on a 24 grid, round caps.
+
+CANVAS_DIMENSIONS, 20,
+STROKE, 1.6667,
+MOVE_TO, 10, 6.0833,
+CUBIC_TO, 8.5833, 4.9167, 6.3333, 4.1667, 3.3333, 4.1667,
+V_LINE_TO, 14.5833,
+CUBIC_TO, 6.3333, 14.5833, 8.5833, 14.9167, 10, 15.8333,
+CUBIC_TO, 11.4167, 14.9167, 13.6667, 14.5833, 16.6667, 14.5833,
+V_LINE_TO, 4.1667,
+CUBIC_TO, 13.6667, 4.1667, 11.4167, 4.9167, 10, 6.0833,
+CLOSE,
+MOVE_TO, 10, 6.0833,
+V_LINE_TO, 15.8333,

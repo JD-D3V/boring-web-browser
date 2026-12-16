@@ -1,0 +1,1168 @@
+diff --git a/chrome/browser/resources/settings/about_page/about_page.css b/chrome/browser/resources/settings/about_page/about_page.css
+--- a/chrome/browser/resources/settings/about_page/about_page.css
++++ b/chrome/browser/resources/settings/about_page/about_page.css
+@@ -9,12 +9,25 @@
+  * #include=cr-shared-style-lit settings-shared-lit
+  * #css_wrapper_metadata_end */
+ 
++/* boring: the rows' own gap (20px) is the room between icon and name. */
+ :host {
+-  --about-page-image-space: 10px;
++  --about-page-image-space: 0;
++}
++
++/* boring: one line of text, so the row is as high as one, and the lines
++ * about the maker follow it like the next row. */
++.two-line:not(.first) {
++  min-height: 0;
++}
++
++/* This part has no heading, so none of a later heading's room above it: only
++ * 12px under the empty one (settings_section.css), and 6px make it a row's 18. */
++settings-section + settings-section {
++  --boring-later-part: 0;
+ }
+ 
+ .info-sections {
+-  padding: var(--cr-section-vertical-padding) var(--cr-section-padding);
++  padding: 6px var(--cr-section-padding) var(--cr-section-vertical-padding);
+ }
+ 
+ .info-section {
+diff --git a/chrome/browser/resources/settings/languages_page/languages_page.html.ts b/chrome/browser/resources/settings/languages_page/languages_page.html.ts
+--- a/chrome/browser/resources/settings/languages_page/languages_page.html.ts
++++ b/chrome/browser/resources/settings/languages_page/languages_page.html.ts
+@@ -8,7 +8,7 @@
+ 
+ export function getHtml(this: SettingsLanguagesPageElement) {
+   return html`<!--_html_template_start_-->
+-<settings-section page-title="$i18n{languagesCardTitle}">
++<settings-section page-title="$i18n{languagesPageTitle}">
+ <div id="languagesSection">
+   <div class="cr-row continuation">
+     <div id="languagesSectionHeader" class="flex">
+diff --git a/chrome/browser/resources/settings/people_page/manage_profile.css b/chrome/browser/resources/settings/people_page/manage_profile.css
+--- a/chrome/browser/resources/settings/people_page/manage_profile.css
++++ b/chrome/browser/resources/settings/people_page/manage_profile.css
+@@ -23,8 +23,9 @@
+   padding-top: 4px;
+ }
+ 
++/* boring: under its heading, as on the other pages. */
+ .content {
+-  padding-inline-start: var(--cr-section-indent-width);
++  padding-inline-start: 0;
+   padding-top: 4px;
+ }
+ 
+diff --git a/chrome/browser/resources/settings/people_page/manage_profile.html.ts b/chrome/browser/resources/settings/people_page/manage_profile.html.ts
+--- a/chrome/browser/resources/settings/people_page/manage_profile.html.ts
++++ b/chrome/browser/resources/settings/people_page/manage_profile.html.ts
+@@ -33,7 +33,7 @@
+ <div class="cr-row manage-profile-section">
+   <h1 class="cr-title-text">$i18n{pickThemeColor}</h1>
+   <div class="content grid-container">
+-    <cr-theme-color-picker columns="6"></cr-theme-color-picker>
++    <cr-theme-color-picker columns="${this.columns_}"></cr-theme-color-picker>
+  </div>
+ </div>
+ <div class="cr-row manage-profile-section">
+@@ -41,6 +41,7 @@
+   <div class="content grid-container">
+     <cr-profile-avatar-selector
+         id="profileAvatarSelector" .avatars="${this.availableIcons}"
++        columns="${this.columns_}"
+         .selectedAvatar="${this.profileAvatar_}"
+         @selected-avatar-changed="${this.onSelectedAvatarChanged_}"
+         ignore-modified-key-events>
+diff --git a/chrome/browser/resources/settings/people_page/manage_profile.ts b/chrome/browser/resources/settings/people_page/manage_profile.ts
+--- a/chrome/browser/resources/settings/people_page/manage_profile.ts
++++ b/chrome/browser/resources/settings/people_page/manage_profile.ts
+@@ -89,6 +89,11 @@
+       hasEnterpriseLabel_: {type: Boolean},
+ 
+       /**
++       * boring: how many colours and pictures stand in a row.
++       */
++      columns_: {type: Number},
++
++      /**
+        * TODO(dpapad): Move this back to the HTML file when the Polymer2 version
+        * of the code is deleted. Because of "\" being a special character in a
+        * JS string, can't satisfy both Polymer2 and Polymer3 at the same time
+@@ -106,11 +111,24 @@
+   protected accessor hasEnterpriseLabel_: boolean =
+       loadTimeData.getBoolean('hasEnterpriseLabel');
+   protected accessor pattern_: string = '.*\\S.*';
++  protected accessor columns_: number = 6;
+   private browserProxy_: ManageProfileBrowserProxy =
+       ManageProfileBrowserProxyImpl.getInstance();
+ 
++  // boring: six of 81px and their gaps are 566px wide, four are 372px and
++  // three 275px. The page's words are 24px in from a narrow window's sides.
++  private fourFit_: MediaQueryList = matchMedia('(max-width: 620px)');
++  private threeFit_: MediaQueryList = matchMedia('(max-width: 430px)');
++  private updateColumns_ = () => {
++    this.columns_ = this.threeFit_.matches ? 3 : this.fourFit_.matches ? 4 : 6;
++  };
++
+   override connectedCallback() {
+     super.connectedCallback();
++
++    this.updateColumns_();
++    this.fourFit_.addEventListener('change', this.updateColumns_);
++    this.threeFit_.addEventListener('change', this.updateColumns_);
+ 
+     const setIcons = (icons: AvatarIcon[]) => {
+       this.availableIcons = icons;
+@@ -123,6 +141,12 @@
+         this.onProfileInfoChanged_.bind(this));
+     this.addWebUiListener(
+         'profile-info-changed', this.onProfileInfoChanged_.bind(this));
++  }
++
++  override disconnectedCallback() {
++    super.disconnectedCallback();
++    this.fourFit_.removeEventListener('change', this.updateColumns_);
++    this.threeFit_.removeEventListener('change', this.updateColumns_);
+   }
+ 
+   override currentRouteChanged(newRoute: Route, oldRoute?: Route) {
+diff --git a/chrome/browser/resources/settings/performance_page/memory_page.css b/chrome/browser/resources/settings/performance_page/memory_page.css
+--- a/chrome/browser/resources/settings/performance_page/memory_page.css
++++ b/chrome/browser/resources/settings/performance_page/memory_page.css
+@@ -13,3 +13,9 @@
+ .memory-saver-radio-group {
+   padding-block-end: var(--cr-section-vertical-padding);
+ }
++
++/* boring: each choice has a line of its own under it, so they need more
++ * between them than that line has above it. */
++#radioGroup controlled-radio-button + controlled-radio-button {
++  margin-top: 8px;
++}
+diff --git a/chrome/browser/resources/settings/performance_page/performance_page.html.ts b/chrome/browser/resources/settings/performance_page/performance_page.html.ts
+--- a/chrome/browser/resources/settings/performance_page/performance_page.html.ts
++++ b/chrome/browser/resources/settings/performance_page/performance_page.html.ts
+@@ -9,7 +9,7 @@
+   return html`<!--_html_template_start_--><settings-section
+     ?show-send-feedback-button="${this.showSendFeedbackButton_()}"
+     @send-feedback="${this.onSendFeedback_}"
+-    page-title="$i18n{generalPageTitle}">
++    page-title="$i18n{performancePageTitle}">
+   <settings-toggle-button id="performanceInterventionToggleButton"
+       @change="${this.onPerformanceInterventionToggleButtonChange_}"
+       pref-key="performance_tuning.intervention_notification.enabled"
+diff --git a/chrome/browser/resources/settings/privacy_page/do_not_track_toggle.css b/chrome/browser/resources/settings/privacy_page/do_not_track_toggle.css
+--- a/chrome/browser/resources/settings/privacy_page/do_not_track_toggle.css
++++ b/chrome/browser/resources/settings/privacy_page/do_not_track_toggle.css
+@@ -8,7 +8,7 @@
+  * #include=settings-shared-lit
+  * #css_wrapper_metadata_end */
+ 
++/* boring: no margin under it, the row has its own room. */
+ .toggle {
+   padding: 0 var(--cr-section-padding);
+-  margin-bottom: var(--cr-section-vertical-padding);
+ }
+diff --git a/chrome/browser/resources/settings/privacy_page/security/security_page.css b/chrome/browser/resources/settings/privacy_page/security/security_page.css
+--- a/chrome/browser/resources/settings/privacy_page/security/security_page.css
++++ b/chrome/browser/resources/settings/privacy_page/security/security_page.css
+@@ -77,9 +77,10 @@
+   width: 100%;
+ }
+ 
++/* boring: in line with the words above it, as on the other pages. */
+ #httpsFirstModeRadioGroup .list-item {
+-  padding-inline-end: 20px;
+-  padding-inline-start: 20px;
++  padding-inline-end: 0;
++  padding-inline-start: 0;
+ }
+ 
+ #learnMoreLabelContainer {
+diff --git a/chrome/browser/resources/settings/search_page/search_engine_icon.css b/chrome/browser/resources/settings/search_page/search_engine_icon.css
+--- a/chrome/browser/resources/settings/search_page/search_engine_icon.css
++++ b/chrome/browser/resources/settings/search_page/search_engine_icon.css
+@@ -16,3 +16,9 @@
+   --site-favicon-height: 16px;
+   --site-favicon-width: 16px;
+ }
++
++/* boring: the browser's own pages have blue pictures, the only blue in the
++ * list. In the grey of the globe beside them. */
++site-favicon.grey {
++  filter: grayscale(1);
++}
+diff --git a/chrome/browser/resources/settings/search_page/search_engine_icon.html.ts b/chrome/browser/resources/settings/search_page/search_engine_icon.html.ts
+--- a/chrome/browser/resources/settings/search_page/search_engine_icon.html.ts
++++ b/chrome/browser/resources/settings/search_page/search_engine_icon.html.ts
+@@ -15,6 +15,7 @@
+     ?hidden="${!this.shouldShowDownloadedIcon_()}">
+ <site-favicon .faviconUrl="${this.engine?.iconURL || ''}"
+     .url="${this.engine?.url || ''}"
++    class="${this.engine?.isStarterPack ? 'grey' : ''}"
+     .iconPath="${this.engine?.iconPath || ''}" aria-hidden="true"
+     ?hidden="${this.shouldShowDownloadedIcon_()}">
+ </site-favicon>
+diff --git a/chrome/browser/resources/settings/search_page/search_engines_page.css b/chrome/browser/resources/settings/search_page/search_engines_page.css
+--- a/chrome/browser/resources/settings/search_page/search_engines_page.css
++++ b/chrome/browser/resources/settings/search_page/search_engines_page.css
+@@ -23,3 +23,8 @@
+   background-size: 100% var(--cr-separator-height);
+   border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+ }
++
++/* boring: the two choices in line with the words above them. */
++.list-frame:has(> #keyboardShortcutSettingGroup) {
++  padding-inline-start: var(--cr-section-padding);
++}
+diff --git a/chrome/browser/resources/settings/search_page/search_page.css b/chrome/browser/resources/settings/search_page/search_page.css
+--- a/chrome/browser/resources/settings/search_page/search_page.css
++++ b/chrome/browser/resources/settings/search_page/search_page.css
+@@ -28,6 +28,8 @@
+   /* boring: its own words are a row title like the others. */
+   font-size: var(--cr-row-title-font-size, inherit);
+   font-weight: var(--cr-row-title-font-weight, inherit);
++  /* The last row is 55px high round a 40px button, which leaves 7px. */
++  padding-bottom: calc(var(--cr-section-vertical-padding) - 7px);
+   padding-top: var(--cr-section-vertical-padding);
+ }
+ 
+diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
+--- a/chrome/browser/resources/settings/settings_menu/settings_menu.ts
++++ b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
+@@ -95,6 +95,30 @@
+   private metricsBrowserProxy_: MetricsBrowserProxy =
+       MetricsBrowserProxyImpl.getInstance();
+ 
++  // boring: the entry of the page that is open, and the width under which the
++  // entries are a strip (settings_menu.css).
++  private openEntry_: HTMLElement|null = null;
++  private stripQuery_: MediaQueryList = matchMedia('(max-width: 800px)');
++  private onStripChange_ = () => this.showOpenEntry_();
++
++  override connectedCallback() {
++    super.connectedCallback();
++    this.stripQuery_.addEventListener('change', this.onStripChange_);
++  }
++
++  override disconnectedCallback() {
++    super.disconnectedCallback();
++    this.stripQuery_.removeEventListener('change', this.onStripChange_);
++  }
++
++  // boring: the entries scroll, in a narrow window sideways. Only they do
++  // ('container' is newer than TypeScript's list of these options).
++  private showOpenEntry_() {
++    this.openEntry_?.scrollIntoView(
++        {block: 'nearest', inline: 'center', container: 'nearest'} as
++        ScrollIntoViewOptions);
++  }
++
+   protected shouldHideMenuItem_(visibility: boolean|object|undefined): boolean {
+     return visibility === false;
+   }
+@@ -113,17 +137,14 @@
+       const anchorRoute = Router.getInstance().getRouteForPath(pathname);
+       if (anchorRoute && anchorRoute.contains(newRoute)) {
+         this.setSelectedPath_(pathname);
+-        // boring: the entries scroll, in a narrow window sideways. Only they
+-        // do ('container' is newer than TypeScript's list of these options),
+-        // and after the menu has marked the entry: its words get wider.
+-        this.$.menu.updateComplete.then(
+-            () => anchors[i].scrollIntoView(
+-                {block: 'nearest', inline: 'center', container: 'nearest'} as
+-                ScrollIntoViewOptions));
++        // boring: after the menu has marked the entry: its words get wider.
++        this.openEntry_ = anchors[i]!;
++        this.$.menu.updateComplete.then(() => this.showOpenEntry_());
+         return;
+       }
+     }
+ 
++    this.openEntry_ = null;
+     this.setSelectedPath_('');  // Nothing is selected.
+   }
+ 
+diff --git a/chrome/browser/resources/settings/settings_page/settings_subpage.css b/chrome/browser/resources/settings/settings_page/settings_subpage.css
+--- a/chrome/browser/resources/settings/settings_page/settings_subpage.css
++++ b/chrome/browser/resources/settings/settings_page/settings_subpage.css
+@@ -13,10 +13,9 @@
+   box-sizing: border-box;
+   display: block;
+   left: 0;
+-  /* Do not shorten '0px' below to '0' as the calc function requires
+-   * units. */
+-  min-height: calc(100vh - var(--cr-toolbar-height) -
+-      var(--cr-toolbar-padding-top, 0px));
++  /* boring: no least height. It was the whole window's, from a place 40px
++   * down the page, so every short sub-page scrolled; and the background it
++   * was for is clear here. */
+   padding-bottom: 60px;
+   position: absolute;
+   right: 0;
+@@ -64,10 +63,15 @@
+   }
+ }
+ 
++/* boring: the title stands where a main page's does (35px high, 12px under
++ * it), and the arrow's button round it. A title and a search field that do
++ * not both fit take a line each; the title never leaves the arrow's line. */
+ #headerLine {
++  flex-wrap: wrap;
++  margin-top: -2px;
+   min-height: 40px;
+-  padding-bottom: 24px;
+-  padding-top: 8px;
++  padding-bottom: 12px;
++  row-gap: 8px;
+ }
+ 
+ #learnMore {
+@@ -115,10 +119,16 @@
+ }
+ 
+ h1 {
+-  flex: 1;  /* Push other items to the end. */
++  flex: 1 1 auto;  /* Push other items to the end. */
++  margin: 0;  /* Not a page's own 16px above and below a heading. */
++  max-width: calc(100% - 46px);  /* The arrow's 36px and its 10px. */
+ }
+ 
++:is(#title-icon, #favicon) ~ h1 {
++  max-width: calc(100% - 96px);
++}
++
++/* The row's own gap keeps it clear of what is before it. */
+ cr-search-field {
+-  /* Keep normal icon spacing from subpage-title-extra controls. */
+-  margin-inline-start: 16px;
++  margin-inline-start: 0;
+ }
+diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chrome/browser/resources/settings/settings_ui/settings_ui.css
+--- a/chrome/browser/resources/settings/settings_ui/settings_ui.css
++++ b/chrome/browser/resources/settings/settings_ui/settings_ui.css
+@@ -150,7 +150,34 @@
+   /* Field edges use the higher-contrast field token (3:1 or more
+    * against the page in both themes); --boring-line is for dividers. */
+   --color-combobox-container-outline: var(--boring-field);
+-  --color-textfield-filled-underline: var(--boring-field);
++
++  /* Text fields (cr-input) as every other field in the browser: paper, the
++   * field edge all the way round and 7px corners, not a tinted block with a
++   * line under it. The focus ring is the one the drop-downs have. */
++  --color-textfield-filled-background: var(--boring-paper);
++  --cr-input-border: 1px solid var(--boring-field);
++  --cr-input-filled-line: none;
++  --cr-input-filled-radius: 7px;
++  --cr-input-focus-outline: 2px solid var(--boring-accent);
++  --cr-input-underline-display: none;
++  --cr-textarea-border: var(--cr-input-border);
++
++  /* A page's own search field (cr-search-field) the same, 32px high like the
++   * drop-downs: 1 + 7 + 16 + 7 + 1. */
++  --cr-search-field-input-min-height: 16px;
++  --cr-search-field-input-padding-bottom: 7px;
++  --cr-search-field-input-padding-start: 10px;
++  --cr-search-field-input-padding-top: 7px;
++  --cr-search-field-input-width: 200px;
++  --cr-search-field-outlined-background: var(--boring-paper);
++  --cr-search-field-outlined-border: 1px solid var(--boring-field);
++  --cr-search-field-outlined-font-size: 13px;
++  --cr-search-field-outlined-line: none;
++  --cr-search-field-outlined-radius: 7px;
++  --cr-search-field-underline-display: none;
++
++  /* A dialog with no width of its own fits a narrow window. */
++  --cr-dialog-width: min(512px, 100vw - 32px);
+ 
+   /* Toolbar (address-bar-styled search), via the cr_toolbar*.css
+    * hooks plus the already-var()-driven background/text/icon colors.
+@@ -261,7 +288,7 @@
+   flex-direction: column;
+   height: 100%;
+   min-width: var(--settings-menu-width);
+-  padding: 36px 20px;
++  padding: 36px 20px 0;
+   position: sticky;
+   top: 0;
+   width: var(--settings-menu-width);
+@@ -282,7 +309,8 @@
+ /* The entries always have the sidebar's full inside width, 20px from both
+  * of its edges. Beside them, in those 20px, are 4px on each side that the
+  * focus ring needs (2px wide, 2px away) and the 10px of the thin scroll
+- * bar, with and without the bar. */
++ * bar, with and without the bar. The 36px under the last entry scroll with
++ * the entries, so a list that is longer than the window runs to its edge. */
+ #left settings-menu {
+   box-sizing: border-box;
+   display: block;
+@@ -291,7 +319,7 @@
+   min-height: 0;
+   overflow: auto;
+   overscroll-behavior: contain;
+-  padding-inline: 4px;
++  padding: 0 4px 36px;
+   scrollbar-color: var(--boring-line) transparent;
+   scrollbar-gutter: stable;
+   scrollbar-width: thin;
+diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.ts b/chrome/browser/resources/settings/settings_ui/settings_ui.ts
+--- a/chrome/browser/resources/settings/settings_ui/settings_ui.ts
++++ b/chrome/browser/resources/settings/settings_ui/settings_ui.ts
+@@ -184,8 +184,10 @@
+   }
+ 
+   override currentRouteChanged(route: Route) {
++    // boring: not for every sub-page. The scroll state shows the shadow when
++    // something is scrolled under the toolbar, and nothing is at first.
+     this.$.scrollableShadow.classList.toggle(
+-        'force-on', route === routes.PRIVACY_GUIDE || route.depth > 1);
++        'force-on', route === routes.PRIVACY_GUIDE);
+ 
+     const urlSearchQuery =
+         Router.getInstance().getQueryParameters().get('search') || '';
+diff --git a/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.css b/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.css
+--- a/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.css
++++ b/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.css
+@@ -149,9 +149,23 @@
+  * sizes, 36 high rows and 34 by 20 switches, on in the accent and off in
+  * the edge colour. Look only; rows and behaviour are Chromium's. */
+ /* stylelint-disable no-duplicate-selectors */
++/* The panel's own title starts 8 in and its cross ends 1 from the scroll
++ * bar's room. Everything under them does too; a row's wash goes to the edge. */
+ .sp-card {
+   background: transparent;
+   border-radius: 0;
++  margin-inline-start: 0;
++  max-width: none;
++  padding-inline: 8px 1px;
++}
++
++#pinningSelectionCard {
++  max-width: none;
++}
++
++/* The arrow has 6 of clear space in its button, 4 of it taken back there. */
++.sp-card sp-heading {
++  margin-inline-start: -2px;
+ }
+ 
+ .sp-card sp-heading h2 {
+@@ -159,12 +173,29 @@
+   font-weight: 600;
+ }
+ 
++/* Not drawn: the toolbar itself is in sight, right above. */
++#miniToolbarBackground {
++  display: none;
++}
++
+ .intro-text {
+   font-size: 13px;
+   line-height: 20px;
+-  /* The card around it has 16 of the 18 the rows below start at. */
+-  padding: 14px 2px 6px;
++  padding: 12px 0;
+   text-align: start;
++}
++
++#resetToDefaultButton {
++  --cr-button-background-color: transparent;
++  --cr-button-border: 1px solid var(--color-boring-edge);
++  --cr-button-border-radius: 7px;
++  --cr-button-disabled-background-color: transparent;
++  --cr-button-disabled-border: 1px solid var(--color-side-panel-divider);
++  --cr-button-disabled-text-color: var(--color-toolbar-button-icon-disabled);
++  --cr-button-text-color: var(--cr-primary-text-color);
++  border-radius: 7px;
++  box-shadow: none;
++  height: 36px;
+ }
+ 
+ hr.sp-cards-separator {
+@@ -183,7 +214,7 @@
+   font-size: 11.5px;
+   font-weight: 600;
+   margin: 0;
+-  padding: 12px 18px 4px;
++  padding: 12px 1px 4px 8px;
+ }
+ 
+ .choose-icons-row-container.choose-icons-row {
+@@ -191,7 +222,7 @@
+   font-size: 13px;
+   font-weight: 400;
+   height: 36px;
+-  padding: 0 18px;
++  padding: 0 1px 0 8px;
+ }
+ 
+ .toggle-icon {
+@@ -204,6 +235,7 @@
+   border: 0;
+   border-radius: 0;
+   color: var(--cr-secondary-text-color);
++  padding-inline: 8px 1px;
+ }
+ 
+ cr-toggle {
+@@ -220,20 +252,5 @@
+   --cr-toggle-unchecked-button-color: #fff;
+   --cr-toggle-track-border-color: transparent;
+ }
+-/* The preview of the toolbar and the box behind it, in the window's own
+- * colours instead of the seed's tonal palette (pink and purple glyphs). */
+-#miniToolbarBackground {
+-  background-color: var(--color-frame-active);
+-}
+-
+-#miniToolbar {
+-  --color-sys-base: var(--color-toolbar);
+-  --color-sys-header: var(--color-frame-active);
+-  --color-sys-omnibox-container: var(--color-location-bar-background);
+-  --color-sys-on-header-primary: var(--color-toolbar-button-icon);
+-  --color-sys-on-surface-secondary: var(--color-toolbar-button-icon);
+-  --color-sys-surface-variant: var(--color-toolbar-separator);
+-  --color-sys-tertiary: var(--color-toolbar-button-icon);
+-}
+ /* stylelint-enable no-duplicate-selectors */
+ /* boring: end cui-menu. */
+diff --git a/chrome/browser/ui/omnibox/chrome_omnibox_client.cc b/chrome/browser/ui/omnibox/chrome_omnibox_client.cc
+--- a/chrome/browser/ui/omnibox/chrome_omnibox_client.cc
++++ b/chrome/browser/ui/omnibox/chrome_omnibox_client.cc
+@@ -114,6 +114,7 @@
+ #include "content/public/browser/web_contents_observer.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/constants.h"
++#include "net/cert/cert_status_flags.h"
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "services/metrics/public/cpp/ukm_recorder.h"
+@@ -477,7 +478,26 @@
+ }
+ 
+ std::u16string ChromeOmniboxClient::GetURLForDisplay() const {
+-  return location_bar_->GetLocationBarModel()->GetURLForDisplay();
++  const LocationBarModel* const model = location_bar_->GetLocationBarModel();
++  std::u16string url = model->GetURLForDisplay();
++  // boring: in a short field (a narrow window with side tabs) the address at
++  // rest starts with the site. https:// took the room first, and the name of
++  // the site, the part that says where you are, was cut. Clicking into the
++  // field brings the whole address back. With a bad certificate the scheme
++  // stays: Chromium strikes it through. LocationBarView asks again when the
++  // field's width changes.
++  constexpr int kShortField = 320;
++  const int width = location_bar_->Bounds().width();
++  if (width > 0 && width < kShortField &&
++      !net::IsCertStatusError(model->GetCertStatus())) {
++    for (std::u16string_view scheme : {u"https://", u"http://"}) {
++      if (url.starts_with(scheme)) {
++        url.erase(0, scheme.size());
++        break;
++      }
++    }
++  }
++  return url;
+ }
+ 
+ GURL ChromeOmniboxClient::GetNavigationEntryURL() const {
+diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc b/chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc
+--- a/chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc
++++ b/chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc
+@@ -122,9 +122,9 @@
+           ? favicon::GetDefaultFaviconModel(ui::kColorBubbleBackground)
+                 .Rasterize(&color_provider)
+           : url_favicon.AsImageSkia();
+-  const bool is_dark =
+-      color_utils::IsDark(color_provider.GetColor(ui::kColorBubbleBackground));
+-  const SkColor background_color = is_dark ? SK_ColorBLACK : SK_ColorWHITE;
++  // boring: the card it is on. Black was a hole in our dark card.
++  const SkColor background_color =
++      color_provider.GetColor(ui::kColorBubbleBackground);
+   const bool themify_favicon =
+       web_contents->GetURL().SchemeIs(content::kChromeUIScheme);
+   if (themify_favicon) {
+diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -1815,6 +1815,17 @@
+ void LocationBarView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
+   RefreshBackground();
+   NotifyBoundsChanged();
++
++  // boring: a short field rests without the address's scheme
++  // (ChromeOmniboxClient::GetURLForDisplay). What a person is typing stays.
++  if (IsInitialized() && width() != previous_bounds.width()) {
++    OmniboxEditModel* const model = GetOmniboxController()->edit_model();
++    if (model->has_focus() || model->user_input_in_progress()) {
++      model->ResetDisplayTexts();
++    } else {
++      omnibox_view_->Update();
++    }
++  }
+ }
+ 
+ bool LocationBarView::GetNeedsNotificationWhenVisibleBoundsChange() const {
+diff --git a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
+--- a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
+@@ -10,6 +10,9 @@
+ #include "base/check_deref.h"
+ #include "base/containers/flat_map.h"
+ #include "base/containers/flat_set.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "third_party/abseil-cpp/absl/container/inlined_vector.h"
+ #include "ui/base/class_property.h"
+ #include "ui/compositor/layer.h"
+@@ -18,6 +21,7 @@
+ #include "ui/views/controls/scroll_view.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_class_properties.h"
++#include "ui/views/view_tracker.h"
+ #include "ui/views/view_utils.h"
+ #include "ui/views/widget/widget.h"
+ 
+@@ -369,7 +373,26 @@
+   // TODO(crbug.com/490964477): It should not be necessary to call this here
+   // given it is called in `OnLayoutChange()`, however there is a tab-dragging
+   // dependency on this behavior. Once this has been resolved remove this call.
++  const bool was_animating = is_animating_;
+   RecalculateTarget();
++
++  // boring: tabs sliding in while the list gets a new width stop sliding and
++  // take all their room at once (RecalculateTarget). The views round the list
++  // got their places from the height it had on the way there, and a layout
++  // manager that is laying out does not hear that this one changed, so they
++  // kept it: a window started with three addresses and side tabs showed one
++  // tab. Ask again when this layout is over.
++  if (was_animating && !is_animating_ && animate_host_size_) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](std::unique_ptr<views::ViewTracker> host) {
++              if (host->view()) {
++                host->view()->InvalidateLayout();
++              }
++            },
++            std::make_unique<views::ViewTracker>(host_view())));
++  }
+ 
+   if (is_animating_) {
+     UpdateCurrentLayout();
+diff --git a/chrome/browser/ui/views/tabs/tab_strip_control_button.cc b/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
+--- a/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
++++ b/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
+@@ -39,21 +39,15 @@
+       : control_button_(control_button) {}
+ 
+   // HighlightPathGenerator:
+-  SkPath GetHighlightPath(const views::View* view) override {
+-    gfx::Rect rect(view->GetContentsBounds());
+-
+-    SkPath path;
+-    const SkScalar left_radius = control_button_->GetScaledCornerRadius(
++  // boring: a round box, not a path, see toolbar_button.cc.
++  std::optional<gfx::RRectF> GetRoundRect(const gfx::RectF& bounds) override {
++    const float left_radius = control_button_->GetScaledCornerRadius(
+         control_button_->GetLeftCornerRadius(), Edge::kLeft);
+-    const SkScalar right_radius = control_button_->GetScaledCornerRadius(
++    const float right_radius = control_button_->GetScaledCornerRadius(
+         control_button_->GetRightCornerRadius(), Edge::kRight);
+-    const SkVector radii[4] = {{left_radius,  left_radius},
+-                               {right_radius, right_radius},
+-                               {right_radius, right_radius},
+-                               {left_radius,  left_radius}};
+-
+-    return SkPath::RRect(
+-        SkRRect::MakeRectRadii(gfx::RectToSkRect(rect), radii));
++    return gfx::RRectF(gfx::RectF(control_button_->GetContentsBounds()),
++                       gfx::RoundedCornersF(left_radius, right_radius,
++                                            right_radius, left_radius));
+   }
+ 
+  private:
+diff --git a/chrome/browser/ui/views/toolbar/overflow_button.cc b/chrome/browser/ui/views/toolbar/overflow_button.cc
+--- a/chrome/browser/ui/views/toolbar/overflow_button.cc
++++ b/chrome/browser/ui/views/toolbar/overflow_button.cc
+@@ -10,6 +10,8 @@
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_controller.h"
+ #include "chrome/grit/generated_resources.h"
++#include "ui/accessibility/ax_action_data.h"
++#include "ui/accessibility/ax_enums.mojom.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/menu_source_utils.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -44,6 +46,15 @@
+       base::UserMetricsAction("ResponsiveToolbar.OverflowButtonActivated"));
+ }
+ 
++bool OverflowButton::HandleAccessibleAction(
++    const ui::AXActionData& action_data) {
++  if (action_data.action == ax::mojom::Action::kExpand) {
++    menu_button_controller_->Activate(nullptr);
++    return true;
++  }
++  return ToolbarButton::HandleAccessibleAction(action_data);
++}
++
+ OverflowButton::~OverflowButton() = default;
+ 
+ BEGIN_METADATA(OverflowButton)
+diff --git a/chrome/browser/ui/views/toolbar/overflow_button.h b/chrome/browser/ui/views/toolbar/overflow_button.h
+--- a/chrome/browser/ui/views/toolbar/overflow_button.h
++++ b/chrome/browser/ui/views/toolbar/overflow_button.h
+@@ -28,6 +28,11 @@
+   // Triggered by left press.
+   void RunMenu();
+ 
++  // ToolbarButton:
++  // boring: a button with a pop-up offers Expand to a screen reader, and views
++  // leaves it to the button. Your accounts is in this menu in a small window.
++  bool HandleAccessibleAction(const ui::AXActionData& action_data) override;
++
+   views::MenuButtonController* menu_button_controller() {
+     return menu_button_controller_;
+   }
+diff --git a/chrome/browser/ui/views/toolbar/overflow_menu.cc b/chrome/browser/ui/views/toolbar/overflow_menu.cc
+--- a/chrome/browser/ui/views/toolbar/overflow_menu.cc
++++ b/chrome/browser/ui/views/toolbar/overflow_menu.cc
+@@ -18,6 +18,7 @@
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "chrome/browser/ui/views/toolbar/boring_accounts_button.h"
+ #include "chrome/browser/ui/views/toolbar/pinned_toolbar_button_status_indicator.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -207,6 +208,14 @@
+         /*is_section_end=*/false);
+   }
+ 
++  // boring: the Accounts button, which a very short row leaves out. Its words
++  // are in GetMenuText().
++  elements.emplace_back(
++      ElementIdInfo(BoringAccountsButton::kElementId,
++                    IDS_OVERFLOW_MENU_ITEM_TEXT_PROFILE, &kBoringAccountIcon,
++                    BoringAccountsButton::kElementId),
++      /*is_section_end=*/false);
++
+   return elements;
+ }
+ 
+@@ -222,6 +231,10 @@
+                 pinned_actions_info_->GetActionItemFor(id)->GetText());
+           },
+           [](OverflowMenu::ElementIdInfo id) {
++            // boring: the button's own name.
++            if (id.overflow_identifier == BoringAccountsButton::kElementId) {
++              return std::u16string(u"Your accounts");
++            }
+             return l10n_util::GetStringUTF16(id.menu_text_id);
+           }},
+       element_info.overflow_id);
+diff --git a/chrome/browser/ui/views/toolbar/split_tabs_button.cc b/chrome/browser/ui/views/toolbar/split_tabs_button.cc
+--- a/chrome/browser/ui/views/toolbar/split_tabs_button.cc
++++ b/chrome/browser/ui/views/toolbar/split_tabs_button.cc
+@@ -240,11 +240,10 @@
+ }
+ 
+ void SplitTabsToolbarButton::UpdateStatusIndicator(bool show_status_indicator) {
+-  if (show_status_indicator) {
+-    status_indicator_->Show();
+-  } else {
+-    status_indicator_->Hide();
+-  }
++  // boring: no marker under our drawing, as for Downloads
++  // (pinned_action_toolbar_button.cc): it made the whole hang low. The accent
++  // says that two pages are open.
++  status_indicator_->Hide();
+ }
+ 
+ void SplitTabsToolbarButton::UpdateAccessibilityRole(bool has_menu) {
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_button.cc b/chrome/browser/ui/views/toolbar/toolbar_button.cc
+--- a/chrome/browser/ui/views/toolbar/toolbar_button.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_button.cc
+@@ -28,8 +28,6 @@
+ #include "chrome/browser/ui/views/chrome_typography.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.h"
+ #include "components/user_education/common/user_education_class_properties.h"
+-#include "third_party/skia/include/core/SkPath.h"
+-#include "third_party/skia/include/core/SkRRect.h"
+ #include "ui/accessibility/ax_enums.mojom.h"
+ #include "ui/accessibility/ax_node_data.h"
+ #include "ui/actions/actions.h"
+@@ -49,6 +47,10 @@
+ #include "ui/gfx/animation/tween.h"
+ #include "ui/gfx/color_utils.h"
+ #include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/insets_f.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/gfx/geometry/rounded_corners_f.h"
++#include "ui/gfx/geometry/rrect_f.h"
+ #include "ui/gfx/geometry/transform_util.h"
+ #include "ui/gfx/paint_vector_icon.h"
+ #include "ui/gfx/text_utils.h"
+@@ -78,25 +80,19 @@
+       : toolbar_button_(toolbar_button) {}
+ 
+   // HighlightPathGenerator:
+-  SkPath GetHighlightPath(const views::View* view) override {
+-    gfx::Rect rect(view->size());
+-    rect.Inset(GetToolbarInkDropInsets(view));
+-
+-    const SkScalar top_left_radius =
+-        toolbar_button_->GetCornerRadiusFor(ToolbarButton::Edge::kTopLeft);
+-    const SkScalar bottom_right_radius =
+-        toolbar_button_->GetCornerRadiusFor(ToolbarButton::Edge::kBottomRight);
+-    const SkScalar top_right_radius =
+-        toolbar_button_->GetCornerRadiusFor(ToolbarButton::Edge::kTopRight);
+-    const SkScalar bottom_left_radius =
+-        toolbar_button_->GetCornerRadiusFor(ToolbarButton::Edge::kBottomLeft);
+-    const SkVector radii[4] = {{top_left_radius, top_left_radius},
+-                               {top_right_radius, top_right_radius},
+-                               {bottom_right_radius, bottom_right_radius},
+-                               {bottom_left_radius, bottom_left_radius}};
+-
+-    return SkPath::RRect(
+-        SkRRect::MakeRectRadii(gfx::RectToSkRect(rect), radii));
++  // boring: a round box, not a path. With a path the light gets a mask layer,
++  // and where the button starts on a part of a pixel (125%) the light is a
++  // pixel wider than its mask: a thin line stood beside a button that was on.
++  std::optional<gfx::RRectF> GetRoundRect(const gfx::RectF& bounds) override {
++    gfx::RectF rect = bounds;
++    rect.Inset(gfx::InsetsF(GetToolbarInkDropInsets(toolbar_button_)));
++    using Edge = ToolbarButton::Edge;
++    return gfx::RRectF(
++        rect, gfx::RoundedCornersF(
++                  toolbar_button_->GetCornerRadiusFor(Edge::kTopLeft),
++                  toolbar_button_->GetCornerRadiusFor(Edge::kTopRight),
++                  toolbar_button_->GetCornerRadiusFor(Edge::kBottomRight),
++                  toolbar_button_->GetCornerRadiusFor(Edge::kBottomLeft)));
+   }
+ 
+  private:
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_controller.cc b/chrome/browser/ui/views/toolbar/toolbar_controller.cc
+--- a/chrome/browser/ui/views/toolbar/toolbar_controller.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_controller.cc
+@@ -27,6 +27,7 @@
+ #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
+ #include "chrome/browser/ui/toolbar_controller_util.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "chrome/browser/ui/views/toolbar/boring_accounts_button.h"
+ #include "chrome/browser/ui/views/toolbar/overflow_button.h"
+ #include "chrome/browser/ui/views/toolbar/overflow_menu.h"
+ #include "chrome/browser/ui/views/toolbar/pinned_toolbar_button_status_indicator.h"
+@@ -138,7 +139,9 @@
+             [&](ToolbarController::ElementIdInfo id) {
+               auto* const toolbar_element = FindToolbarElementWithId(
+                   toolbar_container_view_, id.overflow_identifier);
+-              if (!toolbar_element) {
++              // boring: ToolbarView leaves the Accounts button out itself.
++              if (!toolbar_element ||
++                  id.overflow_identifier == BoringAccountsButton::kElementId) {
+                 return;
+               }
+ 
+@@ -456,6 +459,10 @@
+               const views::FlexLayout* const flex_layout =
+                   static_cast<views::FlexLayout*>(
+                       toolbar_container_view_->GetLayoutManager());
++              // boring: left out by ToolbarView, not by the layout.
++              if (id.overflow_identifier == BoringAccountsButton::kElementId) {
++                return !flex_layout->CanBeVisible(toolbar_element);
++              }
+               return flex_layout->CanBeVisible(toolbar_element) &&
+                      !(proposed_layout
+                            ? proposed_layout->GetLayoutFor(toolbar_element)
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.cc b/chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.cc
+--- a/chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.cc
+@@ -4,7 +4,10 @@
+ 
+ #include "chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.h"
+ 
++#include <optional>
++
+ #include "base/functional/bind.h"
++#include "base/memory/raw_ptr.h"
+ #include "chrome/browser/themes/theme_properties.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/color/chrome_color_provider_utils.h"
+@@ -12,15 +15,15 @@
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+ #include "components/user_education/common/user_education_class_properties.h"
+ #include "third_party/skia/include/core/SkColor.h"
+-#include "third_party/skia/include/core/SkPath.h"
+-#include "third_party/skia/include/core/SkRRect.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/color/color_provider.h"
+ #include "ui/gfx/color_palette.h"
+ #include "ui/gfx/color_utils.h"
+-#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/insets_f.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/gfx/geometry/rrect_f.h"
+ #include "ui/gfx/geometry/size.h"
+-#include "ui/gfx/geometry/skia_conversions.h"
++#include "ui/gfx/geometry/size_conversions.h"
+ #include "ui/views/animation/flood_fill_ink_drop_ripple.h"
+ #include "ui/views/animation/ink_drop.h"
+ #include "ui/views/animation/ink_drop_host.h"
+@@ -35,17 +38,22 @@
+ class ToolbarButtonHighlightPathGenerator
+     : public views::HighlightPathGenerator {
+  public:
++  explicit ToolbarButtonHighlightPathGenerator(const views::View* host)
++      : host_(host) {}
++
+   // HighlightPathGenerator:
+-  SkPath GetHighlightPath(const views::View* view) override {
+-    gfx::Rect rect(view->size());
+-    rect.Inset(GetToolbarInkDropInsets(view));
++  // boring: a round box, not a path, see toolbar_button.cc.
++  std::optional<gfx::RRectF> GetRoundRect(const gfx::RectF& bounds) override {
++    gfx::RectF rect = bounds;
++    rect.Inset(gfx::InsetsF(GetToolbarInkDropInsets(host_)));
++    return gfx::RRectF(
++        rect, ChromeLayoutProvider::Get()->GetCornerRadiusMetric(
++                  views::Emphasis::kMaximum, gfx::ToRoundedSize(rect.size())));
++  }
+ 
+-    const int radii = ChromeLayoutProvider::Get()->GetCornerRadiusMetric(
+-        views::Emphasis::kMaximum, rect.size());
+-
+-    return SkPath::RRect(
+-        SkRRect::MakeRectXY(gfx::RectToSkRect(rect), radii, radii));
+-  }
++ private:
++  // Has this generator as one of its properties.
++  const raw_ptr<const views::View> host_;
+ };
+ 
+ }  // namespace
+@@ -84,7 +92,7 @@
+ 
+   if (!highlight_generator) {
+     highlight_generator =
+-        std::make_unique<ToolbarButtonHighlightPathGenerator>();
++        std::make_unique<ToolbarButtonHighlightPathGenerator>(host);
+   }
+   views::HighlightPathGenerator::Install(host, std::move(highlight_generator));
+ 
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -1520,9 +1520,62 @@
+         size.Enlarge(
+             default_margin + overflow_button_->GetMinimumSize().width(), 0);
+       }
++      // boring: what Layout() leaves out of a row that is too short still
++      // counts, so the side list keeps giving the row the same room and both
++      // are back as soon as they fit.
++      if (boring_accounts_slot_ && !boring_accounts_slot_->GetVisible()) {
++        size.Enlarge(RoomForAccounts(), 0);
++      }
++      if (boring_extensions_left_out_) {
++        size.Enlarge(RoomForExtensions(), 0);
++      }
+   }
+   size.set_height(size.height() * size_animation_.GetCurrentValue());
+   return size;
++}
++
++int ToolbarView::RoomForAccounts() const {
++  return GetLayoutConstant(LayoutConstant::kToolbarIconDefaultMargin) +
++         boring_accounts_slot_->GetPreferredSize().width();
++}
++
++int ToolbarView::RoomForExtensions() const {
++  return GetLayoutConstant(LayoutConstant::kToolbarIconDefaultMargin) +
++         extensions_container_->GetMinimumSize().width();
++}
++
++void ToolbarView::LeaveOutWhatDoesNotFit() {
++  if (!layout_manager_ || width() <= 0) {
++    return;
++  }
++  views::ManualLayoutUtil layout_util(layout_manager_);
++  int over = GetMinimumSize().width() - width();
++  if (boring_accounts_slot_) {
++    // The button never hides itself.
++    layout_util.SetViewHidden(boring_accounts_slot_, over > 0);
++    over -= RoomForAccounts();
++  }
++  if (!extensions_container_) {
++    return;
++  }
++  // Not while something hangs from it.
++  const bool leave_out =
++      over > 0 &&
++      (boring_extensions_left_out_ || extensions_container_->GetVisible()) &&
++      !extensions_container_->GetPoppedOutActionId() &&
++      !extensions_container_->GetExtensionsButton()->GetExtensionsMenuShowing();
++  if (leave_out) {
++    // Each time: the container shows itself when its extensions change.
++    boring_extensions_left_out_ = true;
++    layout_util.SetViewHidden(extensions_container_, true);
++  } else if (boring_extensions_left_out_) {
++    boring_extensions_left_out_ = false;
++    layout_util.SetViewHidden(extensions_container_, false);
++    extensions_container_->SetVisible(true);
++    extensions_container_->GetAnimatingLayoutManager()->ResetLayout();
++    // It hides itself again when the last extension went away meanwhile.
++    extensions_container_->UpdateContainerVisibility();
++  }
+ }
+ 
+ void ToolbarView::Layout(PassKey) {
+@@ -1542,6 +1595,9 @@
+ 
+   if (display_mode_ == DisplayMode::kNormal) {
+     LayoutCommon();
++    // boring: side tabs in a window of 640 leave less than the row needs with
++    // everything gone that overflows. The menu button stood under Minimize.
++    LeaveOutWhatDoesNotFit();
+   }
+ 
+   if (toolbar_controller_) {
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/views/toolbar/toolbar_view.h
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.h
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
+@@ -304,6 +304,12 @@
+   // Logic that must be done on initialization and then on layout.
+   void LayoutCommon();
+ 
++  // boring: takes the Accounts button, then the extensions, out of a row that
++  // is too short even with everything gone that overflows.
++  void LeaveOutWhatDoesNotFit();
++  int RoomForAccounts() const;
++  int RoomForExtensions() const;
++
+   // Returns whether the app menu control should apply Fitts' law edge padding
+   // to extend to the window border when maximized or fullscreen.
+   bool ShouldAppMenuApplyFittsLaw(bool is_maximized_or_fullscreen) const;
+@@ -430,6 +436,8 @@
+   // boring: the Accounts button (BoringAccountsButton); null in Incognito
+   // and guest windows.
+   raw_ptr<views::View> boring_accounts_slot_ = nullptr;
++  // boring: whether the row is so short that the extensions are left out.
++  bool boring_extensions_left_out_ = false;
+   // boring: the hairline ahead of the menu button.
+   raw_ptr<ToolbarDivider> boring_menu_divider_ = nullptr;
+   raw_ptr<PerformanceInterventionButton> performance_intervention_button_ =
+diff --git a/ui/webui/resources/cr_elements/cr_input/cr_input.css b/ui/webui/resources/cr_elements/cr_input/cr_input.css
+--- a/ui/webui/resources/cr_elements/cr_input/cr_input.css
++++ b/ui/webui/resources/cr_elements/cr_input/cr_input.css
+@@ -64,6 +64,11 @@
+ 
+ #input-container {
+   border: var(--cr-input-border, none);
++}
++
++/* boring: an outlined field has no line under it to turn red. */
++:host([invalid]) #input-container {
++  border-color: var(--cr-input-error-color);
+ }
+ 
+ #input::placeholder {
+diff --git a/ui/webui/resources/cr_elements/cr_input/cr_input_style_lit.css b/ui/webui/resources/cr_elements/cr_input/cr_input_style_lit.css
+--- a/ui/webui/resources/cr_elements/cr_input/cr_input_style_lit.css
++++ b/ui/webui/resources/cr_elements/cr_input/cr_input_style_lit.css
+@@ -11,10 +11,12 @@
+ :host {
+   --cr-input-background-color: var(--color-textfield-filled-background,
+       var(--cr-fallback-color-surface-variant));
+-  --cr-input-border-bottom: 1px solid
++  /* boring: --cr-input-filled-line and -radius are hooks for the page around
++   * the field; Settings outlines its fields (settings_ui.css). */
++  --cr-input-border-bottom: var(--cr-input-filled-line, 1px solid
+       var(--color-textfield-filled-underline,
+-          var(--cr-fallback-color-outline));
+-  --cr-input-border-radius: 8px 8px 0 0;
++          var(--cr-fallback-color-outline)));
++  --cr-input-border-radius: var(--cr-input-filled-radius, 8px 8px 0 0);
+   --cr-input-color: var(--cr-primary-text-color);
+   --cr-input-error-color: var(--color-textfield-filled-error,
+       var(--cr-fallback-color-error));
+diff --git a/ui/webui/resources/cr_elements/cr_profile_avatar_selector/cr_profile_avatar_selector.css b/ui/webui/resources/cr_elements/cr_profile_avatar_selector/cr_profile_avatar_selector.css
+--- a/ui/webui/resources/cr_elements/cr_profile_avatar_selector/cr_profile_avatar_selector.css
++++ b/ui/webui/resources/cr_elements/cr_profile_avatar_selector/cr_profile_avatar_selector.css
+@@ -33,7 +33,9 @@
+   --avatar-focus-color: var(--google-grey-700);
+   --avatar-gap-color: white;
+   --avatar-gap-width: 2px;
+-  --avatar-selected-color: rgba(var(--google-blue-600-rgb), 0.4);
++  /* boring: the accent, here and on the tick, not Google blue. */
++  --avatar-selected-color: color-mix(in srgb,
++      var(--cr-checked-color, var(--google-blue-600)) 40%, transparent);
+ 
+   background-position: center;
+   background-repeat: no-repeat;
+@@ -56,7 +58,7 @@
+ .checkmark {
+   --checkmark-size: 21px;
+   --iron-icon-fill-color: white;
+-  background-color: var(--google-blue-600);
++  background-color: var(--cr-checked-color, var(--google-blue-600));
+   border-radius: 100%;
+   height: var(--checkmark-size);
+   inset-inline-end: 0;
+@@ -79,7 +81,7 @@
+ 
+   .checkmark {
+     --iron-icon-fill-color: var(--google-grey-900);
+-    background-color: var(--google-blue-300);
++    background-color: var(--cr-checked-color, var(--google-blue-300));
+   }
+ }
+ 
+diff --git a/ui/webui/resources/cr_elements/cr_search_field/cr_search_field.css b/ui/webui/resources/cr_elements/cr_search_field/cr_search_field.css
+--- a/ui/webui/resources/cr_elements/cr_search_field/cr_search_field.css
++++ b/ui/webui/resources/cr_elements/cr_search_field/cr_search_field.css
+@@ -36,9 +36,13 @@
+ }
+ 
+ #searchInput {
+-  --cr-input-background-color: transparent;
+-  --cr-input-border-bottom: var(--cr-search-field-input-border-bottom);
+-  --cr-input-border-radius: 0;
++  /* boring: the -outlined ones are hooks for Settings (settings_ui.css). */
++  --cr-input-background-color:
++      var(--cr-search-field-outlined-background, transparent);
++  --cr-input-border: var(--cr-search-field-outlined-border, none);
++  --cr-input-border-bottom: var(--cr-search-field-outlined-line,
++      var(--cr-search-field-input-border-bottom));
++  --cr-input-border-radius: var(--cr-search-field-outlined-radius, 0);
+   --cr-input-error-display: none;
+   --cr-input-min-height: var(--cr-search-field-input-min-height, 24px);
+   --cr-input-padding-end: 0;
+@@ -52,7 +56,8 @@
+   align-self: stretch;
+   color: var(--cr-primary-text-color);
+   display: block;
+-  font-size: 92.3076923%;  /* To 12px from 13px. */
++  /* To 12px from 13px. */
++  font-size: var(--cr-search-field-outlined-font-size, 92.3076923%);
+   width: var(--cr-search-field-input-width, 160px);
+ }
+ 
+diff --git a/ui/webui/resources/cr_elements/cr_textarea/cr_textarea.css b/ui/webui/resources/cr_elements/cr_textarea/cr_textarea.css
+--- a/ui/webui/resources/cr_elements/cr_textarea/cr_textarea.css
++++ b/ui/webui/resources/cr_elements/cr_textarea/cr_textarea.css
+@@ -23,8 +23,12 @@
+ 
+ #input-container {
+   background-color: var(--cr-input-background-color);
++  /* boring: a hook for Settings, which outlines its fields. */
++  border: var(--cr-textarea-border, none);
++  box-sizing: border-box;
+ }
+ 
++:host([invalid]) #input-container,
+ :host([invalid]) #underline {
+   border-color: var(--cr-input-error-color);
+ }

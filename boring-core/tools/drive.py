@@ -12,6 +12,8 @@ Usage as a library:
 """
 
 import atexit
+import contextlib
+import ctypes
 import json
 import os
 import shutil
@@ -28,7 +30,7 @@ import safe_ports
 # port and the page it serves is an ERR_UNSAFE_PORT error page.
 safe_ports.install()
 
-OUT = os.environ.get("BORING_OUT", r"E:\ung-154\build\src\out\Default")
+OUT = os.environ.get("BORING_OUT", r"E:\ung-158-107\build\src\out\Default")
 CHROME = os.path.join(OUT, "chrome.exe")
 DRIVER = os.path.join(OUT, "chromedriver.exe")
 
@@ -59,6 +61,95 @@ def _scratch_profile():
 
 
 PROFILE = _scratch_profile()
+
+SYNCHRONIZE = 0x00100000
+
+
+class ProcessEntry(ctypes.Structure):
+    """PROCESSENTRY32W."""
+
+    _fields_ = [
+        ("size", ctypes.c_uint32),
+        ("usage", ctypes.c_uint32),
+        ("pid", ctypes.c_uint32),
+        ("heap", ctypes.c_size_t),
+        ("module", ctypes.c_uint32),
+        ("threads", ctypes.c_uint32),
+        ("parent", ctypes.c_uint32),
+        ("priority", ctypes.c_int32),
+        ("flags", ctypes.c_uint32),
+        ("name", ctypes.c_wchar * 260),
+    ]
+
+
+def children_of(pid):
+    """The numbers of the processes that process `pid` started."""
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)
+    if snapshot in (None, ctypes.c_void_p(-1).value):
+        return []
+    found = []
+    entry = ProcessEntry(size=ctypes.sizeof(ProcessEntry))
+    more = kernel32.Process32FirstW(ctypes.c_void_p(snapshot), ctypes.byref(entry))
+    while more:
+        if entry.parent == pid:
+            found.append(entry.pid)
+        more = kernel32.Process32NextW(ctypes.c_void_p(snapshot), ctypes.byref(entry))
+    kernel32.CloseHandle(ctypes.c_void_p(snapshot))
+    return found
+
+
+@contextlib.contextmanager
+def wait_for_exit(pid, seconds=20):
+    """Around closing a browser: comes back once its process `pid` and the
+    ones it started have ended, or after `seconds`. chromedriver answers before
+    that, and the profile the test removes next still has files open then
+    (chrome_debug.log, in all of them), more so on a busy machine. The
+    processes are opened first, so a number cannot have passed to another one
+    by the time we wait."""
+    handles = []
+    if pid and hasattr(ctypes, "windll"):
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        for one in [int(pid), *children_of(int(pid))]:
+            handle = kernel32.OpenProcess(SYNCHRONIZE, False, one)
+            if handle:
+                handles.append(ctypes.c_void_p(handle))
+    try:
+        yield
+        deadline = time.monotonic() + seconds
+        for handle in handles:
+            left = max(0, deadline - time.monotonic())
+            kernel32.WaitForSingleObject(handle, int(left * 1000))
+    finally:
+        for handle in handles:
+            kernel32.CloseHandle(handle)
+
+
+def devtools_port(port_file, proc=None, seconds=60):
+    """(port, path) from a profile's DevToolsActivePort, once the browser
+    `proc` has written it. Chromium writes it through a temporary file and a
+    rename; on a busy machine a read can meet the rename and be refused
+    (PermissionError) or see half of it, so it is read again until it holds
+    both. Kills `proc` and raises RuntimeError after `seconds` or when the
+    browser ends first."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            parts = port_file.read_text().split()
+        except OSError:
+            parts = []
+        if len(parts) >= 2:
+            return parts[0], parts[1]
+        if time.monotonic() > deadline or (
+            proc is not None and proc.poll() is not None
+        ):
+            if proc is not None:
+                proc.kill()
+            raise RuntimeError("the browser did not open DevTools")
+        time.sleep(0.1)
+
 
 # Far enough left and up that no window lands on any real monitor.
 OFFSCREEN = "-32000,-32000"
@@ -183,6 +274,8 @@ class Browser:
                 r = self._req("POST", "/session", caps)
                 if attempt:
                     print(f"  (chromedriver needed {attempt + 1} attempts)")
+                found = r["value"].get("capabilities") or {}
+                self.browser_pid = found.get("goog:processID")
                 return r["value"]["sessionId"]
             except RuntimeError as e:
                 last = e
@@ -241,9 +334,12 @@ class Browser:
         with open(path, "wb") as f:
             f.write(base64.b64decode(b64))
 
+    browser_pid = None
+
     def quit(self):
         try:
-            self._req("DELETE", f"/session/{self.sid}")
+            with wait_for_exit(self.browser_pid):
+                self._req("DELETE", f"/session/{self.sid}")
         finally:
             self.proc.terminate()
 

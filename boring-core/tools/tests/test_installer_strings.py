@@ -28,6 +28,7 @@ import branded_string_check as check  # noqa: E402
 import make_appcast  # noqa: E402
 import rebrand  # noqa: E402
 import rename_release  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
 from product_name import ID, NAME, PUBLISHER  # noqa: E402
 
 
@@ -71,7 +72,7 @@ class ProductNameTest(unittest.TestCase):
         for path in (
             TOOLS / "apply.py",
             TOOLS / "check_package.py",
-            CORE / "patches" / "package-boring-files.patch",
+            patch_file("package-boring-files.patch"),
         ):
             text = path.read_text(encoding="utf-8")
             self.assertIn(f"LICENSE-{ID}.txt", text, path.name)

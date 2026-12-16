@@ -15,7 +15,9 @@ profile has no sites with blocking off. Also the blocking level
 line the engine cannot use listed as not used), and the Memory section:
 Memory Saver on and off with Chromium's three levels, Balanced by
 default, and the Never sleep list with working Remove buttons. The
-switches move for 180 ms, or not at all with reduced motion.
+switches move for 180 ms, or not at all with reduced motion. The switches
+end in one column with the words level beside them, rows have the same space
+above and below, and a heading keeps clear of the line under it.
 Screenshots go to artifacts/ui-implemented.
 """
 
@@ -65,6 +67,61 @@ def poll(b, script, seconds):
 BAD_RULE = "||example.com^$boringnotanoption"
 GOOD_RULE = "example.com##.boring-smoke-ad"
 NEVER_SLEEP_SITE = "https://example.com"
+
+
+# Edges and spaces, in CSS px. T is the words' own box, B an element's.
+LAYOUT = r"""
+  var B = e => e.getBoundingClientRect();
+  var T = e => { var r = document.createRange(); r.selectNodeContents(e); return B(r); };
+  var shown = e => e.getClientRects().length > 0;
+  var words = e => [...e.querySelectorAll('strong, p, legend, label, input, textarea, button')]
+      .filter(x => shown(x) && (x.matches('input, textarea, button') || x.textContent.trim()))
+      .map(x => x.matches('input, textarea, button') ? B(x) : T(x));
+  var ends = {};
+  for (var s of document.querySelectorAll('.switch')) {
+    if (shown(s)) (ends[Math.round(B(s).right * 2) / 2] ??= []).push(s.id);
+  }
+  return {
+    ends: ends,
+    rows: [...document.querySelectorAll('.setting-row, .state-row, .regional, .choice')]
+        .filter(shown).map(row => {
+          var w = words(row), b = B(row), s = row.querySelector('.switch');
+          var t = [...row.querySelectorAll('strong, p')].filter(x => x.textContent.trim()).map(T);
+          return {
+            name: row.querySelector('strong, legend').textContent.slice(0, 40),
+            above: Math.min(...w.map(r => r.top)) - b.top,
+            below: b.bottom - Math.max(...w.map(r => r.bottom)),
+            off: s && t.length ? (Math.min(...t.map(r => r.top)) + Math.max(...t.map(r => r.bottom))
+                - B(s).top - B(s).bottom) / 2 : 0,
+          };
+        }),
+    headings: [...document.querySelectorAll('.conn-part > h3, .conn-part > h4, h2.section')].map(h => {
+      var last = h.nextElementSibling && h.nextElementSibling.matches('p.muted') ? h.nextElementSibling : h;
+      var next = [...document.querySelectorAll('.setting-row, h4')]
+          .filter(e => shown(e) && B(e).top >= T(last).bottom - 1)[0];
+      return [h.textContent, next ? B(next).top - T(last).bottom : 99];
+    }),
+  };
+"""
+
+
+def check_layout(b, checks):
+    got = b.run(LAYOUT)
+    checks["every switch ends in the same column"] = len(got["ends"]) == 1
+    if len(got["ends"]) != 1:
+        print("  switch right edges:", json.dumps(got["ends"])[:400])
+    uneven = [r for r in got["rows"] if abs(r["above"] - r["below"]) > 2.5]
+    checks["rows have the same space above and below"] = not uneven
+    if uneven:
+        print("  uneven rows:", json.dumps(uneven)[:600])
+    high = [r for r in got["rows"] if abs(r["off"]) > 1.5]
+    checks["a row's words are level with its switch"] = not high
+    if high:
+        print("  words off the switch:", json.dumps(high)[:600])
+    near = [h for h in got["headings"] if h[1] < 9]
+    checks["headings keep clear of the line under them"] = bool(got["headings"]) and not near
+    if near:
+        print("  headings on a line:", near)
 
 
 def write_never_sleep(profile, sites):
@@ -195,6 +252,16 @@ def check_switches(b, checks):
         ".contains('hidden') && "
         "document.activeElement.id==='keep-on'"
     )
+    spaces = b.run(
+        "var B=e=>e.getBoundingClientRect(), id=i=>document.getElementById(i);"
+        "var box=B(id('confirm-off')), words=B(id('confirm-text'));"
+        "return [box.top-B(id('no-bypass').closest('.setting-row')).bottom,"
+        " B(id('hide-ads').closest('.setting-row')).top-box.bottom,"
+        " words.top-box.top, box.bottom-B(id('keep-on')).bottom]"
+    )
+    print("  the question, space from its row, to the next line, above, below:", spaces)
+    # Its row ends with 16 px of its own.
+    checks["the question has 16 px around it and inside"] = [round(s) for s in spaces] == [0, 16, 16, 16]
     b.screenshot(str(OUT / "protection-confirm-off.png"))
     b.run("document.getElementById('keep-on').click()")
     checks["keep it on keeps it on"] = b.run(
@@ -295,6 +362,7 @@ def main():
                 "return e.type==='checkbox' && e.labels.length===1;})"
             )
             b.screenshot(str(OUT / "protection-light.png"))
+            check_layout(b, checks)
             check_new_sections(b, checks)
             b.get("chrome://boring-protection")
             wait_for(b, "document.getElementById('ads-state').textContent==='On'")

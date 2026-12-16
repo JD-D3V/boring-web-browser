@@ -1,12 +1,13 @@
 --- a/ui/views/controls/menu/menu_config_win.cc
 +++ b/ui/views/controls/menu/menu_config_win.cc
-@@ -22,8 +22,18 @@
+@@ -22,8 +22,19 @@
         show_cues == TRUE);
  
    SystemParametersInfo(SPI_GETMENUSHOWDELAY, 0, &show_delay, 0);
 +  // boring: the menu we drew in design/v7/icons-dotted. Every number is
-+  // read back from that mock's CSS by tests/test_menu_style.py.
-+  corner_radius = 14;
++  // read back from that mock's CSS by tests/test_menu_style.py, but for the
++  // corners: the compiled design's 12, as on our other pop-ups.
++  corner_radius = 12;
 +  item_corner_radius = 10;
 +  rounded_menu_vertical_border_size = 6;
 +  item_vertical_margin = 7;

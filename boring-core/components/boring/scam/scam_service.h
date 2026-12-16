@@ -72,8 +72,9 @@ class ScamService {
   Status status() const;
   std::string status_message() const;
 
-  // When the list in use was last written, so the Protection page can
-  // say how old it is. A null Time when none is loaded.
+  // When the list in use was made, see GetListMadeAt(), so the
+  // Protection page can say how old it is. A null Time when none is
+  // loaded.
   base::Time list_time() const;
 
   // True when this page should be blocked with a warning. Main thread.
@@ -116,6 +117,8 @@ class ScamService {
   scoped_refptr<ScamBlocklist> list_ GUARDED_BY(lock_);
   // Modification time of the file the current list was built from.
   int64_t loaded_mtime_us_ GUARDED_BY(lock_) = 0;
+  // What list_time() answers.
+  base::Time list_time_ GUARDED_BY(lock_);
   Status status_ GUARDED_BY(lock_) = Status::kLoading;
   std::string status_message_ GUARDED_BY(lock_);
 };

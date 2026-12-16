@@ -24,15 +24,42 @@ Several short launches of scratch profiles, started straight from chrome.exe:
      bookmark_bar.show_on_all_tabs off it is hidden; on, the bar shows the
      bookmarks and All bookmarks; photographed light and dark beside the
      compiled screen 14.
+     All bookmarks' ribbon is the 14 DIP one drawn, and a folder's name
+     starts as far into its button as a site's.
+  6b. The tab strip, light and dark: the Shelf button's icon is in the middle
+     of its button; that button, the line after it, the lines between tabs
+     and the New tab button's plus share the tabs' own middle; the line has
+     8 DIP on each side; a tab's X is small and centred (strip_checks.py).
   7. An app window (--app=) and a pop-up (window.open with features): the
      taller toolbar margin is the tabbed window's only. The app window has
      its title bar and no toolbar band; the pop-up's slim address bar is
      whole and the page starts just under it (UI Automation rectangles).
 
+  8. The row's sizes, from the boxes the hook writes (check_row): every
+     button 32 high on one line with its icon, 20 in size, in its middle;
+     Forget, Protected and (private window) Incognito with their words in
+     boxes of one height, so on one line, and 10 either side; the hairline 1
+     by 18; the field's parts inside the field and 24 high, the star's button
+     28, and Ctrl+K 10 from the star. Run on step 1's window, on one with an account
+     (the 24 circle in a 32 button), on a private window, and on one 900 wide
+     with side tabs, where Protected is down to its shield and nothing hangs
+     over the field's end. The words' ink is read from the photographs of the
+     first and the private window (check_inks): one colour for all of them.
+     The hairline stands 12 after the 24 circle and after the private
+     window's pill.
+  9. The same window 640 wide: the menu button ends before Minimize, the
+     Accounts button is in the overflow menu and its panel opens from there,
+     and the field shows the site, not https://. Wide again, all of it is back.
+  10. The glow round the field has the field's corners, and at 125% nothing is
+     drawn beside the round light of a button that is on (the Customize
+     button while its panel is open). At 125% too the star is in the field's
+     middle, and the line under the toolbar is one pixel, over a page and over
+     the new tab page.
+
 The hook writes what it saw to boring-toolbar-test.txt in the profile.
 Only DevTools, UI Automation and PrintWindow of our own windows; nothing is
-sent to the OS as input. Not checked here: sizes in pixels (compare the
-pictures), and Forget itself (smoke_forget.py).
+sent to the OS as input. Not checked here: colours beyond the pictures', and
+Forget itself (smoke_forget.py).
 
     python smoke_toolbar.py [--out E:\\tmp\\cui-toolbar\\shots] [--captures FOLDER]
 
@@ -56,6 +83,7 @@ import time
 from pathlib import Path
 
 import page_checks
+import strip_checks
 from capture_native import frame_window, grab
 from drive import CHROME
 from smoke_local import Checks
@@ -76,6 +104,7 @@ UNPINNED_ROW = ["Protected", "Downloads", "accounts", "hairline", "menu"]
 # Buttons that come before the drawn row, or show only now and then.
 LEADING = {"BackForwardButton", "ReloadButton", "HomeButton", "ExtensionsToolbarButton", "BoringReaderButton"}
 BOOKMARKS = ["Mail", "Bank", "Council", "Recipes"]
+FOLDER = "Holiday"
 
 
 def read_report(profile, timeout=20):
@@ -96,8 +125,128 @@ def read_report(profile, timeout=20):
                     elif kind == "divider":
                         out.append(("divider",))
                 return out
-        time.sleep(0.2)
+        time.sleep(0.1)
     return None
+
+
+def read_boxes(profile):
+    """The hook's "box" lines, in order: (class, (x, y, width, height), [the
+    same for each part of it that shows]), in DIP from the toolbar's corner."""
+    out = []
+    for line in (Path(profile) / "Default" / REPORT).read_text(encoding="utf-8").splitlines():
+        fields = line.split("\t")
+        if fields[0] == "box":
+            views = [(fields[i], tuple(int(n) for n in fields[i + 1].split())) for i in range(1, len(fields) - 1, 2)]
+            out.append((*views[0], views[1:]))
+    return out
+
+
+# The row's buttons, and what each one's icon measures (the avatar's image is
+# given 1 more than its 20 by Chromium, so that no edge is cut off at 125%).
+ICON_SIZE = {
+    "BackForwardButton": 20,
+    "ReloadButton": 20,
+    "ExtensionsToolbarButton": 20,
+    "PinnedActionToolbarButton": 20,
+    "BoringProtectionButton": 20,
+    "BoringAccountsButton": 20,
+    "OverflowButton": 20,
+    "BrowserAppMenuButton": 20,
+    "AvatarToolbarButton": 21,
+}
+
+
+def middle(box, axis):
+    return box[axis] + box[axis + 2] / 2
+
+
+def check_row(checks, label, boxes, account=False):
+    """Sizes and middles of everything in the toolbar row."""
+    buttons = [b for b in boxes if b[0] in ICON_SIZE]
+    checks(f"{label}: the hook measured the row", len(buttons) >= 6, str([b[0] for b in boxes]))
+    checks(
+        f"{label}: every button is 32 high, on one line",
+        {(b[1][1], b[1][3]) for b in buttons} == {(buttons[0][1][1], 32)} if buttons else False,
+        str([(b[0], b[1]) for b in buttons]),
+    )
+    words = []
+    for cls, box, parts in buttons:
+        icon = next((b for c, b in parts if c == "ImageView"), None)
+        word = next((b for c, b in parts if c == "LabelButtonLabel"), None)
+        size = 24 if account and cls == "BoringAccountsButton" else ICON_SIZE[cls]
+        seen = f"{cls} {box} {parts}"
+        checks(f"{label}: {cls}'s icon is {size}", icon is not None and icon[2:] == (size, size), seen)
+        if icon is None:
+            continue
+        if cls != "AvatarToolbarButton":
+            checks(f"{label}: {cls}'s icon is on the row's middle", middle(icon, 1) == middle(box, 1), seen)
+        if word is None:
+            checks(f"{label}: {cls}'s icon is in the middle of its button", middle(icon, 0) == middle(box, 0), seen)
+            continue
+        words.append((word[1], word[3]))
+        if cls != "AvatarToolbarButton":
+            # The word's box holds the 8 after it (half the 16 corner).
+            checks(
+                f"{label}: {cls} has 10 ahead of its icon, 7 to the word and 10 after it",
+                (icon[0] - box[0], word[0] - icon[0] - icon[2], box[0] + box[2] - word[0] - word[2]) == (10, 7, 2),
+                seen,
+            )
+    checks(f"{label}: the buttons' words stand on one line", len(set(words)) <= 1, str(words))
+    lines = [b[1][2:] for b in boxes if b[0] == "ToolbarDivider"]
+    checks(f"{label}: the hairline is 1 by 18", lines == [(1, 18)], str(lines))
+    field = next((b for b in boxes if b[0] == "LocationBarView"), None)
+    checks(f"{label}: the address field is 36 high", field is not None and field[1][3] == 36, str(field))
+    if field is None:
+        return None
+    _, (x, y, w, h), parts = field
+    parts = [(c, b) for c, b in parts if c != "FocusRing"]
+    checks(
+        f"{label}: everything in the field is inside it",
+        bool(parts) and all(b[0] >= x and b[0] + b[2] <= x + w for c, b in parts),
+        str(field),
+    )
+    tall = {c: b for c, b in parts if c != "LocationIconView"}
+    checks(
+        f"{label}: the field's parts are 24 high, the star's button 28, on its middle",
+        bool(tall)
+        and all(
+            b[3] == (28 if c == "PageActionContainerView" else 24) and middle(b, 1) == y + h / 2 for c, b in tall.items()
+        ),
+        str(field),
+    )
+    star = tall.get("PageActionContainerView")
+    hint = tall.get("Label")
+    if star and hint:
+        # 4 of the 10 are in the star's button.
+        checks(f"{label}: Ctrl+K stands 10 from the star", star[0] - hint[0] - hint[2] == 6, str(field))
+    return field
+
+
+def check_inks(checks, label, path, boxes):
+    """The buttons' words are one colour in the photograph, at 100% with the
+    tabs on top: the toolbar's corner is then at (0, 40) of the window."""
+    try:
+        from PIL import Image
+    except ImportError:
+        print("no PIL: the words' ink is not measured")
+        return
+    inks = {}
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        for cls, _, parts in boxes:
+            x, y, w, h = next((b for c, b in parts if c == "LabelButtonLabel"), (0, 0, 0, 0))
+            if cls not in ICON_SIZE or w < 10:
+                continue
+            word = im.crop((x, y + 40, x + w, y + 40 + h))
+            ground = word.getpixel((w - 1, 0))
+            # The strongest pixel: what is left of the ink is antialiasing.
+            inks[cls] = max(word.getdata(), key=lambda c: distance(c, ground))
+    seen = list(inks.values())
+    checks(
+        f"{label}: the words on the buttons are in one ink",
+        len(seen) >= 2 and all(distance(c, seen[0]) <= 12 for c in seen),
+        str(inks),
+    )
 
 
 def tag(entry):
@@ -136,7 +285,7 @@ BOOKMARKS_HEIGHT = 32
 
 
 def distance(a, b):
-    return sum(abs(x - y) for x, y in zip(a, b))
+    return sum(abs(x - y) for x, y in zip(a, b, strict=False))
 
 
 def measure(path, theme):
@@ -208,9 +357,10 @@ def boring_pref(profile, key):
     return None
 
 
-def bookmarks_file(titles):
-    """A Bookmarks file: the titles on the bar, one page in Other bookmarks
-    (so the All bookmarks button has something to open)."""
+def bookmarks_file(titles, folder_title=None):
+    """A Bookmarks file: the titles on the bar, and a folder after them when
+    asked for; one page in Other bookmarks (so the All bookmarks button has
+    something to open)."""
 
     def url(i, title):
         return {"id": str(10 + i), "name": title, "type": "url", "url": f"https://{title.lower()}.example/", "date_added": "0"}
@@ -218,11 +368,14 @@ def bookmarks_file(titles):
     def folder(i, name, children):
         return {"id": str(i), "name": name, "type": "folder", "children": children, "date_added": "0", "date_modified": "0"}
 
+    on_bar = [url(i, t) for i, t in enumerate(titles)]
+    if folder_title:
+        on_bar.append(folder(40, folder_title, [url(31, "Ferry")]))
     return {
         "checksum": "",
         "version": 1,
         "roots": {
-            "bookmark_bar": folder(1, "Bookmarks bar", [url(i, t) for i, t in enumerate(titles)]),
+            "bookmark_bar": folder(1, "Bookmarks bar", on_bar),
             "other": folder(2, "Other bookmarks", [url(9, "Later")]),
             "synced": folder(3, "Mobile bookmarks", []),
         },
@@ -234,14 +387,107 @@ def bookmarks_file(titles):
 APP_TITLE = "Boring app window test"
 APP_URL = "data:text/html,%3Ctitle%3EBoring%20app%20window%20test%3C/title%3E%3Ch1%3EApp%3C/h1%3E"
 POPUP_TITLE = "Boring pop-up test"
-POPUP_JS = """(() => {
+POPUP_JS = f"""(() => {{
   const w = window.open('about:blank', 'boringpop', 'popup,width=520,height=420');
   if (!w) return 'blocked';
-  w.document.title = '%s';
+  w.document.title = '{POPUP_TITLE}';
   w.document.body.innerHTML = '<h1>Pop-up</h1>';
   return 'opened';
-})()""" % POPUP_TITLE
+}})()"""
 ADDRESS_BAR = "Address and search bar"
+
+
+def before_hairline(boxes):
+    """From the end of what stands before the hairline to the hairline, in DIP."""
+    at = next((i for i, b in enumerate(boxes) if b[0] == "ToolbarDivider"), 0)
+    if not at:
+        return None
+    _, (x, _, w, _), _ = boxes[at - 1]
+    return boxes[at][1][0] - x - w
+
+
+def field_text(under):
+    """What the address field shows, through UI Automation's value."""
+    from smoke_siteoff import _call, oleaut32
+
+    with Window(frame_window(CHROME, under=under)) as w:
+        field = w.elements(lambda n: n == ADDRESS_BAR)[0]
+        value = w.pattern(field, 10002, "{a94cd8b1-0844-4cd6-9d2d-640537ab39e9}")
+        text = ctypes.c_void_p()
+        _call(value, 4, ctypes.addressof(text))  # get_CurrentValue
+        try:
+            return ctypes.wstring_at(text.value) if text else ""
+        finally:
+            oleaut32.SysFreeString(text)
+
+
+def check_glow(checks, picture, box):
+    """The light round the focused field is 3 wide outside its 9 DIP corners
+    too: there is light where a corner of 12 has it and one of 21 (a pill of
+    the field's height) has none. `box` is the field's, in the picture."""
+    _, rows, _ = picture
+    left, top, right, bottom = (round(v) for v in box)
+    middle = rows[top - 2][(left + right) // 2]
+    ground = rows[top - 8][(left + right) // 2]
+    corners = [rows[y][x] for y in (top + 4, bottom - 5) for x in (left - 1, right)]
+    checks(
+        "the glow round the address field has the field's corners",
+        distance(middle, ground) > 12 and all(distance(c, middle) <= 24 and distance(c, ground) > 8 for c in corners),
+        f"beside the field {corners}, over it {middle}, the bar {ground}",
+    )
+
+
+def check_lit_button(checks, label, picture):
+    """Just under the top of the round buttons the only thing drawn is the
+    round light of the one that is on: a run as wide as the circle is there.
+    A thin run is a line beside it."""
+    controls, rows, scale = picture
+    button = next((b for c, _, b in controls if c == "BrowserAppMenuButton"), None)
+    field = next((b for c, _, b in controls if c == "LocationBarView"), None)
+    if not button or not field:
+        checks(f"{label}: the toolbar was found", False, str([c[0] for c in controls][:30]))
+        return
+    runs = []
+    for y in (round(button[1]) + 2, round(button[3]) - 3):
+        ground = rows[y][round(button[2]) - 2]
+        run = 0
+        for x in range(round(field[2]) + 4, round(button[2])):
+            if distance(rows[y][x], ground) > 8:
+                run += 1
+            elif run:
+                runs.append(run)
+                run = 0
+    least = 8 * scale
+    checks(f"{label}: one button is lit, and nothing thin stands beside it", len(runs) == 2 and min(runs) >= least, str(runs))
+
+
+def check_whole_pixels(checks, label, picture, star=True):
+    """At 125% half pixels are rounded: the star's ink is in the field's middle
+    all the same, and the line under the toolbar is one pixel high."""
+    controls, rows, scale = picture
+    field = next((b for c, _, b in controls if c == "LocationBarView"), None)
+    if not field:
+        checks(f"{label}: the field was found", False, str([c[0] for c in controls][:30]))
+        return
+    if star:
+        box = next((b for c, _, b in controls if c == "PageActionView" and b[2] > b[0]), None)
+        ink = []
+        if box:
+            x0, y0, x1, y1 = (round(v) for v in box)
+            ground = rows[y0 + 1][x0 + 1]
+            ink = [y for y in range(y0, y1) if any(distance(rows[y][x], ground) > 60 for x in range(x0, x1))]
+        middle = (ink[0] + ink[-1] + 1) / 2 if ink else None
+        want = (field[1] + field[3]) / 2
+        checks(f"{label}: the star is in the field's middle", bool(ink) and abs(middle - want) <= 0.75, f"{middle} of {want}, {box}")
+    x = round(field[2]) - 2
+    y = round(field[3] + 4 * scale)
+    ground = rows[y][x]
+    end = min(len(rows) - 5, round(field[3] + 60 * scale))
+    top = next((n for n in range(y, end) if distance(rows[n][x], ground) > 8), None)
+    line = 0
+    while top is not None and line < 5 and distance(rows[top + line][x], rows[top][x]) <= 2:
+        line += 1
+    checks(f"{label}: the line under the toolbar is one pixel", line == 1, f"{line} from row {top}")
 
 
 def rect_of(element):
@@ -307,7 +553,7 @@ def window_band(title, timeout=15):
                     return hwnd, names, band
             except (OSError, RuntimeError):
                 continue
-        time.sleep(0.5)
+        time.sleep(0.1)
     return None, names, None
 # boring: end fix-3b
 
@@ -326,12 +572,27 @@ def main():
     flags = ["--disable-features=CalculateNativeWinOcclusion", "--window-size=1280,800"]
     proc = cdp = None
 
+    def poll_until(fn, timeout=15.0, step=0.1):
+        deadline = time.monotonic() + timeout
+        value = fn()
+        while not value and time.monotonic() < deadline:
+            time.sleep(step)
+            value = fn()
+        return value
+
     def start(where, extra=(), urls=("about:blank",)):
         nonlocal proc, cdp
         with contextlib.suppress(OSError):
             (Path(where) / "Default" / REPORT).unlink()
         proc, cdp = launch(CHROME, where, [*flags, *extra], urls)
-        time.sleep(3)
+        # Wait until the browser window exists and initial page targets are created.
+        def ready():
+            with contextlib.suppress(LookupError, RuntimeError, OSError):
+                frame_window(CHROME, under=os.getpid())
+                return not urls or page_count() >= len(urls)
+            return False
+
+        poll_until(ready, 15.0)
 
     def stop():
         nonlocal proc, cdp
@@ -358,16 +619,37 @@ def main():
         """PrintWindow of our own window; with --captures it is also saved
         beside the compiled screen as toolbar/<screen>-<light|dark>.png."""
         hwnd = frame_window(CHROME, under=os.getpid())
-        time.sleep(0.8)
+        # Tiny DWM settle so PrintWindow captures the settled toolbar frame.
+        time.sleep(0.15)
         grab(hwnd, str(out / f"{name}.png"))
         print("saved", out / f"{name}.png")
         both = page_checks.save_capture(out / f"{name}.png", "toolbar", screen, dark=dark, folder=args.captures)
         if both:
             print("saved", both)
 
+    def read_window(name):
+        # Tiny DWM settle before PrintWindow + UIA snapshot.
+        time.sleep(0.15)
+        return strip_checks.read_window(frame_window(CHROME, under=os.getpid()), out / f"{name}.png")
+
     def frame_names():
         with Window(frame_window(CHROME, under=os.getpid())) as w:
             return list(w.names())
+
+    def extensions_shown(timeout=30):
+        """A new profile's toolbar settles once the bundled Web Store add-on is
+        installed and Chromium's Extensions button joins the row. On a busy
+        machine that is later than the hook's fixed 4 seconds, and the field
+        narrows after it, so pictures and boxes wait for it."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with contextlib.suppress(LookupError, RuntimeError, OSError):
+                if "Extensions" in frame_names():
+                    # Tiny layout settle after Extensions button joins the toolbar row.
+                    time.sleep(0.15)
+                    return True
+            time.sleep(0.1)
+        return False
 
     def page_count():
         return len([t for t in cdp.send("Target.getTargets")["targetInfos"] if t["type"] == "page"])
@@ -380,8 +662,8 @@ def main():
                 w.press(lambda n: n.startswith(FORGET_ROW))
         except (LookupError, RuntimeError, OSError) as e:
             return f"could not press Forget: {e}"
-        deadline = time.time() + 10
-        while time.time() < deadline:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
             # The dialog belongs to the browser process, a child of ours.
             for hwnd in browser_windows(os.getpid()):
                 try:
@@ -395,13 +677,66 @@ def main():
                             w.press(lambda n: n == "Cancel")
                     except (LookupError, RuntimeError, OSError) as e:
                         return f"could not press Cancel: {e}"
-                    time.sleep(1.5)
+
+                    def dialog_gone():
+                        for h in browser_windows(os.getpid()):
+                            with contextlib.suppress(OSError), Window(h) as win:
+                                if FORGET_TITLE in win.names():
+                                    return False
+                        return True
+
+                    poll_until(dialog_gone, 5.0)
+                    # Tiny settle to confirm Cancel did not trigger delayed tab closes.
+                    time.sleep(0.15)
                     return None if page_count() == before else "Cancel still closed or opened tabs"
-            time.sleep(0.3)
+            time.sleep(0.1)
         return "Forget asked nothing"
 
+    def overflow_accounts():
+        """None when the overflow menu has Your accounts and it opens the panel."""
+        try:
+            with Window(frame_window(CHROME, under=os.getpid())) as w:
+                w.press(lambda n: n == "Hidden toolbar buttons")
+        except (LookupError, RuntimeError, OSError) as e:
+            return f"could not open the overflow menu: {e}"
+        pressed = False
+        seen = set()
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            for hwnd in browser_windows(os.getpid()):
+                try:
+                    with Window(hwnd) as w:
+                        names = list(w.names())
+                        seen.update(names)
+                        if "Add an account" in names:
+                            return None
+                        if not pressed and "Your accounts" in names and ADDRESS_BAR not in names:
+                            w.press(lambda n: n == "Your accounts")
+                            pressed = True
+                except (LookupError, RuntimeError, OSError):
+                    continue
+            time.sleep(0.1)
+        return f"pressed: {pressed}; names seen: {sorted(seen)[:60]}"
+
+    def set_setting_pref(pref, value):
+        tab = cdp.open_tab("chrome://settings/appearance", background=False)
+        session = cdp.attach(tab)
+        cdp.wait_for(session, "!!(window.chrome && chrome.settingsPrivate)", 15)
+        return cdp.evaluate(
+            session,
+            f"new Promise(r => chrome.settingsPrivate.setPref({json.dumps(pref)}, {json.dumps(value)}, '', r))",
+        )
+
+    def check_strip(theme):
+        facts = strip_checks.strip_facts(*read_window(f"strip-{theme}"))
+        print(f"{theme} tab strip:", facts)
+        for key in ("toggle_icon", "shelf_line", "plus", "line_to_tab", "close", "lines"):
+            checks(f"{theme}: tab strip: {key} was found", bool(facts[key]), str(facts))
+        for what, holds in strip_checks.strip_ok(facts).items():
+            checks(f"{theme}: tab strip: {what}", holds, str(facts))
+
     try:
-        # 1. A new profile, light.
+        # 1. A new profile, light (also checks step 10's focused-field glow on the same fresh window).
         profile = new_profile("profile")
         report = hook(profile)
         row = drawn_row(report)
@@ -424,30 +759,41 @@ def main():
         # Ledger item 43 (JD, Q16): Chromium's own Extensions button stays.
         checks(
             "Chromium's own Extensions button stays on the toolbar",
-            any(e[0] == "button" and e[1] == "ExtensionsToolbarButton" for e in report or []),
+            any(e[0] == "button" and e[1] == "ExtensionsToolbarButton" for e in report or [])
+            or extensions_shown(),
             str(report),
         )
+        check_row(checks, "light", read_boxes(profile))
         shoot("toolbar-light", "c01", False)
         check_toolbar_picture(checks, "light", out / "toolbar-light.png")
+        check_inks(checks, "light", out / "toolbar-light.png", read_boxes(profile))
         check_icon_files(checks)
+        checks("glow: the toolbar settled (Extensions button shown)", extensions_shown())
+        picture = read_window("toolbar-glow")
+        field = next((b for c, _, b in picture[0] if c == "LocationBarView"), None)
+        if field:
+            check_glow(checks, picture, field)
+        else:
+            checks("the address field was found", False)
         stop()
         checks("the one-time pin is marked done", boring_pref(profile, "forget_pinned_once") is True)
 
-        # 2. Forget asks first; Cancel keeps every tab.
+        # 2 & 3. Forget asks first, Cancel keeps every tab; then in the same
+        # browser session, the picker lists Forget, ticked, and unticking unpins it.
         start(profile, urls=("about:blank", "about:blank#two"))
+        poll_until(lambda: any(n.startswith(FORGET_ROW) for n in frame_names()), 10.0)
         problem = press_forget()
         checks("Forget asks first and Cancel keeps every tab", problem is None, str(problem))
-        stop()
-
-        # 3. The picker lists Forget, ticked; unticking unpins it, for good.
-        start(profile)
         panel = open_picker(cdp)
         checks("the picker opens", panel is not None)
         if panel:
             on = {r["name"]: r["on"] for r in rows(cdp, panel)}
             checks("the picker lists Forget this session, ticked", on.get(FORGET_ROW) is True, str(on))
             checks("unticking Forget works", bool(click_row(cdp, panel, FORGET_ROW)))
-            time.sleep(2)
+            poll_until(
+                lambda: {r["name"]: r["on"] for r in rows(cdp, panel)}.get(FORGET_ROW) is False,
+                5.0,
+            )
             on = {r["name"]: r["on"] for r in rows(cdp, panel)}
             checks("the row shows as off", on.get(FORGET_ROW) is False, str(on))
         stop()
@@ -478,20 +824,32 @@ def main():
         checks("a profile that unpinned Forget after the one-time pin keeps it unpinned", row == UNPINNED_ROW, str(row))
         stop()
 
-        # 5. A new profile, dark.
+        # 5 & 6b (dark). A new profile, dark; then open 3 more tabs in the same
+        # dark session to measure the dark tab strip.
         dark = new_profile("dark")
         row = drawn_row(hook(dark, ["--force-dark-mode"]))
         checks("dark: the same row", row == EXPECTED_ROW, str(row))
         shoot("toolbar-dark", "c01", True)
         check_toolbar_picture(checks, "dark", out / "toolbar-dark.png")
+        for _ in range(3):
+            cdp.open_tab("about:blank", background=True)
+        poll_until(lambda: page_count() >= 4, 10.0)
+        check_strip("dark")
         stop()
 
         # 6. The bookmarks bar: on by default (ledger item 42), and its own
         # setting hides and shows it.
         marks = bookmarks_file(BOOKMARKS)
-        fresh = new_profile("bookmarks-default", bookmarks=marks)
+        fresh = new_profile("bookmarks-default", bookmarks=bookmarks_file(BOOKMARKS, FOLDER))
         start(fresh)
+        poll_until(lambda: "All bookmarks" in frame_names(), 10.0)
         names = frame_names()
+        bar = strip_checks.bookmark_facts(*read_window("bookmarks-folder"))
+        checks("All bookmarks' ribbon is 14 DIP as drawn, not the drawing's own 20",
+               bar["ribbon"] is not None and 9 <= bar["ribbon"] <= 13, str(bar))
+        checks("a folder's name starts where a site's does",
+               None not in (bar["site_name"], bar["folder_name"])
+               and abs(bar["site_name"] - bar["folder_name"]) <= 2, str(bar))
         checks("a new profile shows the bookmarks bar", all(any(n.startswith(t) for n in names) for t in BOOKMARKS), str(names))
         checks("the bar's right-hand button reads All bookmarks (screen C14)",
                "All bookmarks" in names and "All Bookmarks" not in names, str(names))
@@ -503,11 +861,6 @@ def main():
             .get("show_on_all_tabs", True)
             is not False,
         )
-        off = new_profile("bookmarks-off", {"bookmark_bar": {"show_on_all_tabs": False}}, marks)
-        start(off)
-        names = frame_names()
-        checks("the setting off hides the bar", not any(n.startswith(t) for t in BOOKMARKS for n in names), str(names))
-        stop()
         # Ledger item 32 (JD, Q18): the saved tab groups button is off the
         # bar by default (checked below on every bar); the bar menu's switch
         # writes bookmark_bar.show_tab_groups, and with it on the button is back.
@@ -515,12 +868,17 @@ def main():
             "bookmarks-groups", {"bookmark_bar": {"show_on_all_tabs": True, "show_tab_groups": True}}, marks
         )
         start(groups)
+        poll_until(lambda: "Tab groups" in frame_names(), 10.0)
         names = frame_names()
         checks("the Tab groups switch on puts the button back on the bar", "Tab groups" in names, str(names))
         stop()
         for theme, extra in (("light", []), ("dark", ["--force-dark-mode"])):
             on = new_profile(f"bookmarks-{theme}", {"bookmark_bar": {"show_on_all_tabs": True}}, marks)
             start(on, extra)
+            poll_until(
+                lambda: all(any(n.startswith(t) for n in frame_names()) for t in BOOKMARKS),
+                10.0,
+            )
             names = frame_names()
             checks(
                 f"{theme}: the bar shows every bookmark",
@@ -541,24 +899,27 @@ def main():
                     abs(m["bars"] - TOOLBAR_HEIGHT - BOOKMARKS_HEIGHT) <= 1,
                     str(m),
                 )
+            if theme == "light":
+                # Setting bookmark_bar.show_on_all_tabs off hides the bar live.
+                set_setting_pref("bookmark_bar.show_on_all_tabs", False)
+                poll_until(
+                    lambda: not any(n.startswith(t) for t in BOOKMARKS for n in frame_names()),
+                    10.0,
+                )
+                names = frame_names()
+                checks(
+                    "the setting off hides the bar",
+                    not any(n.startswith(t) for t in BOOKMARKS for n in names),
+                    str(names),
+                )
             stop()
 
-        # 7. boring: fix-3b (ledger item 34). The taller toolbar margin is
-        # the tabbed window's: an app window and a pop-up keep their title
-        # bar and their slim address bar as before.
-        other = new_profile("other-windows")
-        start(other, [f"--app={APP_URL}"], urls=())
-        hwnd, names, band = window_band(APP_TITLE)
-        checks("app window: the title bar says the page's title", bool(hwnd), str(names[:20]))
-        checks(
-            "app window: only a title bar above the page (no toolbar band)",
-            band is not None and 20 <= band["content_top"] <= 60,
-            str(band),
-        )
-        stop()
-        start(other)
-        page = next(t for t in cdp.send("Target.getTargets")["targetInfos"] if t["type"] == "page")
-        session = cdp.attach(page["targetId"])
+        # 6b (light) & 7 (pop-up). Four tabs for the light tab strip, then open
+        # a pop-up window from the same session (window_band inspects only the pop-up).
+        start(new_profile("strip-light"), urls=("about:blank",) * 4)
+        check_strip("light")
+        page_target = next(t for t in cdp.send("Target.getTargets")["targetInfos"] if t["type"] == "page")
+        session = cdp.attach(page_target["targetId"])
         opened = cdp.send("Runtime.evaluate", session, expression=POPUP_JS, userGesture=True, returnByValue=True)
         print("pop-up:", opened.get("result", {}).get("value"))
         hwnd, names, band = window_band(POPUP_TITLE)
@@ -577,7 +938,142 @@ def main():
             str(band),
         )
         stop()
+
+        # 7 (app window). boring: fix-3b (ledger item 34). The taller toolbar
+        # margin is the tabbed window's: an app window keeps only its title bar.
+        other = new_profile("other-windows")
+        start(other, [f"--app={APP_URL}"], urls=())
+        hwnd, names, band = window_band(APP_TITLE)
+        checks("app window: the title bar says the page's title", bool(hwnd), str(names[:20]))
+        checks(
+            "app window: only a title bar above the page (no toolbar band)",
+            band is not None and 20 <= band["content_top"] <= 60,
+            str(band),
+        )
+        stop()
         # boring: end fix-3b
+
+        # 8. The row's sizes in the other windows it has. An address with a
+        # star; nothing has to answer there. Not a chrome:// page: Chromium
+        # opens the new tab page for one on the command line.
+        page = ("http://127.0.0.1:9/",)
+        account = new_profile(
+            "account", {"boring": {"accounts": {"list": [{"id": "t1", "provider": "google", "name": "Personal"}]}}}
+        )
+        start(account, ["--boring-toolbar-test=buttons"], page)
+        read_report(account)
+        field = check_row(checks, "with an account", read_boxes(account), account=True)
+        names = {c for c, _ in field[2]} if field else set()
+        checks(
+            "with an account: the star and Ctrl+K are both in the field",
+            {"PageActionContainerView", "Label"} <= names,
+            str(field),
+        )
+        # 4 of the 12 are inside the button, round its circle.
+        away = before_hairline(read_boxes(account))
+        checks("with an account: the hairline is 12 after the circle", away == 8, str(away))
+        stop()
+        private = new_profile("private")
+        start(private, ["--boring-toolbar-test=buttons", "--incognito"], page)
+        read_report(private)
+        boxes = read_boxes(private)
+        check_row(checks, "private", boxes)
+        checks("private: Incognito is in the row", any(b[0] == "AvatarToolbarButton" for b in boxes), str(boxes))
+        away = before_hairline(boxes)
+        checks("private: the hairline is 12 after the pill", away == 12, str(away))
+        read_window("toolbar-private")
+        check_inks(checks, "private", out / "toolbar-private.png", boxes)
+        stop()
+        narrow = new_profile("narrow", {"vertical_tabs": {"enabled": True}})
+        start(narrow, ["--boring-toolbar-test=buttons", "--window-size=900,700"], page)
+        report = read_report(narrow) or []
+        print("toolbar, 900 wide with side tabs:", report)
+        shield = find(report, "Protected")
+        checks(
+            "900 wide with side tabs: the shield has given up its word, and still says its state",
+            bool(shield) and shield[4] == "" and shield[2] == "Protection, on",
+            str(shield),
+        )
+        boxes = read_boxes(narrow)
+        check_row(checks, "900 wide with side tabs", boxes)
+        checks(
+            "900 wide with side tabs: the shield is as wide as the other buttons",
+            [b[1][2] for b in boxes if b[0] == "BoringProtectionButton"] == [32],
+            str(boxes),
+        )
+        shoot("toolbar-narrow", "c09", False)
+        text = field_text(os.getpid())
+        checks("900 wide with side tabs: the field starts with the site", text.startswith("127.0.0.1:9"), text)
+        stop()
+
+        # 9. Half of a 1280 wide desktop.
+        half = new_profile(
+            "half",
+            {
+                "vertical_tabs": {"enabled": True},
+                "boring": {"accounts": {"list": [{"id": "t1", "provider": "google", "name": "Personal"}]}},
+            },
+        )
+        start(half, ["--window-size=640,700"], page)
+        poll_until(lambda: field_text(os.getpid()).startswith("127.0.0.1:9"), 10.0)
+        controls, _, _ = read_window("toolbar-640")
+        box = {c: b for c, _, b in controls if b[2] > b[0]}
+        minimize = next((b for c, n, b in controls if c == strip_checks.WINDOW_BUTTON and n == "Minimize"), None)
+        menu = box.get("BrowserAppMenuButton")
+        checks(
+            "640 wide with side tabs: the menu button ends before Minimize",
+            bool(menu and minimize) and menu[2] <= minimize[0],
+            f"menu {menu} Minimize {minimize}",
+        )
+        line = box.get("ToolbarDivider")
+        checks("640 wide with side tabs: the hairline is there", bool(line and menu) and line[2] <= menu[0], str(line))
+        checks("640 wide with side tabs: Accounts has left the row", "BoringAccountsButton" not in box, str(sorted(box)))
+        text = field_text(os.getpid())
+        checks("640 wide with side tabs: the field starts with the site", text.startswith("127.0.0.1:9"), text)
+        problem = overflow_accounts()
+        checks("640 wide with side tabs: Your accounts opens from the overflow menu", problem is None, str(problem))
+        hwnd = frame_window(CHROME, under=os.getpid())
+        ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 1280, 800, 0x0002 | 0x0004 | 0x0010)
+        poll_until(
+            lambda: "Your accounts" in frame_names() and field_text(os.getpid()).startswith("http://127.0.0.1:9"),
+            5.0,
+        )
+        controls, _, _ = read_window("toolbar-640-wide-again")
+        box = {c: b for c, _, b in controls if b[2] > b[0]}
+        text = field_text(os.getpid())
+        checks(
+            "wide again: Accounts is back in the row, and the whole address in the field",
+            "BoringAccountsButton" in box and text.startswith("http://127.0.0.1:9"),
+            f"{sorted(box)} {text}",
+        )
+        stop()
+
+        # 10. Whole pixels and a lit button at 125% (1280 checks both about:blank
+        # and the web page in one session; 1283 checks odd DIP rounding).
+        fine = new_profile("fine")
+        start(fine, ["--force-device-scale-factor=1.25", "--window-size=1280,800"])
+        poll_until(lambda: ADDRESS_BAR in frame_names(), 10.0)
+        check_whole_pixels(checks, "125%, the new tab page", read_window("toolbar-fine"), star=False)
+        first_page = next(t for t in cdp.send("Target.getTargets")["targetInfos"] if t["type"] == "page")
+        nav_session = cdp.attach(first_page["targetId"])
+        cdp.send("Page.navigate", nav_session, url=page[0])
+        poll_until(lambda: "127.0.0.1:9" in field_text(os.getpid()), 10.0)
+        check_whole_pixels(checks, "125%, 1280 wide", read_window("toolbar-fine-1280"))
+        panel = open_picker(cdp)
+        poll_until(lambda: "Close side panel" in frame_names(), 5.0)
+        checks("125%, 1280 wide: Customize toolbar opens", panel is not None)
+        check_lit_button(checks, "125%, 1280 wide", read_window("toolbar-lit-1280"))
+        stop()
+
+        lit = new_profile("lit-1283")
+        start(lit, ["--force-device-scale-factor=1.25", "--window-size=1283,800"], page)
+        poll_until(lambda: "127.0.0.1:9" in field_text(os.getpid()), 10.0)
+        check_whole_pixels(checks, "125%, 1283 wide", read_window("toolbar-fine-1283"))
+        panel = open_picker(cdp)
+        poll_until(lambda: "Close side panel" in frame_names(), 5.0)
+        checks("125%, 1283 wide: Customize toolbar opens", panel is not None)
+        check_lit_button(checks, "125%, 1283 wide", read_window("toolbar-lit-1283"))
+        stop()
         return checks.result("toolbar")
     finally:
         stop()

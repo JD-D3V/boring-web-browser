@@ -5,12 +5,12 @@ Each of those tests serves its own pages from 127.0.0.1 and hands the
 browser its own filter lists, so what is checked is the engine and the
 injection rather than whatever the real lists say this week.
 
-Lists: every file in a --boring-list-dir folder that is newer than the
-one shipped beside chrome.dll wins (GetListPath in
-components/boring/lists/list_paths.cc). The test lists are written
-when the test starts, so they are always the newer ones, and each test
-writes easylist.txt, ubo.txt and cookies.txt so none of the real ones
-is in play. resources.json is the exception: the real one that shipped
+Lists: a --boring-list-dir folder with no last-check file in it has lists
+with no version, so every file there that is newer than the one shipped
+beside chrome.dll wins (GetListPath in components/boring/lists/
+list_paths.cc). The test lists are written when the test starts, so they
+are always the newer ones, and each test writes easylist.txt, ubo.txt and
+cookies.txt so none of the real ones is in play. resources.json is the exception: the real one that shipped
 is the thing under test, so it is left in place and required.
 
 Pages: several names under .localhost, all mapped to 127.0.0.1 with
@@ -25,6 +25,7 @@ import os
 import ssl
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from drive import OUT
@@ -137,21 +138,22 @@ def browser_args(list_dir, extra=()):
 
 
 def wait_for(b, condition, timeout_ms=10000):
-    """True once the JavaScript expression holds, false at the timeout."""
-    return b.run_async(
-        """
-      const [condition, limit, done] = arguments;
-      const deadline = performance.now() + limit;
-      function check() {
-        let ok = false;
-        try { ok = !!eval(condition); } catch (e) {}
-        if (ok || performance.now() > deadline) done(ok);
-        else setTimeout(check, 100);
-      }
-      check();
-    """,
-        [condition, timeout_ms],
-    )
+    """True once the JavaScript expression holds, false at the timeout. One
+    that throws (the element is not there yet) does not hold yet.
+
+    Asked from here every time, never by a timer in the page with eval: the
+    browser's own pages (chrome://boring-protection) refuse eval outside the
+    driver's own script. A wait there looked once, then sat out its timeout
+    and said false, whatever the page had come to say by then.
+    """
+    script = f"try {{ return !!({condition}); }} catch (e) {{ return false; }}"
+    deadline = time.monotonic() + timeout_ms / 1000
+    while True:
+        if b.run(script):
+            return True
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.1)
 
 
 # True when the element matched by the selector takes no space on the

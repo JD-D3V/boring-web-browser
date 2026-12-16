@@ -12,7 +12,11 @@ presses Forget this session and checks it asks first (then cancels). The menu
 and its submenus must have no name that says Chrome or Chromium. A second launch
 with --boring-open-app-menu=keys has the browser send key events to its own
 open menu (Down, Up, Left, Right, End, Enter) and checks what each selected.
-Sends no mouse or keys to the desktop.
+Two more launches have it send its menu mouse events the same way: a click on
+Settings, and the mouse held since the menu button and let go on Settings.
+With Google chosen as the search engine the menu has the same entries, and a
+page's right-click menu has none of Google's (DevTools sends that press to the
+page). Sends no mouse or keys to the desktop.
 
     python smoke_app_menu.py                           # wired: window pass 1e, smoke_all
     python smoke_app_menu.py --save before.json        # on the old build
@@ -21,8 +25,13 @@ Sends no mouse or keys to the desktop.
     python smoke_app_menu.py [--dark] --captures DIR   # DIR/menu/c07-light.png or c07-dark.png
 
 It always checks the mockup A layout (design/v9-menu): exactly the entries of
-LAYOUT in that order (an extra, repeated or moved one fails), and the menu's
-height (MENU_HEIGHT).
+LAYOUT in that order (an extra, repeated or moved one fails), the menu's
+height (MENU_HEIGHT), and where things sit in it (check_places): three equal top
+buttons, the Page rows in one card, a bar 34 high, and in the Downloads row the
+icon and the word's capital level with each other and in their columns. The rows
+of each submenu are one height (check_rows): an icon drawn at 20 among icons of
+16 makes its row 2 taller and moves every word sideways. Its headings are small
+like the main menu's, so they are one height too, and no taller than a row.
 --compare also fails if any entry of the saved menu, top level or inside a
 submenu, is missing now. That the patch keeps every command is checked
 without a browser by tests/test_app_menu_refresh.py.
@@ -30,6 +39,7 @@ Needs the built browser (BORING_OUT / BORING_CHROME as for the smoke tests).
 """
 
 import argparse
+import contextlib
 import ctypes
 import itertools
 import json
@@ -42,14 +52,24 @@ import time
 from capture_app_menu import shoot_popup
 import page_checks
 from capture_native import frame_window
+from capture_search_menu import grab_raw, window_rect
 from drive import CHROME, Browser
-from smoke_site_panel import COLLAPSE, Window, browser_windows
+from net_audit import choose_engine
+from smoke_site_panel import (
+    COLLAPSE,
+    Window,
+    browser_windows,
+    foreground_is_ours,
+    rect_of,
+)
+from smoke_siteoff import _call
 
 # The menu's height in DIP, border included, in a fresh profile with no
 # update, warning or managed row. The compiled design's finish (cui-menu):
-# 769 less the smaller tiles, cards, rows, headings and bar, worked out
-# from the constants before the first build; the canvas draws about 670.
-MENU_HEIGHT = 682
+# 769 less the smaller tiles, cards, rows, headings and bar; the canvas draws
+# about 670. Release 3 was 683: 6 came off the bar (34 high, not 40) and 10 with
+# the Page rows in one card (a gap of 4 and two paddings of 3).
+MENU_HEIGHT = 667
 TOLERANCE = 6
 # The compiled design opens the menu 94 DIP below the window's top, and the
 # whole menu must clear an 800 DIP tall window (screen C07).
@@ -97,6 +117,16 @@ SUBMENUS = [
 # Page the Reading mode press runs on: a menu row is only a command, so the
 # check is that the reading side panel opens.
 ARTICLE = "data:text/html,<title>t</title><h1>Hello</h1><p>" + "word " * 300 + "</p>"
+# What Chromium adds to both menus when the search engine is Google: rows that
+# send the page to it. "Search Google for ..." on selected words is not one.
+GOOGLES = re.compile(r"\blens\b|image search|gemini|\bai\b|ask google", re.IGNORECASE)
+# UIA_MenuItemControlTypeId.
+MENU_ITEM = 50011
+# A row that opens a submenu is 1 DIP taller than its neighbours; a row with
+# a bigger icon is 2 or more (DIP, a little less for rounding to pixels).
+ROW_SPREAD = 1.9
+# The headings inside submenus.
+HEADINGS = ("Cast", "Save", "Share", "Recent tabs")
 FORGET_ROW = "Forget this session"
 FORGET_TITLE = "Forget this session?"
 # Visible text must never name the upstream product.
@@ -105,6 +135,8 @@ KEYS_FILE = "boring-app-menu-keys.txt"
 # The keys WalkKeysForTest (boring_app_menu.cc) sends, in order: Down, Up,
 # Left, Right, End (X), Home (H), Enter (E).
 KEYS = "DRRL" + "D" * 20 + "XLRL" + "U" * 14 + "HDDDUXLE"
+# What MouseToSettingsForTest (boring_app_menu.cc) does when asked.
+MOUSE_STEPS = ("click", "drag")
 # A row's name ends with its shortcut ("Downloads Ctrl+J").
 SHORTCUT = re.compile(r"\s+((Ctrl|Alt|Shift|F\d+)(\+\S+)*)$")
 
@@ -166,8 +198,80 @@ def open_menu(b, frame, tries=3):
     raise SystemExit("the app menu did not open")
 
 
-def read_submenu(b, frame, row, tries=3):
-    """The names inside the submenu of `row`, or a note that it did not open."""
+# Chromium shuts an open menu as soon as another window becomes active
+# (MenuPreTargetHandlerAura::OnWindowActivated). Pressing the menu button
+# makes the browser window active, and on a desktop someone is using another
+# program can take the foreground back a moment later (smoke_forget.py found
+# the same, 2026-12-06). In smoke_all of 2026-12-08 the five rows pressed after
+# New tab all came back "no control with that name": each menu had shut before
+# its row took the press. WebDriver's switch to a tab activates the window too
+# (Target.activateTarget), so press_opens_tab reads the tabs before the menu
+# opens. A menu that shut before its row took the press is opened again, up to
+# MENU_TRIES times, and the log says so each time. A menu that is open without
+# the row, and a row that refuses the press in an open menu, still fail at once.
+MENU_TRIES = 4
+
+
+def menu_open(hwnd):
+    """Whether `hwnd` is still the app menu, open and showing its rows."""
+    if not ctypes.windll.user32.IsWindowVisible(hwnd):
+        return False
+    try:
+        with Window(hwnd) as w:
+            return "Downloads" in [plain(n) for n in w.names()]
+    except OSError:
+        return False
+
+
+def in_front(b):
+    """Whose window is in front, without naming another program's window."""
+    try:
+        ours, _title = foreground_is_ours(b.proc.pid)
+    except Exception:
+        return "unknown"
+    return "the test browser" if ours else "another program"
+
+
+def press_row(b, frame, name, verb="press"):
+    """Press `name` in the app menu, opening the menu when it is shut. None when
+    the row took the press, else what went wrong."""
+    for attempt in range(1, MENU_TRIES + 1):
+        menu, _ = open_menu(b, frame)
+        try:
+            with Window(menu) as w:
+                w.press(lambda n: plain(n) == name)
+            return None
+        except (LookupError, RuntimeError, OSError) as e:
+            # A menu on its way out can still be read for a moment.
+            time.sleep(0.3)
+            if menu_open(menu):
+                return f"could not {verb} {name}: {e}"
+        print(
+            f"  try {attempt} of {MENU_TRIES}: the menu shut before {name} "
+            f"took the press; in front: {in_front(b)}"
+        )
+    return f"could not {verb} {name}: the menu shut {MENU_TRIES} times"
+
+
+def row_heights(hwnd):
+    """{name: height in DIP} of the rows in an open menu's window."""
+    scale = ctypes.windll.user32.GetDpiForWindow(hwnd) / 96
+    out = {}
+    with Window(hwnd) as w:
+        for text, element in w.items:
+            if not element or not text:
+                continue
+            kind = ctypes.c_int()
+            _call(element, 21, ctypes.addressof(kind))  # get_CurrentControlType
+            if kind.value == MENU_ITEM:
+                r = rect_of(element)
+                out[plain(text)] = (r.bottom - r.top) / scale
+    return out
+
+
+def read_submenu(b, frame, row, heights, tries=3):
+    """The names inside the submenu of `row`, or a note that it did not open.
+    Puts the heights of its rows into `heights`."""
     why = "no window"
     for _ in range(tries):
         menu, _ = open_menu(b, frame)
@@ -177,9 +281,12 @@ def read_submenu(b, frame, row, tries=3):
         except (LookupError, RuntimeError, OSError) as e:
             why = str(e)
             continue
-        _, names = window_names(
+        hwnd, names = window_names(
             b, frame, lambda ns: bool(ns) and "Downloads" not in ns, timeout=5
         )
+        if names:
+            with contextlib.suppress(OSError, RuntimeError):
+                heights[row] = row_heights(hwnd)
         try:
             with Window(menu) as w:
                 w.press(lambda n: plain(n) == row, COLLAPSE)
@@ -191,6 +298,115 @@ def read_submenu(b, frame, row, tries=3):
     return [f"<could not open: {why}>"]
 
 
+# Where a row's content starts, in DIP from the menu's left edge, as drawn: 6
+# of menu, 3 of card and 10 of row padding, then the 16 icon and 12 more.
+ICON_START = 19
+WORD_START = 47
+# How far, in DIP, the middle of the capital may be from the icon's.
+LEVEL = 1.0
+PLACES = ("New tab", "New window", "New Incognito window", "Zoom", "Print",
+          "Settings", "Downloads")
+
+
+def ink(px, width, box, ground):
+    """The box (left, top, right, bottom) of what is drawn inside `box` on the
+    plain colour `ground`, or None. `px` is BGRA, top down."""
+    left, top, right, bottom = box
+    xs, ys = [], []
+    for y in range(top, bottom):
+        for x in range(left, right):
+            at = (y * width + x) * 4
+            if max(abs(px[at + c] - ground[c]) for c in range(3)) > 60:
+                xs.append(x)
+                ys.append(y)
+    return (min(xs), min(ys), max(xs) + 1, max(ys) + 1) if xs else None
+
+
+def row_ink(px, width, row, scale):
+    """The icon of a menu row and the first letter after it, in a picture of
+    the menu where the row's box is `row`: where each starts, in DIP from the
+    row's left edge, and the middle of each, in DIP from its top. None when
+    either is not there."""
+    left, top, right, bottom = row
+    # A spot inside the card, in front of the icon.
+    at = ((top + bottom) // 2 * width + left + round(11 * scale)) * 4
+    ground = px[at : at + 3]
+
+    def part(start, end):
+        box = (start, top + round(3 * scale), min(end, right), bottom - round(3 * scale))
+        return ink(px, width, box, ground)
+
+    icon = part(left + round(13 * scale), left + round(42 * scale))
+    if not icon:
+        return None
+    # The word starts after a gap wider than any in the icon.
+    x, blank = icon[0], 0
+    while blank < 6 * scale and x < left + 70 * scale:
+        x += 1
+        blank = 0 if part(x, x + 1) else blank + 1
+    icon = part(icon[0], x)
+    word = part(x, left + round(80 * scale))
+    if not word:
+        return None
+    # Its capital is at least 7 wide at 13px.
+    letter = part(word[0], word[0] + round(7 * scale))
+    return {
+        "icon": round((icon[0] - left) / scale, 1),
+        "word": round((letter[0] - left) / scale, 1),
+        "iconMiddle": round(((icon[1] + icon[3]) / 2 - top) / scale, 2),
+        "letterMiddle": round(((letter[1] + letter[3]) / 2 - top) / scale, 2),
+    }
+
+
+def read_places(menu):
+    """The boxes, in DIP, of the rows and buttons check_places looks at, by UI
+    Automation, and what is drawn in the Downloads row, from a picture."""
+    boxes = {}
+    with Window(menu) as w:
+        for name, element in w.items:
+            if element and plain(name) in PLACES:
+                r = rect_of(element)
+                boxes.setdefault(plain(name), (r.left, r.top, r.right, r.bottom))
+    scale = (ctypes.windll.user32.GetDpiForWindow(menu) or 96) / 96
+    places = {"boxes": {n: [round(v / scale, 1) for v in b] for n, b in boxes.items()}}
+    if "Downloads" in boxes:
+        x, y, _, _ = window_rect(menu)
+        width, _, px = grab_raw(menu)
+        left, top, right, bottom = boxes["Downloads"]
+        row = (left - x, top - y, right - x, bottom - y)
+        places["downloads"] = row_ink(px, width, row, scale)
+    return places
+
+
+def check_places(places):
+    boxes = places.get("boxes", {})
+    missing = [n for n in PLACES if n not in boxes]
+    if missing:
+        return [f"could not measure {missing}"]
+    problems = []
+    widths = [round(boxes[n][2] - boxes[n][0], 1) for n in PLACES[:3]]
+    if max(widths) - min(widths) > 1.5:  # a rounded edge on each side
+        problems.append(f"the top buttons are {widths} wide, not equal")
+    gap = round(boxes["Print"][1] - boxes["Zoom"][3], 1)
+    if abs(gap) > 1:
+        problems.append(f"Print starts {gap} under Zoom: the Page rows are not one card")
+    bar = round(boxes["Settings"][3] - boxes["Settings"][1], 1)
+    if abs(bar - 34) > 1:
+        problems.append(f"Settings is {bar} high, not 34")
+    row = places.get("downloads")
+    if not row:
+        return [*problems, "could not measure the Downloads row"]
+    off = round(row["letterMiddle"] - row["iconMiddle"], 2)
+    if abs(off) > LEVEL:
+        problems.append(f"the D of Downloads is {off} under the middle of its icon")
+    # The glyph starts up to 4 inside its 16 box, the D about 1 after its start.
+    if not ICON_START - 0.5 <= row["icon"] <= ICON_START + 4.5:
+        problems.append(f"the Downloads icon starts at {row['icon']}, not {ICON_START}")
+    if not WORD_START - 0.5 <= row["word"] <= WORD_START + 2.5:
+        problems.append(f"the word Downloads starts at {row['word']}, not {WORD_START}")
+    return problems
+
+
 def read_menu(b, frame, shot):
     menu, top = open_menu(b, frame)
     try:
@@ -198,8 +414,14 @@ def read_menu(b, frame, shot):
     except (OSError, ValueError) as e:
         print("could not measure the menu:", e)
         height = None
-    subs = {row: read_submenu(b, frame, row) for row in SUBMENUS if row in top}
-    return {"top": top, "submenus": subs, "height": height}
+    places = {}
+    try:
+        places = read_places(menu)
+    except (OSError, RuntimeError, ValueError, IndexError) as e:
+        print("could not measure the rows:", e)
+    rows = {}
+    subs = {row: read_submenu(b, frame, row, rows) for row in SUBMENUS if row in top}
+    return {"top": top, "submenus": subs, "height": height, "places": places, "rows": rows}
 
 
 def handles(b):
@@ -219,15 +441,12 @@ def press_opens_tab(b, frame, name, url_prefix):
     """Press `name` in the open menu; None when a tab came to show a page at
     the prefix (a new tab, the tab in front, or one that was already open,
     as Settings is), else what went wrong. The driver is left on that tab."""
-    menu, _ = window_names(b, frame, lambda ns: "Downloads" in ns, timeout=3)
-    if not menu:
-        menu, _ = open_menu(b, frame)
+    # Before the menu opens: switching tabs activates the window, which shuts
+    # an open menu.
     before = tab_urls(b)
-    try:
-        with Window(menu) as w:
-            w.press(lambda n: plain(n) == name)
-    except (LookupError, RuntimeError) as e:
-        return f"could not press {name}: {e}"
+    why = press_row(b, frame, name)
+    if why:
+        return why
     deadline = time.time() + 10
     now = before
     while time.time() < deadline:
@@ -272,6 +491,29 @@ def check_layout(menu):
     return problems
 
 
+def check_rows(menu):
+    """The rows of one submenu are one height, so their icons are one size, and
+    its headings are one height, a row's or less."""
+    problems = []
+    for sub in menu["submenus"]:
+        every = menu["rows"].get(sub) or {}
+        rows = {name: h for name, h in every.items() if name not in HEADINGS}
+        heads = {name: h for name, h in every.items() if name in HEADINGS}
+        if heads and rows and not (
+            max(heads.values()) - min(heads.values()) < 1 and max(heads.values()) <= min(rows.values())
+        ):
+            problems.append(f"submenu {sub}: the headings are not one height, a row's or less: {heads}, rows {min(rows.values()):.1f}")
+        if not rows:
+            problems.append(f"the rows of submenu {sub} were not measured")
+        elif max(rows.values()) - min(rows.values()) > ROW_SPREAD:
+            tallest = max(rows, key=rows.get)
+            problems.append(
+                f"submenu {sub}: {tallest!r} is {rows[tallest]:.1f} DIP tall, "
+                f"others {min(rows.values()):.1f}"
+            )
+    return problems
+
+
 def check_upstream_names(menu):
     """No entry of the menu or of a submenu says Chrome or Chromium."""
     seen = [("top level", n) for n in menu["top"]]
@@ -295,20 +537,27 @@ def press_reading_mode(b, frame):
     opened, else what went wrong."""
     b.get(ARTICLE)
     time.sleep(1)
-    menu, _ = open_menu(b, frame)
-    try:
-        with Window(menu) as w:
-            w.press(lambda n: plain(n) == "More tools")
-    except (LookupError, RuntimeError, OSError) as e:
-        return f"could not open More tools: {e}"
-    sub, _ = window_names(b, frame, lambda ns: "Reading mode" in ns, timeout=5)
-    if not sub:
-        return "More tools did not show Reading mode"
-    try:
-        with Window(sub) as w:
-            w.press(lambda n: plain(n) == "Reading mode")
-    except (LookupError, RuntimeError, OSError) as e:
-        return f"could not press Reading mode: {e}"
+    for attempt in range(1, MENU_TRIES + 1):
+        why = press_row(b, frame, "More tools", verb="open")
+        if why:
+            return why
+        sub, _ = window_names(b, frame, lambda ns: "Reading mode" in ns, timeout=5)
+        if not sub:
+            return "More tools did not show Reading mode"
+        try:
+            with Window(sub) as w:
+                w.press(lambda n: plain(n) == "Reading mode")
+            break
+        except (LookupError, RuntimeError, OSError) as e:
+            time.sleep(0.3)
+            if ctypes.windll.user32.IsWindowVisible(sub):
+                return f"could not press Reading mode: {e}"
+        print(
+            f"  try {attempt} of {MENU_TRIES}: More tools shut before Reading "
+            f"mode took the press; in front: {in_front(b)}"
+        )
+    else:
+        return f"could not press Reading mode: the menu shut {MENU_TRIES} times"
     deadline = time.time() + 10
     while time.time() < deadline:
         if any("read-anything-side-panel" in url for _, url in targets(b)):
@@ -320,15 +569,10 @@ def press_reading_mode(b, frame):
 def press_forget(b, frame):
     """Press Forget this session; None when it asked first and Cancel kept
     every tab, else what went wrong. Forget itself is smoke_forget.py's."""
-    menu, _ = window_names(b, frame, lambda ns: FORGET_ROW in ns, timeout=3)
-    if not menu:
-        menu, _ = open_menu(b, frame)
     before = set(handles(b))
-    try:
-        with Window(menu) as w:
-            w.press(lambda n: plain(n) == FORGET_ROW)
-    except (LookupError, RuntimeError, OSError) as e:
-        return f"could not press {FORGET_ROW}: {e}"
+    why = press_row(b, frame, FORGET_ROW)
+    if why:
+        return why
     deadline = time.time() + 10
     dialog = None
     while time.time() < deadline and not dialog:
@@ -346,12 +590,18 @@ def press_forget(b, frame):
         return f"{FORGET_ROW} asked nothing"
     try:
         with Window(dialog) as w:
+            title = rect_of(w.elements(lambda n: n == FORGET_TITLE)[-1])
+            text = rect_of(w.elements(lambda n: n.startswith("This closes every"))[-1])
+            scale = (ctypes.windll.user32.GetDpiForWindow(dialog) or 96) / 96
+            gap = round((text.top - title.bottom) / scale, 1)
             w.press(lambda n: plain(n) == "Cancel")
     except (LookupError, RuntimeError, OSError) as e:
         return f"could not press Cancel: {e}"
     time.sleep(1.5)
     if set(handles(b)) != before:
         return f"Cancel on {FORGET_ROW} still closed or opened tabs"
+    if abs(gap - 8) > 2:
+        return f"the text of {FORGET_TITLE} starts {gap} under its title, not 8"
     return None
 
 
@@ -442,6 +692,69 @@ def check_keys(steps, settings):
     return problems
 
 
+def mouse_opens_settings(args, step):
+    """--boring-open-app-menu=click or =drag opens the menu and sends it mouse
+    events inside the browser (boring_app_menu.cc, MouseToSettingsForTest),
+    ending with the button let go on Settings. None when that opened the
+    Settings page, else what went wrong."""
+    with (
+        tempfile.TemporaryDirectory(
+            prefix=f"app-menu-{step}-", dir=os.environ.get("TMP") or None
+        ) as profile,
+        Browser(
+            user_data_dir=profile,
+            args=[*args, f"--boring-open-app-menu={step}"],
+            headful=True,
+        ) as b,
+    ):
+        b.get("chrome://boring-newtab")
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if any(u.startswith("chrome://settings") for u in tab_urls(b).values()):
+                return None
+            time.sleep(0.3)
+    return f"mouse {step}: letting go on Settings opened no Settings page"
+
+
+def menus_with_google(args):
+    """What is wrong with the two menus when the search engine is Google."""
+    with tempfile.TemporaryDirectory(
+        prefix="app-menu-google-", dir=os.environ.get("TMP") or None
+    ) as profile:
+        choose_engine(profile, "Google")
+        with Browser(user_data_dir=profile, args=args, headful=True) as b:
+            b.get(ARTICLE)
+            frame = frame_window(CHROME, under=b.proc.pid)
+            menu, top = open_menu(b, frame)
+            with contextlib.suppress(LookupError, RuntimeError, OSError):
+                with Window(frame) as w:
+                    w.press(is_app_menu_button, COLLAPSE)
+            for kind in ("mousePressed", "mouseReleased"):
+                press = {"type": kind, "x": 400, "y": 30, "button": "right"}
+                b._req(
+                    "POST",
+                    f"/session/{b.sid}/goog/cdp/execute",
+                    {
+                        "cmd": "Input.dispatchMouseEvent",
+                        "params": {**press, "clickCount": 1},
+                    },
+                )
+            _, page = window_names(
+                b, frame, lambda ns: any(n.startswith("View page source") for n in ns)
+            )
+    print("with Google, the page's menu:", page)
+    problems = []
+    if top != LAYOUT:
+        extra = [n for n in top if n not in LAYOUT] or top
+        problems.append(f"with Google as the search engine the menu has {extra}")
+    if not page:
+        problems.append("the page's right-click menu did not open")
+    google = [n for n in page if GOOGLES.search(n)]
+    if google:
+        problems.append(f"with Google as the search engine a page's menu has {google}")
+    return problems
+
+
 def compare(before, after):
     problems = []
     gone = sorted(set(before["top"]) - set(after["top"]))
@@ -498,6 +811,8 @@ def main():
         pressed.append(press_reading_mode(b, frame))
         pressed.append(press_forget(b, frame))
     steps, settings = walk_keys(args)
+    pressed += [mouse_opens_settings(args, step) for step in MOUSE_STEPS]
+    pressed += menus_with_google(args)
 
     print("top level:", menu["top"])
     print("keys:", steps)
@@ -507,7 +822,9 @@ def main():
         with open(opts.save, "w", encoding="utf-8") as f:
             json.dump(menu, f, indent=1)
         print("saved", opts.save)
-    problems = check_layout(menu) + check_upstream_names(menu)
+    print("places:", json.dumps(menu["places"]))
+    problems = check_layout(menu) + check_rows(menu) + check_upstream_names(menu)
+    problems += check_places(menu["places"])
     problems += [p for p in pressed if p]
     problems += check_keys(steps, settings)
     if opts.compare:

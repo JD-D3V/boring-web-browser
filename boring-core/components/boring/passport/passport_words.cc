@@ -175,12 +175,25 @@ std::vector<Fact> FactsFor(Chip layout, const FactInputs& in) {
       if (layout == Chip::kNewToYou && in.saved_password) {
         facts.push_back(Fact::kPassword);
       }
+      // Last, beside the buttons: it is one until it is pressed. Only on an
+      // ordinary secure page; on the scam list the answer would not matter.
+      if (layout == Chip::kNewToYou && in.registry && in.connection_private) {
+        facts.push_back(Fact::kRegistry);
+      }
       break;
     case Chip::kBlocked:
     case Chip::kNone:
       break;
   }
   return facts;
+}
+
+std::u16string MonthName(int month) {
+  static constexpr const char16_t* kMonths[] = {
+      u"January",   u"February", u"March",    u"April",
+      u"May",       u"June",     u"July",     u"August",
+      u"September", u"October",  u"November", u"December"};
+  return month >= 1 && month <= 12 ? kMonths[month - 1] : u"";
 }
 
 std::u16string VisitsFact(int visits_before,

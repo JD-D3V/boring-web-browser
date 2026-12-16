@@ -177,9 +177,9 @@ class AdblockService {
   Status status() const;
   std::string status_message() const;
 
-  // When the newest of the main lists in use was written, so the
-  // Protection page can say how old the rules are. A null Time when
-  // none is loaded.
+  // When the newest of the main lists in use was made, see
+  // GetListMadeAt(), so the Protection page can say how old the rules
+  // are. A null Time when none is loaded.
   base::Time list_time() const;
 
   // Decides whether to block, and what to serve instead. Checks the
@@ -295,8 +295,8 @@ class AdblockService {
   bool cookies_wanted_ GUARDED_BY(lock_) = false;
   bool aggressive_wanted_ GUARDED_BY(lock_) = false;
   std::set<std::string> regional_wanted_ GUARDED_BY(lock_);
-  // Newest write time of the main lists in use.
-  int64_t loaded_mtime_us_ GUARDED_BY(lock_) = 0;
+  // What list_time() answers.
+  base::Time list_time_ GUARDED_BY(lock_);
   Status status_ GUARDED_BY(lock_) = Status::kLoading;
   std::string status_message_ GUARDED_BY(lock_);
 };

@@ -17,6 +17,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 BORING_CORE = Path(__file__).resolve().parents[2]
 COMPONENTS = BORING_CORE / "components" / "boring"
 PHONE = COMPONENTS / "scam" / "phone"
@@ -56,7 +58,7 @@ class Wiring(unittest.TestCase):
     def test_the_patch_is_in_the_series_and_attaches_the_helper(self):
         series = source(BORING_CORE / "patches" / "series").split()
         self.assertIn("phone-banner-tab-helper.patch", series)
-        patch = source(BORING_CORE / "patches" / "phone-banner-tab-helper.patch")
+        patch = source(patch_file("phone-banner-tab-helper.patch"))
         self.assertIn("boring::PhoneScamTabHelper::CreateForWebContents", patch)
         self.assertNotIn("\r", patch)
 
@@ -104,7 +106,7 @@ class NoEmDashes(unittest.TestCase):
             BORING_CORE / "tools" / "smoke_phone_banner.py",
             BORING_CORE / "tools" / "capture_phone_banner.py",
             BORING_CORE / "tools" / "testdata" / "phone_banner.html",
-            BORING_CORE / "patches" / "phone-banner-tab-helper.patch",
+            patch_file("phone-banner-tab-helper.patch"),
         ]
         for path in files:
             self.assertNotIn(chr(0x2014), source(path), path.name)

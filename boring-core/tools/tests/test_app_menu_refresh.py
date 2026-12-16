@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The main menu refresh (design/v9-menu, mockup A) keeps every command.
 
-Reads patches/157/app-menu-refresh.patch, the views in
+Reads the newest app-menu-refresh.patch, the views in
 chromium_src/.../boring/boring_app_menu.cc and the tree's app_menu_model.cc
-(BORING_SRC, default E:\\ung-157\\build\\src), patched or not: the patch is
+(newest_set.TREE), patched or not: the patch is
 applied to, or undone from, a scratch copy, so the commands before and
 after it are compared whenever a tree is here.
 
@@ -11,7 +11,6 @@ Usage:
   python -m unittest boring-core/tools/tests/test_app_menu_refresh.py -v
 """
 
-import os
 import re
 import subprocess
 import sys
@@ -20,10 +19,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from newest_set import TREE
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 REPO = CORE.parent
 TOOLS = CORE / "tools"
-PATCH = CORE / "patches" / "157" / "app-menu-refresh.patch"
+PATCH = patch_file("app-menu-refresh.patch")
 SERIES = CORE / "patches" / "series"
 VIEWS = (
     CORE
@@ -45,9 +47,10 @@ MIXER = (
     / "boring_color_mixer.cc"
 )
 MOCK = REPO / "design" / "v12-compiled" / "canvas-source" / "Window.dc.html"
-SRC = Path(os.environ.get("BORING_SRC", r"E:\ung-157\build\src"))
+SRC = TREE
 MODEL_PATH = "chrome/browser/ui/toolbar/app_menu_model.cc"
 MODEL = SRC / MODEL_PATH
+MENU_CONTROLLER = SRC / "ui/views/controls/menu/menu_controller.cc"
 # The files the patch changes. Submenu models live in app_menu_model.cc or
 # files of their own that are not here, so the patch cannot drop a row
 # inside a submenu unless app_menu_model.cc changes outside Build().
@@ -55,6 +58,7 @@ PATCHED_FILES = {
     "chrome/app/chrome_command_ids.h",
     "chrome/browser/ui/toolbar/app_menu_model.h",
     MODEL_PATH,
+    "chrome/browser/ui/views/toolbar/app_menu.h",
     "chrome/browser/ui/views/toolbar/app_menu.cc",
     "chrome/browser/ui/views/toolbar/BUILD.gn",
     "ui/views/controls/menu/menu_item_view.h",
@@ -63,13 +67,15 @@ PATCHED_FILES = {
 }
 
 # Every command AppMenuModel::Build() put in the menu before the refresh
-# (157.0.8103.38 with patch set 157), the ones only some profiles or
+# (158.0.8127.88 with patch set 158), the ones only some profiles or
 # builds show included. ParityTest checks it against the tree.
 BEFORE = {
     "IDC_UPGRADE_DIALOG",
     "AddSafetyHubMenuItem",
     "AddGlobalErrorMenuItems",
     "AddDefaultBrowserMenuItems",
+    "AddScheduledRestartMenuItem",  # new on 158, behind ScheduledRestart (off)
+    "kOtherDeviceTabsMenuPlaceholder",  # new on 158, behind a feature (off)
     "IDC_NEW_TAB",
     "IDC_NEW_WINDOW",
     "IDC_NEW_INCOGNITO_WINDOW",
@@ -132,6 +138,9 @@ ORDER = [
     "IDC_EXIT",
     "IDC_BORING_APP_MENU_BAR",
 ]
+# In app_menu_model.cc once the last patch before this one on that file is in
+# (forget-session.patch).
+BEFORE_THIS_PATCH = "AddItemWithIcon(IDC_BORING_FORGET_SESSION,"
 TOKEN = re.compile(r"\b(IDC_\w+|k\w+Placeholder|Add\w+MenuItems?|Create\w+Menu)\b")
 
 
@@ -157,7 +166,7 @@ def build_body(text):
     return text[start : text.index("\n}\n", start)]
 
 
-def apply_patch(text, reverse=False):
+def apply_patch(text, reverse=False, patch=PATCH):
     """`text` (an app_menu_model.cc) with the patch's hunks for it applied,
     or undone, in a scratch repository of its own."""
     with tempfile.TemporaryDirectory(prefix="app-menu-parity-") as tmp:
@@ -168,8 +177,33 @@ def apply_patch(text, reverse=False):
         args = ["git", "apply", "--include=" + MODEL_PATH]
         if reverse:
             args.append("--reverse")
-        subprocess.run([*args, str(PATCH)], cwd=tmp, check=True, capture_output=True)
+        subprocess.run([*args, str(patch)], cwd=tmp, check=True, capture_output=True)
         return path.read_text(encoding="utf-8")
+
+
+def undo_patch(text):
+    """`text` with the patch undone: as it is now or, when the tree still holds
+    an earlier version of it, as that commit had it."""
+    try:
+        return apply_patch(text, reverse=True)
+    except subprocess.CalledProcessError:
+        pass
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(REPO), *args], check=True, capture_output=True
+        ).stdout
+
+    name = PATCH.relative_to(REPO).as_posix()
+    with tempfile.TemporaryDirectory(prefix="app-menu-older-") as tmp:
+        older = Path(tmp) / PATCH.name
+        for commit in git("log", "--format=%H", "-n", "20", "--", name).split():
+            older.write_bytes(git("show", f"{commit.decode()}:{name}"))
+            try:
+                return apply_patch(text, reverse=True, patch=older)
+            except subprocess.CalledProcessError:
+                continue
+    raise AssertionError(f"{MODEL} holds no version of {PATCH.name}; run apply.py")
 
 
 # The compiled design's menu (screen C07). LookTest checks the constants
@@ -239,7 +273,7 @@ class PatchTest(unittest.TestCase):
         at = names.index("app-menu-refresh.patch")
         self.assertLess(names.index("toolbar-quick-buttons.patch"), at)
         for name in names[at + 1 :]:
-            path = CORE / "patches" / "157" / name
+            path = patch_file(name)
             if not path.exists():
                 path = CORE / "patches" / name
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -303,13 +337,16 @@ class PatchTest(unittest.TestCase):
         files = re.findall(r"^diff --git a/(\S+) ", patch_text(), re.M)
         self.assertEqual(sorted(files), sorted(PATCHED_FILES))
 
-    def test_only_the_main_menus_headings_look_new(self):
-        # Titles in submenus share kTitleId with the headings; the headings
-        # get an id of their own, and the stock title look stays.
+    def test_headings_look_the_same_in_the_menu_and_its_submenus(self):
+        # Titles in submenus share kTitleId; the main menu's headings have an
+        # id of their own. Both are small and quiet: the stock title, 15 and
+        # black, is gone.
         removed, added = file_hunks("chrome/browser/ui/views/toolbar/app_menu.cc")
-        self.assertFalse(any("STYLE_HEADLINE_5" in ln for ln in removed))
+        self.assertTrue(any("STYLE_HEADLINE_5" in ln for ln in removed))
         text = "\n".join(added)
-        self.assertEqual(text.count("command_id == boring::kAppMenuHeadingId"), 2)
+        self.assertEqual(text.count("command_id == boring::kAppMenuHeadingId"), 1)
+        self.assertEqual(text.count("&boring::AppMenuHeadingFont()"), 2)
+        self.assertEqual(text.count("ui::kColorMenuItemForegroundSecondary"), 1)
         views = VIEWS.read_text(encoding="utf-8")
         self.assertIn("item->SetCommand(kAppMenuHeadingId);", views)
 
@@ -326,6 +363,33 @@ class PatchTest(unittest.TestCase):
         self.assertIn("key_code == ui::VKEY_LEFT || key_code == ui::VKEY_RIGHT", text)
         self.assertIn("GetNextFocusableView(row, button, forward)", text)
         self.assertIn("SetHotTrackedButton(next);", text)
+
+    def test_letting_go_of_a_held_mouse_runs_a_button(self):
+        # From 158 the menu sends a held mouse to a child button only when its
+        # delegate says so, and our tiles, Settings and Exit are child buttons.
+        _, header = file_hunks("chrome/browser/ui/views/toolbar/app_menu.h")
+        self.assertIn("  bool ShouldDragActivateChildButtons() const override;", header)
+        self.assertTrue(any("boring:" in ln for ln in header))
+        _, added = file_hunks("chrome/browser/ui/views/toolbar/app_menu.cc")
+        self.assertIn(
+            "bool AppMenu::ShouldDragActivateChildButtons() const {\n  return true;\n}",
+            "\n".join(added),
+        )
+
+    @unittest.skipUnless(MENU_CONTROLLER.exists(), "no source tree (BORING_SRC)")
+    def test_the_menu_still_asks_that_question(self):
+        # If Chromium drops or renames it, read again how a held mouse
+        # reaches the buttons.
+        source = MENU_CONTROLLER.read_text(encoding="utf-8")
+        self.assertIn("delegate->ShouldDragActivateChildButtons()", source)
+
+    def test_the_smoke_sends_the_mouse_steps_the_hook_knows(self):
+        views = VIEWS.read_text(encoding="utf-8")
+        known = re.findall(r'\bmouse == "(\w+)"', views)
+        smoke = (TOOLS / "smoke_app_menu.py").read_text(encoding="utf-8")
+        steps = re.search(r"^MOUSE_STEPS = \((.*)\)$", smoke, re.M).group(1)
+        self.assertEqual(set(re.findall(r'"(\w+)"', steps)), set(known))
+        self.assertEqual(set(known), {"click", "drag"})
 
     def test_first_tile_shows_the_models_label(self):
         # An Incognito or isolated window's model says "New Incognito tab".
@@ -362,9 +426,20 @@ class ParityTest(unittest.TestCase):
             raise unittest.SkipTest(f"no tree at {SRC}")
         text = MODEL.read_text(encoding="utf-8")
         if "IDC_BORING_APP_MENU_TILES" in text:
-            cls.before, cls.after = apply_patch(text, reverse=True), text
+            cls.before = undo_patch(text)
+            cls.after = apply_patch(cls.before)
         else:
-            cls.before, cls.after = text, apply_patch(text)
+            try:
+                cls.before, cls.after = text, apply_patch(text)
+            except subprocess.CalledProcessError as e:
+                # A tree in the middle of a port: the patches before it are
+                # not in yet, so this one cannot go on. With them in, it must.
+                if BEFORE_THIS_PATCH in text:
+                    raise
+                raise unittest.SkipTest(f"{SRC} is not patched yet") from e
+
+    def test_the_marker_of_the_patches_before_is_there_before_it(self):
+        self.assertIn(BEFORE_THIS_PATCH, self.before)
 
     def test_checked_in_list_is_the_menu_before_the_patch(self):
         self.assertEqual(
@@ -565,6 +640,116 @@ class SmokeLayoutTest(unittest.TestCase):
             "submenus": {"More tools": ["Customize Boring Browser"]},
         }
         self.assertEqual(self.smoke.check_upstream_names(menu), [])
+
+
+class PressRowTest(unittest.TestCase):
+    """press_row: a menu that shut before its row took the press is opened
+    again, a few times; a menu open without the row fails at once."""
+
+    def setUp(self):
+        self.smoke = smoke_module()
+
+    def run_press(self, outcomes, still_open=False, name="Settings"):
+        """`outcomes` is what each press of the row does: None takes it, an
+        exception is raised. `still_open` is what menu_open says after a
+        refused press. press_row's answer, the menus opened and the log."""
+        import contextlib
+        import io
+
+        sm = self.smoke
+        outcomes = iter(outcomes)
+        opened = []
+
+        class FakeWindow:
+            def __init__(self, hwnd):
+                self.hwnd = hwnd
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def press(self, wanted):
+                assert wanted(name)
+                what = next(outcomes)
+                if what is not None:
+                    raise what
+
+        def open_menu(b, frame, tries=3):
+            opened.append(len(opened) + 10)
+            return opened[-1], []
+
+        out = io.StringIO()
+        with (
+            mock.patch.object(sm, "Window", FakeWindow),
+            mock.patch.object(sm, "open_menu", open_menu),
+            mock.patch.object(sm, "menu_open", lambda hwnd: still_open),
+            mock.patch.object(sm, "time", mock.Mock()),
+            mock.patch.object(
+                sm, "foreground_is_ours", lambda pid: (False, "a title not to print")
+            ),
+            contextlib.redirect_stdout(out),
+        ):
+            why = sm.press_row(mock.Mock(), 9, name)
+        return why, opened, out.getvalue()
+
+    def test_a_row_that_takes_the_press_is_done(self):
+        why, opened, said = self.run_press([None])
+        self.assertIsNone(why)
+        self.assertEqual(opened, [10])
+        self.assertEqual(said, "")
+
+    def test_a_menu_that_shut_is_opened_again(self):
+        gone = LookupError("no control with that name")
+        why, opened, said = self.run_press([gone, gone, None])
+        self.assertIsNone(why)
+        self.assertEqual(opened, [10, 11, 12])
+        self.assertIn(
+            "try 1 of 4: the menu shut before Settings took the press; "
+            "in front: another program",
+            said,
+        )
+        self.assertIn("try 2 of 4", said)
+        self.assertNotIn("a title not to print", said)
+
+    def test_the_tries_end(self):
+        gone = LookupError("no control with that name")
+        why, opened, _ = self.run_press([gone] * self.smoke.MENU_TRIES)
+        self.assertEqual(len(opened), self.smoke.MENU_TRIES)
+        self.assertEqual(why, "could not press Settings: the menu shut 4 times")
+
+    def test_an_open_menu_without_the_row_fails_at_once(self):
+        why, opened, said = self.run_press(
+            [LookupError("no control with that name"), None], still_open=True
+        )
+        self.assertEqual(opened, [10])
+        self.assertEqual(why, "could not press Settings: no control with that name")
+        self.assertEqual(said, "")
+
+    def test_a_row_an_open_menu_refuses_fails_at_once(self):
+        why, opened, _ = self.run_press(
+            [RuntimeError("the control has no action to call"), None],
+            still_open=True,
+        )
+        self.assertEqual(opened, [10])
+        self.assertIn("no action", why)
+
+    def test_tabs_are_read_before_the_menu_opens(self):
+        # WebDriver's switch to a tab activates the window, which shuts an
+        # open menu, so the tab list is read first.
+        sm = self.smoke
+        calls = []
+        with (
+            mock.patch.object(sm, "tab_urls", lambda b: calls.append("tabs") or {}),
+            mock.patch.object(
+                sm, "press_row", lambda *a, **k: calls.append("press") or "stop"
+            ),
+        ):
+            self.assertEqual(
+                sm.press_opens_tab(mock.Mock(), 9, "Settings", "x"), "stop"
+            )
+        self.assertEqual(calls, ["tabs", "press"])
 
 
 class LookTest(unittest.TestCase):

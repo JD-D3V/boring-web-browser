@@ -10,10 +10,12 @@ import subprocess
 import unittest
 from pathlib import Path
 
+from newest_set import TREE as NEWEST_TREE
+
 CORE = Path(__file__).resolve().parents[2]
 PATCH = CORE / "patches" / "vector-icon-round-joins.patch"
 SERIES = CORE / "patches" / "series"
-TREE = os.environ.get("BORING_TREE", r"E:\ung-154\build\src")
+TREE = os.environ.get("BORING_TREE", str(NEWEST_TREE))
 
 
 class RoundJoinPatchTest(unittest.TestCase):
@@ -26,8 +28,8 @@ class RoundJoinPatchTest(unittest.TestCase):
         names = [ln.strip() for ln in SERIES.read_text().splitlines()]
         self.assertIn("vector-icon-round-joins.patch", names)
 
-    @unittest.skipUnless(os.path.isdir(TREE), "Chromium 154 tree not present")
-    def test_patch_applies_or_is_already_applied_to_the_154_tree(self):
+    @unittest.skipUnless(os.path.isdir(TREE), "no Chromium tree here")
+    def test_patch_applies_or_is_already_applied_to_the_tree(self):
         def check(*extra):
             return (
                 subprocess.run(

@@ -113,12 +113,18 @@ DETECTION = (
 
 class PageServer(http.server.ThreadingHTTPServer):
     """A local web server: /fr answers with FR_PAGE after 1.5 s, /slow
-    after 15 s, so a page is still loading when the hook acts."""
+    waits until released (up to 15 s), so a page is still loading when the hook acts."""
 
     def __init__(self):
+        self.release_slow = threading.Event()
+
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                time.sleep(15 if self.path == "/slow" else 1.5)
+                if self.path == "/slow":
+                    self.server.release_slow.wait(timeout=15)
+                else:
+                    # Deliberate delay so chrome://translate-internals opens before /fr loads.
+                    time.sleep(1.5)
                 body = FR_PAGE.encode("utf-8")
                 with contextlib.suppress(OSError):
                     self.send_response(200)
@@ -207,8 +213,14 @@ def bad_text(text):
 def settings_tab(cdp):
     tab = cdp.open_tab("chrome://settings/appearance", background=False)
     session = cdp.attach(tab)
-    cdp.wait_for(session, "!!document.querySelector('settings-ui')", 20)
-    time.sleep(1.5)
+    cdp.wait_for(
+        session,
+        "document.readyState === 'complete'"
+        " && !!document.querySelector('settings-ui')"
+        " && !!document.querySelector('settings-ui').shadowRoot"
+        " && typeof chrome !== 'undefined' && typeof chrome.send === 'function'",
+        20,
+    )
     return tab, session
 
 
@@ -216,7 +228,12 @@ def open_picker(cdp):
     """Opens the Customize toolbar panel; returns the panel's session."""
     _tab, session = settings_tab(cdp)
     cdp.evaluate(session, "chrome.send('openCustomizeChromeToolbarSection'); 'sent'")
-    return find_panel(cdp)
+    panel = find_panel(cdp, timeout=4)
+    if panel is None:
+        # Retry once in case Settings WebUI finished registering its handler just after load.
+        cdp.evaluate(session, "chrome.send('openCustomizeChromeToolbarSection'); 'sent'")
+        panel = find_panel(cdp, timeout=11)
+    return panel
 
 
 def rows(cdp, panel):
@@ -231,7 +248,8 @@ def shoot(path):
     """PrintWindow of the biggest window of the browser this run started.
     The window is never moved; it was opened off screen."""
     hwnd = frame_window(CHROME, under=os.getpid())
-    time.sleep(0.8)
+    # Tiny DWM settle so PrintWindow captures the settled frame.
+    time.sleep(0.15)
     grab(hwnd, str(path))
     print("saved", path)
 
@@ -242,7 +260,7 @@ def wait_target(cdp, needle, timeout=15):
         for t in cdp.send("Target.getTargets")["targetInfos"]:
             if needle in t["url"]:
                 return t["url"]
-        time.sleep(0.3)
+        time.sleep(0.1)
     return None
 
 
@@ -277,7 +295,7 @@ def wait_report(profile, timeout=20):
             report = parse_report(path.read_text(encoding="utf-8"))
             if report is not None:
                 return report
-        time.sleep(0.2)
+        time.sleep(0.1)
     return None
 
 
@@ -285,16 +303,16 @@ def page_text(cdp, session):
     return cdp.evaluate(session, PAGE_TEXT) or {"title": "", "texts": [], "heads": []}
 
 
-def find_panel(cdp):
+def find_panel(cdp, timeout=15):
     """The Customize toolbar panel's session, once its rows are there."""
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         for t in cdp.send("Target.getTargets")["targetInfos"]:
             if "customize-chrome-side-panel" in t["url"]:
                 panel = cdp.attach(t["targetId"])
                 if cdp.wait_for(panel, "(" + ROWS + " || []).length > 0", 10):
                     return panel
-        time.sleep(0.3)
+        time.sleep(0.1)
     return None
 
 
@@ -317,6 +335,14 @@ def main():
 
     server = PageServer()
 
+    def poll_until(fn, timeout=10.0, step=0.1):
+        deadline = time.monotonic() + timeout
+        value = fn()
+        while not value and time.monotonic() < deadline:
+            time.sleep(step)
+            value = fn()
+        return value
+
     def start(extra=(), where=profile, urls=("about:blank",), background=()):
         nonlocal proc, cdp
         with contextlib.suppress(OSError):
@@ -325,7 +351,15 @@ def main():
         # chrome:// pages are not opened from the command line.
         for url in background:
             cdp.send("Target.createTarget", url=url, background=True)
-        time.sleep(3)
+        want_pages = len(urls) + len(background)
+
+        def ready():
+            with contextlib.suppress(LookupError, RuntimeError, OSError):
+                frame_window(CHROME, under=os.getpid())
+                return len(tabs()) >= want_pages
+            return False
+
+        poll_until(ready, 15.0)
 
     def stop():
         nonlocal proc, cdp
@@ -363,7 +397,7 @@ def main():
         bad = [t for t in [text["title"], *text["texts"]] if bad_text(t)]
         checks("no panel text or title says Chrome or has a dash", not bad, str(bad))
         checks("the panel goes back to its overview", bool(cdp.evaluate(panel, BACK)))
-        time.sleep(1.5)
+        poll_until(lambda: bool(cdp.evaluate(panel, SECTIONS)), 5.0)
         sections = cdp.evaluate(panel, SECTIONS) or []
         over = page_text(cdp, panel)
         print("overview sections:", sections, "headings:", over["heads"])
@@ -417,9 +451,15 @@ def main():
         checks("the picker opens again", panel is not None)
         if panel:
             checks("Settings ticks", bool(click_row(cdp, panel, SETTINGS)))
-            time.sleep(1)
+            poll_until(
+                lambda: {r["name"]: r["on"] for r in rows(cdp, panel)}.get(SETTINGS) is True,
+                5.0,
+            )
             checks("Extensions ticks", bool(click_row(cdp, panel, EXTENSIONS)))
-            time.sleep(2)
+            poll_until(
+                lambda: {r["name"]: r["on"] for r in rows(cdp, panel)}.get(EXTENSIONS) is True,
+                5.0,
+            )
             on = {r["name"]: r["on"] for r in rows(cdp, panel)}
             checks("both rows show as on", on.get(SETTINGS) and on.get(EXTENSIONS), str(on))
             shoot(out / "pinned-light.png")
@@ -427,19 +467,6 @@ def main():
         pins = pinned_actions(profile)
         print("pinned_actions after ticking:", pins)
         checks("both are in the profile's pinned actions", SETTINGS_ID in pins and EXTENSIONS_ID in pins, str(pins))
-
-        # The two buttons are really on the toolbar, enabled, with plain tooltips.
-        report = hook("buttons")
-        print("pinned buttons after ticking:", list(pinned(report).values()))
-        for name in (SETTINGS, EXTENSIONS):
-            b = pinned(report).get(TOOLTIPS[name])
-            checks(f"the {name} button is on the toolbar and enabled", bool(b and b[3]), str(b))
-            checks(
-                f"the {name} button's tooltip is short and plain",
-                bool(b and b[2]) and len(b[2]) <= 30 and not bad_text(b[2]),
-                str(b),
-            )
-        stop()
 
         # A right click on a pinned button opens that button's own menu.
         report = hook("pinned-menu")
@@ -451,17 +478,33 @@ def main():
         )
         stop()
 
-        # 3. After a restart they are still there, in dark; untick removes them.
-        start(["--force-dark-mode"])
+        # 3. After a restart they are still on the toolbar (enabled, with plain
+        # tooltips) and ticked in dark; untick removes them.
+        report = hook("buttons", extra=["--force-dark-mode"])
+        print("pinned buttons after ticking:", list(pinned(report).values()))
+        for name in (SETTINGS, EXTENSIONS):
+            b = pinned(report).get(TOOLTIPS[name])
+            checks(f"the {name} button is on the toolbar and enabled", bool(b and b[3]), str(b))
+            checks(
+                f"the {name} button's tooltip is short and plain",
+                bool(b and b[2]) and len(b[2]) <= 30 and not bad_text(b[2]),
+                str(b),
+            )
         panel = open_picker(cdp)
         if panel:
             on = {r["name"]: r["on"] for r in rows(cdp, panel)}
             checks("both are still ticked after a restart", on.get(SETTINGS) and on.get(EXTENSIONS), str(on))
             shoot(out / "pinned-dark.png")
             click_row(cdp, panel, SETTINGS)
-            time.sleep(1)
+            poll_until(
+                lambda: {r["name"]: r["on"] for r in rows(cdp, panel)}.get(SETTINGS) is False,
+                5.0,
+            )
             click_row(cdp, panel, EXTENSIONS)
-            time.sleep(2)
+            poll_until(
+                lambda: {r["name"]: r["on"] for r in rows(cdp, panel)}.get(EXTENSIONS) is False,
+                5.0,
+            )
             on = {r["name"]: r["on"] for r in rows(cdp, panel)}
             checks("unticking turns both off", not on.get(SETTINGS) and not on.get(EXTENSIONS), str(on))
             shoot(out / "unpinned-dark.png")
@@ -505,13 +548,15 @@ def main():
             bool(report["items"]) and all(len(t) <= 30 and not bad_text(t) for t, _ in report["items"]),
         )
         if report.get("hwnd"):
-            time.sleep(0.3)
+            # Tiny DWM settle so PrintWindow captures the open menu window.
+            time.sleep(0.15)
             grab(report["hwnd"], str(out / "right-click-menu.png"))
             print("saved", out / "right-click-menu.png")
         stop()
 
         # While a tab's first page is still loading the panel cannot open
         # yet, so the item is there but greyed out.
+        server.release_slow.clear()
         report = hook("menu", new_profile("hook-menu-loading"), urls=[server.url + "/slow"])
         print("right click while the first page loads:", report)
         checks(
@@ -519,6 +564,7 @@ def main():
             report.get("ours") == "1" and report["items"] == [("Customize toolbar", False)],
             str(report),
         )
+        server.release_slow.set()
         stop()
 
         # 6. Translate, Cast and Send to your device, pinned by hand in an
@@ -527,9 +573,20 @@ def main():
         # on for any web page (offering sign in when signed out). Here both
         # buttons are made but stay off, and no Cast button is made at all.
         fr = server.url + "/fr"
-        fresh = new_profile("hook-dead", {"toolbar": {"pinned_actions": list(DEAD_IDS)}})
-        report = hook("buttons", fresh, urls=[fr], background=["chrome://translate-internals"])
-        listed_at = (fresh / "Default" / REPORT).stat().st_mtime if report["buttons"] else 0
+        # The internals page shows only what is read after it has opened. On a
+        # busy machine the French page can be first, and it then lists nothing:
+        # start over with a new profile.
+        for attempt in range(3):
+            fresh = new_profile(f"hook-dead-{attempt}", {"toolbar": {"pinned_actions": list(DEAD_IDS)}})
+            report = hook("buttons", fresh, urls=[fr], background=["chrome://translate-internals"])
+            listed_at = (fresh / "Default" / REPORT).stat().st_mtime if report["buttons"] else 0
+            open_tabs = tabs()
+            internals = next((t for u, t in open_tabs.items() if u.startswith("chrome://translate-internals")), None)
+            log = cdp.evaluate(cdp.attach(internals), DETECTION % json.dumps(fr)) if internals else None
+            if log or attempt == 2:
+                break
+            print("translate-internals had nothing for the page: once more")
+            stop()
         # Downloads and Forget are pinned on every profile (Forget once, on
         # an older profile like this one; smoke_toolbar.py checks that).
         dead = {b[2]: b for b in report["buttons"] if b[0] == PINNED and b[2] not in ("Downloads", "Forget this session")}
@@ -537,13 +594,10 @@ def main():
         checks("exactly the Translate and Send buttons are made", sorted(dead) == sorted(DEAD_TIPS), str(dead))
         for tip in DEAD_TIPS:
             checks(f"the {tip} button stays off on a French web page", tip in dead and not dead[tip][3], str(dead.get(tip)))
-        open_tabs = tabs()
         state = None
         if fr in open_tabs:
             state = cdp.evaluate(cdp.attach(open_tabs[fr]), "[document.visibilityState, document.documentElement.lang]")
         checks("the French page was loaded and in front", state == ["visible", "fr"], str(state))
-        internals = next((t for u, t in open_tabs.items() if u.startswith("chrome://translate-internals")), None)
-        log = cdp.evaluate(cdp.attach(internals), DETECTION % json.dumps(fr)) if internals else None
         print("translate-internals rows for the page:", log)
         read = [r for r in log or [] if "fr (French)" in r]
         checks(
@@ -583,6 +637,7 @@ def main():
         stop()
         return checks.result("quick buttons")
     finally:
+        server.release_slow.set()
         stop()
         server.shutdown()
         with contextlib.suppress(Exception):

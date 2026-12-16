@@ -1193,6 +1193,15 @@ def text_outputs(tile, glyph, outline):
         "the tile master",
         tile,
     )
+    # In light these pages show current-channel-logo, which is the 32 px PNG
+    # below; in dark they ask for this file instead, 24 px as it declares.
+    yield (
+        "chromium_src/ui/webui/resources/images/chrome_logo_dark.svg",
+        "ui/webui/resources/images/chrome_logo_dark.svg",
+        "toolbar logo of History, Downloads, Bookmarks and Extensions in "
+        "dark (cr_toolbar, cr_drawer), the tile master at 24",
+        tile.replace('width="64" height="64"', 'width="24" height="24"', 1),
+    )
     for dest, canvases, use in VECTOR_ICONS:
         yield ("chromium_src/" + dest, dest, use, vector_icon_text(outline, canvases))
 

@@ -11,18 +11,17 @@ Usage: python -m unittest tools.tests.test_passport_words (from boring-core)
 """
 
 import os
-import shutil
 import subprocess
-import tempfile
+import sys
 import unittest
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(os.path.dirname(TESTS))
 WORDS = os.path.join(CORE, "components", "boring", "passport", "passport_words.cc")
-VCVARS = (
-    r"C:\Program Files\Microsoft Visual Studio\2022\Community"
-    r"\VC\Auxiliary\Build\vcvars64.bat"
-)
+if TESTS not in sys.path:
+    sys.path.insert(0, TESTS)
+
+import _probe_cache  # noqa: E402
 
 NONE, KNOWN, NEW, BLOCKED, SCAM = range(5)
 
@@ -63,29 +62,11 @@ def visit(day, transition, hour=12):
 class PassportWordsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not os.path.exists(VCVARS):
-            raise unittest.SkipTest("Visual Studio 2022 is not installed here")
-        cls.workdir = tempfile.mkdtemp(prefix="passport-", dir=os.environ.get("TMP"))
-        cls.exe = os.path.join(cls.workdir, "passport_probe.exe")
-        bat = os.path.join(cls.workdir, "build.bat")
-        with open(bat, "w") as f:
-            f.write(
-                "@echo off\n"
-                f'call "{VCVARS}" >nul\n'
-                f'cd /d "{cls.workdir}"\n'
-                "cl /nologo /EHsc /std:c++20 /W3 /O1 "
-                f'/I "{CORE}" /Fe"{cls.exe}" '
-                f'"{os.path.join(TESTS, "passport_probe.cc")}" "{WORDS}"\n'
-            )
-        done = subprocess.run(
-            ["cmd", "/c", bat], capture_output=True, text=True, timeout=300
+        cls.exe = _probe_cache.build_probe(
+            "passport_probe",
+            [os.path.join(TESTS, "passport_probe.cc"), WORDS],
+            include_dirs=[CORE],
         )
-        if done.returncode != 0 or not os.path.exists(cls.exe):
-            raise AssertionError("probe did not build:\n" + done.stdout + done.stderr)
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.workdir, ignore_errors=True)
 
     def ask(self, *questions):
         done = subprocess.run(
@@ -337,6 +318,22 @@ class PassportWordsTest(unittest.TestCase):
     def test_scam_rows(self):
         (rows,) = self.ask(f"facts {SCAM} 1 1 1 1")
         self.assertEqual(rows, "scam;visits;twin;card;")
+
+    def test_registration_date_is_offered_last_on_a_new_secure_site_only(self):
+        new, everything, not_secure, known, scam, blocked, none = self.ask(
+            f"facts {NEW} 0 0 1 0 1",
+            f"facts {NEW} 1 1 1 1 1",
+            f"facts {NEW} 0 0 0 0 1",
+            f"facts {KNOWN} 1 1 1 1 1",
+            f"facts {SCAM} 1 1 1 1 1",
+            f"facts {BLOCKED} 0 0 1 0 1",
+            f"facts {NONE} 0 0 1 0 1",
+        )
+        self.assertEqual(new, "visits;registry;")
+        self.assertEqual(everything, "visits;twin;card;password;registry;")
+        self.assertEqual(not_secure, "visits;connection;")
+        for rows in (known, scam, blocked, none):
+            self.assertNotIn("registry", rows)
 
     def test_blocked_and_none_have_no_rows(self):
         self.assertEqual(

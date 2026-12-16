@@ -23,7 +23,7 @@ class BoringShelfToggle : public views::ImageButton {
   // The divider after it: 8 px, a 1 px line, 8 px.
   static constexpr int kDividerGap = 8;
   // 8 in from the window edge, then the toggle, then the divider block
-  // (8, a 1 px line, 8): the width the tab strip's left margin makes room for.
+  // (8, a 1 px line, 8): how far in the first tab's painted body starts.
   static constexpr int kLeadingPadding = 8;
   static constexpr int kLeadingWidth =
       kLeadingPadding + kWidth + kDividerGap + 1 + kDividerGap;

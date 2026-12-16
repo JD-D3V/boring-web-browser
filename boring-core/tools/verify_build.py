@@ -15,22 +15,23 @@ Order, and why:
 
   1. facts        which binary this actually is, hashed, before anything
                   touches it
-  2. sandbox      nothing else is worth checking in a browser whose
-                  sandbox came loose
-  3. smoke        the whole regression suite
+  2. smoke        the regression suite (starts with smoke_sandbox.py;
+                  headless-only when run_window_pass.py runs)
+  3. window       optional real-window pass (run_window_pass.py)
   4. package      mini_installer and package.py, then read the package
                   back and check what is in it
   5. identity     the B in the exe, the window and the installer
   6. network      where the browser goes when nobody asks it to
 
-Steps 4 to 6 are skipped unless asked for, because packaging takes a
+Steps 3 to 6 are skipped unless asked for, because packaging takes a
 while and a network capture takes minutes of sitting still.
 
 It takes the build tree lock for the whole run, so it cannot collide
 with a build, and refuses to start if ninja is running.
 
 Usage:
-  python verify_build.py --src E:\ung-153-47\build\src
+  python verify_build.py --src E:\ung-158-107\build\src
+  python verify_build.py --src ... --out-dir out\Dev
   python verify_build.py --src ... --package --network
   python verify_build.py --src ... --only smoke
 """
@@ -58,6 +59,17 @@ BINARIES = [
 ]
 
 PACKAGED = ["mini_installer.exe", "setup.exe"]
+DEFAULT_JOBS = min(12, os.cpu_count() or 12)
+DEFAULT_NET_SECONDS = 90
+
+
+def resolve_out_dir(src: Path, out_dir: str | None = None) -> Path:
+    """Resolve output dir from --out-dir, BORING_OUT, or src/out/Default."""
+    chosen = out_dir or os.environ.get("BORING_OUT")
+    if not chosen:
+        return src / "out" / "Default"
+    candidate = Path(chosen)
+    return candidate if candidate.is_absolute() else (src / candidate)
 
 
 class Step:
@@ -156,6 +168,27 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", required=True, help="the Chromium source tree")
     ap.add_argument(
+        "--out-dir",
+        default=None,
+        help="build output dir (relative to --src or absolute; defaults to BORING_OUT or out\\Default)",
+    )
+    ap.add_argument(
+        "--jobs",
+        type=int,
+        default=DEFAULT_JOBS,
+        help=f"parallelism for mini_installer build (default {DEFAULT_JOBS})",
+    )
+    ap.add_argument(
+        "--window-pass",
+        action="store_true",
+        help="also run the real-window pass (run_window_pass.py); smoke_all runs headless-only",
+    )
+    ap.add_argument(
+        "--include-headful",
+        action="store_true",
+        help="allow headful checks inside smoke_all.py (ignored when --window-pass is set)",
+    )
+    ap.add_argument(
         "--package",
         action="store_true",
         help="also build the installer, package, and read it back",
@@ -164,6 +197,12 @@ def main() -> int:
         "--network",
         action="store_true",
         help="also capture where the browser goes on its own",
+    )
+    ap.add_argument(
+        "--net-seconds",
+        type=int,
+        default=DEFAULT_NET_SECONDS,
+        help=f"seconds per scenario for net_audit.py (default {DEFAULT_NET_SECONDS})",
     )
     ap.add_argument("--only", help="run one step by name and stop")
     ap.add_argument("--label", default="", help="name for this run's report")
@@ -175,7 +214,7 @@ def main() -> int:
     args = ap.parse_args()
 
     src = Path(args.src).resolve()
-    out_dir = src / "out" / "Default"
+    out_dir = resolve_out_dir(src, args.out_dir)
     root = src.parents[1]  # <root>\build\src -> <root>
     if not out_dir.is_dir():
         sys.exit(f"no build output at {out_dir}")
@@ -211,7 +250,9 @@ def main() -> int:
     def wanted(name: str) -> bool:
         return not args.only or args.only == name
 
-    if wanted("sandbox"):
+    # smoke_all.py already runs smoke_sandbox.py first; only run standalone
+    # sandbox when explicitly asked via --only sandbox.
+    if args.only == "sandbox":
         steps.append(
             run(
                 Step("sandbox"),
@@ -223,19 +264,51 @@ def main() -> int:
         )
 
     if wanted("smoke"):
+        smoke_env = dict(env)
+        smoke_cmd = [sys.executable, str(HERE / "smoke_all.py")]
+        if args.window_pass or not args.include_headful:
+            # Headless-only: prevents overlap with run_window_pass.py.
+            smoke_env.pop("BORING_ALLOW_HEADFUL", None)
+        else:
+            smoke_env["BORING_ALLOW_HEADFUL"] = "1"
+            smoke_cmd.append("--include-headful")
         steps.append(
             run(
                 Step("smoke"),
-                [sys.executable, str(HERE / "smoke_all.py")],
-                env,
+                smoke_cmd,
+                smoke_env,
                 HERE,
                 logs / "smoke.log",
+            )
+        )
+
+    if args.window_pass and wanted("window"):
+        window_cmd = [
+            sys.executable,
+            str(HERE / "run_window_pass.py"),
+            "--build",
+            str(out_dir),
+            "--out",
+            str(logs / "window-pass"),
+            "--yes",
+        ]
+        if args.network:
+            # Avoid running net_audit twice when the network step is enabled.
+            window_cmd.extend(["--skip", "4-net-audit"])
+        steps.append(
+            run(
+                Step("window"),
+                window_cmd,
+                env,
+                HERE,
+                logs / "window.log",
             )
         )
 
     if args.package and wanted("package"):
         # mini_installer is not part of the default browser build, so it
         # is asked for by name here rather than assumed to be there.
+        jobs = max(1, int(args.jobs))
         steps.append(
             run(
                 Step("mini_installer"),
@@ -244,10 +317,10 @@ def main() -> int:
                     "/c",
                     str(HERE / "build_chrome.bat"),
                     "-j",
-                    "4",
+                    str(jobs),
                     "mini_installer",
                 ],
-                {**env, "BORING_SRC": str(src)},
+                {**env, "BORING_SRC": str(src), "BORING_OUT": str(out_dir)},
                 REPO,
                 logs / "mini_installer.log",
             )
@@ -318,7 +391,7 @@ def main() -> int:
                     str(HERE / "net_audit.py"),
                     "--all",
                     "--seconds",
-                    "120",
+                    str(args.net_seconds),
                 ],
                 env,
                 HERE,

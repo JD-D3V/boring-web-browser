@@ -17,6 +17,8 @@ import sys
 import unittest
 from pathlib import Path
 
+from newest_set import patch as patch_file
+
 CORE = Path(__file__).resolve().parents[2]
 BORING = CORE / "components" / "boring"
 PATCHES = CORE / "patches"
@@ -109,7 +111,7 @@ class NativeLaunchPath(unittest.TestCase):
     """Item 62. The launch-from-native path asks the same delegate check."""
 
     def test_patch_asks_the_delegate_before_launching(self):
-        patch = read(PATCHES / "native-hosts-launch.patch")
+        patch = read(patch_file("native-hosts-launch.patch"))
         files = re.findall(r"^\+\+\+ b/(\S+)", patch, re.M)
         self.assertEqual(
             files,
@@ -268,7 +270,7 @@ class NoteFixes(unittest.TestCase):
         page = read(BORING / "scam" / "lookalike_blocking_page.cc")
         fn = page.split("void ForgetLookalike(", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("kLookalikeAllowedSites", fn)
-        self.assertIn("domains.erase(domain)", fn)
+        self.assertIn("erase_if(allowed->domains", fn)
 
     def test_s14_rest_forget_site_takes_back_the_scam_click_through(self):
         forget = read(

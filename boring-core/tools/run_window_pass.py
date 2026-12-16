@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""The Release 3 real-window pass: every step that needs a browser window,
+r"""The Release 4 real-window pass: every step that needs a browser window,
 one command, one log per step, one summary table.
 
 Not part of smoke_all.py: it opens real (off screen) browser windows on the
@@ -14,13 +14,15 @@ Steps, in order (a failed or stuck step does not stop the later ones):
   2  the screen takeover checks headless cannot do: pointer lock and
      keyboard lock (smoke_takeover.py in a real window; the scam page takes
      the window fullscreen for a few seconds)
-  3  the add-on Remove question, Cancel and Remove (smoke_apps_rows.py)
+  3  the add-on Remove question, Cancel and Remove (smoke_apps_rows.py), and
+     Look and accent colours: Customize side panel and captures (smoke_colours.py)
   4  net_audit.py with every scenario including all-off, hosts printed
   5  pictures, light and dark: Settings pages, tab strip states, toolbar,
      app menu, side tabs, Protection, Welcome, new tab, the four warning
      pages
-  6  measure_startup.py; test_update_local.py is NOT run here (it needs an
-     installed copy and belongs to the Sandbox test)
+  6  measure_startup.py, measure_memory.py and check_user_launch.py;
+     test_update_local.py is NOT run here (it needs an installed copy and
+     belongs to the Sandbox test)
 
 Safe to stop: every step ends by closing the browsers it started, and after
 each step anything left under the build folder is killed. Ctrl+C stops the
@@ -47,12 +49,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_BUILD = r"E:\ung-157\build\src\out\Default"
-DEFAULT_OUT = r"E:\tmp\r3-window-pass"
+DEFAULT_BUILD = r"E:\ung-158-107\build\src\out\Default"
+DEFAULT_OUT = r"E:\tmp\r4-window-pass"
 DEFAULT_NET_SECONDS = 90
-# The Chromium this pass was written for: the 157 test tree (.38) and the
-# Release 3 tree (.50) both start with it; another major does not.
-EXPECT_VERSION = "157.0.8103."
+# The Chromium this pass is for. A later build of the same branch starts with
+# it too; another major does not.
+EXPECT_VERSION = "158.0.8127."
 
 # Scripts that parse arguments, so `--help` is safe to run on them. A smoke
 # without argparse would START the test on --help, so none of those are asked.
@@ -63,9 +65,12 @@ ARGPARSE_TOOLS = {
     "capture_lookalike.py",
     "net_audit.py",
     "measure_startup.py",
+    "measure_memory.py",
+    "check_user_launch.py",
     "smoke_site_panel.py",
     "smoke_forget.py",
     "smoke_app_menu.py",
+    "smoke_colours.py",
     "smoke_tabs.py",
     "smoke_vtabs.py",
     "smoke_quick_buttons.py",
@@ -135,17 +140,23 @@ def build_steps(out, net_seconds):
         ),
         Step(
             "1c-site-panel",
-            "shield panel and site settings",
+            "shield panel and site settings, light and dark",
             [
                 tool(
                     "smoke_site_panel.py",
                     "--shots",
                     str(shots / "smoke" / "site-panel"),
-                )
+                ),
+                tool(
+                    "smoke_site_panel.py",
+                    "--dark",
+                    "--shots",
+                    str(shots / "smoke" / "site-panel"),
+                ),
             ],
-            1200,
-            "browser window off screen; the shield panel is opened through "
-            "UI Automation on our own window",
+            1800,
+            "browser windows off screen (light then dark); the shield panel is "
+            "opened through UI Automation on our own window",
             smoke_lines,
         ),
         Step(
@@ -158,18 +169,19 @@ def build_steps(out, net_seconds):
         ),
         Step(
             "1e-forget",
-            "forget this site",
-            [tool("smoke_forget.py", "--shots", str(shots / "smoke" / "forget"))],
-            1200,
-            "browser window off screen; panel pressed through UI Automation",
-            smoke_lines,
-        ),
-        Step(
-            "1e-app-menu",
-            "main menu entries and layout",
-            [tool("smoke_app_menu.py")],
-            300,
-            "browser window off screen; menu opened through UI Automation",
+            "forget this site, light and dark",
+            [
+                tool("smoke_forget.py", "--shots", str(shots / "smoke" / "forget")),
+                tool(
+                    "smoke_forget.py",
+                    "--dark",
+                    "--shots",
+                    str(shots / "smoke" / "forget"),
+                ),
+            ],
+            1800,
+            "browser windows off screen (light then dark); panel pressed through "
+            "UI Automation",
             smoke_lines,
         ),
         Step(
@@ -388,6 +400,15 @@ def build_steps(out, net_seconds):
             smoke_lines + (r"^remove", r"^pressed", r"^after "),
         ),
         Step(
+            "3b-colours",
+            "Look and accent colours: Customize side panel and captures, light and dark",
+            [tool("smoke_colours.py", "--captures", str(shots / "colours"))],
+            900,
+            "browser windows off screen; the Customize side panel is checked and "
+            "each Look is photographed in light and dark",
+            smoke_lines,
+        ),
+        Step(
             "4-net-audit",
             "net_audit.py, all scenarios including all-off",
             [
@@ -400,8 +421,8 @@ def build_steps(out, net_seconds):
                     str(out / "net"),
                 )
             ],
-            int((net_seconds + 90) * 6 + 300),
-            f"six browser launches off screen, {net_seconds} seconds each, sitting "
+            int((net_seconds + 90) * 10 + 300),
+            f"ten browser launches off screen, {net_seconds} seconds each, sitting "
             "on a page doing nothing",
             smoke_lines
             + (
@@ -472,7 +493,7 @@ def build_steps(out, net_seconds):
                 tool(
                     "capture_app_menu.py",
                     "--expect-height",
-                    "682",
+                    "667",
                     "--out",
                     str(shots / "app-menu" / "app-menu-light.png"),
                 ),
@@ -480,7 +501,7 @@ def build_steps(out, net_seconds):
                     "capture_app_menu.py",
                     "--dark",
                     "--expect-height",
-                    "682",
+                    "667",
                     "--out",
                     str(shots / "app-menu" / "app-menu-dark.png"),
                 ),
@@ -506,43 +527,13 @@ def build_steps(out, net_seconds):
             smoke_lines,
         ),
         Step(
-            "5g-site-panel-dark",
-            "pictures: shield panel and site settings, dark",
-            [
-                tool(
-                    "smoke_site_panel.py",
-                    "--dark",
-                    "--shots",
-                    str(shots / "smoke" / "site-panel"),
-                )
-            ],
-            1200,
-            "the shield panel smoke again in dark mode, off screen",
-            smoke_lines,
-        ),
-        Step(
-            "5h-forget-dark",
-            "pictures: forget this site, dark",
-            [
-                tool(
-                    "smoke_forget.py",
-                    "--dark",
-                    "--shots",
-                    str(shots / "smoke" / "forget"),
-                )
-            ],
-            1200,
-            "the forget smoke again in dark mode, off screen",
-            smoke_lines,
-        ),
-        Step(
             "6a-startup",
             "measure_startup.py (this build only)",
             [
                 tool(
                     "measure_startup.py",
                     "--browser",
-                    "r3=@CHROME@",
+                    "r4=@CHROME@",
                     "--first-runs",
                     "3",
                     "--warm-runs",
@@ -553,7 +544,33 @@ def build_steps(out, net_seconds):
             ],
             900,
             "eight short browser launches off screen",
-            (r"^r3:", r"^  ", r"^FAIL"),
+            (r"^r4:", r"^  ", r"^FAIL"),
+        ),
+        Step(
+            "6c-memory",
+            "measure_memory.py (this build only)",
+            [
+                tool(
+                    "measure_memory.py",
+                    "--browser",
+                    "r4=@CHROME@",
+                    "--runs",
+                    "3",
+                    "--json",
+                    str(out / "memory.json"),
+                )
+            ],
+            600,
+            "three browser launches off screen, four tabs each",
+            (r"^r4:", r"^  ", r"^FAIL"),
+        ),
+        Step(
+            "6d-user-launch",
+            "check_user_launch.py: no restore, promo or default bar on a plain start",
+            [tool("check_user_launch.py", "--out", str(shots / "user-launch"))],
+            300,
+            "two plain browser starts off screen, as a shortcut would",
+            (r"^FAIL", r"^PASS", r"bookmarks bar hint"),
         ),
         Step(
             "6b-update-local",
@@ -751,7 +768,7 @@ def run_step(step, ctx):
 
 def write_summary(path, ctx, results, state):
     lines = []
-    lines.append("Release 3 real-window pass")
+    lines.append("Release 4 real-window pass")
     lines.append(f"state:    {state}")
     lines.append(f"build:    {ctx['build']}  (chrome.exe {ctx['version']})")
     lines.append(f"started:  {ctx['started']:%Y-%m-%d %H:%M:%S}")
@@ -866,7 +883,7 @@ def check_tools(steps, tmp):
 
 
 def print_plan(steps, ctx, only_ids):
-    print("Release 3 real-window pass: PLAN (nothing is started)")
+    print("Release 4 real-window pass: PLAN (nothing is started)")
     print(f"  build        {ctx['build']}  chrome.exe {ctx['version']}")
     print(f"  output       {ctx['out']}")
     print(f"  logs         {ctx['logs']}")
@@ -1002,7 +1019,7 @@ def main():
     tmp.mkdir(exist_ok=True)
     (out / "shots").mkdir(exist_ok=True)
 
-    print(f"Release 3 real-window pass on {build} (chrome.exe {ctx['version']})")
+    print(f"Release 4 real-window pass on {build} (chrome.exe {ctx['version']})")
     print(f"{len(selected)} steps; results in {out}")
     print("Browser windows will open OFF SCREEN. Step 2 takes a window fullscreen on a")
     print(

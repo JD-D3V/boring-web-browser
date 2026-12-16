@@ -10,9 +10,11 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 CORE = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
-import smoke_earlier  # noqa: E402
 
-PATCH = CORE / "patches/157/earlier.patch"
+import smoke_earlier  # noqa: E402
+from newest_set import patch as patch_file  # noqa: E402
+
+PATCH = patch_file("earlier.patch")
 VIEWS = CORE / "chromium_src/chrome/browser/ui/views"
 SERVICE = (VIEWS / "boring/boring_earlier_tabs_service.cc").read_text(encoding="utf-8")
 SERVICE_H = (VIEWS / "boring/boring_earlier_tabs_service.h").read_text(encoding="utf-8")
@@ -75,7 +77,12 @@ class PatchTests(unittest.TestCase):
         # Only the look round's patches may come after it.
         self.assertTrue(
             set(names[names.index("earlier.patch") + 1 :])
-            <= {"cui-look-3.patch", "cui-look-5.patch", "cui-sheet.patch"},
+            <= {
+                "cui-look-3.patch",
+                "cui-look-5.patch",
+                "ui-polish.patch",
+                "cui-sheet.patch",
+            },
             names[names.index("earlier.patch") + 1 :],
         )
         self.assertTrue(PATCH.exists())
@@ -122,7 +129,7 @@ class SideSectionTests(unittest.TestCase):
     SECTION = (VIEWS / "boring/boring_side_earlier_section.cc").read_text(
         encoding="utf-8"
     )
-    LOOK3 = (CORE / "patches/157/cui-look-3.patch").read_text(encoding="utf-8")
+    LOOK3 = patch_file("cui-look-3.patch").read_text(encoding="utf-8")
 
     def test_names_say_what_the_section_shows(self):
         names = ["Earlier", "kept 30 days", "Soup", "Show all 3", "Open tabs"]
@@ -162,6 +169,50 @@ class SideSectionTests(unittest.TestCase):
         self.assertIn("BoringSideEarlierSection::ShowAllFor(browser)", coord)
         chip = (VIEWS / "boring/boring_earlier_chip.cc").read_text(encoding="utf-8")
         self.assertIn("BoringSideEarlierSection::RevealFor(browser_)", chip)
+
+    def test_the_ring_is_inside_the_rows_of_the_opened_out_list(self):
+        # The box clips at the rows' edges, so a ring round a row lost its sides.
+        at = self.SECTION.index("if (expanded_) {\n      // The box clips")
+        rule = self.SECTION[at : at + 400]
+        self.assertIn("SetOutsetFocusRingDisabled(true)", rule)
+        self.assertIn("SetHaloInset(1)", rule)
+
+    def test_text_buttons_start_where_the_headings_do(self):
+        popup = (VIEWS / "boring/boring_earlier_popup.cc").read_text(encoding="utf-8")
+        button = popup[popup.index("> MakeTextButton(") :]
+        self.assertIn("views::CreateEmptyBorder(gfx::Insets::VH(0, 8))", button[:1400])
+
+    def test_measures(self):
+        rects = [
+            ("Window", (0, 0, 1280, 800)),
+            ("Weather", (12, 390, 236, 422)),
+            ("Local news", (12, 356, 236, 388)),
+            ("Back", (254, 10, 286, 42)),
+        ]
+        room = smoke_earlier.room_above(rects, (12, 440, 236, 464), 1.0)
+        self.assertEqual(room, 18)
+        self.assertIsNone(smoke_earlier.room_above([], (12, 440, 236, 464), 1.0))
+
+        w, h = 100, 40
+        px = bytearray(b"\xe6\xea\xec\xff" * (w * h))
+
+        def put(box, bgr):
+            for y in range(box[1], box[3]):
+                for x in range(box[0], box[2]):
+                    px[(y * w + x) * 4 : (y * w + x) * 4 + 3] = bgr
+
+        row = (4, 4, 96, 36)
+        self.assertEqual(smoke_earlier.ring_sides(w, bytes(px), row, 1.0), "")
+        put((5, 5, 95, 35), b"\xe5\x46\x4f")  # the ring, 1 to 3 in
+        put((7, 7, 93, 33), b"\xe6\xea\xec")
+        self.assertEqual(
+            smoke_earlier.ring_sides(w, bytes(px), row, 1.0), "top bottom left right"
+        )
+        put((10, 10, 12, 14), b"\x00\x00\x00")
+        put((13, 20, 15, 24), b"\x00\x00\x00")
+        self.assertEqual(
+            smoke_earlier.text_step(w, bytes(px), (8, 8, 40, 16), (8, 18, 40, 26)), 3
+        )
 
     def test_only_when_on_with_tabs_and_wide(self):
         self.assertIn("!state.enabled || state.total == 0", self.SECTION)

@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""Blocking pre-commit hook ("Corrections as Code") for boring-web-browser.
+
+Checks:
+  1. Git author/committer identity uses JD's noreply email and no AI identity.
+  2. No zero-byte files are staged (except __init__.py / .gitkeep).
+  3. No local-only scratch dirs (.jdstack/, .workflow/, .superpowers/, etc.)
+     or non-publishable .md files are staged.
+  4. Newly added UI strings under boring-core/ contain no em dashes (U+2014).
+  5. Staged Python files pass `ruff check --force-exclude`.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+EXPECTED_EMAIL = "189687039+JD-D3V@users.noreply.github.com"
+EMPTY_BLOB_SHA1 = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+EMPTY_BLOB_SHA256 = "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"
+
+AI_IDENTITY_RE = re.compile(
+    r"(?i)(?:\b(?:claude|anthropic|codex|openai|chatgpt|gpt(?:-\d+)?|"
+    r"gemini|copilot|cursor|antigravity|aider|devin|windsurf|deepseek)\b|"
+    r"noreply@anthropic\.com|noreply@openai\.com|copilot@github\.com|"
+    r"\[bot\])"
+)
+
+BLOCKED_DIR_SEGMENTS = {
+    ".jdstack",
+    ".workflow",
+    ".superpowers",
+    ".claude",
+    ".codex",
+    ".playwright-mcp",
+}
+BLOCKED_ROOT_PREFIXES = (
+    "docs-local/",
+    "outputs/",
+    "artifacts/",
+    "logs/",
+    "reports/",
+    "research_notes/",
+)
+
+ALLOWED_MARKDOWN_EXACT = {
+    "readme.md",
+    "boring-core/branding/branding.md",
+}
+ALLOWED_MARKDOWN_PREFIXES = (
+    "docs/portfolio/",
+    "docs/download/",
+)
+
+ALLOWED_ZERO_BYTE_NAMES = {"__init__.py", ".gitkeep"}
+
+UI_EM_DASH_PREFIXES = (
+    "boring-core/components/",
+    "boring-core/chromium_src/",
+    "boring-core/patches/",
+    "boring-core/branding/",
+)
+UI_EM_DASH_EXACT = {
+    "boring-core/tools/rebrand.py",
+    "boring-core/tools/product_name.py",
+}
+UI_EM_DASH_SKIP_SUFFIXES = (
+    ".md",
+    ".png",
+    ".ico",
+    ".svg",
+    ".woff2",
+    ".ttf",
+    ".dll",
+    ".lib",
+    ".exe",
+    ".dat",
+    ".zip",
+)
+EM_DASH_PATTERN = re.compile(
+    r"(?:\u2014|&mdash;|&#8212;|&#x2014;|\\u2014|\\xe2\\x80\\x94)",
+    re.IGNORECASE,
+)
+
+
+def run_git(
+    args: list[str], *, cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
+def repo_root() -> Path:
+    res = run_git(["rev-parse", "--show-toplevel"])
+    if res.returncode != 0 or not res.stdout.strip():
+        return Path.cwd()
+    return Path(res.stdout.strip())
+
+
+def check_identity(root: Path) -> list[str]:
+    errors: list[str] = []
+    cfg_email = run_git(["config", "user.email"], cwd=root).stdout.strip()
+    cfg_name = run_git(["config", "user.name"], cwd=root).stdout.strip()
+
+    allow_external = os.environ.get("BORING_ALLOW_EXTERNAL_AUTHOR") == "1"
+
+    emails = {
+        "git config user.email": cfg_email,
+        "GIT_AUTHOR_EMAIL": os.environ.get("GIT_AUTHOR_EMAIL", "").strip(),
+        "GIT_COMMITTER_EMAIL": os.environ.get("GIT_COMMITTER_EMAIL", "").strip(),
+    }
+    names = {
+        "git config user.name": cfg_name,
+        "GIT_AUTHOR_NAME": os.environ.get("GIT_AUTHOR_NAME", "").strip(),
+        "GIT_COMMITTER_NAME": os.environ.get("GIT_COMMITTER_NAME", "").strip(),
+    }
+
+    if not cfg_email:
+        errors.append(
+            "git config user.email is empty. Set it with:\n"
+            f'  git config user.email "{EXPECTED_EMAIL}"'
+        )
+
+    for label, value in emails.items():
+        if not value:
+            continue
+        if AI_IDENTITY_RE.search(value):
+            errors.append(f"{label} looks like an AI/bot identity: {value!r}")
+        elif not allow_external and value.lower() != EXPECTED_EMAIL.lower():
+            errors.append(
+                f"{label} is {value!r}; expected JD's noreply email "
+                f"{EXPECTED_EMAIL!r}.\n"
+                f'  Fix: git config user.email "{EXPECTED_EMAIL}"'
+            )
+
+    for label, value in names.items():
+        if value and AI_IDENTITY_RE.search(value):
+            errors.append(f"{label} looks like an AI/bot identity: {value!r}")
+
+    return errors
+
+
+def staged_entries(root: Path) -> list[tuple[str, str, str]]:
+    """Return list of (new_mode, new_sha, path) for staged ACMR entries."""
+    res = subprocess.run(
+        [
+            "git",
+            "diff",
+            "--cached",
+            "--raw",
+            "--no-renames",
+            "-z",
+            "--diff-filter=ACMR",
+        ],
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+    if res.returncode != 0 or not res.stdout:
+        return []
+
+    tokens = res.stdout.split(b"\x00")
+    entries: list[tuple[str, str, str]] = []
+    idx = 0
+    while idx + 1 < len(tokens):
+        meta = tokens[idx].decode("utf-8", errors="replace")
+        path = tokens[idx + 1].decode("utf-8", errors="replace")
+        idx += 2
+        if not meta.startswith(":") or not path:
+            continue
+        parts = meta[1:].split()
+        if len(parts) < 5:
+            continue
+        new_mode = parts[1]
+        new_sha = parts[3]
+        entries.append((new_mode, new_sha, path.replace("\\", "/")))
+    return entries
+
+
+def check_blocked_paths(entries: list[tuple[str, str, str]]) -> list[str]:
+    errors: list[str] = []
+    for _mode, _sha, path in entries:
+        low = path.lower()
+        parts = [p for p in low.split("/") if p]
+        if any(seg in BLOCKED_DIR_SEGMENTS for seg in parts):
+            errors.append(
+                f"Blocked local-only path staged: {path} "
+                "(unstage with: git reset HEAD -- <path>)"
+            )
+            continue
+        if any(low.startswith(prefix) for prefix in BLOCKED_ROOT_PREFIXES):
+            errors.append(f"Blocked scratch/local folder staged: {path}")
+            continue
+        if low.endswith(".md") and not (
+            low in ALLOWED_MARKDOWN_EXACT
+            or any(low.startswith(prefix) for prefix in ALLOWED_MARKDOWN_PREFIXES)
+        ):
+            errors.append(
+                f"Blocked local-only markdown file staged: {path} "
+                "(only README.md, docs/portfolio/**, docs/download/**, "
+                "and boring-core/branding/BRANDING.md publish)"
+            )
+    return errors
+
+
+def check_zero_byte_files(root: Path, entries: list[tuple[str, str, str]]) -> list[str]:
+    errors: list[str] = []
+    for mode, sha, path in entries:
+        if mode not in ("100644", "100755"):
+            continue
+        name = Path(path).name.lower()
+        if name in ALLOWED_ZERO_BYTE_NAMES:
+            continue
+        is_empty = sha in (EMPTY_BLOB_SHA1, EMPTY_BLOB_SHA256)
+        if not is_empty and len(sha) not in (40, 64):
+            size_res = run_git(["cat-file", "-s", sha], cwd=root)
+            is_empty = size_res.returncode == 0 and size_res.stdout.strip() == "0"
+        if is_empty:
+            errors.append(
+                f"Blocked zero-byte file staged: {path} "
+                "(delete or populate before committing)"
+            )
+    return errors
+
+
+def is_ui_em_dash_target(path: str) -> bool:
+    low = path.lower()
+    if low in UI_EM_DASH_EXACT:
+        return True
+    if not any(low.startswith(prefix) for prefix in UI_EM_DASH_PREFIXES):
+        return False
+    if low.endswith(UI_EM_DASH_SKIP_SUFFIXES):
+        return False
+    return not low.startswith("boring-core/components/boring/notices/notices-")
+
+
+def is_comment_line(path: str, content: str) -> bool:
+    stripped = content.lstrip()
+    low = path.lower()
+    if low.endswith((".cc", ".h", ".mm", ".js", ".ts", ".css")):
+        return stripped.startswith(("//", "/*", "*"))
+    if low.endswith(".py"):
+        return stripped.startswith("#")
+    if low.endswith((".html", ".grd", ".grdp", ".xml")):
+        return stripped.startswith("<!--")
+    if low.endswith(".patch"):
+        return stripped.startswith(("//", "/*", "*", "<!--"))
+    return False
+
+
+def check_em_dashes(root: Path, entries: list[tuple[str, str, str]]) -> list[str]:
+    targets = [path for _m, _s, path in entries if is_ui_em_dash_target(path)]
+    if not targets:
+        return []
+
+    errors: list[str] = []
+    for path in targets:
+        res = run_git(["diff", "--cached", "-U0", "--", path], cwd=root)
+        if res.returncode != 0 or not res.stdout:
+            continue
+        is_patch = path.lower().endswith(".patch")
+        for raw_line in res.stdout.splitlines():
+            if not raw_line.startswith("+") or raw_line.startswith("+++"):
+                continue
+            added = raw_line[1:]
+            if is_patch:
+                # Only inspect lines added inside the patched source file,
+                # not diff headers or context lines.
+                if not added.startswith("+") or added.startswith("+++"):
+                    continue
+                added = added[1:]
+            if is_comment_line(path, added):
+                continue
+            if EM_DASH_PATTERN.search(added):
+                snippet = added.strip()[:120]
+                errors.append(
+                    f"Em dash (—) found in newly added UI line in {path}: {snippet!r}"
+                )
+    return errors
+
+
+def check_ruff(root: Path, entries: list[tuple[str, str, str]]) -> list[str]:
+    py_files = [
+        path
+        for _m, _s, path in entries
+        if path.lower().endswith(".py") and (root / path).is_file()
+    ]
+    if not py_files:
+        return []
+
+    ruff_bin = shutil.which("ruff")
+    cmd = (
+        [ruff_bin, "check", "--force-exclude", "--", *py_files]
+        if ruff_bin
+        else [sys.executable, "-m", "ruff", "check", "--force-exclude", "--", *py_files]
+    )
+    res = subprocess.run(
+        cmd,
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if res.returncode == 0:
+        return []
+    combined = (res.stdout + "\n" + res.stderr).strip()
+    if "No module named ruff" in combined:
+        return [
+            "ruff is not installed (required by pre-commit). "
+            "Install with: python -m pip install ruff"
+        ]
+    return [f"ruff check failed on staged Python files:\n{combined}"]
+
+
+def main() -> int:
+    root = repo_root()
+    entries = staged_entries(root)
+
+    errors: list[str] = []
+    errors.extend(check_identity(root))
+    errors.extend(check_blocked_paths(entries))
+    errors.extend(check_zero_byte_files(root, entries))
+    errors.extend(check_em_dashes(root, entries))
+    errors.extend(check_ruff(root, entries))
+
+    if errors:
+        print("pre-commit blocked this commit:", file=sys.stderr)
+        for err in errors:
+            for line in err.splitlines():
+                print(f"  - {line}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

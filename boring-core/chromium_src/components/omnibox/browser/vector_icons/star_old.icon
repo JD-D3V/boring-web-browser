@@ -1,20 +1,18 @@
 // Copyright 2026 boring. BSD style license.
 
 // star_old, from the rounded icon set (design/v7/icons-full/icons.svg).
-// 2 px stroke on a 20 grid, round caps.
+// 2 px stroke on a 24 grid, round caps.
 
 CANVAS_DIMENSIONS, 16,
-STROKE, 1.6,
-MOVE_TO, 8, 2.72,
-LINE_TO, 9.784, 6.184,
-LINE_TO, 13.632, 6.808,
-LINE_TO, 10.888, 9.576,
-LINE_TO, 11.48, 13.432,
-LINE_TO, 8, 11.68,
-LINE_TO, 4.52, 13.432,
-LINE_TO, 5.112, 9.576,
-LINE_TO, 2.368, 6.808,
-LINE_TO, 6.216, 6.184,
+STROKE, 1.3333,
+MOVE_TO, 8, 2.6933,
+LINE_TO, 9.7267, 6.1867,
+LINE_TO, 13.58, 6.7467,
+LINE_TO, 10.7867, 9.4667,
+LINE_TO, 11.4467, 13.3067,
+LINE_TO, 8, 11.4933,
+LINE_TO, 4.5533, 13.3067,
+LINE_TO, 5.2133, 9.4667,
+LINE_TO, 2.42, 6.7467,
+LINE_TO, 6.2733, 6.1867,
 CLOSE,
-NEW_PATH,
-CIRCLE, 8, 8.64, 1,

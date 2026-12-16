@@ -55,6 +55,7 @@ Needs the built browser (BORING_OUT / BORING_CHROME as for the smoke tests).
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -171,7 +172,7 @@ def expect_rows(look, dark):
 def check_look(look, dark, checks):
     tag = f"{look} {'dark' if dark else 'light'}"
     args = ["--window-size=1200,700"] + (["--force-dark-mode"] if dark else [])
-    with tempfile.TemporaryDirectory(prefix="colours-", dir=os.environ.get("TMP")) as prof:
+    with tempfile.TemporaryDirectory(prefix="colours-", dir=os.environ.get("TMP"), ignore_cleanup_errors=True) as prof:
         # Soft white is the default: its light and dark runs write no pref.
         seed_profile(prof, None if look == "soft_white" else look)
         with Browser(user_data_dir=prof, args=args) as b:
@@ -192,7 +193,7 @@ def check_dusk_always_dark(checks):
     system: the window and our pages are Dusk's dark colours, and the
     person's Light choice is still in its pref afterwards."""
     tag = "dusk with Light picked"
-    with tempfile.TemporaryDirectory(prefix="colours-dusk-", dir=os.environ.get("TMP")) as prof:
+    with tempfile.TemporaryDirectory(prefix="colours-dusk-", dir=os.environ.get("TMP"), ignore_cleanup_errors=True) as prof:
         seed_profile(prof, "dusk", scheme=1)
         with Browser(user_data_dir=prof, args=["--window-size=1200,700"]) as b:
             have, got = resolve(b)
@@ -228,7 +229,7 @@ def set_pref(b, value, pref=PREF):
 
 
 def check_live(checks):
-    with tempfile.TemporaryDirectory(prefix="colours-live-", dir=os.environ.get("TMP")) as prof:
+    with tempfile.TemporaryDirectory(prefix="colours-live-", dir=os.environ.get("TMP"), ignore_cleanup_errors=True) as prof:
         with Browser(user_data_dir=prof, args=["--window-size=1200,700"]) as b:
             _, before = resolve(b)
             ok, value = set_pref(b, "slate")
@@ -287,7 +288,7 @@ def check_accent(look, dark, value, checks):
         # Dusk, always dark, has the design's dark accent as Soft white has.
         design_dark = (look, dark) == ("soft_white", True) or look == "dusk"
         want_fill = OWN_ACCENT_SOFT_DARK if design_dark else OWN_ACCENT[dark]
-    with tempfile.TemporaryDirectory(prefix="colours-accent-", dir=os.environ.get("TMP")) as prof:
+    with tempfile.TemporaryDirectory(prefix="colours-accent-", dir=os.environ.get("TMP"), ignore_cleanup_errors=True) as prof:
         seed_profile(prof, None if look == "soft_white" else look, value)
         with Browser(user_data_dir=prof, args=args) as b:
             have, got = read_accent(b)
@@ -309,7 +310,7 @@ def check_accent(look, dark, value, checks):
 
 
 def check_accent_live(checks):
-    with tempfile.TemporaryDirectory(prefix="colours-accent-live-", dir=os.environ.get("TMP")) as prof:
+    with tempfile.TemporaryDirectory(prefix="colours-accent-live-", dir=os.environ.get("TMP"), ignore_cleanup_errors=True) as prof:
         with Browser(user_data_dir=prof, args=["--window-size=1200,700"]) as b:
             ok, value = set_pref(b, "#0f766e", ACCENT_PREF)
             if not ok or value != "#0f766e":
@@ -406,7 +407,7 @@ def check_old_state(name, checks):
 
     theme, theme_id, look, accent, frame, want_accent = OLD_STATES[name]
     tag = f"[cui-old-colours] {name}"
-    with tempfile.TemporaryDirectory(prefix="colours-old-", dir=os.environ.get("TMP")) as prof:
+    with tempfile.TemporaryDirectory(prefix="colours-old-", dir=os.environ.get("TMP"), ignore_cleanup_errors=True) as prof:
         seed_old_state(prof, theme, theme_id, look, accent)
         with Browser(user_data_dir=prof, args=["--window-size=1200,700"]) as b:
             _, got = read_accent(b)
@@ -495,9 +496,16 @@ def check_side_panel(checks):
         checks[f"{tag}: the panel opens"] = (bool(panel), panel)
         if not panel:
             return
-        cdp.evaluate(panel, BACK)
-        cdp.wait_for(panel, "(" + SIDE_PANEL + " || {}).toolbar === true", 10)
-        got = cdp.evaluate(panel, SIDE_PANEL) or {}
+        # The panel opens on its overview and then turns to the toolbar page,
+        # which on a busy machine is after our first press of its back button.
+        for _ in range(8):
+            with contextlib.suppress(RuntimeError):
+                cdp.evaluate(panel, BACK)
+            cdp.wait_for(panel, "(" + SIDE_PANEL + " || {}).toolbar === true", 2)
+            time.sleep(1)
+            got = cdp.evaluate(panel, SIDE_PANEL) or {}
+            if got.get("toolbar"):
+                break
     finally:
         if proc:
             close(proc, cdp)
@@ -523,7 +531,8 @@ def capture(look, dark, captures=None):
         "--disable-backgrounding-occluded-windows",
         "--disable-features=CalculateNativeWinOcclusion",
     ] + (["--force-dark-mode"] if dark else [])
-    with tempfile.TemporaryDirectory(prefix="colours-shot-", dir=os.environ.get("TMP")) as prof:
+    with tempfile.TemporaryDirectory(prefix="colours-shot-", dir=os.environ.get("TMP"),
+                                     ignore_cleanup_errors=True) as prof:
         seed_profile(prof, None if look == "soft_white" else look)
         with Browser(user_data_dir=prof, args=args, headful=True,
                      keep_switches=["enable-automation"]) as b:

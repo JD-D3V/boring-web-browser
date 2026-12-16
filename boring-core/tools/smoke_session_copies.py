@@ -3,19 +3,18 @@
 
 Chromium 157 turns EncryptSessionStorage on: every session and recently
 closed file in Default/Sessions gets an encrypted twin in
-Default/Sessions_Encrypted. "Forget this session" deletes the last session
-and the recently closed list through SessionService::DeleteLastSession and
-the TabRestoreService (pending reset, then DeleteLastSession), and
+Default/Sessions_Encrypted. Deleting history deletes the last session and the
+recently closed list through SessionService::DeleteLastSession and the
+TabRestoreService (pending reset, then DeleteLastSession), and
 CommandStorageManager mirrors each of those to the encrypted twin. This
-checks that it does, in the browser, headless:
+checks that it does, in the browser, headless (the files "Forget this
+session" leaves are checked by smoke_forget.py):
 
   1. a session with one open and one closed tab, then a normal quit
   2. control: a copy of the profile with the clear Sessions folder moved
      away, opened with the stage that reads the encrypted copy first,
      lists both tabs; so the twin holds them and the browser can read it
-  3. the deletion, through the browsing data remover with history (the
-     native Forget this session dialog needs a real window; this reaches
-     the same session and tab restore calls)
+  3. the deletion, through the browsing data remover with history
   4. the same encrypted-only view of the profile lists neither tab, and
      neither does an ordinary next start
 
@@ -35,7 +34,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from drive import CHROME
+from drive import CHROME, devtools_port
 from smoke_local import Checks
 from smoke_memory import Cdp
 
@@ -95,13 +94,7 @@ def launch(profile, extension, extra=()):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    deadline = time.monotonic() + 60
-    while not port_file.exists() or port_file.stat().st_size == 0:
-        if time.monotonic() > deadline or proc.poll() is not None:
-            proc.kill()
-            raise RuntimeError("the browser did not open DevTools")
-        time.sleep(0.1)
-    port, path = port_file.read_text().split()[:2]
+    port, path = devtools_port(port_file, proc, 60)
     return proc, Cdp(f"ws://127.0.0.1:{port}{path}")
 
 

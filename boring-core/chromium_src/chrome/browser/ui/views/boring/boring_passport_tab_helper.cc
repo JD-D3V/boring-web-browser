@@ -23,6 +23,7 @@
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/boring/core/boring_prefs.h"
+#include "components/boring/passport/registry_answers.h"
 #include "components/boring/scam/lookalike_blocking_page.h"
 #include "components/boring/scam/lookalike_brands.h"
 #include "components/boring/scam/scam_blocking_page.h"
@@ -221,6 +222,11 @@ BoringPassportTabHelper::BoringPassportTabHelper(content::WebContents* contents)
   marks_.Add(boring::prefs::kPassportKnownSites,
              base::BindRepeating(&BoringPassportTabHelper::Changed,
                                  base::Unretained(this)));
+  // The registry answers the person asked for go when history does, so they
+  // follow it from the first tab on.
+  boring::passport::RegistryAnswers::Get(contents->GetBrowserContext())
+      ->WatchHistory(HistoryServiceFactory::GetForProfile(
+          ProfileOf(contents), ServiceAccessType::EXPLICIT_ACCESS));
   // Frames that already exist are observed too; later ones are picked up as
   // they appear. No client (a tab without autofill) means no card row.
   if (autofill::ContentAutofillClient* client =
@@ -346,6 +352,7 @@ bool BoringPassportTabHelper::FactsAreFor(const GURL& url) const {
 void BoringPassportTabHelper::PrimaryPageChanged(content::Page& page) {
   StartQueries();
   Changed();
+  BoringPassportBubble::PageChangedFor(web_contents());
 }
 
 void BoringPassportTabHelper::OnFieldTypesDetermined(
@@ -513,9 +520,16 @@ void BoringPassportTabHelper::StartQueries() {
     }
   }
 
-  // Looks like a site you use: the matched name comes from this profile's
-  // own site engagement, never from the page.
   if (LookalikeCandidate(url)) {
+    // A well known brand (lookalike_brands.h), copied in the site's own name
+    // or in front of it: only seen here after "Continue anyway" on the
+    // look-alike warning.
+    facts_.lookalike_of = boring::FindLookalikeBrandInAddress(
+        url.host(), boring::GetBlockingSite(url));
+    facts_.lookalike = !facts_.lookalike_of.empty();
+    // Looks like a site you use, which is said before any brand: the matched
+    // name comes from this profile's own site engagement, never from the
+    // page.
     if (LookalikeUrlService* service =
             LookalikeUrlServiceFactory::GetForProfile(profile)) {
       if (service->EngagedSitesNeedUpdating()) {
@@ -531,19 +545,6 @@ void BoringPassportTabHelper::StartQueries() {
             weak_factory_.GetWeakPtr(), generation));
       } else {
         OnEngagedSites(generation, service->GetLatestEngagedSites());
-      }
-    }
-    // A well known brand (lookalike_brands.h): only seen here after
-    // "Continue anyway" on the look-alike warning.
-    if (!facts_.lookalike) {
-      const std::string domain =
-          net::registry_controlled_domains::GetDomainAndRegistry(
-              url.host(),
-              net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
-      const std::string brand = boring::FindLookalikeBrand(domain);
-      if (!brand.empty()) {
-        facts_.lookalike = true;
-        facts_.lookalike_of = brand;
       }
     }
   }
@@ -651,6 +652,12 @@ void BoringPassportTabHelper::OnEngagedSites(
   if (generation != generation_) {
     return;
   }
+  const auto is_used = [&sites](const std::string& domain) {
+    return std::ranges::any_of(sites,
+                               [&domain](const lookalikes::DomainInfo& site) {
+                                 return site.domain_and_registry == domain;
+                               });
+  };
   std::string matched;
   lookalikes::LookalikeUrlMatchType type =
       lookalikes::LookalikeUrlMatchType::kNone;
@@ -658,11 +665,19 @@ void BoringPassportTabHelper::OnEngagedSites(
           lookalikes::GetDomainInfo(facts_.url), sites,
           base::BindRepeating([](const std::string&) { return false; }),
           /*config_proto=*/nullptr, &matched, &type) &&
-      IsSiteEngagementMatch(type)) {
+      (IsSiteEngagementMatch(type) ||
+       // The whole address of a site you use, or of a top site, in front of
+       // another site's name ("royalpost.net.parcel-fee.com").
+       (type == lookalikes::LookalikeUrlMatchType::kTargetEmbedding &&
+        !boring::ShowsSite(facts_.url.host(),
+                           boring::GetBlockingSite(facts_.url), matched)))) {
     facts_.lookalike = true;
     facts_.lookalike_of = lookalikes::GetETLDPlusOne(matched);
-    facts_.lookalike_used_site = true;
   }
+  // The brand found in StartQueries() may be a site you use as well.
+  facts_.lookalike_used_site =
+      facts_.lookalike &&
+      (IsSiteEngagementMatch(type) || is_used(facts_.lookalike_of));
 }
 
 void BoringPassportTabHelper::OnGetPasswordStoreResultsOrErrorFrom(

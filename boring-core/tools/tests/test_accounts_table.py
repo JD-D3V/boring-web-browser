@@ -13,19 +13,18 @@ Usage: python -m pytest boring-core/tools/tests/test_accounts_table.py -s
 
 import os
 import re
-import shutil
 import subprocess
-import tempfile
+import sys
 import unittest
 from urllib.parse import urlsplit
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(os.path.dirname(TESTS))
 ACCOUNTS = os.path.join(CORE, "components", "boring", "accounts")
-VCVARS = (
-    r"C:\Program Files\Microsoft Visual Studio\2022\Community"
-    r"\VC\Auxiliary\Build\vcvars64.bat"
-)
+if TESTS not in sys.path:
+    sys.path.insert(0, TESTS)
+
+import _probe_cache  # noqa: E402
 
 
 def read(*parts):
@@ -131,36 +130,18 @@ def run_probe(exe, lines):
 
 class Probe(unittest.TestCase):
     exe = None
-    workdir = None
 
     @classmethod
     def setUpClass(cls):
-        if not os.path.exists(VCVARS):
-            raise unittest.SkipTest("Visual Studio 2022 is not installed here")
-        cls.workdir = tempfile.mkdtemp(prefix="accounts-", dir=os.environ.get("TMP"))
-        exe = os.path.join(cls.workdir, "accounts_probe.exe")
-        bat = os.path.join(cls.workdir, "build.bat")
-        with open(bat, "w") as f:
-            f.write(
-                "@echo off\n"
-                f'call "{VCVARS}" >nul\n'
-                f'cd /d "{cls.workdir}"\n'
-                "cl /nologo /EHsc /std:c++20 /utf-8 /W3 /O1 "
-                f'/I "{CORE}" /Fe"{exe}" '
-                f'"{os.path.join(TESTS, "accounts_probe.cc")}" '
-                f'"{os.path.join(ACCOUNTS, "accounts_rules.cc")}"\n'
-            )
-        done = subprocess.run(
-            ["cmd", "/c", bat], capture_output=True, text=True, timeout=300
+        cls.exe = _probe_cache.build_probe(
+            "accounts_probe",
+            [
+                os.path.join(TESTS, "accounts_probe.cc"),
+                os.path.join(ACCOUNTS, "accounts_rules.cc"),
+            ],
+            include_dirs=[CORE],
+            extra_flags=("/utf-8",),
         )
-        if done.returncode != 0 or not os.path.exists(exe):
-            raise AssertionError("probe did not compile:\n" + done.stdout + done.stderr)
-        cls.exe = exe
-
-    @classmethod
-    def tearDownClass(cls):
-        if cls.workdir:
-            shutil.rmtree(cls.workdir, ignore_errors=True)
 
     def url(self, typed):
         return run_probe(self.exe, ["U " + typed])[0]

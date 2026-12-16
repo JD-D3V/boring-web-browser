@@ -189,6 +189,13 @@ void SetPlainText(AutocompleteMatch& match,
       ACMatchClassification(0, ACMatchClassification::NONE)};
 }
 
+// For a row shown swapped (AutocompleteController::AggregateNewMatches): the
+// contents, at the row's right end, are in the quiet ink. From Chromium 158
+// text with no style is drawn in the full ink there.
+void SetQuietContents(AutocompleteMatch& match) {
+  match.contents_class = {ACMatchClassification(0, ACMatchClassification::DIM)};
+}
+
 bool IsDarkNow(Profile* profile) {
   const ThemeService* themes = ThemeServiceFactory::GetForProfile(profile);
   const ThemeService::BrowserColorScheme scheme =
@@ -306,6 +313,7 @@ void BoringBarProvider::AddSettingsRows(
     // The controller swaps contents and description for a row that is not a
     // search, so the popup shows the title first and "Open" at the right.
     SetPlainText(match, u"Open", row.title);
+    SetQuietContents(match);
     match.RecordAdditionalInfo(kIconKey, "sliders");
     matches_.push_back(std::move(match));
   }
@@ -355,6 +363,7 @@ void BoringBarProvider::AddOpenTabRows(
     // a long title is cut.
     SetPlainText(match, u"Switch to tab",
                  tab.title.empty() ? site : tab.title + u" " + site);
+    SetQuietContents(match);
     if (!tab.title.empty()) {
       match.description_class.push_back(ACMatchClassification(
           tab.title.size() + 1, ACMatchClassification::DIM));

@@ -45,7 +45,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from capture_native import frame_window, grab
-from drive import CHROME, OFFSCREEN, require_headful
+from drive import CHROME, OFFSCREEN, devtools_port, require_headful
 from smoke_local import Checks
 from smoke_memory import Cdp, close
 
@@ -161,13 +161,7 @@ def launch(profile, extra):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    deadline = time.monotonic() + 60
-    while not port_file.exists() or port_file.stat().st_size == 0:
-        if time.monotonic() > deadline or proc.poll() is not None:
-            proc.kill()
-            raise RuntimeError("the browser did not open DevTools")
-        time.sleep(0.1)
-    port, path = port_file.read_text().split()[:2]
+    port, path = devtools_port(port_file, proc, 60)
     return proc, Cdp(f"ws://127.0.0.1:{port}{path}")
 
 
@@ -261,6 +255,19 @@ def extension_page(cdp, timeout=30):
                 return t["targetId"]
         time.sleep(0.3)
     return None
+
+
+def attach_driver(cdp, target):
+    """A session on the extension's page, once that page is loaded. The tab
+    has the page's address before that, and no chrome.windows yet."""
+    session = cdp.attach(target)
+    cdp.wait_for(
+        session,
+        "document.readyState === 'complete' && !!(window.chrome && chrome.windows &&"
+        " chrome.tabs && chrome.sessions)",
+        30,
+    )
+    return session
 
 
 def wait_marked_open(profile, timeout=40):
@@ -358,7 +365,7 @@ def main():
         driver = extension_page(cdp)
         checks("the driver extension loaded", bool(driver))
         if driver:
-            ds = cdp.attach(driver)
+            ds = attach_driver(cdp, driver)
             res = run_js(cdp, ds, WINDOW_ROUNDTRIP % json.dumps(window_tabs))
             checks(
                 "a closed window with two tabs is listed as recently closed",
@@ -410,7 +417,7 @@ def main():
         driver = extension_page(cdp)
         if driver:
             cdp.show(driver)
-            ds = cdp.attach(driver)
+            ds = attach_driver(cdp, driver)
             cdp.wait_for(ds, "!!(window.chrome && chrome.tabs && chrome.tabs.query)")
             res = run_js(cdp, ds, SPLIT_STATE % json.dumps(split_tabs))
             checks(
