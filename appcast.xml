@@ -6,15 +6,17 @@
     <description>Updates for Boring Browser</description>
     <language>en</language>
     <item>
-      <title>Version 157.0.8103.50.1</title>
-      <pubDate>Tue, 01 Dec 2026 14:57:58 +0000</pubDate>
-      <description><![CDATA[<h2>What changed</h2><p>Chromium 157.0.8103.50 with its security fixes, a new look, and new ways to find tabs, sites and accounts. See the release notes on the project page.</p>]]></description>
-      <enclosure url="https://github.com/JD-D3V/boring-web-browser/releases/download/v157.0.8103.50.1/BoringBrowser_157.0.8103.50.1_installer_x64.exe"
-                 sparkle:version="157.0.8103.50.1"
-                 sparkle:shortVersionString="157.0.8103.50.1"
+      <title>Version 158.0.8127.107.1</title>
+      <pubDate>Wed, 16 Dec 2026 04:50:15 +0000</pubDate>
+      <description><![CDATA[<h2>What changed</h2>
+<p>Security fixes from the latest Chromium, plus our own changes. See
+the release notes on the project page.</p>]]></description>
+      <enclosure url="https://github.com/JD-D3V/boring-web-browser/releases/download/v158.0.8127.107.1/BoringBrowser_158.0.8127.107.1_installer_x64.exe"
+                 sparkle:version="158.0.8127.107.1"
+                 sparkle:shortVersionString="158.0.8127.107.1"
                  sparkle:os="windows"
-                 sparkle:edSignature="tOfTkTwQUyT0sJnTHwNPKw9DixQV2PaxmbaZ7qDomIcL7uJXaTef4m+xdk54zjWCrClhNbA8bfl0nRI8Xs/vCQ=="
-                 length="137095168"
+                 sparkle:edSignature="zz8wYhZtazjv3JUeqhcAtbi43dd6Gc0InkEGNYt95/4ET8V/F6qAy3HtNHxNj2hYMUWLq/Qp60nWkQ4dgZdrDQ=="
+                 length="138800128"
                  type="application/octet-stream" />
     </item>
   </channel>
