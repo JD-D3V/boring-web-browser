@@ -51,10 +51,14 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "artifacts" / "cui-settings"
 EDGE_DARK = "rgb(119, 117, 109)"  # the edge token, dark TOKENS row
 # The page and the card on it (TOKENS page and surface), light and dark.
+# With translucent surfaces ON (default), cards use the frosted glass surface
+# with backdrop blur; toggling #boringGlassToggle OFF restores opaque CARD_BG.
 PAGE_BG = {False: "rgb(248, 247, 244)", True: "rgb(21, 21, 20)"}
 CARD_BG = {False: "rgb(255, 255, 255)", True: "rgb(28, 28, 26)"}
-ROWS = ["colorSchemeModeRow", "boringLookRow", "boringAccentRow",
-        "tabsRow", "bookmarksRow", "toolbarRow"]
+GLASS_CARD_BG = {False: "rgba(255, 255, 255, 0.55)", True: "rgba(28, 28, 26, 0.52)"}
+ROWS = ["colorSchemeModeRow", "boringLookRow", "boringThemeColorRow",
+        "boringGradientRow", "boringAccentRow",
+        "boringGlassToggle", "tabsRow", "bookmarksRow", "toolbarRow"]
 MODES = ["Light", "Dark", "Match system"]
 ACCENTS = ["#4f46e5", "#2563c9", "#0f766e", "#1a7f55",
            "#a16207", "#be2d5a", "#7c3aed", "#4b5160"]
@@ -108,12 +112,46 @@ return {
     return card ? [getComputedStyle(card).backgroundColor,
                    getComputedStyle(card).borderTopLeftRadius,
                    !!card.querySelector(sel === '#boringLookCard'
-                       ? '#colorSchemeModeRow' : '#tabsRow')] : null;
+                       ? '#colorSchemeModeRow' : '#tabsRow'),
+                   getComputedStyle(card).backdropFilter] : null;
   }),
+  glassToggle: (function() {
+    const t = r.querySelector('#boringGlassToggle');
+    return t ? {checked: !!t.checked, label: t.label, subLabel: t.subLabel} : null;
+  })(),
+  themeColorPicker: (function() {
+    const row = r.querySelector('#boringThemeColorRow');
+    const picker = row && row.querySelector('cr-theme-color-picker');
+    const link = row && row.querySelector('#customizeProfileLink');
+    const def = picker && picker.shadowRoot && picker.shadowRoot.querySelector('#defaultColor');
+    return row ? {
+      picker: !!picker,
+      defaultChecked: !!(def && def.hasAttribute('checked')),
+      linkText: link ? link.textContent.trim() : '',
+    } : null;
+  })(),
+  gradient: (function() {
+    const row = r.querySelector('#boringGradientRow');
+    if (!row) return null;
+    return {
+      presets: Array.from(row.querySelectorAll('.cui-grad-pill')).map(
+          b => [b.dataset.value, b.textContent.trim(), b.getAttribute('aria-pressed')]),
+      customStops: Array.from(
+          row.querySelectorAll('#boringGradientCustomStops input[type=color]')).map(
+          i => i.value),
+      thirdBtn: (row.querySelector('#boringGradientToggleThird') || {textContent: ''}).textContent.trim(),
+    };
+  })(),
   tabsNote: (r.querySelector('#tabsRow .secondary') || {textContent: ''}).textContent.trim(),
 };
 """
 CLICK = PAGE + "var e = r && r.querySelector(arguments[0]); if (e) e.click(); return !!e;"
+CLICK_TOGGLE = PAGE + """
+var t = r && r.querySelector(arguments[0]);
+var c = t && t.shadowRoot && t.shadowRoot.querySelector('#control');
+if (c) { c.click(); return true; }
+return false;
+"""
 CHOOSE = PAGE + """
 var m = r && r.querySelector(arguments[0]);
 var s = m && m.shadowRoot.querySelector('select');
@@ -192,11 +230,39 @@ def check_page(b, check, dark):
     if not s:
         return
     check(f"{mode}: the page is the design's page colour", s["pageBg"] == PAGE_BG[dark], s["pageBg"])
-    check(f"{mode}: the rows sit on two cards in the surface colour, 10px corners",
-          all(card and card[0] == CARD_BG[dark] and card[1] == "10px" and card[2] for card in s["cards"]),
+    check(f"{mode}: the rows sit on two frosted glass cards, 10px corners",
+          all(card and card[0] == GLASS_CARD_BG[dark] and card[1] == "10px"
+              and card[2] and "blur(" in (card[3] or "") for card in s["cards"]),
           s["cards"])
+    check(f"{mode}: Translucent surfaces toggle is present and ON by default",
+          s["glassToggle"] == {
+              "checked": True,
+              "label": "Translucent surfaces",
+              "subLabel": "Translucent glass panels and window frame. Off when Windows transparency is off.",
+          },
+          s["glassToggle"])
+    check(f"{mode}: Theme color picker is embedded with Default selected and Customize profile link",
+          s["themeColorPicker"] == {
+              "picker": True,
+              "defaultChecked": True,
+              "linkText": "Customize profile",
+          },
+          s["themeColorPicker"])
+    check(f"{mode}: Top bar gradient offers 5 presets with None selected by default",
+          s["gradient"] == {
+              "presets": [
+                  ["none", "None", "true"],
+                  ["iridescent", "Iridescent", "false"],
+                  ["quartz", "Quartz Aurora", "false"],
+                  ["sunset", "Twilight Sunset", "false"],
+                  ["custom", "Custom", "false"],
+              ],
+              "customStops": [],
+              "thirdBtn": "",
+          },
+          s["gradient"])
     check(f"{mode}: Tabs says where side tabs go",
-          s["tabsNote"] == "Along the top, or down the side in the Shelf.", s["tabsNote"])
+          s["tabsNote"] == "Along the top, or as side tabs in the Shelf.", s["tabsNote"])
     check(f"{mode}: the line under the heading",
           s["subline"] == "How the browser looks. Changes apply straight away.", s["subline"])
     check(f"{mode}: Light or dark offers Light, Dark, Match system",
@@ -233,8 +299,13 @@ def check_page(b, check, dark):
 
 def check_writes(b, check):
     for label, want_dark in (("Dark", True), ("Light", False)):
-        b.run(CLICK, ["#colorSchemeModeButtons .cui-mode:nth-child(%d)" % (MODES.index(label) + 1)])
-        s = wait(lambda: (lambda st: st if st and st["dark"] == want_dark else None)(state(b)), 8)
+        b.run(CLICK, [f"#colorSchemeModeButtons .cui-mode:nth-child({MODES.index(label) + 1})"])
+        s = wait(
+            lambda want=want_dark: (
+                lambda st: st if st and st["dark"] == want else None
+            )(state(b)),
+            8,
+        )
         s = s or state(b)
         check(f"Light or dark: {label} is pressed and the page turns {label.lower()}",
               s and pressed(s).get(label) == "true" and s["dark"] == want_dark,
@@ -248,6 +319,38 @@ def check_writes(b, check):
         ok, seen = wait_pref(b, "boring.appearance.look", value)
         check(f"Look: {value} writes boring.appearance.look", ok, seen)
 
+    b.run(CLICK, ['#boringGradientRow .cui-grad-pill[data-value="iridescent"]'])
+    ok, seen = wait_pref(b, "boring.appearance.gradient", "iridescent")
+    check("Top bar gradient: Iridescent writes boring.appearance.gradient", ok, seen)
+    b.run(CLICK, ['#boringGradientRow .cui-grad-pill[data-value="custom"]'])
+    ok, seen = wait_pref(b, "boring.appearance.gradient", "custom")
+    check("Top bar gradient: Custom writes boring.appearance.gradient", ok, seen)
+    s_grad = wait(
+        lambda: (lambda st: st if st and st["gradient"] and len(st["gradient"]["customStops"]) == 3 else None)(state(b)),
+        8,
+    ) or state(b)
+    check("Top bar gradient: Custom reveals 3 color stop pickers and Remove 3rd button",
+          s_grad and s_grad["gradient"] and len(s_grad["gradient"]["customStops"]) == 3
+          and s_grad["gradient"]["thirdBtn"] == "Remove 3rd",
+          s_grad and s_grad["gradient"])
+    b.run(CLICK, ["#boringGradientToggleThird"])
+    s_two = wait(
+        lambda: (lambda st: st if st and st["gradient"] and len(st["gradient"]["customStops"]) == 2 else None)(state(b)),
+        8,
+    ) or state(b)
+    check("Top bar gradient: Remove 3rd switches Custom to 2 color stops",
+          s_two and s_two["gradient"] and len(s_two["gradient"]["customStops"]) == 2
+          and s_two["gradient"]["thirdBtn"] == "Add 3rd color",
+          s_two and s_two["gradient"])
+    b.run(CLICK, ["#boringGradientToggleThird"])
+    wait(
+        lambda: (lambda st: st if st and st["gradient"] and len(st["gradient"]["customStops"]) == 3 else None)(state(b)),
+        8,
+    )
+    b.run(CLICK, ['#boringGradientRow .cui-grad-pill[data-value="none"]'])
+    ok, seen = wait_pref(b, "boring.appearance.gradient", "none")
+    check("Top bar gradient: None resets boring.appearance.gradient cleanly", ok, seen)
+
     for value in ACCENTS:
         b.run(CLICK, [f'#boringAccentRow .cui-dot[data-value="{value}"]'])
         ok, seen = wait_pref(b, "boring.appearance.accent", value)
@@ -255,6 +358,27 @@ def check_writes(b, check):
     b.run(CUSTOM, ["#12a4b6"])
     ok, seen = wait_pref(b, "boring.appearance.accent", "#12a4b6")
     check("Accent: Custom writes its own colour", ok, seen)
+
+    b.run(CLICK_TOGGLE, ["#boringGlassToggle"])
+    ok, seen = wait_pref(b, "boring.appearance.glass", False)
+    check("Translucent surfaces: toggling OFF writes boring.appearance.glass=false", ok, seen)
+    s_off = wait(
+        lambda: (lambda st: st if st and st["cards"][0][0] == CARD_BG[False] else None)(state(b)),
+        8,
+    ) or state(b)
+    check("Translucent surfaces OFF: cards become opaque with backdropFilter none",
+          s_off and all(c[0] == CARD_BG[False] and c[3] == "none" for c in s_off["cards"]),
+          s_off and s_off["cards"])
+    b.run(CLICK_TOGGLE, ["#boringGlassToggle"])
+    ok, seen = wait_pref(b, "boring.appearance.glass", True)
+    check("Translucent surfaces: toggling back ON writes boring.appearance.glass=true", ok, seen)
+    s_on = wait(
+        lambda: (lambda st: st if st and st["cards"][0][0] == GLASS_CARD_BG[False] else None)(state(b)),
+        8,
+    ) or state(b)
+    check("Translucent surfaces ON: cards return to frosted glass with blur",
+          s_on and all(c[0] == GLASS_CARD_BG[False] and "blur(" in (c[3] or "") for c in s_on["cards"]),
+          s_on and s_on["cards"])
 
     for value, want in (("true", True), ("false", False)):
         b.run(CHOOSE, ["#tabStripPosition", value])
@@ -274,6 +398,7 @@ def check_writes(b, check):
 # Dusk's page, card (its bar) and edge (boring_color_mixer.cc, kDuskDark).
 DUSK_PAGE_BG = "rgb(20, 21, 32)"
 DUSK_CARD_BG = "rgb(27, 29, 43)"
+DUSK_GLASS_CARD_BG = "rgba(27, 29, 43, 0.52)"
 DUSK_EDGE = "rgb(124, 128, 156)"
 
 
@@ -310,7 +435,10 @@ def check_dark_by_setting(check):
         return
     check(f"{tag}: Dark is pressed and the page is dark",
           pressed(s).get("Dark") == "true" and s["dark"], (pressed(s), s["dark"]))
-    check(f"{tag}: the card is the dark surface", (s["cards"][0] or [None])[0] == CARD_BG[True], s["cards"])
+    check(f"{tag}: the card is the frosted dark surface",
+          (s["cards"][0] or [None])[0] == GLASS_CARD_BG[True]
+          and "blur(" in ((s["cards"][0] or [None, None, None, ""])[3] or ""),
+          s["cards"])
     check_rings(check, tag, s, EDGE_DARK)
 
 
@@ -329,7 +457,10 @@ def check_dusk(check):
                 return
             check(f"{tag}: the page is dark", s["dark"], s["dark"])
             check(f"{tag}: the page is Dusk's page", s["pageBg"] == DUSK_PAGE_BG, s["pageBg"])
-            check(f"{tag}: the card is Dusk's card", (s["cards"][0] or [None])[0] == DUSK_CARD_BG, s["cards"])
+            check(f"{tag}: the card is Dusk's frosted card",
+                  (s["cards"][0] or [None])[0] == DUSK_GLASS_CARD_BG
+                  and "blur(" in ((s["cards"][0] or [None, None, None, ""])[3] or ""),
+                  s["cards"])
             check(f"{tag}: Light or dark says Dusk is always dark",
                   s["duskNote"] == "Dusk is always dark.", s["duskNote"])
             check(f"{tag}: Light or dark does not apply (its buttons are off)",
@@ -431,9 +562,11 @@ def run(dark, check, shoot, captures=None):
             "--disable-features=CalculateNativeWinOcclusion"]
     if dark:
         args.append("--force-dark-mode")
-    with tempfile.TemporaryDirectory(prefix="cui-settings-", dir=os.environ.get("TMP")) as prof:
-        with Browser(user_data_dir=prof, args=args, headful=shoot,
-                     keep_switches=["enable-automation"]) as b:
+    with (
+        tempfile.TemporaryDirectory(prefix="cui-settings-", dir=os.environ.get("TMP")) as prof,
+        Browser(user_data_dir=prof, args=args, headful=shoot,
+                keep_switches=["enable-automation"]) as b,
+    ):
             check_page(b, check, dark)
             if shoot:
                 capture(b, dark, captures)

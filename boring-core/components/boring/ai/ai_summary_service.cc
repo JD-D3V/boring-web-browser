@@ -67,7 +67,7 @@ bool BuildRequest(const std::string& provider,
     if (key.empty() || !IsPlausibleApiKey(key)) {
       return false;
     }
-    const std::string name = model.empty() ? "gemini-2.0-flash" : model;
+    const std::string name = model.empty() ? "gemini-2.5-flash" : model;
     *url = GURL("https://generativelanguage.googleapis.com/v1beta/models/" +
                 name + ":generateContent");
     *auth_name = "x-goog-api-key";

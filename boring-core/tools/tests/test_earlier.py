@@ -82,6 +82,8 @@ class PatchTests(unittest.TestCase):
                 "cui-look-5.patch",
                 "ui-polish.patch",
                 "cui-sheet.patch",
+                "cui-glass-native.patch",
+                "cui-glass-webui.patch",
             },
             names[names.index("earlier.patch") + 1 :],
         )

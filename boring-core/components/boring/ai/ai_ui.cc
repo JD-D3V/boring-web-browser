@@ -18,6 +18,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/url_data_source.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "content/public/browser/web_ui_message_handler.h"
@@ -37,36 +38,101 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 <link rel="stylesheet" href="chrome://theme/colors.css?sets=ui,chrome">
 <style>
   :root { color-scheme: light dark;
-    --surface: var(--color-location-bar-background, light-dark(#faf9f6, #1c2422));
-    --paper: var(--color-dialog-background, light-dark(#ffffff, #252e2b));
-    --ink: var(--color-dialog-foreground, light-dark(#242e2d, #e8ede7));
-    --muted: var(--color-label-foreground-secondary, light-dark(#5d6966, #adb9b2));
+    --surface: var(--color-new-tab-page-background, light-dark(#f8f7f4, #151514));
+    --paper: var(--color-dialog-background, light-dark(#ffffff, #20201e));
+    --ink: var(--color-dialog-foreground, light-dark(#1f1e1c, #ecebe7));
+    --muted: var(--color-label-foreground-secondary, light-dark(#5d5a54, #a9a79f));
     /* Field edges need 3:1 against the panel; --line is too faint. */
     --field: color-mix(in srgb, var(--ink) 52%, var(--surface));
-    --line: var(--color-bubble-border, light-dark(#d8ddd7, #414e47));
-    --accent: var(--color-sys-primary, light-dark(#176b5b, #92d4bb));
-    --on-accent: var(--color-sys-on-primary, light-dark(#faf9f6, #092b25));
-    --soft: var(--color-sys-primary-container, light-dark(#e5f1eb, #273f35));
+    --line: var(--color-bubble-border, light-dark(#e2dfd9, #2d2d2a));
+    --accent: var(--color-sys-primary, light-dark(#4f46e5, #9b98ff));
+    --on-accent: var(--color-sys-on-primary, light-dark(#ffffff, #111110));
+    --soft: var(--color-sys-primary-container, light-dark(#f0eeea, #292927));
     --warning: light-dark(#9e3e24, #ffb69c);
     --warning-soft: light-dark(#fbebe4, #412f28);
+    --glass-mesh:
+      radial-gradient(ellipse 68% 56% at 14% 8%,
+        color-mix(in srgb, var(--accent) 20%, transparent) 0%,
+        color-mix(in srgb, var(--accent) 7%, transparent) 46%,
+        transparent 74%),
+      radial-gradient(ellipse 60% 52% at 86% 14%,
+        var(--boring-glass-mesh-a, rgba(125, 182, 248, 0.22)) 0%,
+        color-mix(in srgb, var(--boring-glass-mesh-a, rgba(125, 182, 248, 0.22)) 38%, transparent) 46%,
+        transparent 72%),
+      radial-gradient(ellipse 56% 48% at 52% 46%,
+        var(--boring-glass-mesh-b, rgba(192, 174, 246, 0.20)) 0%,
+        color-mix(in srgb, var(--boring-glass-mesh-b, rgba(192, 174, 246, 0.20)) 42%, transparent) 48%,
+        transparent 74%),
+      radial-gradient(ellipse 68% 48% at 62% 96%,
+        color-mix(in srgb, var(--accent) 17%, transparent) 0%,
+        transparent 66%);
+    --glass-surface: var(--color-boring-glass-surface,
+        light-dark(rgba(255, 255, 255, 0.55), rgba(28, 28, 26, 0.52)));
+    --glass-specular: var(--color-boring-glass-specular,
+        light-dark(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.25)));
+    --glass-line: var(--color-boring-glass-line,
+        light-dark(rgba(255, 255, 255, 0.65), rgba(255, 255, 255, 0.20)));
+    --glass-blur: var(--boring-glass-blur, blur(28px) saturate(190%));
+    --glass-sheen: linear-gradient(180deg,
+        light-dark(rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.11)) 0%,
+        light-dark(rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.03)) 18%,
+        transparent 48%);
+    --glass-ring: light-dark(rgba(16, 24, 40, 0.07), rgba(0, 0, 0, 0.34));
+    --glass-shadow-a: light-dark(rgba(16, 24, 40, 0.05), rgba(0, 0, 0, 0.34));
+    --glass-shadow-b: light-dark(rgba(16, 24, 40, 0.12), rgba(0, 0, 0, 0.50));
+    --glass-shadow: 0 0 0 1px var(--glass-ring),
+        0 2px 6px var(--glass-shadow-a),
+        0 14px 36px -8px var(--glass-shadow-b);
+    --glass-soft: color-mix(in srgb, var(--soft) 72%, transparent);
+    --glass-warning-soft: color-mix(in srgb, var(--warning-soft) 78%, transparent);
+    --glass-control: color-mix(in srgb, var(--paper) 68%, transparent);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --glass-mesh:
+        radial-gradient(ellipse 68% 56% at 14% 8%,
+          color-mix(in srgb, var(--accent) 30%, transparent) 0%,
+          color-mix(in srgb, var(--accent) 12%, transparent) 46%,
+          transparent 74%),
+        radial-gradient(ellipse 60% 52% at 86% 14%,
+          var(--boring-glass-mesh-a, rgba(96, 156, 248, 0.26)) 0%,
+          color-mix(in srgb, var(--boring-glass-mesh-a, rgba(96, 156, 248, 0.26)) 38%, transparent) 46%,
+          transparent 72%),
+        radial-gradient(ellipse 56% 48% at 52% 46%,
+          var(--boring-glass-mesh-b, rgba(154, 134, 238, 0.24)) 0%,
+          color-mix(in srgb, var(--boring-glass-mesh-b, rgba(154, 134, 238, 0.24)) 38%, transparent) 48%,
+          transparent 74%),
+        radial-gradient(ellipse 68% 48% at 62% 96%,
+          color-mix(in srgb, var(--accent) 22%, transparent) 0%,
+          transparent 66%);
+    }
   }
   * { box-sizing: border-box; }
   /* The page gets longer and shorter as a service is chosen. The scroll
      bar's room is kept on both sides, so the column never moves. */
   html { scrollbar-gutter: stable both-edges; }
   body { font: 14px/1.6 "Segoe UI", system-ui, sans-serif; margin: 0;
-         background: var(--surface); color: var(--ink);
-         padding: 3em 1.5em; display: flex; justify-content: center; }
+         min-height: 100vh;
+         background-color: var(--surface); background-image: var(--glass-mesh);
+         background-attachment: fixed; color: var(--ink);
+         padding: 3em 1.5em; display: flex; justify-content: center;
+         align-items: flex-start; }
   .page { width: 46em; max-width: 100%; }
-  h1 { letter-spacing: -0.045em; font-weight: 550; line-height: 1.1;
-       margin: 0 0 0.3em; }
+  h1 { font-family: var(--boring-font-display, 'Boring Display',
+         'Sitka Display', Georgia, serif);
+       font-size: 2.75em; letter-spacing: -0.02em; font-weight: 400;
+       line-height: 1.08; margin: 0 0 0.25em; }
   h2 { font-size: 1rem; letter-spacing: -0.01em; margin: 0 0 0.8em; }
   .muted { color: var(--muted); }
   .eyebrow { text-transform: uppercase; letter-spacing: 0.16em;
              font-size: 10px; font-weight: 650; color: var(--accent);
              margin-bottom: 22px; }
-  .panel { border: 1px solid var(--line); background: var(--paper);
-           border-radius: 12px; padding: 1.3em 1.5em; margin: 0 0 1.2em; }
+  .panel { border: 1px solid var(--glass-line);
+           background-color: var(--glass-surface);
+           background-image: var(--glass-sheen);
+           backdrop-filter: var(--glass-blur);
+           border-radius: 12px; padding: 1.3em 1.5em; margin: 0 0 1.2em;
+           box-shadow: inset 0 1px 0 var(--glass-specular), var(--glass-shadow); }
   .field-row { display: block; margin: 0.6em 0; font-size: 13px;
                font-weight: 600; }
   input[type=text], input[type=password] {
@@ -91,17 +157,17 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     font-weight: 600; font-size: 13px; border: none; cursor: pointer;
     font-family: inherit; }
   .primary { background: var(--accent); color: var(--on-accent); }
-  .secondary { border: 1px solid var(--line); background: var(--paper);
+  .secondary { border: 1px solid var(--line); background: var(--glass-control);
                color: var(--ink); }
   .text-button { background: none; color: var(--accent); padding: 8px 0;
                  text-align: left; min-height: 0; }
   .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px;
              align-items: center; }
   /* 22px: a panel's 21px (1.5em) and its 1px edge, so the words line up. */
-  .information { padding: 16px 22px; background: var(--soft);
+  .information { padding: 16px 22px; background: var(--glass-soft);
                  border-radius: 8px; color: var(--ink); font-size: 13px;
                  line-height: 1.6; margin-top: 24px; }
-  .warning-note { background: var(--warning-soft); }
+  .warning-note { background: var(--glass-warning-soft); }
   /* Press and hover: colour and a small scale only, so input never waits. */
   .primary, .secondary, .text-button {
     transition: background-color 150ms ease-out, color 150ms ease-out,
@@ -117,12 +183,12 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .hidden { display: none; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden;
              clip-path: inset(50%); white-space: nowrap; }
-  #ask h1 { font-size: 34px; }
+  #ask h1 { font-size: 38px; }
   #ask .summary-source { border-bottom: 1px solid var(--line);
                           padding-bottom: 22px; margin-bottom: 26px; }
   #ask .summary-source p { font-size: 12px; color: var(--muted);
                             margin: 4px 0 0; }
-  #ask .summary-destination { background: var(--soft); padding: 20px;
+  #ask .summary-destination { background: var(--glass-soft); padding: 20px;
                                border-radius: 9px; margin: 24px 0; }
   #ask .summary-destination p { margin: 8px 0 0; font-size: 13px; }
   #summary { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 16px; }
@@ -132,8 +198,27 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     .primary, .secondary, .text-button { transition: none; }
     .primary:active, .secondary:active, .text-button:active { transform: none; }
   }
+  @media (prefers-reduced-transparency: reduce),
+         (prefers-contrast: more),
+         (forced-colors: active) {
+    :root {
+      --glass-mesh: none; --glass-sheen: none; --glass-blur: none;
+      --glass-surface: var(--paper); --glass-specular: transparent;
+      --glass-line: var(--line); --glass-soft: var(--soft);
+      --glass-warning-soft: var(--warning-soft); --glass-control: var(--paper);
+      --glass-shadow: 0 0 0 0 transparent;
+    }
+  }
+  @container style(--boring-glass: 0) {
+    body {
+      --glass-mesh: none; --glass-sheen: none; --glass-blur: none;
+      --glass-soft: var(--soft);
+      --glass-warning-soft: var(--warning-soft); --glass-control: var(--paper);
+      --glass-shadow: 0 0 0 0 transparent;
+    }
+  }
   @media (forced-colors: active) {
-    button, input, select { border: 1px solid ButtonText; }
+    .panel, button, input, select { border: 1px solid ButtonText; }
     .primary { background: Highlight; color: HighlightText; }
   }
 </style>
@@ -468,6 +553,28 @@ function keepUpToDate(state) {
   }
 }
 
+var colorSeq = 0;
+function refreshThemeColors() {
+  var seq = ++colorSeq;
+  var old = document.querySelector(
+      'link[rel="stylesheet"][href^="chrome://theme/colors.css"]');
+  if (!old || !old.parentNode) return;
+  var next = document.createElement('link');
+  next.rel = 'stylesheet';
+  next.href = 'chrome://theme/colors.css?sets=ui,chrome&v=' + seq;
+  next.onload = function() {
+    if (seq !== colorSeq) { next.remove(); return; }
+    var links = document.querySelectorAll(
+        'link[rel="stylesheet"][href^="chrome://theme/colors.css"]');
+    for (var i = 0; i < links.length; i++) {
+      if (links[i] !== next) links[i].remove();
+    }
+  };
+  next.onerror = function() { next.remove(); };
+  old.parentNode.insertBefore(next, old.nextSibling);
+}
+window.refreshThemeColors = refreshThemeColors;
+
 window.loadSettings = load;
 window.loadSummaryState = function(s) {
   showSummaryState(s);
@@ -478,10 +585,25 @@ chrome.send('getSummaryState');
 )SCRIPT";
 
 // Reads and writes the AI settings for the page.
-class AiMessageHandler : public content::WebUIMessageHandler {
+class AiMessageHandler : public content::WebUIMessageHandler,
+                         public content::WebContentsObserver {
  public:
   AiMessageHandler() = default;
   ~AiMessageHandler() override = default;
+
+  void OnJavascriptAllowed() override {
+    Observe(web_ui()->GetWebContents());
+  }
+
+  void OnJavascriptDisallowed() override {
+    Observe(nullptr);
+  }
+
+  void OnColorProviderChanged() override {
+    if (IsJavascriptAllowed()) {
+      CallJavascriptFunction("refreshThemeColors");
+    }
+  }
 
   void RegisterMessages() override {
     web_ui()->RegisterMessageCallback(

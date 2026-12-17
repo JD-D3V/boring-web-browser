@@ -73,6 +73,7 @@ constexpr base::TimeDelta kWhileLoading = base::Seconds(1);
 // The panel is one calm column. Every line starts 18 from the edge, as in our
 // other pop-ups: 6 around the rows, and 12 inside them for their hover.
 constexpr int kPanelWidth = 300;
+constexpr int kPanelCorner = boring_ui::kPopupCornerRadius;
 constexpr int kRowInset = 12;
 constexpr int kContentsInset = 18 - kRowInset;
 // The size of text in all our pop-ups: 13 on a 20 line.
@@ -152,7 +153,8 @@ views::LabelButton* AddActionRow(views::View* parent,
   row->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(6, kRowInset)));
   views::InkDrop::Get(row)->SetMode(views::InkDropHost::InkDropMode::ON);
   row->SetHasInkDropActionOnClick(true);
-  views::InstallRoundRectHighlightPathGenerator(row, gfx::Insets(), 6);
+  views::InstallRoundRectHighlightPathGenerator(
+      row, gfx::Insets(), boring_ui::kPopupRowRadius);
   return row;
 }
 
@@ -237,12 +239,15 @@ std::unique_ptr<views::View> MakeForgetConfirm(
   auto* layout = buttons->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 8));
   layout->set_main_axis_alignment(views::BoxLayout::MainAxisAlignment::kEnd);
-  buttons->AddChildView(
+  auto* cancel_button = buttons->AddChildView(
       std::make_unique<views::MdTextButton>(std::move(cancel), u"Cancel"));
-  buttons
-      ->AddChildView(
-          std::make_unique<views::MdTextButton>(std::move(forget), u"Forget"))
-      ->SetStyle(ui::ButtonStyle::kProminent);
+  cancel_button->SetCornerRadius(kButtonHeight / 2);
+  cancel_button->SetBgColorIdOverride(ui::kColorBubbleFooterBackground);
+  cancel_button->SetStrokeColorIdOverride(ui::kColorBubbleBorder);
+  auto* forget_button = buttons->AddChildView(
+      std::make_unique<views::MdTextButton>(std::move(forget), u"Forget"));
+  forget_button->SetStyle(ui::ButtonStyle::kProminent);
+  forget_button->SetCornerRadius(kButtonHeight / 2);
   for (views::View* button : buttons->children()) {
     button->SetPreferredSize(
         gfx::Size(button->GetPreferredSize().width(), kButtonHeight));
@@ -528,7 +533,8 @@ void BoringProtectionButton::ShowPanel() {
   panel_delegate_->SetShowTitle(false);
   panel_delegate_->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   panel_delegate_->SetEnableArrowKeyTraversal(true);
-  panel_delegate_->set_margins(gfx::Insets::TLBR(0, 0, 8, 0));
+  panel_delegate_->set_margins(gfx::Insets());
+  panel_delegate_->set_corner_radius(kPanelCorner);
   panel_delegate_->set_fixed_width(kPanelWidth);
   panel_delegate_->set_highlight_button_when_shown(true);
   // boring: test hook. A test window never has the keyboard, and a panel
@@ -543,9 +549,11 @@ void BoringProtectionButton::ShowPanel() {
   }
 
   auto contents = std::make_unique<views::View>();
+  contents->SetBackground(boring_ui::CreateSatinPopupBackground(
+      GetWidget(), ui::kColorBubbleBackground));
   contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical,
-      gfx::Insets::VH(0, kContentsInset), 2));
+      gfx::Insets::TLBR(0, kContentsInset, 8, kContentsInset), 2));
 
   auto* heading = contents->AddChildView(std::make_unique<views::Label>(
       std::u16string(panel_delegate_->GetWindowTitle())));

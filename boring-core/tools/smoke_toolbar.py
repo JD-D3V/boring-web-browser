@@ -276,10 +276,11 @@ def find(report, wanted):
 
 
 # Colours of the photographs (Window.dc.html TOKENS): the bar, the ok green
-# of the shield's tick, and the faint ink of a disabled arrow (ink3).
+# of the shield's tick, and the disabled arrow (p.ink at 60% light / 65% dark
+# composited over the toolbar so arrows stay legible over Desktop Acrylic).
 BAR_RGB = {"light": (255, 255, 255), "dark": (28, 28, 26)}
 OK_RGB = {"light": (26, 127, 85), "dark": (76, 195, 138)}
-FAINT_RGB = {"light": (170, 166, 157), "dark": (99, 97, 91)}
+FAINT_RGB = {"light": (121, 120, 119), "dark": (163, 163, 159)}
 TOOLBAR_HEIGHT = 50
 BOOKMARKS_HEIGHT = 32
 

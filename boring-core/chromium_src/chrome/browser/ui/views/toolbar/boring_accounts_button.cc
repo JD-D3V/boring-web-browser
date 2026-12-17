@@ -60,6 +60,7 @@
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/controls/label.h"
+#include "ui/views/controls/link.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/style/typography.h"
@@ -80,20 +81,22 @@ using boring::accounts::Provider;
 // Sizes from the compiled design (Window.dc.html, the avatar and the "Your
 // accounts" pop-up).
 constexpr int kPanelWidth = 360;
-constexpr int kPanelCorner = 12;
+constexpr int kPanelCorner = boring_ui::kPopupCornerRadius;
 constexpr int kButtonCircle = 24;
 constexpr int kButtonInitialSize = 12;
 constexpr int kRowCircle = 32;
 constexpr int kRowInitialSize = 13;
 constexpr int kLinkButton = 30;
 constexpr int kLinkIcon = 15;
-constexpr int kSmallCorner = 7;
+constexpr int kSmallCorner = kLinkButton / 2;
 constexpr int kAddButtonHeight = 32;
+constexpr int kAddButtonCorner = kAddButtonHeight / 2;
 
 constexpr char kTestSwitch[] = "boring-accounts-test";
 constexpr char kTestReport[] = "boring-accounts-test.txt";
 // Other has no page of its own to open: Settings asks for the addresses.
 constexpr char kAddOtherUrl[] = "chrome://settings/accounts?add=other";
+constexpr char kAccountsSettingsUrl[] = "chrome://settings/accounts";
 
 // Circles by position: the first account in the accent, then the tab group
 // colours, the drawn teal first, the rest in Chromium's order. No colour is
@@ -256,8 +259,10 @@ class RuleAbove : public views::Border {
   gfx::Size GetMinimumSize() const override { return gfx::Size(1, 1); }
 };
 
-// A 30px square with a 1px ring and a 15px glyph: Mail, Calendar, Files.
+// A 30px full-pill tonal icon button with a whisper hairline: Mail, Calendar,
+// Files.
 void AddLinkButton(views::View* parent,
+                   views::Widget* owner,
                    views::Button::PressedCallback callback,
                    const gfx::VectorIcon& icon,
                    const std::u16string& name) {
@@ -270,8 +275,8 @@ void AddLinkButton(views::View* parent,
   button->SetImageHorizontalAlignment(views::ImageButton::ALIGN_CENTER);
   button->SetImageVerticalAlignment(views::ImageButton::ALIGN_MIDDLE);
   button->SetPreferredSize(gfx::Size(kLinkButton, kLinkButton));
-  button->SetBorder(
-      views::CreateRoundedRectBorder(1, kSmallCorner, ui::kColorBubbleBorder));
+  button->SetBackground(
+      boring_ui::CreateTonalChipBackground(owner, -1.0f, 0x16));
   button->SetTooltipText(name);
   button->GetViewAccessibility().SetName(name);
   views::InkDrop::Get(button)->SetMode(views::InkDropHost::InkDropMode::ON);
@@ -279,8 +284,10 @@ void AddLinkButton(views::View* parent,
                                                 kSmallCorner);
 }
 
-// One of the six Add buttons: 32px high, a third of the row each.
+// One of the six Add provider chips: 32px high full-pill tonal chip, a third
+// of the row each.
 views::LabelButton* AddProviderButton(views::View* parent,
+                                      views::Widget* owner,
                                       views::Button::PressedCallback callback,
                                       const std::u16string& name) {
   auto* button = parent->AddChildView(
@@ -289,12 +296,12 @@ views::LabelButton* AddProviderButton(views::View* parent,
   // 13px in weight 500, as drawn.
   button->SetLabelStyle(views::style::STYLE_BODY_3_MEDIUM);
   button->SetPreferredSize(gfx::Size(1, kAddButtonHeight));
-  button->SetBorder(
-      views::CreateRoundedRectBorder(1, kSmallCorner, kColorBoringEdge));
+  button->SetBackground(
+      boring_ui::CreateTonalChipBackground(owner, -1.0f, 0x18));
   views::InkDrop::Get(button)->SetMode(views::InkDropHost::InkDropMode::ON);
   button->SetHasInkDropActionOnClick(true);
   views::InstallRoundRectHighlightPathGenerator(button, gfx::Insets(),
-                                                kSmallCorner);
+                                                kAddButtonCorner);
   return button;
 }
 
@@ -467,7 +474,10 @@ void BoringAccountsButton::ShowPanel() {
     panel_delegate_->set_close_on_deactivate(false);
   }
 
+  views::Widget* owner = anchor ? anchor->GetWidget() : nullptr;
   auto contents = std::make_unique<views::View>();
+  contents->SetBackground(boring_ui::CreateSatinPopupBackground(
+      owner, ui::kColorBubbleBackground));
   contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical));
 
@@ -513,12 +523,14 @@ void BoringAccountsButton::ShowPanel() {
       return base::BindRepeating(&BoringAccountsButton::OnOpenLink,
                                  base::Unretained(this), account.id, link);
     };
-    AddLinkButton(row, bind(Link::kMail), kBoringMailIcon, u"Mail");
+    AddLinkButton(row, owner, bind(Link::kMail), kBoringMailIcon, u"Mail");
     if (account.links.calendar.is_valid()) {
-      AddLinkButton(row, bind(Link::kCalendar), kBoringCalIcon, u"Calendar");
+      AddLinkButton(row, owner, bind(Link::kCalendar), kBoringCalIcon,
+                    u"Calendar");
     }
     if (account.links.files.is_valid()) {
-      AddLinkButton(row, bind(Link::kFiles), kBoringFolderIcon, u"Files");
+      AddLinkButton(row, owner, bind(Link::kFiles), kBoringFolderIcon,
+                    u"Files");
     }
   }
 
@@ -552,25 +564,40 @@ void BoringAccountsButton::ShowPanel() {
               views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 6));
       row_layout->SetDefaultFlex(1);
     }
-    AddProviderButton(grid_row, std::move(providers[i].second),
+    AddProviderButton(grid_row, owner, std::move(providers[i].second),
                       providers[i].first)
         ->SetEnabled(!full);
   }
   if (full) {
-    AddLabel(add,
+    auto* full_box = add->AddChildView(std::make_unique<views::View>());
+    full_box->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical, gfx::Insets(), 4));
+    AddLabel(full_box,
              u"You have 12 accounts. Remove one in Settings to add another.",
              12, gfx::Font::Weight::NORMAL, true)
         ->SetMultiLine(true);
+    auto* link_row = full_box->AddChildView(std::make_unique<views::View>());
+    link_row->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kHorizontal));
+    auto* manage = link_row->AddChildView(
+        std::make_unique<views::Link>(u"Manage in Settings"));
+    manage->SetFontList(Font(12, gfx::Font::Weight::MEDIUM));
+    manage->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    manage->SetCallback(base::BindRepeating(
+        [](BoringAccountsButton* self) {
+          self->ClosePanel();
+          self->OpenInNewTab(GURL(kAccountsSettingsUrl));
+        },
+        base::Unretained(this)));
   }
 
-  // The footer band, in the page colour, with the panel's bottom corners.
+  // The footer band, in the bubble footer colour, with the panel's bottom corners.
   auto* footer = contents->AddChildView(std::make_unique<views::View>());
   footer->SetBorder(std::make_unique<RuleAbove>());
   footer->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(10, 18)));
-  footer->SetBackground(views::CreateRoundedRectBackground(
-      kColorNewTabPageBackground,
-      gfx::RoundedCornersF(0, 0, kPanelCorner, kPanelCorner)));
+  footer->SetBackground(boring_ui::CreateSatinFooterBackground(
+      owner, gfx::RoundedCornersF(0, 0, kPanelCorner, kPanelCorner)));
   AddLabel(footer,
            u"You sign in on each company's own page. Boring Browser never "
            u"sees your password and sends nothing to us.",

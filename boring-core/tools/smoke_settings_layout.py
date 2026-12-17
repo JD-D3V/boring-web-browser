@@ -99,7 +99,7 @@ const rows = ['protectionDetailsRow', 'stopTakeoversToggle', 'noScamBypassToggle
 return {lines: rows.map(i => line(one('#' + i))), above: words(one('.boring-subline')).b};
 """,
     "appearance": r"""
-const ids = ['boringLookRow', 'boringAccentRow', 'earlierTabsToggle', 'bookmarksRow', 'toolbarRow'];
+const ids = ['boringLookRow', 'boringThemeColorRow', 'boringGradientRow', 'boringAccentRow', 'earlierTabsToggle', 'bookmarksRow', 'toolbarRow'];
 const mode = one('#colorSchemeModeRow'), title = mode.querySelector('.cui-title');
 return {
   lines: ids.map(i => line(one('#' + i))), look: words(one('#boringLookLabel')).t,
@@ -249,7 +249,7 @@ def judge_frame(width, got, short):
             )
         )
         e = got["entries"]
-        gaps = sorted({round(b[0] - a[1]) for a, b in zip(e, e[1:])})
+        gaps = sorted({round(b[0] - a[1]) for a, b in zip(e, e[1:], strict=False)})
         out.append(("the entries are evenly apart", gaps == [STRIP_GAP], gaps))
         above, below = e[0][2] - side[2], side[3] - e[0][3]
         out.append(

@@ -189,7 +189,7 @@
     overlay = document.createElement('div');
     overlay.setAttribute('aria-hidden','true');
     Object.assign(overlay.style,{position:'fixed',pointerEvents:'none',zIndex:'2147483647',
-      border:'3px solid #176b5b',borderRadius:'6px',boxSizing:'border-box'});
+      border:'3px solid #4f46e5',borderRadius:'6px',boxSizing:'border-box'});
     highlighted = {node:target.node,href:active.href};
     place(target.node);
     document.documentElement.append(overlay);

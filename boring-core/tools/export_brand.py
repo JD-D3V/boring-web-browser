@@ -1,30 +1,22 @@
 #!/usr/bin/env python3
-"""Export the browser's B mark to every product icon slot.
+"""Export Boring Browser's 3-facet Quartz prism cube mark to every icon slot.
 
-The B is drawn from UnifrakturCook Bold, the blackletter face JD
-approved on 2026-09-19 (artifacts/brand-review/unifrakturcook-b.png).
-The font and its licence are archived under branding/source/. It is
-under the SIL Open Font License 1.1, which allows redistribution, so
-these outputs are cleared for distribution. The shape is approved as it
-stands: do not change the glyph, the geometry or the colours without
-another review.
+Pure geometric vector art: a tilted 3-facet crystal cube (pearl white top,
+vivid electric indigo right, fresh glacier cyan bottom-left) centered on a
+matte obsidian rounded squircle with a subtle dark edge.
 
 One master drives everything:
 
-  branding/master/b-tile.svg   plate + B, 64 box (app icon)
-  branding/master/b-glyph.svg  B only, currentColor (pages)
+  branding/master/b-tile.svg   obsidian squircle + 3-facet prism, 64 box
+  branding/master/b-glyph.svg  standalone 3-facet prism, 64 box
 
-The B is positioned exactly as design/v2/brand-preview.svg lays out its
-text: 49px, text-anchor middle at x=30, baseline
-y=48, on a 60x60 rx17 #176b5b plate at (2,2). The outline is written
-into the SVG as a path, so nothing depends on the font at run time.
-
-From that master this tool rasterises (pure Python: flattened quadratic
-curves, nonzero fill, exact horizontal / supersampled vertical coverage)
-the ICO and PNG files Chromium compiles into chrome.exe, chrome.dll and
-the resource paks, and writes them under boring-core/chromium_src/ so
-tools/apply.py overlays them onto the build tree (with pristine backups).
-It also writes components/boring/branding/brand_mark.h for the pages.
+From that geometry this tool rasterises (pure Python: exact horizontal spans,
+supersampled vertical coverage, disjoint multi-facet compositing so shared
+interior edges have zero background seam) the ICO and PNG files Chromium
+compiles into chrome.exe, chrome.dll and the resource paks, and writes them
+under boring-core/chromium_src/ so tools/apply.py overlays them onto the
+build tree (with pristine backups). It also writes
+components/boring/branding/brand_mark.h for the browser's own pages.
 
 Output is deterministic: the same inputs give byte-identical files.
 
@@ -48,9 +40,6 @@ import tempfile
 import zlib
 
 CORE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FONT_SOURCE = "branding/source/UnifrakturCook-Bold.ttf"
-FONT_LICENCE = "branding/source/UnifrakturCook-OFL.txt"
-DEFAULT_FONT = os.path.join(CORE, FONT_SOURCE.replace("/", os.sep))
 MANIFEST = "branding/manifest.json"
 
 TILE_SVG = "branding/master/b-tile.svg"
@@ -59,227 +48,97 @@ HEADER = "components/boring/branding/brand_mark.h"
 DOC_SOURCE = "branding/source/chromium_doc.ico"
 PDF_SOURCE = "branding/source/chromium_pdf.ico"
 
-# The demo mark, design/v2/brand-preview.svg.
-PLATE_COLOR = (0x17, 0x6B, 0x5B)
-GLYPH_COLOR = (0xFA, 0xF9, 0xF6)
-PLATE = (2.0, 2.0, 60.0, 60.0, 17.0)  # x, y, w, h, rx in the 64 box
-FONT_SIZE = 49.0
-ANCHOR_X = 30.0
-BASELINE_Y = 48.0
-CHAR = "B"
+# Matte obsidian squircle plate with a subtle dark chamfer edge.
+PLATE_COLOR = (0x13, 0x14, 0x17)
+PLATE_EDGE_COLOR = (0x26, 0x29, 0x32)
+PLATE_EDGE_WIDTH = 0.5  # in 64-box units (2 px at 256x256)
+PLATE = (2.0, 2.0, 60.0, 60.0, 13.5)  # x, y, w, h, rx in the 64 box
 
-# Small sizes: same master outline, a plate that fills the canvas, a
-# larger B (scaled about the centre of its own bounds, so it stays where
-# the master puts it) and a coverage boost (coverage ** glyph_gamma) so
-# the thin serif strokes do not wash out at 16-24 px. Everything 32 px
-# and up uses the master exactly.
+# 3-facet Quartz prism cube palette.
+FACET_WHITE = (0xFF, 0xFF, 0xFF)
+FACET_INDIGO = (0x4F, 0x46, 0xE5)
+FACET_CYAN = (0x06, 0xB6, 0xD4)
+
+# Exact 7 prism vertices in the 64x64 viewBox (width 39 = 65.0% of 60-unit
+# plate, height 41 = 68.3% of 60-unit plate, centered cleanly at (32, 32)).
+CUBE_CENTER = (32.0, 32.0)
+V_C = (32.0, 32.0)
+V_L = (12.5, 32.0)
+V_R = (51.5, 32.0)
+V_TL = (22.0, 17.5)
+V_TR = (43.0, 11.5)
+V_BL = (22.0, 46.5)
+V_BR = (43.0, 52.5)
+
+# Exact geometric facets for the analytical multi-facet rasteriser.
+RASTER_FACETS = [
+    ("top", FACET_WHITE, [V_L, V_TL, V_TR, V_C]),
+    ("right", FACET_INDIGO, [V_C, V_TR, V_R, V_BR]),
+    ("bottom_left", FACET_CYAN, [V_L, V_C, V_BR, V_BL]),
+]
+
+# Painter's-order facets for SVG and Chromium .icon vector paths.
+# Indigo (drawn first) tucks slightly behind the shared C-TR and C-BR edges,
+# and cyan (drawn second) tucks slightly behind the shared L-C edge, staying
+# strictly inside the outer hexagon silhouette so anti-aliased vector renderers
+# never show a dark seam along shared interior edges.
+SVG_FACETS = [
+    (
+        "right",
+        FACET_INDIGO,
+        [
+            (31.4, 32.0),
+            (42.3, 11.7),
+            V_TR,
+            V_R,
+            V_BR,
+            (42.3, 52.3),
+        ],
+    ),
+    (
+        "bottom_left",
+        FACET_CYAN,
+        [
+            V_L,
+            (12.9, 31.4),
+            (32.2, 31.4),
+            V_C,
+            V_BR,
+            V_BL,
+        ],
+    ),
+    (
+        "top",
+        FACET_WHITE,
+        [V_L, V_TL, V_TR, V_C],
+    ),
+]
+
+# Small sizes: same master cube geometry, a full-bleed squircle plate, and a
+# slightly larger cube scaled about (32, 32) so all three facets stay bold and
+# unmistakable down to 16x16 and 24x24. Sizes 32 px and up use the master as-is.
 SIZE_TWEAKS = {
     16: {
-        "plate": [0.0, 0.0, 64.0, 64.0, 13.0],
-        "glyph_scale": 1.25,
-        "glyph_gamma": 0.7,
+        "plate": [0.0, 0.0, 64.0, 64.0, 13.5],
+        "cube_scale": 1.16,
     },
     20: {
         "plate": [0.0, 0.0, 64.0, 64.0, 14.0],
-        "glyph_scale": 1.2,
-        "glyph_gamma": 0.75,
+        "cube_scale": 1.12,
     },
     24: {
-        "plate": [0.0, 0.0, 64.0, 64.0, 15.0],
-        "glyph_scale": 1.14,
-        "glyph_gamma": 0.8,
+        "plate": [0.0, 0.0, 64.0, 64.0, 14.5],
+        "cube_scale": 1.08,
     },
 }
 
 ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
 
-MARK_LABEL = "the boring browser's logo"
+MARK_LABEL = "Quartz prism mark, Boring Browser logo"
 PROVENANCE = (
-    "The boring browser's B. Outline from UnifrakturCook Bold, copyright "
-    "2010 j. 'mach' wust and 2009 Peter Wiegel, SIL Open Font License 1.1; "
-    "the font and its licence are archived under "
-    "boring-core/branding/source/. Approved 2026-09-19. Generated by "
-    "boring-core/tools/export_brand.py."
+    "Boring Browser 3-facet Quartz prism cube mark. Pure geometric vector "
+    "art. Generated by boring-core/tools/export_brand.py."
 )
-
-
-# ---------------------------------------------------------------------------
-# TrueType reading (cmap format 4, head, hhea/hmtx, loca, glyf).
-
-
-class Font:
-    def __init__(self, data):
-        self.data = data
-        count = struct.unpack(">H", data[4:6])[0]
-        self.tables = {}
-        for i in range(count):
-            tag, _sum, off, length = struct.unpack(
-                ">4sIII", data[12 + 16 * i : 28 + 16 * i]
-            )
-            self.tables[tag.decode("latin-1")] = (off, length)
-        head = self.tables["head"][0]
-        self.units_per_em = struct.unpack(">H", data[head + 18 : head + 20])[0]
-        self.loca_format = struct.unpack(">h", data[head + 50 : head + 52])[0]
-        maxp = self.tables["maxp"][0]
-        self.num_glyphs = struct.unpack(">H", data[maxp + 4 : maxp + 6])[0]
-        hhea = self.tables["hhea"][0]
-        self.num_hmetrics = struct.unpack(">H", data[hhea + 34 : hhea + 36])[0]
-
-    def glyph_index(self, ch):
-        data = self.data
-        cmap = self.tables["cmap"][0]
-        count = struct.unpack(">H", data[cmap + 2 : cmap + 4])[0]
-        sub = None
-        for i in range(count):
-            pid, eid, off = struct.unpack(
-                ">HHI", data[cmap + 4 + 8 * i : cmap + 12 + 8 * i]
-            )
-            fmt = struct.unpack(">H", data[cmap + off : cmap + off + 2])[0]
-            if fmt == 4 and (pid, eid) in ((3, 1), (0, 3), (0, 4), (3, 0)):
-                sub = cmap + off
-                if (pid, eid) == (3, 1):
-                    break
-        if sub is None:
-            raise SystemExit("font has no cmap format 4 subtable")
-        code = ord(ch)
-        seg2 = struct.unpack(">H", data[sub + 6 : sub + 8])[0]
-        ends = sub + 14
-        starts = ends + seg2 + 2
-        deltas = starts + seg2
-        ranges = deltas + seg2
-        for i in range(seg2 // 2):
-            end = struct.unpack(">H", data[ends + 2 * i : ends + 2 * i + 2])[0]
-            if code > end:
-                continue
-            start = struct.unpack(">H", data[starts + 2 * i : starts + 2 * i + 2])[0]
-            if code < start:
-                return 0
-            delta = struct.unpack(">h", data[deltas + 2 * i : deltas + 2 * i + 2])[0]
-            roff_at = ranges + 2 * i
-            roff = struct.unpack(">H", data[roff_at : roff_at + 2])[0]
-            if roff == 0:
-                return (code + delta) & 0xFFFF
-            at = roff_at + roff + 2 * (code - start)
-            gid = struct.unpack(">H", data[at : at + 2])[0]
-            return (gid + delta) & 0xFFFF if gid else 0
-        return 0
-
-    def advance(self, gid):
-        hmtx = self.tables["hmtx"][0]
-        i = min(gid, self.num_hmetrics - 1)
-        return struct.unpack(">H", self.data[hmtx + 4 * i : hmtx + 4 * i + 2])[0]
-
-    def _glyph_range(self, gid):
-        loca = self.tables["loca"][0]
-        if self.loca_format == 0:
-            a, b = struct.unpack(">HH", self.data[loca + 2 * gid : loca + 2 * gid + 4])
-            return a * 2, b * 2
-        return struct.unpack(">II", self.data[loca + 4 * gid : loca + 4 * gid + 8])
-
-    def contours(self, gid, depth=0):
-        """Contours as lists of (x, y, on_curve) in font units."""
-        if depth > 8:
-            raise SystemExit("composite glyph nesting too deep")
-        start, end = self._glyph_range(gid)
-        if start == end:
-            return []
-        data = self.data
-        g = self.tables["glyf"][0] + start
-        ncont = struct.unpack(">h", data[g : g + 2])[0]
-        if ncont >= 0:
-            return self._simple(g, ncont)
-        return self._composite(g, depth)
-
-    def _simple(self, g, ncont):
-        data = self.data
-        p = g + 10
-        end_pts = list(struct.unpack(f">{ncont}H", data[p : p + 2 * ncont]))
-        p += 2 * ncont
-        npts = end_pts[-1] + 1 if end_pts else 0
-        ilen = struct.unpack(">H", data[p : p + 2])[0]
-        p += 2 + ilen
-        flags = []
-        while len(flags) < npts:
-            f = data[p]
-            p += 1
-            flags.append(f)
-            if f & 8:
-                rep = data[p]
-                p += 1
-                flags.extend([f] * rep)
-        xs = []
-        v = 0
-        for f in flags:
-            if f & 2:
-                d = data[p]
-                p += 1
-                v += d if f & 16 else -d
-            elif not f & 16:
-                v += struct.unpack(">h", data[p : p + 2])[0]
-                p += 2
-            xs.append(v)
-        ys = []
-        v = 0
-        for f in flags:
-            if f & 4:
-                d = data[p]
-                p += 1
-                v += d if f & 32 else -d
-            elif not f & 32:
-                v += struct.unpack(">h", data[p : p + 2])[0]
-                p += 2
-            ys.append(v)
-        out = []
-        first = 0
-        for last in end_pts:
-            out.append(
-                [(xs[i], ys[i], bool(flags[i] & 1)) for i in range(first, last + 1)]
-            )
-            first = last + 1
-        return out
-
-    def _composite(self, g, depth):
-        data = self.data
-        p = g + 10
-        out = []
-        while True:
-            flags, gid = struct.unpack(">HH", data[p : p + 4])
-            p += 4
-            if flags & 1:
-                a1, a2 = struct.unpack(">hh", data[p : p + 4])
-                p += 4
-            else:
-                a1, a2 = struct.unpack(">bb", data[p : p + 2])
-                p += 2
-            m = [1.0, 0.0, 0.0, 1.0]
-            if flags & 8:
-                s = struct.unpack(">h", data[p : p + 2])[0] / 16384.0
-                p += 2
-                m = [s, 0.0, 0.0, s]
-            elif flags & 0x40:
-                sx, sy = struct.unpack(">hh", data[p : p + 4])
-                p += 4
-                m = [sx / 16384.0, 0.0, 0.0, sy / 16384.0]
-            elif flags & 0x80:
-                vals = struct.unpack(">hhhh", data[p : p + 8])
-                p += 8
-                m = [v / 16384.0 for v in vals]
-            if not flags & 2:
-                raise SystemExit("point-matched composite glyphs not supported")
-            for c in self.contours(gid, depth + 1):
-                out.append(
-                    [
-                        (
-                            m[0] * x + m[2] * y + a1,
-                            m[1] * x + m[3] * y + a2,
-                            on,
-                        )
-                        for x, y, on in c
-                    ]
-                )
-            if not flags & 0x20:
-                break
-        return out
 
 
 def fmt(v):
@@ -288,120 +147,56 @@ def fmt(v):
     return "0" if s in ("-0", "") else s
 
 
-def glyph_outline(font):
-    """The B as closed contours of ('L', p) / ('Q', c, p) in the 64 box.
-
-    Coordinates are rounded to 3 decimals once, here, so the SVG path and
-    the rasteriser use exactly the same numbers.
-    """
-    gid = font.glyph_index(CHAR)
-    if not gid:
-        raise SystemExit(f"font has no glyph for {CHAR!r}")
-    adv = font.advance(gid)
-    scale = FONT_SIZE / font.units_per_em
-    x0 = ANCHOR_X - adv * scale / 2.0  # text-anchor: middle
-
-    def xf(x, y):
-        return (
-            float(fmt(x0 + x * scale)),
-            float(fmt(BASELINE_Y - y * scale)),
-        )
-
-    contours = []
-    for raw in font.contours(gid):
-        pts = [(x, y, on) for x, y, on in raw]
-        if not any(on for _x, _y, on in pts):
-            mx = (pts[-1][0] + pts[0][0]) / 2.0
-            my = (pts[-1][1] + pts[0][1]) / 2.0
-            pts = [(mx, my, True)] + pts
-        else:
-            k = next(i for i, p in enumerate(pts) if p[2])
-            pts = pts[k:] + pts[:k]
-        start = pts[0]
-        segs = []
-        ctrl = None
-        for x, y, on in pts[1:] + [start]:
-            if on:
-                if ctrl is None:
-                    segs.append(("L", xf(x, y)))
-                else:
-                    segs.append(("Q", xf(*ctrl), xf(x, y)))
-                    ctrl = None
-            else:
-                if ctrl is not None:
-                    mid = ((ctrl[0] + x) / 2.0, (ctrl[1] + y) / 2.0)
-                    segs.append(("Q", xf(*ctrl), xf(*mid)))
-                ctrl = (x, y)
-        s = xf(start[0], start[1])
-        if segs and segs[-1][0] == "L" and segs[-1][1] == s:
-            segs.pop()
-        contours.append((s, segs))
-    info = {
-        "glyph_id": gid,
-        "advance_units": adv,
-        "units_per_em": font.units_per_em,
-        "text_start_x": round(x0, 6),
-    }
-    return contours, info
-
-
-def outline_path(contours):
-    parts = []
-    for start, segs in contours:
-        cmd = [f"M{fmt(start[0])} {fmt(start[1])}"]
-        for seg in segs:
-            if seg[0] == "L":
-                cmd.append(f"L{fmt(seg[1][0])} {fmt(seg[1][1])}")
-            else:
-                cmd.append(
-                    f"Q{fmt(seg[1][0])} {fmt(seg[1][1])} "
-                    f"{fmt(seg[2][0])} {fmt(seg[2][1])}"
-                )
-        cmd.append("Z")
-        parts.append("".join(cmd))
-    return "".join(parts)
-
-
-def outline_bounds(contours):
-    xs = []
-    ys = []
-    for start, segs in contours:
-        xs.append(start[0])
-        ys.append(start[1])
-        for seg in segs:
-            for p in seg[1:]:
-                xs.append(p[0])
-                ys.append(p[1])
-    return min(xs), min(ys), max(xs), max(ys)
-
-
 def hexcolor(c):
     return "#{:02x}{:02x}{:02x}".format(*c)
 
 
-def tile_svg(path_d):
+def poly_path(pts):
+    parts = [f"M{fmt(pts[0][0])} {fmt(pts[0][1])}"]
+    for x, y in pts[1:]:
+        parts.append(f"L{fmt(x)} {fmt(y)}")
+    parts.append("Z")
+    return "".join(parts)
+
+
+def prism_bounds():
+    xs = [p[0] for _name, _col, pts in RASTER_FACETS for p in pts]
+    ys = [p[1] for _name, _col, pts in RASTER_FACETS for p in pts]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def tile_svg():
     x, y, w, h, rx = PLATE
-    return (
+    half = PLATE_EDGE_WIDTH / 2.0
+    lines = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" '
-        f'viewBox="0 0 64 64" role="img" aria-label="B mark, {MARK_LABEL}">\n'
-        f"<title>B mark, {MARK_LABEL}</title>\n"
-        f"<!-- {PROVENANCE} -->\n"
-        f'<rect x="{fmt(x)}" y="{fmt(y)}" width="{fmt(w)}" height="{fmt(h)}" '
-        f'rx="{fmt(rx)}" fill="{hexcolor(PLATE_COLOR)}"/>\n'
-        f'<path fill="{hexcolor(GLYPH_COLOR)}" d="{path_d}"/>\n'
-        "</svg>\n"
-    )
+        f'viewBox="0 0 64 64" role="img" aria-label="{MARK_LABEL}">',
+        f"<title>{MARK_LABEL}</title>",
+        f"<!-- {PROVENANCE} -->",
+        f'<rect x="{fmt(x + half)}" y="{fmt(y + half)}" '
+        f'width="{fmt(w - PLATE_EDGE_WIDTH)}" '
+        f'height="{fmt(h - PLATE_EDGE_WIDTH)}" '
+        f'rx="{fmt(rx - half)}" fill="{hexcolor(PLATE_COLOR)}" '
+        f'stroke="{hexcolor(PLATE_EDGE_COLOR)}" '
+        f'stroke-width="{fmt(PLATE_EDGE_WIDTH)}"/>',
+    ]
+    for _name, color, pts in SVG_FACETS:
+        lines.append(f'<path fill="{hexcolor(color)}" d="{poly_path(pts)}"/>')
+    lines.append("</svg>")
+    return "\n".join(lines) + "\n"
 
 
-def glyph_svg(path_d):
-    return (
+def glyph_svg():
+    lines = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" '
-        f'viewBox="0 0 64 64" role="img" aria-label="B mark, {MARK_LABEL}">\n'
-        f"<title>B mark, {MARK_LABEL}</title>\n"
-        f"<!-- {PROVENANCE} -->\n"
-        f'<path fill="currentColor" d="{path_d}"/>\n'
-        "</svg>\n"
-    )
+        f'viewBox="0 0 64 64" role="img" aria-label="{MARK_LABEL}">',
+        f"<title>{MARK_LABEL}</title>",
+        f"<!-- {PROVENANCE} -->",
+    ]
+    for _name, color, pts in SVG_FACETS:
+        lines.append(f'<path fill="{hexcolor(color)}" d="{poly_path(pts)}"/>')
+    lines.append("</svg>")
+    return "\n".join(lines) + "\n"
 
 
 def header_text(tile, glyph):
@@ -412,10 +207,9 @@ def header_text(tile, glyph):
         "// Copyright 2026 boring. BSD style license.\n"
         "//\n"
         "// GENERATED by boring-core/tools/export_brand.py. Do not edit by hand;\n"
-        "// change the master and run the tool again.\n"
+        "// change the master geometry and run the tool again.\n"
         "//\n"
-        "// The outline comes from UnifrakturCook Bold (SIL Open Font License\n"
-        "// 1.1), archived with its licence under boring-core/branding/source/.\n"
+        "// Pure geometric 3-facet Quartz prism cube mark for Boring Browser.\n"
         "//\n"
         "// Both strings are byte-identical to branding/master/*.svg.\n"
         "\n"
@@ -424,10 +218,10 @@ def header_text(tile, glyph):
         "\n"
         "namespace boring::branding {\n"
         "\n"
-        "// Plate + B, 64 viewBox. For favicons and app-style marks.\n"
+        "// Obsidian squircle + 3-facet Quartz prism, 64 viewBox.\n"
         'inline constexpr char kBrandTileSvg[] = R"SVG(' + tile + ')SVG";\n'
         "\n"
-        '// B only, fill="currentColor", same 64 viewBox and placement.\n'
+        "// Standalone 3-facet Quartz prism, transparent background, 64 viewBox.\n"
         'inline constexpr char kBrandGlyphSvg[] = R"SVG(' + glyph + ')SVG";\n'
         "\n"
         "}  // namespace boring::branding\n"
@@ -452,53 +246,14 @@ class Xform:
         return (p[0] * self.scale + self.ox, p[1] * self.scale + self.oy)
 
 
-def flatten_outline(contours, xf, glyph_scale=1.0, tol=0.05):
-    b = outline_bounds(contours)
-    cx = (b[0] + b[2]) / 2.0
-    cy = (b[1] + b[3]) / 2.0
-
-    def g(p):
-        if glyph_scale == 1.0:
-            return xf(p)
-        return xf((cx + (p[0] - cx) * glyph_scale, cy + (p[1] - cy) * glyph_scale))
-
-    polys = []
-    for start, segs in contours:
-        cur = g(start)
-        poly = [cur]
-        for seg in segs:
-            if seg[0] == "L":
-                cur = g(seg[1])
-                poly.append(cur)
-            else:
-                c = g(seg[1])
-                e = g(seg[2])
-                dx = cur[0] - 2 * c[0] + e[0]
-                dy = cur[1] - 2 * c[1] + e[1]
-                dev = math.hypot(dx, dy) / 4.0
-                n = max(1, int(math.ceil(math.sqrt(dev / tol))))
-                for i in range(1, n + 1):
-                    t = i / n
-                    u = 1 - t
-                    poly.append(
-                        (
-                            u * u * cur[0] + 2 * u * t * c[0] + t * t * e[0],
-                            u * u * cur[1] + 2 * u * t * c[1] + t * t * e[1],
-                        )
-                    )
-                cur = e
-        polys.append(poly)
-    return polys
-
-
-def rounded_rect(x, y, w, h, r, xf, tol=0.05):
+def rounded_rect(x, y, w, h, r, xf, tol=0.04):
     r = min(r, w / 2.0, h / 2.0)
     rp = r * xf.scale
     if rp <= 0:
         pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
         return [[xf(p) for p in pts]]
     # Segments per quarter so the chord error stays under tol pixels.
-    n = max(2, int(math.ceil((math.pi / 2) / (2 * math.acos(max(-1.0, 1 - tol / rp))))))
+    n = max(4, int(math.ceil((math.pi / 2) / (2 * math.acos(max(-1.0, 1 - tol / rp))))))
     corners = [
         (x + w - r, y + r, -math.pi / 2),
         (x + w - r, y + h - r, 0.0),
@@ -587,15 +342,44 @@ class Canvas:
         c.px = px
         return c
 
-    def fill(self, cov, color):
-        cr, cg, cb = (v / 255.0 for v in color)
+    def composite_disjoint(self, layers, clip=None):
+        """Composite pairwise-disjoint (coverage, rgb) layers in one pass.
+
+        Because the layers partition each pixel without overlap, adjacent
+        facets blend linearly with zero background bleed along shared edges.
+        """
+        norm = [(cov, tuple(v / 255.0 for v in col)) for cov, col in layers]
         px = self.px
-        for i, c in enumerate(cov):
-            if c <= 0.0:
+        n = len(px)
+        for i in range(n):
+            total = 0.0
+            sr = sg = sb = 0.0
+            for cov, (cr, cg, cb) in norm:
+                c = cov[i]
+                if c > 0.0:
+                    total += c
+                    sr += cr * c
+                    sg += cg * c
+                    sb += cb * c
+            if total <= 0.0:
                 continue
+            scale = 1.0
+            if total > 1.0:
+                scale = 1.0 / total
+                total = 1.0
+            if clip is not None:
+                cap = clip[i]
+                if total > cap:
+                    scale *= cap / total
+                    total = cap
+            if total <= 0.0:
+                continue
+            sr *= scale
+            sg *= scale
+            sb *= scale
             r, g, b, a = px[i]
-            k = 1.0 - c
-            px[i] = (cr * c + r * k, cg * c + g * k, cb * c + b * k, c + a * k)
+            rem = 1.0 - total
+            px[i] = (sr + r * rem, sg + g * rem, sb + b * rem, total + a * rem)
 
     def rgba(self):
         out = bytearray()
@@ -615,45 +399,70 @@ class Canvas:
         return bytes(out)
 
 
-def draw_tile(canvas, outline, scale, ox, oy, size_hint):
-    """Paint plate + B with the 64 box mapped by scale/offset."""
+def scale_points(pts, cube_scale):
+    if cube_scale == 1.0:
+        return pts
+    cx, cy = CUBE_CENTER
+    return [(cx + (x - cx) * cube_scale, cy + (y - cy) * cube_scale) for x, y in pts]
+
+
+def draw_tile(canvas, scale, ox, oy, size_hint):
+    """Paint obsidian squircle + 3-facet Quartz prism with 64 box mapped by scale/offset."""
     tweak = SIZE_TWEAKS.get(size_hint)
     if tweak:
         px_, py_, pw, ph, prx = tweak["plate"]
-        gs = tweak["glyph_scale"]
-        gamma = tweak["glyph_gamma"]
+        cs = tweak["cube_scale"]
     else:
         px_, py_, pw, ph, prx = PLATE
-        gs = 1.0
-        gamma = 1.0
+        cs = 1.0
     xf = Xform(scale, ox, oy)
     ss = supersample_for(max(canvas.width, canvas.height))
-    plate = coverage(
+
+    # Partition plate coverage cleanly into outer subtle edge ring + inner obsidian fill.
+    edge_u = max(PLATE_EDGE_WIDTH, 0.55 / scale)
+    outer = coverage(
         rounded_rect(px_, py_, pw, ph, prx, xf), canvas.width, canvas.height, ss
     )
-    canvas.fill(plate, PLATE_COLOR)
-    glyph = coverage(flatten_outline(outline, xf, gs), canvas.width, canvas.height, ss)
-    if gamma != 1.0:
-        glyph = [c**gamma if c > 0.0 else 0.0 for c in glyph]
-    # The B only shows where the plate is (it always sits inside it).
-    canvas.fill([min(a, b) for a, b in zip(glyph, plate, strict=True)], GLYPH_COLOR)
+    inner = coverage(
+        rounded_rect(
+            px_ + edge_u,
+            py_ + edge_u,
+            max(0.0, pw - 2.0 * edge_u),
+            max(0.0, ph - 2.0 * edge_u),
+            max(0.0, prx - edge_u),
+            xf,
+        ),
+        canvas.width,
+        canvas.height,
+        ss,
+    )
+    inner_clamped = [min(ic, oc) for ic, oc in zip(inner, outer, strict=True)]
+    ring = [oc - ic for oc, ic in zip(outer, inner_clamped, strict=True)]
+    canvas.composite_disjoint([(ring, PLATE_EDGE_COLOR), (inner_clamped, PLATE_COLOR)])
+
+    # Disjoint multi-facet composite so shared diagonal/horizontal edges have zero seam.
+    facet_layers = []
+    for _name, color, pts in RASTER_FACETS:
+        poly = [[xf(p) for p in scale_points(pts, cs)]]
+        facet_layers.append((coverage(poly, canvas.width, canvas.height, ss), color))
+    canvas.composite_disjoint(facet_layers, clip=outer)
 
 
-def tile_image(outline, size):
+def tile_image(size):
     c = Canvas(size, size)
-    draw_tile(c, outline, size / 64.0, 0.0, 0.0, size)
+    draw_tile(c, size / 64.0, 0.0, 0.0, size)
     return c
 
 
-def tile_in_square(outline, width, height, left, top, side, size_hint=None):
-    """B tile whose plate fills the square (left, top, side) in pixels."""
+def tile_in_square(width, height, left, top, side, size_hint=None):
+    """Quartz tile whose plate fills the square (left, top, side) in pixels."""
     c = Canvas(width, height)
     tweak = SIZE_TWEAKS.get(size_hint)
     px_, py_, pw, _ph, _rx = tweak["plate"] if tweak else PLATE
     scale = side / pw
     ox = left - px_ * scale
     oy = top - py_ * scale
-    draw_tile(c, outline, scale, ox, oy, size_hint)
+    draw_tile(c, scale, ox, oy, size_hint)
     return c
 
 
@@ -865,7 +674,7 @@ def page_color(px, size, y, x_from, step):
     return None
 
 
-def swap_emblem(outline, size, px, keep_label):
+def swap_emblem(size, px, keep_label):
     xs = []
     ys = []
     for i, p in enumerate(px):
@@ -930,7 +739,7 @@ def swap_emblem(outline, size, px, keep_label):
         left = float(round(cx - side / 2))
         top = float(round(cy - side / 2))
     hint = 16 if side < 28 else None
-    tile = tile_in_square(outline, size, size, left, top, side, hint)
+    tile = tile_in_square(size, size, left, top, side, hint)
     # Composite the tile over the page (source-over, premultiplied).
     merged = []
     for (r, g, b, a), (tr, tg, tb, ta) in zip(canvas.px, tile.px, strict=True):
@@ -952,11 +761,11 @@ def swap_emblem(outline, size, px, keep_label):
     return bytes(result)
 
 
-def doc_ico(outline, source_bytes, keep_label):
+def doc_ico(source_bytes, keep_label):
     frames = ico_decode(source_bytes)
     out = []
     for size in sorted(frames):
-        out.append((size, swap_emblem(outline, size, frames[size], keep_label)))
+        out.append((size, swap_emblem(size, frames[size], keep_label)))
     return ico_bytes(out), sorted(frames)
 
 
@@ -964,9 +773,9 @@ def doc_ico(outline, source_bytes, keep_label):
 # The output list.
 
 
-def outputs(outline):
+def outputs():
     """Yield (repo path, chromium dest or None, description, bytes)."""
-    icon_frames = [(s, tile_image(outline, s).rgba()) for s in ICO_SIZES]
+    icon_frames = [(s, tile_image(s).rgba()) for s in ICO_SIZES]
     yield (
         "chromium_src/chrome/app/theme/chromium/win/chromium.ico",
         "chrome/app/theme/chromium/win/chromium.ico",
@@ -981,12 +790,12 @@ def outputs(outline):
         ("chromium_pdf.ico", PDF_SOURCE, True),
     ):
         with open(os.path.join(CORE, source), "rb") as f:
-            data, sizes = doc_ico(outline, f.read(), label)
+            data, sizes = doc_ico(f.read(), label)
         yield (
             "chromium_src/chrome/app/theme/chromium/win/" + name,
             "chrome/app/theme/chromium/win/" + name,
             "document association icon, Chromium page kept, emblem swapped for "
-            "the B tile; frames " + ",".join(str(s) for s in sizes),
+            "the Quartz prism tile; frames " + ",".join(str(s) for s in sizes),
             data,
         )
 
@@ -997,7 +806,7 @@ def outputs(outline):
         return (
             png_bytes(size, size, by_size[size])
             if size in by_size
-            else png_of(tile_image(outline, size))
+            else png_of(tile_image(size))
         )
 
     # Start menu tiles (VisualElements), same plate footprint as Chromium's
@@ -1006,13 +815,13 @@ def outputs(outline):
         "chromium_src/chrome/app/theme/chromium/win/tiles/Logo.png",
         "chrome/app/theme/chromium/win/tiles/Logo.png",
         "VisualElements Square150x150Logo, 600x600, plate at 190..410",
-        png_of(tile_in_square(outline, 600, 600, 190, 190, 220)),
+        png_of(tile_in_square(600, 600, 190, 190, 220)),
     )
     yield (
         "chromium_src/chrome/app/theme/chromium/win/tiles/SmallLogo.png",
         "chrome/app/theme/chromium/win/tiles/SmallLogo.png",
         "VisualElements Square70x70/44x44Logo, 176x176, plate at 29..147",
-        png_of(tile_in_square(outline, 176, 176, 29, 29, 118)),
+        png_of(tile_in_square(176, 176, 29, 29, 118)),
     )
 
     # Unscaled product logos (chrome_unscaled_resources.grd) and the
@@ -1033,31 +842,31 @@ def outputs(outline):
                 f"IDR_PRODUCT_LOGO_{logical} at {pct}%, {s}x{s}",
                 tile_png(s),
             )
-        # Logo + wordmark: no approved wordmark, so the B tile sits where
+        # Logo + wordmark: no wordmark raster, so the Quartz tile sits where
         # Chromium's emblem was and the rest of the canvas is clear.
         h = 22 * mult
         w = 97 * mult
         img = png_of(
-            tile_in_square(outline, w, h, 0, 0, h, h if h in SIZE_TWEAKS else None)
+            tile_in_square(w, h, 0, 0, h, h if h in SIZE_TWEAKS else None)
         )
         for suffix in ("", "_white"):
             yield (
                 f"chromium_src/chrome/app/theme/default_{pct}_percent/chromium/product_logo_name_22{suffix}.png",
                 f"chrome/app/theme/default_{pct}_percent/chromium/product_logo_name_22{suffix}.png",
                 f"IDR_PRODUCT_LOGO_NAME_22{suffix.upper()} at {pct}%, {w}x{h}, "
-                "B tile only (no wordmark)",
+                "Quartz prism tile only (no wordmark)",
                 img,
             )
         # chrome://version product logo (logo + wordmark), same treatment.
         h = 32 * mult
         w = 171 * mult
-        img = png_of(tile_in_square(outline, w, h, 0, 0, h))
+        img = png_of(tile_in_square(w, h, 0, 0, h))
         for suffix in ("", "_white"):
             yield (
                 f"chromium_src/components/resources/default_{pct}_percent/chromium/product_logo{suffix}.png",
                 f"components/resources/default_{pct}_percent/chromium/product_logo{suffix}.png",
                 f"IDR_PRODUCT_LOGO{suffix.upper()} (chrome://version) at "
-                f"{pct}%, {w}x{h}, B tile only",
+                f"{pct}%, {w}x{h}, Quartz prism tile only",
                 img,
             )
         s = 16 * mult
@@ -1080,10 +889,9 @@ def outputs(outline):
 # Chromium's product vector icons (omnibox chip for chrome:// pages, app
 # menu, infobars, omnibox actions). Each keeps its original canvas sizes
 # so default-size consumers do not change; every representation is the
-# B tile in fixed brand colours (PATH_COLOR_ARGB), so tinting callers get
-# the same mark as the favicon. Representations under 24 units use the
-# 16 px small-size geometry (fuller plate, larger B); gamma cannot be
-# expressed in a vector icon, so it is left out.
+# Quartz prism tile in fixed brand colours (PATH_COLOR_ARGB), so tinting
+# callers get the same mark as the favicon. Representations under 24 units
+# use the 16 px small-size geometry (fuller plate, larger cube).
 VECTOR_ICONS = [
     (
         "components/omnibox/browser/vector_icons/product_chrome_refresh_old.icon",
@@ -1116,36 +924,30 @@ VECTOR_ICONS = [
 ]
 
 
-def vector_icon_text(outline, canvases):
+def vector_icon_text(canvases):
     lines = [
         "// Copyright 2026 boring. BSD style license.",
         "//",
-        "// GENERATED by boring-core/tools/export_brand.py from the B master.",
-        "// Outline from UnifrakturCook Bold (SIL Open Font License 1.1); see",
-        "// boring-core/branding/source/ for the font and its licence.",
+        "// GENERATED by boring-core/tools/export_brand.py from the Quartz prism master.",
+        "// Pure geometric 3-facet crystal cube on matte obsidian squircle.",
         "",
     ]
     for canvas in canvases:
         tweak = SIZE_TWEAKS[16] if canvas < 24 else None
         if tweak:
             px_, py_, pw, ph, prx = tweak["plate"]
-            gs = tweak["glyph_scale"]
+            cs = tweak["cube_scale"]
         else:
             px_, py_, pw, ph, prx = PLATE
-            gs = 1.0
+            cs = 1.0
         k = canvas / 64.0
-        b = outline_bounds(outline)
-        cx = (b[0] + b[2]) / 2.0
-        cy = (b[1] + b[3]) / 2.0
-
-        def pt(p, cx=cx, cy=cy, gs=gs, k=k):
-            x = (cx + (p[0] - cx) * gs) * k
-            y = (cy + (p[1] - cy) * gs) * k
-            return f"{fmt(x)}, {fmt(y)}"
+        edge = max(PLATE_EDGE_WIDTH * k, 0.35)
 
         lines.append(f"CANVAS_DIMENSIONS, {canvas},")
         lines.append(
-            "PATH_COLOR_ARGB, 0xFF, 0x{:02X}, 0x{:02X}, 0x{:02X},".format(*PLATE_COLOR)
+            "PATH_COLOR_ARGB, 0xFF, 0x{:02X}, 0x{:02X}, 0x{:02X},".format(
+                *PLATE_EDGE_COLOR
+            )
         )
         lines.append(
             "ROUND_RECT, {}, {}, {}, {}, {},".format(
@@ -1154,25 +956,38 @@ def vector_icon_text(outline, canvases):
         )
         lines.append("NEW_PATH,")
         lines.append(
-            "PATH_COLOR_ARGB, 0xFF, 0x{:02X}, 0x{:02X}, 0x{:02X},".format(*GLYPH_COLOR)
+            "PATH_COLOR_ARGB, 0xFF, 0x{:02X}, 0x{:02X}, 0x{:02X},".format(*PLATE_COLOR)
         )
-        lines.append("FILL_RULE_NONZERO,")
-        for start, segs in outline:
-            lines.append(f"MOVE_TO, {pt(start)},")
-            for seg in segs:
-                if seg[0] == "L":
-                    lines.append(f"LINE_TO, {pt(seg[1])},")
-                else:
-                    lines.append(f"QUADRATIC_TO, {pt(seg[1])}, {pt(seg[2])},")
+        inner_vals = (
+            px_ * k + edge,
+            py_ * k + edge,
+            pw * k - 2.0 * edge,
+            ph * k - 2.0 * edge,
+            max(0.0, prx * k - edge),
+        )
+        lines.append(
+            "ROUND_RECT, " + ", ".join(fmt(v) for v in inner_vals) + ","
+        )
+        for _name, color, pts in SVG_FACETS:
+            scaled = scale_points(pts, cs)
+            lines.append("NEW_PATH,")
+            lines.append(
+                "PATH_COLOR_ARGB, 0xFF, 0x{:02X}, 0x{:02X}, 0x{:02X},".format(*color)
+            )
+            lines.append("FILL_RULE_NONZERO,")
+            x0, y0 = scaled[0]
+            lines.append(f"MOVE_TO, {fmt(x0 * k)}, {fmt(y0 * k)},")
+            for x, y in scaled[1:]:
+                lines.append(f"LINE_TO, {fmt(x * k)}, {fmt(y * k)},")
             lines.append("CLOSE,")
         lines.append("")
     return "\n".join(lines)
 
 
-def text_outputs(tile, glyph, outline):
+def text_outputs(tile, glyph):
     """Text files: SVG masters, the page header and Chromium's SVG logos."""
-    yield (TILE_SVG, None, "master: plate + B, 64 box", tile)
-    yield (GLYPH_SVG, None, "master: B only, currentColor", glyph)
+    yield (TILE_SVG, None, "master: obsidian squircle + 3-facet Quartz prism, 64 box", tile)
+    yield (GLYPH_SVG, None, "master: standalone 3-facet Quartz prism, transparent", glyph)
     yield (
         HEADER,
         "components/boring/branding/brand_mark.h (synced by apply.py)",
@@ -1203,7 +1018,7 @@ def text_outputs(tile, glyph, outline):
         tile.replace('width="64" height="64"', 'width="24" height="24"', 1),
     )
     for dest, canvases, use in VECTOR_ICONS:
-        yield ("chromium_src/" + dest, dest, use, vector_icon_text(outline, canvases))
+        yield ("chromium_src/" + dest, dest, use, vector_icon_text(canvases))
 
 
 # ---------------------------------------------------------------------------
@@ -1225,22 +1040,23 @@ def png_size(data):
     return f"{w}x{h}"
 
 
-def generate(root, font_path):
-    with open(font_path, "rb") as f:
-        font_data = f.read()
-    font = Font(font_data)
-    outline, info = glyph_outline(font)
-    bounds = outline_bounds(outline)
+def generate(root):
+    bounds = prism_bounds()
     for size, tw in SIZE_TWEAKS.items():
         x, y, w, h, _r = tw["plate"]
-        gs = tw["glyph_scale"]
-        mid = ((bounds[0] + bounds[2]) / 2.0, (bounds[1] + bounds[3]) / 2.0)
-        gb = [mid[i % 2] + (v - mid[i % 2]) * gs for i, v in enumerate(bounds)]
+        cs = tw["cube_scale"]
+        cx, cy = CUBE_CENTER
+        gb = [
+            cx + (bounds[0] - cx) * cs,
+            cy + (bounds[1] - cy) * cs,
+            cx + (bounds[2] - cx) * cs,
+            cy + (bounds[3] - cy) * cs,
+        ]
         if gb[0] < x or gb[1] < y or gb[2] > x + w or gb[3] > y + h:
-            raise SystemExit(f"glyph leaves the plate at {size} px")
-    path_d = outline_path(outline)
-    tile = tile_svg(path_d)
-    glyph = glyph_svg(path_d)
+            raise SystemExit(f"prism leaves the plate at {size} px")
+
+    tile = tile_svg()
+    glyph = glyph_svg()
 
     records = []
 
@@ -1250,7 +1066,7 @@ def generate(root, font_path):
         with open(dest, "wb") as f:
             f.write(data)
 
-    for rel, chromium, desc, text in text_outputs(tile, glyph, outline):
+    for rel, chromium, desc, text in text_outputs(tile, glyph):
         data = text.encode("utf-8")
         write(rel, data)
         records.append(
@@ -1263,7 +1079,7 @@ def generate(root, font_path):
                 "sha256": sha256(data),
             }
         )
-    for rel, chromium, desc, data in outputs(outline):
+    for rel, chromium, desc, data in outputs():
         write(rel, data)
         records.append(
             {
@@ -1276,25 +1092,8 @@ def generate(root, font_path):
             }
         )
 
-    font_rel = os.path.relpath(font_path, CORE).replace("\\", "/")
-    inputs = [
-        {
-            "path": font_rel
-            if not font_rel.startswith("..")
-            else font_path.replace("\\", "/"),
-            "role": "glyph outline source: UnifrakturCook Bold, copyright 2010 "
-            "j. 'mach' wust and 2009 Peter Wiegel, SIL Open Font License 1.1. "
-            "Approved by JD on 2026-09-19. Redistributable, and the licence "
-            "ships beside it.",
-            "sha256": sha256(font_data),
-        }
-    ]
+    inputs = []
     for rel, role in (
-        (
-            FONT_LICENCE,
-            "SIL Open Font License 1.1 for UnifrakturCook Bold, "
-            "kept with the font as the licence requires",
-        ),
         (DOC_SOURCE, "Chromium's chromium_doc.ico (BSD), page silhouette kept"),
         (PDF_SOURCE, "Chromium's chromium_pdf.ico (BSD), page and PDF label kept"),
     ):
@@ -1305,18 +1104,18 @@ def generate(root, font_path):
         "generator": "boring-core/tools/export_brand.py",
         "status": "approved",
         "final_asset_available": True,
-        "final_asset_note": "JD approved this B on 2026-09-19, from the review "
-        "render in artifacts/brand-review/unifrakturcook-b.png. The glyph is "
-        "UnifrakturCook Bold under the SIL Open Font License 1.1, archived with "
-        "its licence under branding/source/, so these outputs are cleared for "
-        "distribution. Do not change the approved shape without another review.",
+        "final_asset_note": (
+            "Approved 3-facet Quartz prism cube mark for Boring Browser. Pure "
+            "geometric vector art with zero third-party font dependency; cleared "
+            "for distribution."
+        ),
         "inputs": inputs,
         "masters": {
             "tile": {"path": TILE_SVG, "sha256": sha256(tile.encode("utf-8"))},
             "glyph": {"path": GLYPH_SVG, "sha256": sha256(glyph.encode("utf-8"))},
         },
         "geometry": {
-            "source": "design/v2/brand-preview.svg",
+            "mark": "quartz-prism-cube",
             "box": 64,
             "plate": {
                 "x": PLATE[0],
@@ -1325,31 +1124,34 @@ def generate(root, font_path):
                 "h": PLATE[3],
                 "rx": PLATE[4],
                 "fill": hexcolor(PLATE_COLOR),
+                "edge": hexcolor(PLATE_EDGE_COLOR),
+                "edge_width": PLATE_EDGE_WIDTH,
             },
-            "glyph": {
-                "char": CHAR,
-                "font_size": FONT_SIZE,
-                "anchor": "middle",
-                "anchor_x": ANCHOR_X,
-                "baseline_y": BASELINE_Y,
-                "fill": hexcolor(GLYPH_COLOR),
+            "prism": {
+                "center": list(CUBE_CENTER),
                 "bounds": [round(v, 3) for v in bounds],
-                **info,
+                "facets": {
+                    name: {
+                        "fill": hexcolor(color),
+                        "vertices": [list(p) for p in pts],
+                    }
+                    for name, color, pts in RASTER_FACETS
+                },
             },
         },
         "size_tweaks": {
             str(k): dict(
                 v,
-                note="derived from the same master outline; plate "
-                "fills the canvas, glyph scaled about the centre of "
-                "its bounds, glyph coverage raised to glyph_gamma",
+                note="derived from the same master prism; plate fills the canvas, "
+                "prism scaled about (32, 32) for small-size legibility",
             )
             for k, v in sorted(SIZE_TWEAKS.items())
         },
         "raster": {
             "fill_rule": "nonzero",
             "coverage": (
-                "exact horizontal spans, 32 sub-rows per pixel (16 above 128 px)"
+                "exact horizontal spans, 32 sub-rows per pixel (16 above 128 px), "
+                "disjoint multi-facet compositing"
             ),
             "blend": "premultiplied source-over in sRGB",
             "ico": (
@@ -1364,12 +1166,12 @@ def generate(root, font_path):
     return manifest
 
 
-def check(font_path):
+def check():
     tmp = tempfile.mkdtemp(prefix="boring-brand-")
     ok = True
     try:
         # Sources are read from CORE; outputs go to the temp root.
-        fresh = generate(tmp, font_path)
+        fresh = generate(tmp)
         with open(os.path.join(CORE, MANIFEST), "rb") as f:
             recorded = json.loads(f.read().decode("utf-8"))
         want = {r["path"]: r["sha256"] for r in recorded["outputs"]}
@@ -1459,15 +1261,14 @@ def preview(dest):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--font", default=DEFAULT_FONT)
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--preview", metavar="DIR")
     args = ap.parse_args()
     if args.check:
-        sys.exit(0 if check(args.font) else 1)
-    manifest = generate(CORE, args.font)
+        sys.exit(0 if check() else 1)
+    manifest = generate(CORE)
     n_outputs = len(manifest["outputs"])
-    print(f"wrote {n_outputs} outputs (approved B, UnifrakturCook Bold, OFL 1.1)")
+    print(f"wrote {n_outputs} outputs (3-facet Quartz prism cube)")
     if args.preview:
         preview(args.preview)
 

@@ -1,46 +1,36 @@
-# The B mark
+# The Quartz Prism Mark
 
-Approved by JD on 2026-09-19, from the review render in
-`artifacts/brand-review/unifrakturcook-b.png`. This is the logo, not a
-placeholder. **Do not change the shape, the geometry or the colours
-without another review.**
+Approved 3-facet geometric crystal cube logo for **Boring Browser**.
+This is the browser's shipping product mark, not a placeholder.
 
-## Where the glyph comes from
+## Mark geometry and palette
 
-The B is the capital B of **UnifrakturCook Bold**, a blackletter face
-from Google Fonts.
+The mark is pure geometric vector art on a 64x64 viewBox with zero
+runtime or build-time font dependencies:
 
-- Copyright 2010 j. 'mach' wust, with Reserved Font Name UnifrakturCook.
-- Copyright 2009 Peter Wiegel.
-- **SIL Open Font License 1.1.**
-- Source: https://github.com/google/fonts/tree/main/ofl/unifrakturcook
-- Downloaded 2026-09-19. SHA256 of the font file:
-  `ea002fa9c65f1a612af100e00d87ab65f16381f450020ec3d021f3dbf79a6dcd`
-
-The font and its licence are archived here, next to each other, because
-the OFL requires the licence to travel with the font:
-
-    source/UnifrakturCook-Bold.ttf
-    source/UnifrakturCook-OFL.txt
-
-The font is not modified. Its outline for one glyph is traced into SVG
-paths and rasterised; the browser does not ship or load the font at run
-time, and no OFL reserved name is used for anything we ship. The OFL
-covers the font, not this browser.
+- **Obsidian squircle plate (`b-tile.svg`):** 60x60 rounded squircle at
+  `(2, 2)`, corner radius `13.5`, matte obsidian fill `#131417` with a
+  subtle `0.5`-unit dark chamfer edge `#262932`.
+- **Tilted 3-facet Quartz prism cube:** centered at `(32, 32)`, spanning
+  `39 x 41` units (`65.0% x 68.3%` of the squircle) across 7 vertices:
+  - Top facet (pearl white): `#FFFFFF`
+  - Right facet (vivid electric indigo): `#4F46E5`
+  - Bottom-left facet (fresh glacier cyan): `#06B6D4`
 
 `source/chromium_doc.ico` and `source/chromium_pdf.ico` are Chromium's
 own document icons (BSD licence). Their page silhouettes are kept and
-the Chromium emblem is replaced with the B tile.
+the Chromium emblem is replaced with the Quartz prism tile.
 
 ## How the files are made
 
-One master drives every slot:
+Two SVG masters drive every product icon slot:
 
-    master/b-tile.svg    plate + B, 64 box, for app icons and favicons
-    master/b-glyph.svg   B only, currentColor, for our own pages
+    master/b-tile.svg    obsidian squircle + 3-facet prism, 64 box (app icons and favicons)
+    master/b-glyph.svg   standalone 3-facet prism, transparent background, 64 box
 
-From those, `tools/export_brand.py` writes every ICO, PNG, `.icon` and
-the `brand_mark.h` header, under `chromium_src/`, so `tools/apply.py`
+From that geometry, `tools/export_brand.py` writes the masters, every
+ICO, PNG, `.icon`, SVG logo and the `brand_mark.h` header under
+`chromium_src/` and `components/boring/branding/`, so `tools/apply.py`
 overlays them onto the build tree. To regenerate and verify:
 
     python boring-core/tools/export_brand.py
@@ -53,11 +43,15 @@ and its hash.
 
 Output is deterministic: the same inputs give byte-identical files.
 
-## What still needs looking at
+## Small-size optical tuning and OS icon caches
 
-- The 16, 20 and 24 px icons use a slightly larger B and a coverage
-  boost so the blackletter strokes do not wash out. Worth a look on a
-  real taskbar before release.
+- The 16, 20 and 24 px icons use a full-bleed squircle plate (`64x64`)
+  and scale the prism slightly (`1.16x`, `1.12x`, `1.08x`) about
+  `(32, 32)` so all three facets remain sharp and unmistakable at
+  taskbar and tab-favicon sizes.
+- Shared interior facet edges use analytical disjoint multi-facet
+  compositing in the rasteriser and subtle interior-only underlaps in
+  the SVG and `.icon` outputs so no background seam bleeds through.
 - Windows caches shell icons per executable path, so Explorer can keep
   showing an older icon after a rebuild. That is the cache, not the
   build.

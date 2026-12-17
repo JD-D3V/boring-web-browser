@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 
+#include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_multi_source_observation.h"
@@ -58,6 +59,8 @@ class BoringShelfView : public views::ScrollView,
 
   // views::View:
   void AddedToWidget() override;
+  void OnThemeChanged() override;
+  void OnPaintBackground(gfx::Canvas* canvas) override;
   void VisibilityChanged(views::View* starting_from, bool is_visible) override;
 
   // TabStripModelObserver:
@@ -89,6 +92,7 @@ class BoringShelfView : public views::ScrollView,
  private:
   // Asks for a rebuild after the current task. Many events in a row cost one.
   void ScheduleRebuild();
+  void UpdateShelfBackground();
 
   // Side tabs turned on: the list is the Shelf now, so this panel closes
   // (one Shelf at a time, item 14).
@@ -114,6 +118,7 @@ class BoringShelfView : public views::ScrollView,
   bool IsRegular() const;
 
   raw_ptr<BrowserWindowInterface> browser_;
+  base::CallbackListSubscription paint_as_active_subscription_;
   bool rebuild_pending_ = false;
   bool earlier_expanded_ = false;
   raw_ptr<boring::earlier::EarlierTabsService> earlier_service_ = nullptr;

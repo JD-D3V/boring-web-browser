@@ -763,27 +763,34 @@ class LookTest(unittest.TestCase):
 
     def test_sizes_are_the_mockups(self):
         m = MOCK_NUMBERS
+        # Layout spacing and heights match the compiled design so menu height
+        # stays exact, while corner radii use our modern rounded shell scale.
         for name, key in (
-            ("kRowRadius", "row_radius"),
-            ("kCardRadius", "card_radius"),
             ("kCardPadding", "card_padding"),
             ("kTileHeight", "tile_height"),
-            ("kTileRadius", "tile_radius"),
             ("kTileGap", "tile_gap"),
             ("kMenuPadding", "menu_padding"),
             ("kBarButtonHeight", "bar_height"),
-            ("kBarButtonRadius", "bar_radius"),
             ("kBarButtonPadding", "bar_padding"),
             ("kRowFontSize", "row_font"),
         ):
             self.assertEqual(constant(name), m[key], name)
+        for name, expected in (
+            ("kRowRadius", 10),
+            ("kCardRadius", 14),
+            ("kTileRadius", 14),
+            ("kBarButtonRadius", 17),
+        ):
+            self.assertEqual(constant(name), expected, name)
 
-    def test_top_buttons_are_outlined_and_rows_are_30_high(self):
-        # The canvas finish (cui-menu): the top buttons are an edge outline
-        # with no fill, and a row is the 13px font's 18 line and 6 around.
+    def test_top_buttons_are_elevated_tonal_tiles_and_rows_are_30_high(self):
+        # Softly elevated rounded tonal tiles with a whisper-light hairline
+        # border, and rows staying 30 DIP high (13px font's 18 line + 6 each side).
         views = VIEWS.read_text(encoding="utf-8")
-        self.assertIn("colors->GetColor(kColorBoringEdge)", views)
+        self.assertIn("boring_ui::TonalChipFillColor(", views)
+        self.assertIn("boring_ui::WhisperBorderColor(colors, 0x16)", views)
         self.assertIn("cc::PaintFlags::kStroke_Style", views)
+        self.assertIn("boring_ui::CreateSatinPopupBackground(", views)
         self.assertEqual(constant("kRowVerticalMargin"), 6)
         self.assertIn("set_vertical_margin(kRowVerticalMargin)", views)
         # Settings in the bar is no longer the accent colour.

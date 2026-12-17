@@ -226,7 +226,16 @@ class PaletteTest(unittest.TestCase):
     def test_custom_themes_and_other_colours_still_fall_back_to_chromium(self):
         src = MIXER.read_text(encoding="utf-8")
         self.assertIn("!key.custom_theme", src)
-        self.assertRegex(src, r"if \(!UsingOurTheme\(key\)\)\s*\{\s*return;")
+        # Our Look or a colour picked in Customize profile draws; anything
+        # else (a store theme, incognito, no profile) keeps Chromium's.
+        self.assertRegex(
+            src,
+            r"if \(!UsingOurTheme\(key\) && !UsingPickedColour\(key\)\)\s*\{\s*return;",
+        )
+        body = re.search(r"bool UsingPickedColour\(.*?\n\}", src, re.S).group(0)
+        self.assertIn("!key.custom_theme", body)
+        self.assertIn("UserColorSource::kAccent", body)
+        self.assertIn("!UsingOurTheme(key)", body)
 
     def test_tab_hover_is_a_neutral_wash_of_ink_not_chromiums_tinted_default(self):
         src = MIXER.read_text(encoding="utf-8")
@@ -312,11 +321,22 @@ class PaletteTest(unittest.TestCase):
 
     def test_dusk_is_always_dark(self):
         # The key is dark whatever Light or dark says, without touching
-        # that pref, and the mixer draws Dusk's one palette as dark.
+        # that pref, unless a picked colour or grey from Customize profile is
+        # active, and the mixer draws Dusk's one palette as dark.
         patch = COLOURS_PATCH.read_text(encoding="utf-8")
         self.assertIn(
-            '+    if (profile_->GetPrefs()->GetString(kBoringLookPref) == "dusk") {\n'
+            '+    if (profile_->GetPrefs()->GetString(kBoringLookPref) == "dusk" &&\n'
+            "+        !has_picked_or_grey) {\n"
             "+      key.color_mode = ui::ColorProviderKey::ColorMode::kDark;",
+            patch,
+        )
+        # BrowserUsesDarkColors also reports dark under Dusk (when no picked
+        # colour or grey overrides it) so cr-theme-color-picker renders dark
+        # swatches.
+        self.assertIn(
+            '+  if (profile_->GetPrefs()->GetString(kBoringLookPref) == "dusk" &&\n'
+            "+      !has_picked_or_grey) {\n"
+            "+    return true;",
             patch,
         )
         self.assertNotIn(
@@ -327,8 +347,8 @@ class PaletteTest(unittest.TestCase):
         self.assertRegex(
             src,
             r"const bool dark =\s*key\.color_mode == ui::ColorProviderKey::"
-            r"ColorMode::kDark \|\|\s*GetLook\(key\) == ui::ColorProviderKey::"
-            r"BoringLook::kDusk;",
+            r"ColorMode::kDark \|\|\s*\(!picked && GetLook\(key\) == "
+            r"ui::ColorProviderKey::BoringLook::kDusk\);",
         )
         self.assertNotIn(
             "kCoolLight",
@@ -402,7 +422,10 @@ class PaletteTest(unittest.TestCase):
             .rstrip()
             .endswith("return dark ? kSoftWhiteDark : kSoftWhiteLight;")
         )
-        self.assertIn("const Palette& look = LookPalette(key, dark);", src)
+        self.assertIn(
+            "const Palette& look = picked ? picked_palette : LookPalette(key, dark);",
+            src,
+        )
 
     def test_scheme_switch_reads_the_command_line(self):
         # For the smokes and capture tools: the three Looks only.
@@ -598,7 +621,11 @@ class AccentTest(unittest.TestCase):
         self.assertIn(
             "return key.boring_accent && *key.boring_accent != kDefaultAccent;", src
         )
-        self.assertEqual(src.count("if (!HasCustomAccent(key)) {"), 3)
+        self.assertEqual(src.count("if (!HasCustomAccent(key)) {"), 1)
+        # OnAccent and AccentOnSurfaces check a picked colour's accent too.
+        self.assertEqual(
+            src.count("if (!HasCustomAccent(key) && !UsingPickedColour(key)) {"), 2
+        )
 
     def test_the_accent_changes_only_the_accent_and_its_wash(self):
         for name in LOOK_PALETTES:

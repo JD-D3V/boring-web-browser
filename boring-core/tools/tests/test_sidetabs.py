@@ -239,9 +239,15 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(smoke_sidetabs.sheet_expected(), "cui-sheet.patch" in series())
 
     def test_own_patch_last_and_one_file(self):
-        if "cui-sheet.patch" not in series():
+        names = series()
+        if "cui-sheet.patch" not in names:
             self.skipTest("cui-sheet.patch taken out of the series")
-        self.assertEqual(series()[-1], "cui-sheet.patch")
+        # Only the glass round's patches may come after it.
+        self.assertTrue(
+            set(names[names.index("cui-sheet.patch") + 1 :])
+            <= {"cui-glass-native.patch", "cui-glass-webui.patch"},
+            names[names.index("cui-sheet.patch") + 1 :],
+        )
         text = self.SHEET.read_text()
         files = re.findall(r"^\+\+\+ b/(\S+)", text, re.M)
         self.assertEqual(
@@ -538,6 +544,8 @@ class PatchTests(unittest.TestCase):
                 "cui-look-5.patch",
                 "ui-polish.patch",
                 "cui-sheet.patch",
+                "cui-glass-native.patch",
+                "cui-glass-webui.patch",
             },
             names[at + 1 :],
         )

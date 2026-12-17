@@ -464,7 +464,8 @@ void BoringSearchEngineMenu::BuildContents(
       make_default->SetEnabledTextColors(ui::kColorLinkForeground);
       make_default->SetLabelStyle(kTextStyle);
       make_default->SetBorder(views::CreateEmptyBorder(kButtonInsets));
-      views::InstallRoundRectHighlightPathGenerator(make_default, gfx::Insets(), 8);
+      views::InstallRoundRectHighlightPathGenerator(make_default, gfx::Insets(),
+                                                    14);
       make_default->GetViewAccessibility().SetName(u"Make " + row.name +
                                                    u" the default");
       row.make_default = make_default;
@@ -502,14 +503,16 @@ void BoringSearchEngineMenu::Open(views::View* anchor_view,
   delegate_->SetAccessibleTitle(u"Search engines");
   delegate_->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   delegate_->SetEnableArrowKeyTraversal(true);
-  delegate_->set_margins(gfx::Insets::TLBR(0, 0, 8, 0));
-  delegate_->set_corner_radius(12);
+  delegate_->set_margins(gfx::Insets());
+  delegate_->set_corner_radius(boring_ui::kPopupCornerRadius);
   delegate_->set_highlight_button_when_shown(true);
 
   auto contents = std::make_unique<views::View>();
+  contents->SetBackground(boring_ui::CreateSatinPopupBackground(
+      bar_->GetWidget(), ui::kColorBubbleBackground));
   contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical,
-      gfx::Insets::VH(0, kContentsInset), 4));
+      gfx::Insets::TLBR(0, kContentsInset, 8, kContentsInset), 4));
   auto* heading =
       contents->AddChildView(std::make_unique<views::Label>(u"Search with"));
   const gfx::FontList& heading_font = heading->font_list();
@@ -555,7 +558,7 @@ void BoringSearchEngineMenu::Open(views::View* anchor_view,
   done->SetEnabledTextColors(ui::kColorLinkForeground);
   done->SetLabelStyle(kTextStyle);
   done->SetBorder(views::CreateEmptyBorder(kButtonInsets));
-  views::InstallRoundRectHighlightPathGenerator(done, gfx::Insets(), 8);
+  views::InstallRoundRectHighlightPathGenerator(done, gfx::Insets(), 14);
 
   delegate_->set_fixed_width(kMenuWidth);
   contents_ = delegate_->SetContentsView(std::move(contents));

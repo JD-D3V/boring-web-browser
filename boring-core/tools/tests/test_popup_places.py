@@ -212,6 +212,21 @@ class ColourTest(unittest.TestCase):
         block = block[: block.index("\n  }\n")]
         self.assertIn("mixer[ui::kColorToggleButtonThumbOff] = {SK_ColorWHITE};", block)
 
+    def test_popups_use_rounded_shells_pill_chips_and_solid_satin_wash(self):
+        popup_h = read(VIEWS / "boring" / "boring_popup.h")
+        self.assertIn("inline constexpr int kPopupCornerRadius = 16;", popup_h)
+        self.assertIn("inline constexpr int kPopupCardRadius = 14;", popup_h)
+        self.assertIn("inline constexpr int kPopupRowRadius = 10;", popup_h)
+        self.assertIn("SK_AlphaOPAQUE", popup_h)
+        self.assertIn("PaintSatinPopupSurface(", popup_h)
+        self.assertIn("CreateTonalChipBackground(", popup_h)
+        accounts = read(VIEWS / "toolbar" / "boring_accounts_button.cc")
+        self.assertIn("constexpr int kPanelCorner = boring_ui::kPopupCornerRadius;", accounts)
+        self.assertIn("constexpr int kAddButtonCorner = kAddButtonHeight / 2;", accounts)
+        self.assertIn("boring_ui::CreateTonalChipBackground(owner, -1.0f, 0x18)", accounts)
+        self.assertIn("boring_ui::CreateSatinPopupBackground(", accounts)
+        self.assertNotIn("CreateRoundedRectBorder(1, kSmallCorner, kColorBoringEdge)", accounts)
+
 
 def smoke_module():
     if str(TOOLS) not in sys.path:

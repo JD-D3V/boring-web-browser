@@ -123,7 +123,14 @@ class EveryPrefHasASwitchTest(unittest.TestCase):
     # a pref the folder copy service sets on the page's behalf.
     # kEarlierEnabled (cui-earlier) is set from Settings, Appearance, and the
     # first-run page, not from Protection.
-    INTERNAL = {"kNativeHostsDecided", "kBoringFolderCopyArmed", "kEarlierEnabled"}
+    # kAppearanceGlass (cui-glass) is set from Settings, Appearance, not from
+    # Protection.
+    INTERNAL = {
+        "kNativeHostsDecided",
+        "kBoringFolderCopyArmed",
+        "kEarlierEnabled",
+        "kAppearanceGlass",
+    }
 
     def test_every_yes_or_no_pref_is_set_from_the_protection_page(self):
         registered = re.findall(r"RegisterBooleanPref\(prefs::(k\w+),", read(PREFS_CC))

@@ -41,6 +41,20 @@ class LookResetsThemeTest(unittest.TestCase):
         self.assertIn("!service->UsingPolicyTheme()", block)
         self.assertIn("service->NotifyThemeChanged();", block)
 
+    def test_a_colour_picked_in_customize_profile_gives_way_to_the_look(self):
+        # A swatch, the eyedropper, grey or device theme has no theme supplier,
+        # so it passes UsingDefaultTheme(); the observer resets it all the same.
+        block = look_observer()
+        self.assertIn(
+            "const bool picked_colour =\n"
+            "+                IsBoringPickedColour(service->GetUserColor()) ||\n"
+            "+                service->GetIsGrayscale() || service->UsingDeviceTheme();",
+            block,
+        )
+        self.assertIn(
+            "if ((!service->UsingDefaultTheme() || picked_colour) &&", block
+        )
+
     def test_it_is_in_theme_service(self):
         text = PATCH.read_text(encoding="utf-8")
         hunk = text[text.index("+++ b/chrome/browser/themes/theme_service.cc") :]

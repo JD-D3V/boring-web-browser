@@ -180,15 +180,42 @@ class Tables(unittest.TestCase):
     def test_settings_rows_are_local_pages(self):
         for title, _, url in settings_rows():
             self.assertRegex(
-                url, r"^chrome://(settings/[a-z]+|password-manager)$", title
+                url,
+                r"^chrome://(settings/[a-zA-Z]+|password-manager|extensions)$",
+                title,
             )
+
+    def test_dusk_allows_mode_row_when_picked_or_grey_active(self):
+        text = PROVIDER.read_text(encoding="utf-8")
+        self.assertIn('kUserColorPref[] = "browser.theme.user_color2"', text)
+        self.assertIn('kGrayscalePref[] = "browser.theme.is_grayscale2"', text)
+        self.assertIn("!HasPickedOrGreyTheme(profile)", text)
+
+    def test_new_settings_shortcuts_present(self):
+        urls = {url for _, _, url in settings_rows()}
+        for expected in (
+            "chrome://settings/accounts",
+            "chrome://settings/summaries",
+            "chrome://settings/reading",
+            "chrome://settings/appearance",
+            "chrome://settings/manageProfile",
+            "chrome://settings/performance",
+            "chrome://extensions",
+            "chrome://settings/reset",
+        ):
+            self.assertIn(expected, urls)
+        joined = " ".join(
+            f"{title} {keywords}".lower() for title, keywords, _ in settings_rows()
+        )
+        for keyword in ("translucent", "glass", "shelf", "side tabs", "ai"):
+            self.assertIn(keyword, joined)
 
     @unittest.skipUnless(ROUTES.is_file(), "no source tree")
     def test_settings_routes_exist(self):
         text = ROUTES.read_text(encoding="utf-8")
         for patch in PATCHES.glob("*.patch"):
             text += patch.read_text(encoding="utf-8", errors="replace")
-        paths = set(re.findall(r"createSection\(\s*'(/[a-z-]+)'", text))
+        paths = set(re.findall(r"create(?:Section|Child)\(\s*'(/[a-zA-Z-]+)'", text))
         for title, _, url in settings_rows():
             if url.startswith("chrome://settings/"):
                 self.assertIn("/" + url.rsplit("/", 1)[1], paths, title)

@@ -27,6 +27,7 @@
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
+#include "chrome/browser/ui/views/boring/boring_popup.h"
 #include "chrome/grit/generated_resources.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/accelerators/accelerator.h"
@@ -49,6 +50,7 @@
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/vector_icon_types.h"
 #include "ui/views/accessibility/view_accessibility.h"
@@ -83,12 +85,12 @@ constexpr int kMenuWidth = 321;
 constexpr int kMenuPadding = 6;   // Menu padding: cards and rows inset.
 constexpr int kCardPadding = 3;   // Card padding.
 constexpr int kRowInset = 19;     // Row content: 6 and 3 above, row padding 10.
-constexpr int kCardRadius = 8;    // Card border-radius.
-constexpr int kRowRadius = 6;     // Row border-radius (the hover).
+constexpr int kCardRadius = 14;   // Card border-radius.
+constexpr int kRowRadius = 10;    // Row border-radius (the hover).
 // Row height 30: the 13px font's 18 line and 6 above and below.
 constexpr int kRowVerticalMargin = 6;
 constexpr int kTileHeight = 54;   // Top button height.
-constexpr int kTileRadius = 8;    // Top button border-radius.
+constexpr int kTileRadius = 14;   // Top button border-radius.
 constexpr int kTileGap = 6;       // Top buttons gap.
 constexpr int kTileIconGap = 5;   // Top button gap, icon to label.
 // The label's 20 line has 3 more under its letters than the icon has over
@@ -108,7 +110,7 @@ constexpr int kHeadingBelow = 3;
 constexpr int kBarAbove = 8;          // Bar margin-top.
 constexpr int kBarLinePadding = 6;    // Bar padding-top.
 constexpr int kBarButtonHeight = 34;  // Settings and Exit height.
-constexpr int kBarButtonRadius = 7;   // Their border-radius.
+constexpr int kBarButtonRadius = 17;  // Full-pill border-radius.
 constexpr int kBarButtonPadding = 10;  // Their padding.
 constexpr int kBarIconGap = 10;        // Their gap, icon to label.
 // Above and below their label: the height 34 less the label's 20 line, by 2.
@@ -292,22 +294,31 @@ class MenuButton : public views::Button {
   void OnPaintBackground(gfx::Canvas* canvas) override {
     const ui::ColorProvider* colors = GetColorProvider();
     const gfx::RectF bounds(GetLocalBounds());
-    const float radius = bar_ ? kBarButtonRadius : kTileRadius;
+    const float radius =
+        bar_ ? std::max(static_cast<float>(kBarButtonRadius),
+                        bounds.height() / 2.0f)
+             : static_cast<float>(kTileRadius);
     cc::PaintFlags flags;
     flags.setAntiAlias(true);
     flags.setStyle(cc::PaintFlags::kFill_Style);
+    if (!bar_) {
+      // Softly elevated rounded tonal tile with whisper-light hairline edge.
+      flags.setColor(boring_ui::TonalChipFillColor(
+          colors, GetWidget(), nullptr, /*hot=*/false,
+          kColorAppMenuToolsAndActionsBackground));
+      canvas->DrawRoundRect(bounds, radius, flags);
+    }
     if (IsHot()) {
       // The accent wash the card rows hover with.
       flags.setColor(colors->GetColor(ui::kColorAppMenuRowBackgroundHovered));
       canvas->DrawRoundRect(bounds, radius, flags);
     }
     if (!bar_) {
-      // The top buttons are outlined, not filled: a 1px edge inside.
       gfx::RectF edge = bounds;
       edge.Inset(0.5f);
       flags.setStyle(cc::PaintFlags::kStroke_Style);
       flags.setStrokeWidth(1.0f);
-      flags.setColor(colors->GetColor(kColorBoringEdge));
+      flags.setColor(boring_ui::WhisperBorderColor(colors, 0x16));
       canvas->DrawRoundRect(edge, radius - 0.5f, flags);
     }
   }
@@ -355,7 +366,7 @@ class ButtonRow : public views::View {
             ui::ButtonMenuItemModel* model,
             const AppMenuPress& press,
             bool bar)
-      : bar_(bar) {
+      : item_(item), bar_(bar) {
     for (size_t i = 0; i < model->GetItemCount(); ++i) {
       AddChildView(std::make_unique<MenuButton>(item, model, i, press, bar));
     }
@@ -363,6 +374,27 @@ class ButtonRow : public views::View {
   ButtonRow(const ButtonRow&) = delete;
   ButtonRow& operator=(const ButtonRow&) = delete;
   ~ButtonRow() override = default;
+
+  void AddedToWidget() override {
+    views::View::AddedToWidget();
+    if (bar_ || !item_) {
+      return;
+    }
+    // Paint a 100% solid opaque satin gradient wash across the outer App Menu
+    // shell when the owning browser window has an active Top bar gradient.
+    views::MenuItemView* root = item_->GetParentMenuItem();
+    views::SubmenuView* submenu = root ? root->GetSubmenu() : nullptr;
+    views::MenuScrollViewContainer* container =
+        submenu ? submenu->GetScrollViewContainer() : nullptr;
+    if (!container) {
+      return;
+    }
+    const int corner_radius = views::MenuConfig::instance().CornerRadiusForMenu(
+        item_->GetMenuController());
+    container->SetBackground(boring_ui::CreateSatinPopupBackground(
+        nullptr, ui::kColorMenuBackground, /*inset_by_border=*/true,
+        gfx::RoundedCornersF(corner_radius)));
+  }
 
   // views::View:
   gfx::Size CalculatePreferredSize(
@@ -419,6 +451,7 @@ class ButtonRow : public views::View {
   }
 
  private:
+  const raw_ptr<views::MenuItemView> item_;
   const bool bar_;
 };
 

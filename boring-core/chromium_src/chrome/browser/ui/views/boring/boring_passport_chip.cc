@@ -34,10 +34,12 @@ namespace {
 using boring::passport::Chip;
 
 constexpr int kDotSize = 7;
-constexpr float kChipRadius = 6;
 // The design: 28 high, padding 0 10, 7px between the dot and the word,
 // 12.5px semibold (a whole 13 here: font sizes are whole pixels).
 constexpr int kChipHeight = 28;
+// Full capsule pill (half of kChipHeight) so the chip nests concentrically
+// inside the full-pill address bar.
+constexpr float kChipRadius = kChipHeight / 2.f;
 constexpr int kChipPadding = 10;
 constexpr int kChipGap = 7;
 constexpr int kChipFontSize = 13;
@@ -246,9 +248,10 @@ void PassportChip::StyleBackground(LocationIconView* icon,
   }
   const Tone tone = ToneFor(chip);
   const SkColor fill = colors->GetColor(tone.fill);
+  const float radius = icon->height() > 0 ? icon->height() / 2.f : kChipRadius;
   // SetCornerRadii calls UpdateBackground, which calls this again: set it
   // only on a change, or the two recurse until the stack runs out.
-  const gfx::RoundedCornersF radii(kChipRadius);
+  const gfx::RoundedCornersF radii(radius);
   if (icon->GetCornerRadii() != radii) {
     icon->SetCornerRadii(radii);
   }
@@ -257,7 +260,7 @@ void PassportChip::StyleBackground(LocationIconView* icon,
   icon->SetBackground(views::CreateBackgroundFromPainter(
       views::Painter::CreateRoundRectWith1PxBorderPainter(
           fill, tone.outline ? colors->GetColor(*tone.outline) : fill,
-          kChipRadius)));
+          radius)));
 }
 
 // static

@@ -1405,3 +1405,40 @@ diff --git a/chrome/browser/resources/settings/controls/settings_toggle_button.c
  }
  
  #labelWrapper {
+diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/ui/views/chrome_layout_provider.cc
+--- a/chrome/browser/ui/views/chrome_layout_provider.cc
++++ b/chrome/browser/ui/views/chrome_layout_provider.cc
+@@ -369,10 +369,16 @@ int ChromeLayoutProvider::GetCornerRadiusMetric(views::ShapeContextToken token,
+   CHECK_GE(token, views::kShapeContextTokenStart, base::NotFatalUntil::M162);
+   CHECK_LT(token, kChromeShapeContextTokenEnd, base::NotFatalUntil::M162);
+ 
++  // boring: generous smooth rounded shells (16 DIP) for all menus, bubbles,
++  // and dialogs, with full-pill buttons inside them.
++  if (token == views::ShapeContextTokens::kDialogRadius ||
++      token == views::ShapeContextTokens::kMenuRadius ||
++      token == views::ShapeContextTokens::kMenuAuxRadius ||
++      token == views::ShapeContextTokens::kMenuTouchRadius) {
++    return 16;
++  }
+   if (token == views::ShapeContextTokens::kButtonRadius) {
+-    // boring: dialog and pop-up buttons have the reference's 8 corners, as on
+-    // our pages, not round ends.
+-    return 8;
++    return size.IsEmpty() ? 16 : LayoutProvider::GetCornerRadiusMetric(token, size);
+   }
+   if (token < views::ShapeContextTokens::kShapeContextTokenEnd) {
+     return LayoutProvider::GetCornerRadiusMetric(token, size);
+diff --git a/ui/views/controls/menu/menu_config_win.cc b/ui/views/controls/menu/menu_config_win.cc
+--- a/ui/views/controls/menu/menu_config_win.cc
++++ b/ui/views/controls/menu/menu_config_win.cc
+@@ -25,7 +25,9 @@ void MenuConfig::InitPlatform() {
+   // boring: the menu we drew in design/v7/icons-dotted. Every number is
+   // read back from that mock's CSS by tests/test_menu_style.py, but for the
+   // corners: the compiled design's 12, as on our other pop-ups.
+-  corner_radius = 12;
++  corner_radius = 16;
++  auxiliary_corner_radius = 16;
++  touchable_corner_radius = 16;
+   item_corner_radius = 10;
+   rounded_menu_vertical_border_size = 6;
+   item_vertical_margin = 7;

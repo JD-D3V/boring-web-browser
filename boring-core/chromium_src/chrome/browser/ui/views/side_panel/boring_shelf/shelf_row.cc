@@ -2,13 +2,19 @@
 
 #include "chrome/browser/ui/views/side_panel/boring_shelf/shelf_row.h"
 
+#include <algorithm>
 #include <utility>
 
+#include "cc/paint/paint_flags.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/views/boring/boring_glass.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
+#include "ui/color/color_provider.h"
+#include "ui/gfx/canvas.h"
 #include "ui/gfx/font.h"
 #include "ui/gfx/font_list.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
 #include "ui/views/controls/highlight_path_generator.h"
@@ -38,6 +44,42 @@ void SetFont(views::Label* label, int size, gfx::Font::Weight weight) {
       base.DeriveWithSizeDelta(size - base.GetFontSize())
           .DeriveWithWeight(weight));
 }
+
+// Tile outline with a crisp 1px inner specular highlight when glass is active.
+class ShelfTileGlassBorder : public views::Border {
+ public:
+  ShelfTileGlassBorder() = default;
+
+  void Paint(const views::View& view, gfx::Canvas* canvas) override {
+    const ui::ColorProvider* colors = view.GetColorProvider();
+    if (!colors) {
+      return;
+    }
+    const gfx::RectF bounds(view.GetLocalBounds());
+    cc::PaintFlags flags;
+    flags.setAntiAlias(true);
+    flags.setStyle(cc::PaintFlags::kStroke_Style);
+    flags.setStrokeWidth(1.0f);
+
+    gfx::RectF outer = bounds;
+    outer.Inset(0.5f);
+    flags.setColor(colors->GetColor(kColorBoringShelfTileRing));
+    canvas->DrawRoundRect(outer, kTileRadius - 0.5f, flags);
+
+    if (boring_ui::ShouldUseBoringGlass(view.GetWidget())) {
+      const SkColor specular = boring_ui::GlassSpecularColor(colors);
+      if (SkColorGetA(specular) != SK_AlphaTRANSPARENT) {
+        gfx::RectF inner = bounds;
+        inner.Inset(1.5f);
+        flags.setColor(specular);
+        canvas->DrawRoundRect(inner, std::max(0.0f, kTileRadius - 1.5f), flags);
+      }
+    }
+  }
+
+  gfx::Insets GetInsets() const override { return gfx::Insets(1); }
+  gfx::Size GetMinimumSize() const override { return gfx::Size(2, 2); }
+};
 
 }  // namespace
 
@@ -186,6 +228,13 @@ void ShelfTile::UpdateBackground() {
   const bool lit = state == STATE_HOVERED || state == STATE_PRESSED;
   // The tile is the surface with a 1 px ring in the line; a hover takes the
   // row wash instead of the surface.
+  if (!lit && boring_ui::ShouldUseBoringGlass(GetWidget()) &&
+      GetColorProvider()) {
+    SetBackground(views::CreateRoundedRectBackground(
+        boring_ui::GlassShelfTileColor(GetColorProvider()), kTileRadius));
+    SetBorder(std::make_unique<ShelfTileGlassBorder>());
+    return;
+  }
   SetBackground(views::CreateRoundedRectBackground(
       lit ? kColorBoringShelfRowHover : kColorBoringShelfTile, kTileRadius));
   SetBorder(views::CreateRoundedRectBorder(1, kTileRadius,

@@ -76,6 +76,7 @@ using boring::passport::Chip;
 using boring::passport::Fact;
 
 constexpr int kWidth = 384;
+constexpr int kPanelCorner = boring_ui::kPopupCornerRadius;
 constexpr int kIconSize = 16;
 constexpr int kRowButtonHeight = 32;
 constexpr int kButtonHeight = 36;
@@ -424,7 +425,7 @@ bool BoringPassportBubble::Show(LocationIconView* icon) {
       static_cast<int>(ui::mojom::DialogButton::kNone));
   bubble->delegate_->set_margins(gfx::Insets());
   bubble->delegate_->set_fixed_width(kWidth);
-  bubble->delegate_->set_corner_radius(12);
+  bubble->delegate_->set_corner_radius(kPanelCorner);
   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
           boring::passport::kPassportTestSwitch)) {
     // A test window never has the keyboard; see the shield panel.
@@ -452,7 +453,10 @@ BoringPassportBubble* BoringPassportBubble::GetShowing() {
 }
 
 std::unique_ptr<views::View> BoringPassportBubble::MakeContents() {
+  views::Widget* owner = icon_.view() ? icon_.view()->GetWidget() : nullptr;
   auto contents = std::make_unique<views::View>();
+  contents->SetBackground(boring_ui::CreateSatinPopupBackground(
+      owner, ui::kColorBubbleBackground));
   contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical));
 
@@ -491,9 +495,9 @@ std::unique_ptr<views::View> BoringPassportBubble::MakeContents() {
   footer->SetMultiLine(true);
   footer->SetBorder(
       views::CreateEmptyBorder(gfx::Insets::TLBR(11, 18, 10, 18)));
-  footer->SetBackground(
-      views::CreateRoundedRectBackground(kColorBoringPassportFooter,
-                                         gfx::RoundedCornersF(0, 0, 12, 12)));
+  footer->SetBackground(boring_ui::CreateSatinFooterBackground(
+      owner, gfx::RoundedCornersF(0, 0, kPanelCorner, kPanelCorner),
+      kColorBoringPassportFooter));
   return contents;
 }
 
@@ -516,10 +520,12 @@ void BoringPassportBubble::FillFacts() {
         12));
     layout->set_cross_axis_alignment(
         views::BoxLayout::CrossAxisAlignment::kStart);
-    const ui::ColorId color = row.color == "bad" ? kColorBoringPassportBad
-                              : row.color == "warnDot"
-                                  ? kColorBoringPassportWarnDot
-                                  : ui::kColorLabelForegroundSecondary;
+    ui::ColorId color = ui::kColorLabelForegroundSecondary;
+    if (row.color == "bad") {
+      color = kColorBoringPassportBad;
+    } else if (row.color == "warnDot") {
+      color = kColorBoringPassportWarnDot;
+    }
     Fact fact = Fact::kVisits;
     for (Fact f : {Fact::kScamList, Fact::kVisits, Fact::kTwin, Fact::kCard,
                    Fact::kConnection, Fact::kPassword, Fact::kRegistry}) {
@@ -548,7 +554,7 @@ void BoringPassportBubble::FillFacts() {
               row.button));
       button->SetPreferredSize(
           gfx::Size(button->GetPreferredSize().width(), kRowButtonHeight));
-      button->SetCornerRadius(8);
+      button->SetCornerRadius(kRowButtonHeight / 2);
       StyleOutline(button);
       button->GetViewAccessibility().SetDescription(row.text);
       auto* note = column->AddChildView(
@@ -582,7 +588,7 @@ void BoringPassportBubble::ShowButtons() {
     button->SetPreferredSize(
         gfx::Size(shares_row ? 1 : button->GetPreferredSize().width(),
                   kButtonHeight));
-    button->SetCornerRadius(8);
+    button->SetCornerRadius(kButtonHeight / 2);
     if (label == boring::passport::kLeaveThisSite) {
       // The one solid button: the way out.
       button->SetStyle(ui::ButtonStyle::kProminent);
@@ -625,10 +631,10 @@ void BoringPassportBubble::ShowQuestion() {
     if (std::u16string(label) == boring::passport::kForget) {
       button->SetStyle(ui::ButtonStyle::kProminent);
     }
-    // The size and corners of the buttons these take the place of.
+    // The size and full-pill corners of the buttons these take the place of.
     button->SetPreferredSize(
         gfx::Size(button->GetPreferredSize().width(), kButtonHeight));
-    button->SetCornerRadius(8);
+    button->SetCornerRadius(kButtonHeight / 2);
   }
   widget_->GetRootView()->DeprecatedLayoutImmediately();
   delegate_->SizeToContents();

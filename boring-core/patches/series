@@ -106,3 +106,5 @@ cui-look-3.patch
 cui-look-5.patch
 ui-polish.patch
 cui-sheet.patch
+cui-glass-native.patch
+cui-glass-webui.patch
