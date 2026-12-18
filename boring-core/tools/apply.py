@@ -30,7 +30,7 @@ CORE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _default_tree_root():
-    """Tree root recorded on '# tree ' in UPSTREAM_VERSION, else E:\\ung-158-107."""
+    """Tree root recorded on '# tree ' in UPSTREAM_VERSION, else E:\\ung-159-58."""
     version_path = os.path.join(CORE, "UPSTREAM_VERSION")
     if os.path.exists(version_path):
         with open(version_path, encoding="utf-8") as f:
@@ -39,7 +39,7 @@ def _default_tree_root():
                     tree = line[len("# tree ") :].strip()
                     if tree:
                         return tree
-    return r"E:\ung-158-107"
+    return r"E:\ung-159-58"
 
 
 DEFAULT_SRC = os.path.join(_default_tree_root(), "build", "src")
@@ -437,6 +437,13 @@ def apply_patches(src, patch_set=None, pristine=PRISTINE):
     # go on again in order in the second pass. That pass takes only them:
     # the rest are in, and one whose lines a later patch has since edited
     # around would not reverse to show it.
+    # A parent repo (e.g. ungoogled-chromium-windows above build/src) would
+    # make git apply resolve diff --git paths from the parent root and silently
+    # skip every hunk under build/src with exit code 0.
+    git_env = dict(
+        os.environ,
+        GIT_CEILING_DIRECTORIES=os.path.dirname(os.path.abspath(src)),
+    )
     rewound = set()
     try:
         for attempt in range(2):
@@ -449,6 +456,7 @@ def apply_patches(src, patch_set=None, pristine=PRISTINE):
                 r = subprocess.run(
                     ["git", "apply", "--reverse", "--check", patch],
                     cwd=src,
+                    env=git_env,
                     capture_output=True,
                 )
                 if r.returncode == 0:
@@ -457,6 +465,7 @@ def apply_patches(src, patch_set=None, pristine=PRISTINE):
                 r = subprocess.run(
                     ["git", "apply", "--whitespace=nowarn", patch],
                     cwd=src,
+                    env=git_env,
                     capture_output=True,
                     text=True,
                 )
@@ -502,11 +511,18 @@ def overlay_chromium_src(src, pristine=PRISTINE):
 
 def restore(src, patch_set=None, pristine=PRISTINE):
     """Put every changed Chromium file back."""
+    git_env = dict(
+        os.environ,
+        GIT_CEILING_DIRECTORIES=os.path.dirname(os.path.abspath(src)),
+    )
     # Reverse the patches, newest first.
     for name in reversed(series_names()):
         patch = patch_path(name, patch_set)
         subprocess.run(
-            ["git", "apply", "--reverse", patch], cwd=src, capture_output=True
+            ["git", "apply", "--reverse", patch],
+            cwd=src,
+            env=git_env,
+            capture_output=True,
         )
     # Restore pristine copies.
     if os.path.isdir(pristine):

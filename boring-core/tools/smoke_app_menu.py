@@ -56,10 +56,13 @@ from capture_search_menu import grab_raw, window_rect
 from drive import CHROME, Browser
 from net_audit import choose_engine
 from smoke_site_panel import (
+    ACTIONS,
     COLLAPSE,
     Window,
+    _release,
     browser_windows,
     foreground_is_ours,
+    oleaut32,
     rect_of,
 )
 from smoke_siteoff import _call
@@ -170,10 +173,40 @@ def window_names(b, frame, wanted, timeout=10.0):
     return None, []
 
 
+def element_class(element):
+    text = ctypes.c_void_p()
+    try:
+        _call(element, 30, ctypes.addressof(text))  # get_CurrentClassName
+        return ctypes.wstring_at(text.value) if text else ""
+    except OSError:
+        return ""
+    finally:
+        if text:
+            oleaut32.SysFreeString(text)
+
+
 def press_menu_button(frame):
     with Window(frame) as w:
-        # On a browser page the location bar's chip is also named "Boring
-        # Browser"; the menu button is the last control of that name.
+        # On chrome://boring-newtab both the location bar chip and the page's
+        # hero wordmark share the name "Boring Browser"; select the real
+        # BrowserAppMenuButton by UIA class name first.
+        candidates = [
+            e
+            for name, e in w.items
+            if e and name and is_app_menu_button(name) and element_class(e) == "BrowserAppMenuButton"
+        ]
+        if candidates:
+            for pattern_id, iid, method, _label in ACTIONS:
+                pattern = w.pattern(candidates[-1], pattern_id, iid)
+                if pattern is None:
+                    continue
+                try:
+                    _call(pattern, method)
+                    return
+                except OSError:
+                    continue
+                finally:
+                    _release(pattern)
         last = len(w.elements(is_app_menu_button))
         calls = itertools.count(1)
         w.press(lambda n: is_app_menu_button(n) and next(calls) == last)

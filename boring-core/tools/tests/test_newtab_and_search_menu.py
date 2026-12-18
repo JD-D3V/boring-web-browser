@@ -9,6 +9,8 @@ import re
 import unittest
 from pathlib import Path
 
+import newest_set
+
 CORE = Path(__file__).resolve().parents[2]
 NEWTAB = CORE / "components" / "boring" / "newtab" / "newtab_ui.cc"
 BRIDGE_H = CORE / "components" / "boring" / "newtab" / "search_engine_menu.h"
@@ -145,13 +147,9 @@ class NewTabPageTest(unittest.TestCase):
         self.assertNotIn("icons.duckduckgo.com", text)
 
     def test_pill_omnibox_and_bare_offline_search_logos_are_wired(self):
-        colours = (CORE / "patches" / "158" / "cui-colours.patch").read_text(
-            encoding="utf-8"
-        )
+        colours = newest_set.patch("cui-colours.patch").read_text(encoding="utf-8")
         self.assertNotIn("LocationBarView::ComputeBorderRadius", colours)
-        native = (CORE / "patches" / "158" / "cui-glass-native.patch").read_text(
-            encoding="utf-8"
-        )
+        native = newest_set.patch("cui-glass-native.patch").read_text(encoding="utf-8")
         self.assertIn("views::InstallPillHighlightPathGenerator(this);", native)
         self.assertIn("kBoringOmniboxCornerRadius = 18;", native)
         self.assertIn("SetBackgroundColor(SK_ColorTRANSPARENT);", native)
@@ -226,7 +224,7 @@ class SearchMenuLookTest(unittest.TestCase):
         )
         self.assertIn(
             "+  corner_radius = 16;",
-            read(CORE / "patches" / "158" / "ui-polish.patch"),
+            read(newest_set.patch("ui-polish.patch")),
         )
 
     def test_the_default_rows_highlight_is_the_whole_row(self):

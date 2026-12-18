@@ -187,10 +187,17 @@ def read_entries(profile, timeout=5.0):
     return None
 
 
-def seed_prefs(profile, enabled):
+def seed_prefs(profile, enabled, *, opaque=False):
     default = Path(profile) / "Default"
     default.mkdir(parents=True, exist_ok=True)
-    prefs = {"boring": {"earlier": {"enabled": True}}} if enabled else {}
+    boring = {}
+    if enabled:
+        boring["earlier"] = {"enabled": True}
+    if opaque:
+        # Turn Desktop Acrylic glass off so PrintWindow strip geometry reads
+        # exact opaque surface colours (same as smoke_toolbar.py's opaque_prefs).
+        boring["appearance"] = {"glass": False}
+    prefs = {"boring": boring} if boring else {}
     (default / "Preferences").write_text(json.dumps(prefs), encoding="utf-8")
 
 
@@ -320,9 +327,9 @@ def footer_places(pid, row, first, last):
     return None
 
 
-def new_profile(tmp, enabled):
+def new_profile(tmp, enabled, *, opaque=False):
     profile = Path(tmp) / "profile"
-    seed_prefs(profile, enabled)
+    seed_prefs(profile, enabled, opaque=opaque)
     return profile
 
 
@@ -344,15 +351,15 @@ def scenario_off(base, checks):
 
 def scenario_on(base, out, captures, checks):
     with tempfile.TemporaryDirectory(prefix="earlier-", dir=r"E:\tmp") as tmp:
-        profile = new_profile(tmp, True)
+        profile = new_profile(tmp, True, opaque=True)
         args = ["--window-size=1280,800", *FAST, "--boring-open-earlier"]
         with Browser(headful=True, user_data_dir=str(profile), args=args) as b:
             DRIVER_PID[0] = b.proc.pid  # chromedriver starts Chrome
             pid = b.proc.pid
             b.get(base + "/")
-            open_pages(b, base, ["Page1", "Page2", "Guarded1", "Page3", "Page4"])
             b.run("window.open('chrome://version')")
             wait_for(lambda: any("About Version" in n or "version" in n.lower() for n in names_of(pid)), 10)
+            open_pages(b, base, ["Page1", "Page2", "Guarded1", "Page3", "Page4"])
             before = tab_marks(pid)
             moved = wait_for(lambda: (read_entries(profile) or []), 40)
             checks("on: tabs moved to the file", bool(moved), f"{len(moved or [])}")
@@ -603,7 +610,10 @@ def scenario_side(base, checks):
             checks("side tabs: tabs still move to Earlier", bool(moved), f"{len(moved or [])}")
             entries = read_entries(profile) or []
             titles = [e["title"] for e in entries]
-            seen = wait_for(lambda: side_section(names_of(pid), titles)["rows"], 15)
+            seen = wait_for(
+                lambda: titles and side_section(names_of(pid), titles)["rows"] == [titles[0]],
+                15,
+            )
             state = side_section(names_of(pid), titles)
             checks("side tabs: the Earlier section shows with kept 30 days", state["shown"],
                    str(sorted(names_of(pid)))[:300])

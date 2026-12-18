@@ -7,7 +7,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
-#include "components/dom_distiller/content/browser/distillable_page_utils.h"
+#include "components/web_distiller/content/browser/distillable_page_utils.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 
@@ -23,7 +23,7 @@ class WebContents;
 // dead control on every other page.
 class BoringReaderButton : public ToolbarButton,
                            public content::WebContentsObserver,
-                           public dom_distiller::DistillabilityObserver {
+                           public web_distiller::DistillabilityObserver {
   METADATA_HEADER(BoringReaderButton, ToolbarButton)
 
  public:
@@ -39,8 +39,8 @@ class BoringReaderButton : public ToolbarButton,
   // standing, so the button has to be told a new page arrived.
   void PrimaryPageChanged(content::Page& page) override;
 
-  // dom_distiller::DistillabilityObserver:
-  void OnResult(const dom_distiller::DistillabilityResult& result) override;
+  // web_distiller::DistillabilityObserver:
+  void OnResult(const web_distiller::DistillabilityResult& result) override;
 
  private:
   // Points us at whichever tab the window is showing now.

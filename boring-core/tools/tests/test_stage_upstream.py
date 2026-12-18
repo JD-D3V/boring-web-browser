@@ -17,6 +17,8 @@ from stage_upstream import (  # noqa: E402
     GENERATED_HEADERS,
     NODE_MODULES_DEP,
     _gcs_pin,
+    _hunspell_en_us_bdic,
+    _hunspell_rev,
     built_tree_at,
     clone,
     fix_header_guards,
@@ -86,6 +88,26 @@ class GcsPinTest(unittest.TestCase):
     def test_missing_entry_is_an_error(self):
         with self.assertRaises(RuntimeError):
             _gcs_pin(DEPS, "src/third_party/nothing")
+
+
+class HunspellPinTest(unittest.TestCase):
+    def test_reads_hunspell_rev_and_bdic_name(self):
+        deps = (
+            "  'src/third_party/hunspell_dictionaries':\n"
+            "    Var('chromium_git') + '/chromium/deps/hunspell_dictionaries.git'"
+            " + '@' + '00f6e69c905b30fdf701cdcef6a517582d7e0028',\n"
+        )
+        self.assertEqual(
+            _hunspell_rev(deps), "00f6e69c905b30fdf701cdcef6a517582d7e0028"
+        )
+        sc = '      {"en-GB", "-10-1"},\n      {"en-US", "-10-2"},\n'
+        self.assertEqual(_hunspell_en_us_bdic(sc), "en-US-10-2.bdic")
+
+    def test_missing_hunspell_pin_raises(self):
+        with self.assertRaises(RuntimeError):
+            _hunspell_rev("deps = {}")
+        with self.assertRaises(RuntimeError):
+            _hunspell_en_us_bdic("nothing here")
 
 
 class HeaderGuardTest(unittest.TestCase):

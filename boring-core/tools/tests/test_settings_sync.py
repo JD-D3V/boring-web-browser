@@ -129,7 +129,8 @@ class SettingsRoutingAndCleanupTest(unittest.TestCase):
     def test_default_route_and_sync_routes_removed(self):
         route_plus = added("chrome/browser/resources/settings/route.ts")
         route_minus = removed("chrome/browser/resources/settings/route.ts")
-        self.assertIn("return routes.PROTECTION || routes.PEOPLE;", route_plus)
+        self.assertIn("return routes.PROTECTION ||", route_plus)
+        self.assertIn("routes.PEOPLE", route_plus)
         for dead in ("r.SYNC =", "r.SYNC_ADVANCED =", "r.ACCOUNT =", "r.GOOGLE_SERVICES ="):
             self.assertIn(dead, route_minus)
             self.assertNotIn(dead, route_plus)
@@ -189,7 +190,7 @@ class SettingsRoutingAndCleanupTest(unittest.TestCase):
         self.assertNotIn("googleWalletButton", af_plus)
 
         main_plus = added(
-            "chrome/browser/resources/settings/settings_main/settings_main.html"
+            "chrome/browser/resources/settings/settings_main/settings_main.html.ts"
         )
         self.assertIn("No matching settings found.", main_plus)
         self.assertNotIn("searchNoResultsHelp", main_plus)

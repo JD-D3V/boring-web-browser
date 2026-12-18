@@ -242,8 +242,8 @@ std::unique_ptr<views::View> MakeForgetConfirm(
   auto* cancel_button = buttons->AddChildView(
       std::make_unique<views::MdTextButton>(std::move(cancel), u"Cancel"));
   cancel_button->SetCornerRadius(kButtonHeight / 2);
-  cancel_button->SetBgColorIdOverride(ui::kColorBubbleFooterBackground);
-  cancel_button->SetStrokeColorIdOverride(ui::kColorBubbleBorder);
+  cancel_button->SetBgColorOverride(ui::kColorBubbleFooterBackground);
+  cancel_button->SetStrokeColorOverride(ui::kColorBubbleBorder);
   auto* forget_button = buttons->AddChildView(
       std::make_unique<views::MdTextButton>(std::move(forget), u"Forget"));
   forget_button->SetStyle(ui::ButtonStyle::kProminent);

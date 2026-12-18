@@ -20,6 +20,7 @@ import re
 import unittest
 from pathlib import Path
 
+import newest_set
 from test_palettes import PALETTES
 
 CORE = Path(__file__).resolve().parents[2]
@@ -360,7 +361,7 @@ class ColouredGlassTest(unittest.TestCase):
         self.assertIn("IsChromaticGlassSurface(color_provider)", opacity)
         colour = re.search(r"inline SkColor GlassToolbarColor\(.*?\n\}", src, re.S).group(0)
         self.assertIn("GlassToolbarAlpha(dark, IsChromaticGlassSurface(color_provider))", colour)
-        patch = (CORE / "patches" / "158" / "cui-glass-native.patch").read_text(encoding="utf-8")
+        patch = newest_set.patch("cui-glass-native.patch").read_text(encoding="utf-8")
         self.assertEqual(patch.count("boring_ui::GlassFrameOpacity(boring_colors)"), 2)
         self.assertEqual(patch.count("boring_ui::GlassToolbarOpacity(boring_colors)"), 2)
         self.assertNotIn("boring_dark", patch)

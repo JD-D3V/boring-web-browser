@@ -493,7 +493,13 @@ def check_whole_pixels(checks, label, picture, star=True):
         if box:
             x0, y0, x1, y1 = (round(v) for v in box)
             ground = rows[y0 + 1][x0 + 1]
-            ink = [y for y in range(y0, y1) if any(distance(rows[y][x], ground) > 60 for x in range(x0, x1))]
+            # Inset 2 px so the square bounds' outer corners do not pick up the
+            # rounded address bar pill border around the circular 28 DIP button.
+            ink = [
+                y
+                for y in range(y0 + 2, y1 - 2)
+                if any(distance(rows[y][x], ground) > 60 for x in range(x0 + 2, x1 - 2))
+            ]
         middle = (ink[0] + ink[-1] + 1) / 2 if ink else None
         want = (field[1] + field[3]) / 2
         checks(f"{label}: the star is in the field's middle", bool(ink) and abs(middle - want) <= 0.75, f"{middle} of {want}, {box}")
@@ -757,9 +763,14 @@ def main():
         )
 
     def check_strip(theme):
+        required = ("toggle_icon", "shelf_line", "plus", "line_to_tab", "close", "lines")
+        deadline = time.monotonic() + 5.0
         facts = strip_checks.strip_facts(*read_window(f"strip-{theme}"))
+        while time.monotonic() < deadline and not all(facts[k] for k in required):
+            time.sleep(0.25)
+            facts = strip_checks.strip_facts(*read_window(f"strip-{theme}"))
         print(f"{theme} tab strip:", facts)
-        for key in ("toggle_icon", "shelf_line", "plus", "line_to_tab", "close", "lines"):
+        for key in required:
             checks(f"{theme}: tab strip: {key} was found", bool(facts[key]), str(facts))
         for what, holds in strip_checks.strip_ok(facts).items():
             checks(f"{theme}: tab strip: {what}", holds, str(facts))

@@ -466,6 +466,32 @@ def args_gn_from_build_py(text, root, tarball, find_spec=importlib.util.find_spe
 # made: where libclang and the Python clang bindings are.
 VERSION_KEYS = {"v8_metagen_libclang_so", "v8_metagen_libclang_bindings_dir"}
 
+# Verified unused-bloat GN trims mirrored from gn_setup.bat. Kept out of
+# args_gn_from_build_py (which faithfully interprets upstream build.py) and
+# appended by do_args() so every bumped out/Default/args.gn gets them while
+# leaving upstream's chrome_pgo_phase choice intact.
+BLOAT_TRIM_ARGS = (
+    "enable_vr=false",
+    "enable_openxr=false",
+    "pdf_enable_xfa=false",
+    "enable_pdf_save_to_drive=false",
+)
+
+
+def append_bloat_trim_args(text):
+    """Append Boring Browser's verified GN bloat-trimming flags to args.gn."""
+    existing = args_gn_values(text)
+    missing = [
+        line
+        for line in BLOAT_TRIM_ARGS
+        if existing.get(line.partition("=")[0]) != line.partition("=")[2]
+    ]
+    if not missing:
+        return text
+    sep = "" if not text or text.endswith("\n") else "\n"
+    block = "\n# Boring Browser unused-bloat trims\n" + "\n".join(missing) + "\n"
+    return text + sep + block
+
 
 def args_gn_values(text):
     """{key: value} of an args.gn; a key set twice keeps its last value, as gn does."""
@@ -1066,8 +1092,10 @@ class Bump:
             "bindgen" in kinds,
             "crubit" in kinds,
         )
-        content = args_gn_from_build_py(
-            text, self.root, self.state["source"] == "tarball"
+        content = append_bloat_trim_args(
+            args_gn_from_build_py(
+                text, self.root, self.state["source"] == "tarball"
+            )
         )
         # A flag upstream added or flipped (official build, dcheck, symbols,
         # sandbox, API keys) must not slip into our build unseen.

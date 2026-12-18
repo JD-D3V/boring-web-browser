@@ -1,0 +1,1803 @@
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -253,6 +253,11 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+   // the Accent work on feat/cui-colours; the literal must match it.
+   (*s_allowlist)["boring.appearance.accent"] =
+       settings_api::PrefType::kString;
++  // boring: cui-glass, Translucent surfaces toggle in Settings, Appearance.
++  // Registered by boring::RegisterProfilePrefs (boring_prefs.h,
++  // kAppearanceGlass); the literal must stay in sync.
++  (*s_allowlist)["boring.appearance.glass"] =
++      settings_api::PrefType::kBoolean;
+ 
+   // Miscellaneous
+   (*s_allowlist)[::embedder_support::kAlternateErrorPagesEnabled] =
+diff --git a/chrome/browser/themes/theme_service.cc b/chrome/browser/themes/theme_service.cc
+--- a/chrome/browser/themes/theme_service.cc
++++ b/chrome/browser/themes/theme_service.cc
+@@ -153,6 +153,9 @@ constexpr char kBoringAccentPref[] = "boring.appearance.accent";
+ constexpr char kBoringGradientPref[] = "boring.appearance.gradient";
+ constexpr char kBoringGradientColorsPref[] =
+     "boring.appearance.gradient_colors";
++// boring: cui-glass, Translucent surfaces in Settings, Appearance
++// (boring_prefs.h, kAppearanceGlass).
++constexpr char kBoringGlassPref[] = "boring.appearance.glass";
+ // boring: cui-old-colours. Our seed, kUserColor's registered default
+ // (frame-color.patch) and boring_color_mixer.cc's kCoolSeed.
+ constexpr SkColor kBoringSeed = SkColorSetRGB(0x4f, 0x46, 0xe5);
+@@ -525,6 +528,11 @@ void ThemeService::Init() {
+       kBoringGradientColorsPref,
+       base::BindRepeating(&ThemeService::NotifyThemeChanged,
+                           base::Unretained(this)));
++  // boring: cui-glass. Toggling translucent surfaces repaints the frame,
++  // updates DWM Acrylic, and refreshes WebUI colors.css at once.
++  pref_change_registrar_.Add(
++      kBoringGlassPref, base::BindRepeating(&ThemeService::NotifyThemeChanged,
++                                            base::Unretained(this)));
+ }
+ 
+ void ThemeService::Shutdown() {
+diff --git a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.cc b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.cc
+--- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.cc
++++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.cc
+@@ -6,6 +6,8 @@
+ 
+ #include <windows.h>
+ 
++#include <dwmapi.h>
++
+ #include <memory>
+ #include <utility>
+ 
+@@ -25,6 +27,7 @@
+ #include "chrome/browser/themes/theme_service.h"
+ #include "chrome/browser/themes/theme_service_factory.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "chrome/browser/ui/views/boring/boring_glass.h"
+ #include "chrome/browser/ui/views/frame/browser_frame_view.h"
+ #include "chrome/browser/ui/views/frame/browser_frame_view_win.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+@@ -44,6 +47,7 @@
+ #include "ui/base/mojom/window_show_state.mojom.h"
+ #include "ui/base/theme_provider.h"
+ #include "ui/base/win/hwnd_metrics.h"
++#include "ui/color/color_provider_key.h"  // nogncheck
+ #include "ui/display/screen.h"
+ #include "ui/display/win/screen_win.h"
+ #include "ui/gfx/geometry/point.h"
+@@ -290,6 +294,8 @@ void BrowserDesktopWindowTreeHostWin::ShowCustomSystemMenu(
+ void BrowserDesktopWindowTreeHostWin::Init(
+     const views::Widget::InitParams& params) {
+   DesktopWindowTreeHostWin::Init(params);
++  // boring: cui-glass. Switch DWM backdrop to Win11 System Acrylic when eligible.
++  UpdateBoringMicaBackdrop();
+   virtual_desktop_helper_ =
+       base::MakeRefCounted<VirtualDesktopHelper>(params.workspace);
+   virtual_desktop_helper_->Init(GetHWND());
+@@ -544,7 +550,17 @@ bool BrowserDesktopWindowTreeHostWin::ShouldUseNativeFrame() const {
+ bool BrowserDesktopWindowTreeHostWin::ShouldWindowContentsBeTransparent()
+     const {
+   CHECK(browser_view_);
+-  return false;
++  // boring: cui-glass. Enable premultiplied transparent DComp swapchain for
++  // Win11 System Acrylic while keeping params.opacity = kInferred (native
++  // window frame, Snap Layouts, maximize, and rounded corners stay intact).
++  return ShouldUseBoringMica();
++}
++
++void BrowserDesktopWindowTreeHostWin::FrameTypeChanged() {
++  // boring: cui-glass. Sync System Acrylic backdrop and dark mode before DWM
++  // insets and window transparency update.
++  UpdateBoringMicaBackdrop();
++  DesktopWindowTreeHostWin::FrameTypeChanged();
+ }
+ 
+ void BrowserDesktopWindowTreeHostWin::ClientDestroyedWidget() {
+@@ -596,6 +612,60 @@ void BrowserDesktopWindowTreeHostWin::OnProfileWasRemoved(
+ ////////////////////////////////////////////////////////////////////////////////
+ // BrowserDesktopWindowTreeHostWin, private:
+ 
++bool BrowserDesktopWindowTreeHostWin::ShouldUseBoringMica() const {
++  if (!boring_ui::IsGlassAllowedBySystem() || !browser_view_ ||
++      !browser_widget_ || !browser_view_->browser() ||
++      !browser_view_->GetIsNormalType() || browser_widget_->IsFullscreen() ||
++      !ShouldUseNativeFrame()) {
++    return false;
++  }
++  const views::Widget* widget = GetWidget();
++  if (!widget || widget->GetCustomTheme()) {
++    return false;
++  }
++  HWND hwnd = GetHWND();
++  if (!hwnd ||
++      (::GetWindowLong(hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) == 0) {
++    return false;
++  }
++  Profile* profile = browser_view_->GetProfile();
++  if (!profile) {
++    return false;
++  }
++  const PrefService* prefs = profile->GetPrefs();
++  if (!prefs || !prefs->GetBoolean(boring_ui::kAppearanceGlassPref)) {
++    return false;
++  }
++  if (const ThemeService* theme_service =
++          ThemeServiceFactory::GetForProfile(profile)) {
++    if (theme_service->GetThemeSupplier() ||
++        theme_service->UsingPolicyTheme() ||
++        theme_service->UsingAutogeneratedTheme()) {
++      return false;
++    }
++  }
++  return true;
++}
++
++void BrowserDesktopWindowTreeHostWin::UpdateBoringMicaBackdrop() {
++  HWND hwnd = GetHWND();
++  if (!hwnd || !boring_ui::IsGlassOsSupported() ||
++      (::GetWindowLong(hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) == 0) {
++    return;
++  }
++  const bool use_acrylic = ShouldUseBoringMica();
++  DWM_SYSTEMBACKDROP_TYPE backdrop =
++      use_acrylic ? DWMSBT_TRANSIENTWINDOW : DWMSBT_NONE;
++  ::DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop,
++                          sizeof(backdrop));
++  if (const views::Widget* widget = GetWidget()) {
++    const BOOL use_dark_mode =
++        widget->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
++    ::DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE,
++                            &use_dark_mode, sizeof(use_dark_mode));
++  }
++}
++
+ void BrowserDesktopWindowTreeHostWin::UpdateWorkspace() {
+   if (!virtual_desktop_helper_) {
+     return;
+diff --git a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.h b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.h
+--- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.h
++++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.h
+@@ -75,6 +75,7 @@ class BrowserDesktopWindowTreeHostWin
+   views::FrameMode GetFrameMode() const override;
+   bool ShouldUseNativeFrame() const override;
+   bool ShouldWindowContentsBeTransparent() const override;
++  void FrameTypeChanged() override;
+   void HandleWindowMinimizedOrRestored(bool restored) override;
+   void ClientDestroyedWidget() override;
+ 
+@@ -93,6 +94,10 @@ class BrowserDesktopWindowTreeHostWin
+   // Shows the custom Views system menu at the default location (top left).
+   void ShowViewsSystemMenuAtDefaultLocation();
+ 
++  // boring: cui-glass. Native Win11 System Acrylic eligibility and DWM sync.
++  bool ShouldUseBoringMica() const;
++  void UpdateBoringMicaBackdrop();
++
+   raw_ptr<BrowserView> browser_view_;
+   raw_ptr<BrowserWidget> browser_widget_;
+ 
+diff --git a/chrome/browser/ui/views/frame/browser_frame_view_win.cc b/chrome/browser/ui/views/frame/browser_frame_view_win.cc
+--- a/chrome/browser/ui/views/frame/browser_frame_view_win.cc
++++ b/chrome/browser/ui/views/frame/browser_frame_view_win.cc
+@@ -23,6 +23,7 @@
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/view_ids.h"
++#include "chrome/browser/ui/views/boring/boring_glass.h"
+ #include "chrome/browser/ui/views/frame/browser_caption_button_container_win.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/minimize_button_metrics_win.h"
+@@ -652,6 +653,53 @@ void BrowserFrameViewWin::PaintTitlebar(gfx::Canvas* canvas) const {
+   gfx::ScopedCanvas scoped_canvas(canvas);
+   float scale = canvas->UndoDeviceScaleFactor();
+   cc::PaintFlags flags;
++  const gfx::ImageSkia frame_image = GetFrameImage();
++  const gfx::ImageSkia frame_overlay_image = GetFrameOverlayImage();
++  // boring: cui-glass. When Win11 Acrylic is active, let DWM draw the crisp
++  // native 1px top border, skip overpainting in side-tabs mode (where
++  // VerticalTabStripRegionView and TopContainerView own every pixel), and
++  // paint a single translucent frame wash + luminous top highlight in top-tabs.
++  const bool boring_mica = boring_ui::ShouldUseBoringGlass(browser_widget()) &&
++                           frame_image.isNull() && frame_overlay_image.isNull();
++  if (boring_mica) {
++    if (GetBrowserView() && !GetBrowserView()->ShouldDrawVerticalTabStrip()) {
++      const auto info = GetClientFrameElementInfo();
++      const int titlebar_height =
++          std::max(TitlebarHeight(false),
++                   TopAreaHeight(false) + info.tabstrip_preferred_height);
++      const gfx::Rect titlebar_rect = gfx::ToEnclosingRect(
++          gfx::RectF(0, 0, width() * scale, titlebar_height * scale));
++      if (!boring_ui::PaintGlassGradient(
++              canvas, this, titlebar_rect, GetColorProvider(),
++              /*is_toolbar_or_active_tab=*/false, ShouldPaintAsActive(),
++              /*coord_scale=*/scale)) {
++        flags.setColor(boring_ui::GlassFrameColor(GetColorProvider(),
++                                                  ShouldPaintAsActive()));
++        canvas->DrawRect(titlebar_rect, flags);
++      }
++      // A soft vertical sheen over the wash, so the band reads as glass
++      // even maximized over a plain desktop.
++      if (ShouldPaintAsActive()) {
++        boring_ui::PaintGlassSheen(
++            canvas, gfx::RectF(titlebar_rect),
++            boring_ui::GlassSheenColor(GetColorProvider()));
++      }
++    }
++    if (!IsMaximized()) {
++      const SkColor top_highlight =
++          boring_ui::GlassTopHighlightColor(GetColorProvider());
++      if (SkColorGetA(top_highlight) != SK_AlphaTRANSPARENT) {
++        flags.setColor(top_highlight);
++        canvas->DrawRect(gfx::RectF(0, 0, width() * scale, 1.0f), flags);
++      }
++    }
++    if (ShouldShowWindowTitle(TitlebarType::kCustom) && window_title_) {
++      window_title_->SetEnabledColor(
++          GetCaptionColor(BrowserFrameActiveState::kUseCurrent));
++    }
++    return;
++  }
++
+   flags.setColor(color_utils::GetResultingPaintColor(
+       GetColorProvider()->GetColor(ShouldPaintAsActive()
+                                        ? kColorAccentBorderActive
+@@ -667,9 +715,17 @@ void BrowserFrameViewWin::PaintTitlebar(gfx::Canvas* canvas) const {
+       gfx::RectF(0, y, width() * scale, titlebar_height * scale - y));
+   // Paint the titlebar first so we have a background if an area isn't covered
+   // by the theme image.
+-  flags.setColor(titlebar_color);
+-  canvas->DrawRect(titlebar_rect, flags);
+-  const gfx::ImageSkia frame_image = GetFrameImage();
++  // boring: cui-glass. Paint opaque multi-stop gradient when Glass is off.
++  const bool painted_gradient =
++      frame_image.isNull() && frame_overlay_image.isNull() &&
++      boring_ui::PaintGlassGradient(
++          canvas, this, titlebar_rect, GetColorProvider(),
++          /*is_toolbar_or_active_tab=*/false, ShouldPaintAsActive(),
++          /*coord_scale=*/scale);
++  if (!painted_gradient) {
++    flags.setColor(titlebar_color);
++    canvas->DrawRect(titlebar_rect, flags);
++  }
+   if (!frame_image.isNull()) {
+     canvas->TileImageInt(frame_image, 0,
+                          ThemeProperties::kFrameHeightAboveTabs -
+@@ -678,7 +734,6 @@ void BrowserFrameViewWin::PaintTitlebar(gfx::Canvas* canvas) const {
+                          titlebar_rect.width(), titlebar_rect.height(), scale,
+                          SkTileMode::kRepeat, SkTileMode::kMirror);
+   }
+-  const gfx::ImageSkia frame_overlay_image = GetFrameOverlayImage();
+   if (!frame_overlay_image.isNull()) {
+     canvas->DrawImageInt(frame_overlay_image, 0, 0, frame_overlay_image.width(),
+                          frame_overlay_image.height(), titlebar_rect.x(),
+diff --git a/chrome/browser/ui/views/frame/browser_widget.cc b/chrome/browser/ui/views/frame/browser_widget.cc
+--- a/chrome/browser/ui/views/frame/browser_widget.cc
++++ b/chrome/browser/ui/views/frame/browser_widget.cc
+@@ -25,6 +25,7 @@
+ #include "chrome/browser/ui/immersive/immersive_mode_controller.h"
+ #include "chrome/browser/ui/sessions/session_service_browser_helper.h"
+ #include "chrome/browser/ui/unload_controller.h"
++#include "chrome/browser/ui/views/boring/boring_glass.h"
+ #include "chrome/browser/ui/views/frame/browser_frame_view.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget_factory.h"
+@@ -35,6 +36,7 @@
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/common/chrome_switches.h"
++#include "components/prefs/pref_service.h"
+ #include "ui/base/hit_test.h"
+ #include "ui/base/mojom/menu_source_type.mojom-shared.h"
+ #include "ui/base/mojom/window_show_state.mojom.h"
+@@ -96,6 +98,40 @@ bool IsUsingLinuxSystemTheme(Profile* profile) {
+ #endif
+ }
+ 
++// boring: cui-glass. Sync per-widget frosted glass gradient spec from profile
++// prefs so frame, tabs, toolbar, bookmarks bar, Side Tabs, and Shelf paint
++// seamlessly in window coordinates with zero ColorProviderKey edits.
++void SyncBoringGlassGradient(BrowserWidget* widget, BrowserView* browser_view) {
++  if (!widget || !browser_view || !browser_view->browser() ||
++      !browser_view->GetIsNormalType() || widget->GetCustomTheme()) {
++    boring_ui::ClearWidgetGlassGradient(widget);
++    return;
++  }
++  Profile* profile = browser_view->GetProfile();
++  if (!profile || profile->IsIncognitoProfile()) {
++    boring_ui::ClearWidgetGlassGradient(widget);
++    return;
++  }
++  if (const ThemeService* theme_service =
++          ThemeServiceFactory::GetForProfile(profile)) {
++    if (theme_service->GetThemeSupplier() ||
++        theme_service->UsingPolicyTheme() ||
++        theme_service->UsingAutogeneratedTheme()) {
++      boring_ui::ClearWidgetGlassGradient(widget);
++      return;
++    }
++  }
++  const PrefService* prefs = profile->GetPrefs();
++  if (!prefs) {
++    boring_ui::ClearWidgetGlassGradient(widget);
++    return;
++  }
++  boring_ui::SetWidgetGlassGradient(
++      widget, boring_ui::BuildGlassGradientSpec(
++                  prefs->GetString(boring_ui::kAppearanceGradientPref),
++                  prefs->GetString(boring_ui::kAppearanceGradientColorsPref)));
++}
++
+ }  // namespace
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+@@ -112,6 +148,7 @@ BrowserWidget::BrowserWidget(BrowserView* browser_view)
+ }
+ 
+ BrowserWidget::~BrowserWidget() {
++  boring_ui::ClearWidgetGlassGradient(this);
+   set_widget_closed();
+ 
+   // Synchronously destroy owned Widgets, which are typically owned by the
+@@ -227,6 +264,8 @@ void BrowserWidget::InitBrowserWidget() {
+ #endif
+ 
+   Init(std::move(params));
++  // boring: cui-glass. Initialize per-widget gradient spec on creation.
++  SyncBoringGlassGradient(this, browser_view_);
+ 
+ #if BUILDFLAG(IS_LINUX)
+   if (!base::FeatureList::IsEnabled(
+@@ -274,6 +313,8 @@ bool BrowserWidget::HandleKeyboardEvent(
+ }
+ 
+ void BrowserWidget::UserChangedTheme(BrowserThemeChangeType theme_change_type) {
++  // boring: cui-glass. Refresh per-widget gradient spec before repaint.
++  SyncBoringGlassGradient(this, browser_view_);
+   if (base::FeatureList::IsEnabled(features::kThemeChangeOptimization) &&
+       theme_change_type != BrowserThemeChangeType::kNativeTheme) {
+     // Force ThemeChanged() to run for browser/webapp theme updates because
+@@ -322,6 +363,10 @@ void BrowserWidget::UserChangedTheme(BrowserThemeChangeType theme_change_type) {
+   if (!theme_changed_observer.theme_changed()) {
+     ThemeChanged();
+   }
++  // boring: cui-glass. Force a full repaint for live gradient updates.
++  if (root_view_) {
++    root_view_->SchedulePaint();
++  }
+ }
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+@@ -403,6 +448,7 @@ void BrowserWidget::OnNativeWidgetWorkspaceChanged() {
+ }
+ 
+ void BrowserWidget::OnNativeWidgetDestroyed() {
++  boring_ui::ClearWidgetGlassGradient(this);
+   browser_native_widget_ = nullptr;
+   BrowserWindowInterface* const browser = browser_view_->browser();
+ 
+@@ -606,8 +652,12 @@ bool BrowserWidget::RegenerateFrameOnThemeChange(
+   // always needs to be regenerated on Linux.
+   need_regenerate = true;
+ #elif BUILDFLAG(IS_WIN)
++  // boring: cui-glass. Regenerate on both kBrowserTheme and kNativeTheme so
++  // live toggles of Windows transparency effects, High Contrast, or
++  // boring.appearance.glass update DWM Acrylic and swapchain transparency.
+   need_regenerate |=
+-      (theme_change_type == BrowserThemeChangeType::kBrowserTheme) &&
++      (theme_change_type == BrowserThemeChangeType::kBrowserTheme ||
++       theme_change_type == BrowserThemeChangeType::kNativeTheme) &&
+       !IsFullscreen();
+ #else
+   need_regenerate |= theme_change_type == BrowserThemeChangeType::kBrowserTheme;
+@@ -619,6 +669,11 @@ bool BrowserWidget::RegenerateFrameOnThemeChange(
+     // Calling FrameTypeChanged() may or may not result in an implicit call to
+     // ThemeChanged().
+     FrameTypeChanged();
++    // boring: cui-glass. Ensure tabbed layout backgrounds and cutouts refresh
++    // immediately when glass transparency flips without a window resize.
++    if (browser_view_) {
++      browser_view_->InvalidateLayout();
++    }
+     return true;
+   }
+ 
+diff --git a/chrome/browser/ui/views/frame/custom_corners.cc b/chrome/browser/ui/views/frame/custom_corners.cc
+--- a/chrome/browser/ui/views/frame/custom_corners.cc
++++ b/chrome/browser/ui/views/frame/custom_corners.cc
+@@ -6,10 +6,17 @@
+ 
+ #include "base/check_op.h"
+ #include "base/i18n/rtl.h"
++#include "chrome/browser/ui/views/boring/boring_glass.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/themed_background.h"
++#include "chrome/grit/theme_resources.h"
+ #include "third_party/skia/include/core/SkPathBuilder.h"
++#include "ui/base/theme_provider.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_conversions.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/scoped_canvas.h"
++#include "ui/views/widget/widget.h"
+ 
+ CustomCorners::CustomCorners(BrowserView& browser_view)
+     : browser_view_(browser_view) {
+@@ -48,6 +55,29 @@ void CustomCorners::PaintPath(gfx::Canvas* canvas,
+       std::holds_alternative<FrameTheme>(color_choice.color)) {
+     gfx::ScopedCanvas scoped(canvas);
+     canvas->ClipPath(path, anti_alias);
++    // boring: cui-glass. Paint seamless window-coordinate gradient across
++    // toolbar, top container, Side Tabs rail, and rounded sheet surround.
++    const bool is_toolbar =
++        std::holds_alternative<ToolbarTheme>(color_choice.color);
++    const views::View& view = GetView();
++    const views::Widget* widget = view.GetWidget();
++    const bool active = widget ? widget->ShouldPaintAsActive() : true;
++    const ui::ThemeProvider* theme_provider = view.GetThemeProvider();
++    const int theme_image_id =
++        is_toolbar ? IDR_THEME_TOOLBAR
++                   : (active ? IDR_THEME_FRAME : IDR_THEME_FRAME_INACTIVE);
++    if ((!theme_provider || !theme_provider->HasCustomImage(theme_image_id)) &&
++        boring_ui::HasWidgetGlassGradient(widget)) {
++      const SkRect path_bounds = path.getBounds();
++      const gfx::Rect paint_rect = gfx::ToEnclosingRect(
++          gfx::RectF(path_bounds.x(), path_bounds.y(), path_bounds.width(),
++                     path_bounds.height()));
++      if (boring_ui::PaintGlassGradient(canvas, &view, paint_rect,
++                                        view.GetColorProvider(), is_toolbar,
++                                        active)) {
++        return;
++      }
++    }
+     // If this theme color should have any transparency, we paint it to a
+     // layer so we can adjust the layer's transparency.
+     const bool has_transparency = !color_choice.is_opaque();
+@@ -61,6 +91,11 @@ void CustomCorners::PaintPath(gfx::Canvas* canvas,
+         std::holds_alternative<ToolbarTheme>(color_choice.color)
+             ? ThemedBackground::ThemeChoice::kToolbarTheme
+             : ThemedBackground::ThemeChoice::kFrameTheme);
++    // boring: cui-glass. Match SaveLayerWithFlags() with Restore() so
++    // gfx::ScopedCanvas pops the original Save() and ClipPath().
++    if (has_transparency) {
++      canvas->Restore();
++    }
+   } else {
+     ui::ColorId color_id = std::get<ui::ColorId>(color_choice.color);
+ 
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -15,6 +15,7 @@
+ #include "base/trace_event/common/trace_event_common.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "cc/paint/paint_flags.h"  // nogncheck
+ #include "chrome/browser/ui/animation/browser_animation_controller.h"
+ #include "chrome/browser/ui/animation/browser_animation_types.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -31,6 +32,7 @@
+ #include "chrome/browser/ui/views/animations/side_panel_animations.h"
+ #include "chrome/browser/ui/views/animations/tab_strip_animations.h"
+ #include "chrome/browser/ui/views/bookmarks/bookmark_bar_view.h"
++#include "chrome/browser/ui/views/boring/boring_glass.h"
+ #include "chrome/browser/ui/views/frame/custom_corners.h"
+ #include "chrome/browser/ui/views/frame/custom_corners_background.h"
+ #include "chrome/browser/ui/views/frame/custom_floating_corner.h"
+@@ -53,12 +55,15 @@
+ #include "chrome/browser/ui/views/tabs/organizer/organizer_tray_view.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/compositor/layer.h"
++#include "ui/gfx/canvas.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/outsets.h"
+ #include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/geometry/size_conversions.h"
++#include "ui/views/border.h"
+ #include "ui/views/controls/separator.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_class_properties.h"
+@@ -70,6 +75,50 @@
+ 
+ namespace {
+ 
++// boring: cui-glass. Crisp luminous glass edge + subtle outer contrast shadow
++// around the rounded side-tabs page sheet over Win11 Acrylic, painted inside
++// main_background_region with zero insets so WebContents geometry never shifts.
++class BoringSheetGlassBorder : public views::Border {
++ public:
++  BoringSheetGlassBorder(const gfx::Rect& sheet_bounds, float radius)
++      : sheet_bounds_(sheet_bounds), radius_(radius) {}
++
++  void Paint(const views::View& view, gfx::Canvas* canvas) override {
++    if (sheet_bounds_.IsEmpty() ||
++        !boring_ui::ShouldUseBoringGlass(view.GetWidget())) {
++      return;
++    }
++    const ui::ColorProvider* colors = view.GetColorProvider();
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    flags.setStyle(cc::PaintFlags::kStroke_Style);
++    flags.setStrokeWidth(1.0f);
++
++    const SkColor shadow = boring_ui::GlassSheetShadowColor(colors);
++    if (SkColorGetA(shadow) != SK_AlphaTRANSPARENT) {
++      gfx::RectF outer(sheet_bounds_);
++      outer.Outset(1.5f);
++      flags.setColor(shadow);
++      canvas->DrawRoundRect(outer, radius_ + 1.5f, flags);
++    }
++
++    const SkColor color = boring_ui::GlassSheetBorderColor(colors);
++    if (SkColorGetA(color) != SK_AlphaTRANSPARENT) {
++      gfx::RectF outline(sheet_bounds_);
++      outline.Outset(0.5f);
++      flags.setColor(color);
++      canvas->DrawRoundRect(outline, radius_ + 0.5f, flags);
++    }
++  }
++
++  gfx::Insets GetInsets() const override { return gfx::Insets(); }
++  gfx::Size GetMinimumSize() const override { return gfx::Size(); }
++
++ private:
++  const gfx::Rect sheet_bounds_;
++  const float radius_;
++};
++
+ // Minimum area next to caption buttons to use as a grab handle.
+ constexpr int kVerticalTabsGrabHandleSize = 40;
+ 
+@@ -1581,6 +1630,12 @@ void BrowserViewTabbedLayoutImpl::ConfigureTopContainerBackground(
+   // parented to the `top_container()` and the frame header is not visible.
+   // In these cases, the top container's background color should match the
+   // frame color to ensure visual consistency.
++  const bool boring_mica =
++      !in_glass_mode() && !is_fullscreen(layout_data_->window_state) &&
++      boring_ui::ShouldUseBoringGlass(views().browser_view->GetWidget());
++  const ui::ColorProvider* boring_colors =
++      boring_mica ? views().browser_view->GetColorProvider()
++                  : nullptr;
+   if (layout_data_->tab_strip_type == TabStripType::kHorizontal &&
+       IsParentedTo(views().horizontal_tab_strip_region_view,
+                    views().top_container)) {
+@@ -1589,9 +1644,13 @@ void BrowserViewTabbedLayoutImpl::ConfigureTopContainerBackground(
+     // boring: the toolbar row and the bookmarks bar, window buttons
+     // included, are the frame colour on the frame row (cui-sheet), active
+     // and inactive as the list.
+-    background->SetPrimaryColor(CustomCornersBackground::FrameTheme());
++    background->SetPrimaryColor(CustomCorners::ColorChoiceWithAlpha(
++        CustomCornersBackground::FrameTheme(),
++        boring_mica ? boring_ui::GlassFrameOpacity(boring_colors) : 1.0f));
+   } else {
+-    background->SetPrimaryColor(CustomCornersBackground::ToolbarTheme());
++    background->SetPrimaryColor(CustomCorners::ColorChoiceWithAlpha(
++        CustomCornersBackground::ToolbarTheme(),
++        boring_mica ? boring_ui::GlassToolbarOpacity(boring_colors) : 1.0f));
+   }
+ 
+   // By default, this is just a flat background.
+@@ -1738,8 +1797,18 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+                                                  : 1.0;
+ 
+   // Set vertical tabstrip corners.
++  const bool boring_mica =
++      !in_glass_mode() && !is_fullscreen(layout_data_->window_state) &&
++      boring_ui::ShouldUseBoringGlass(views().browser_view->GetWidget());
++  const ui::ColorProvider* boring_colors =
++      boring_mica ? views().browser_view->GetColorProvider()
++                  : nullptr;
++  const float mica_frame_opacity =
++      boring_mica ? boring_ui::GlassFrameOpacity(boring_colors) : 1.0f;
++  const float mica_toolbar_opacity =
++      boring_mica ? boring_ui::GlassToolbarOpacity(boring_colors) : 1.0f;
+   CustomCorners::ColorChoiceWithAlpha frame_color(CustomCorners::FrameTheme(),
+-                                                  1.0f);
++                                                  mica_frame_opacity);
+   CustomCornersBackground* vertical_tabs_background = nullptr;
+   if (layout_data_->tab_strip_type == TabStripType::kVertical) {
+     side_panel_start = views().vertical_tab_strip_region_view->bounds().right();
+@@ -1877,25 +1946,34 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+ 
+     // Do corner cutouts and transparency. These updates are needed in glass-
+     // enabled mode even if glass is off for the current window.
+-    if (features::IsGlassFrameEnabled()) {
+-      views().vertical_tab_strip_top_corner->SetAlpha(frame_color.opacity);
+-      views().vertical_tab_strip_bottom_corner->SetAlpha(frame_color.opacity);
++    if (features::IsGlassFrameEnabled() || boring_mica) {
++      if (views().vertical_tab_strip_top_corner) {
++        views().vertical_tab_strip_top_corner->SetAlpha(frame_color.opacity);
++      }
++      if (views().vertical_tab_strip_bottom_corner) {
++        views().vertical_tab_strip_bottom_corner->SetAlpha(frame_color.opacity);
++      }
+       vertical_tabs_background->SetCutoutFrom(tab_strip_cutout_views);
+ 
+-      // Has to be done after most other adjustments to ensure the correct
+-      // outline path.
+-      const bool use_blur_background = IsParentedToAndVisible(
+-          views().vertical_tab_strip_background_blur_backdrop,
+-          views().browser_view);
+-      vertical_tabs_background->SetUseBackgroundBlur(use_blur_background);
+-      if (use_blur_background) {
+-        // The opacity of the backdrop needs to fade over the entire animation
+-        // and much more slowly than the opacity of the foreground, or else
+-        // there is a flash at the beginning/end. For now, scale with the width.
+-        const double blur_background_opacity = animation.expand_on_hover_width;
+-        views().vertical_tab_strip_background_blur_backdrop->UpdateGeometry(
+-            views().vertical_tab_strip_region_view, blur_background_opacity);
++      if (features::IsGlassFrameEnabled()) {
++        // Has to be done after most other adjustments to ensure the correct
++        // outline path.
++        const bool use_blur_background = IsParentedToAndVisible(
++            views().vertical_tab_strip_background_blur_backdrop,
++            views().browser_view);
++        vertical_tabs_background->SetUseBackgroundBlur(use_blur_background);
++        if (use_blur_background) {
++          // The opacity of the backdrop needs to fade over the entire animation
++          // and much more slowly than the opacity of the foreground, or else
++          // there is a flash at the beginning/end. For now, scale with the width.
++          const double blur_background_opacity =
++              animation.expand_on_hover_width;
++          views().vertical_tab_strip_background_blur_backdrop->UpdateGeometry(
++              views().vertical_tab_strip_region_view, blur_background_opacity);
++        }
+       }
++    } else {
++      vertical_tabs_background->SetCutoutFrom({});
+     }
+ 
+     views().vertical_tab_strip_region_view->UpdatePanelClipAndOpacity();
+@@ -2029,16 +2107,25 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+   toolbar_background->SetCorners(toolbar_corners);
+   // boring: on the frame row the toolbar is the frame colour, one surface
+   // with the list (screen C09); otherwise Chromium's toolbar colour.
+-  toolbar_background->SetPrimaryColor(
++  const float toolbar_opacity =
++      boring_mica
++          ? (layout_data_->boring_frame_row ? mica_frame_opacity
++                                            : mica_toolbar_opacity)
++          : 1.0f;
++  toolbar_background->SetPrimaryColor(CustomCorners::ColorChoiceWithAlpha(
+       layout_data_->boring_frame_row
+           ? CustomCorners::ColorChoice(CustomCorners::FrameTheme())
+-          : CustomCorners::ColorChoice(CustomCorners::ToolbarTheme()));
++          : CustomCorners::ColorChoice(CustomCorners::ToolbarTheme()),
++      toolbar_opacity));
+ 
+   // boring: the bookmarks bar paints no colour of its own on the frame row,
+-  // so the top container's frame colour shows through it (screen C09); it
+-  // gets Chromium's own background back otherwise.
++  // under Win11 Acrylic, or with a top bar gradient, so the top container's
++  // single-pass background shows through it; it gets Chromium's own
++  // background back otherwise.
++  const bool boring_gradient =
++      boring_ui::HasWidgetGlassGradient(views().browser_view->GetWidget());
+   if (BookmarkBarView* const bookmarks = views().bookmark_bar) {
+-    if (layout_data_->boring_frame_row) {
++    if (layout_data_->boring_frame_row || boring_mica || boring_gradient) {
+       if (bookmarks->background()) {
+         bookmarks->SetBackground(nullptr);
+       }
+@@ -2075,13 +2162,16 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+ 
+   // Set up top container cutouts. These need to be updated whether or not glass
+   // is active for the current window.
+-  if (features::IsGlassFrameEnabled()) {
++  if (features::IsGlassFrameEnabled() || boring_mica) {
+     if (!is_fullscreen(layout_data_->window_state)) {
+       toolbar_background->SetCutoutFrom(top_container_cutout_views);
+-      // Cut the toolbar corners out of the top container itself.
++      // Cut the toolbar out of the top container so translucent fills never
++      // double-stack over toolbar pixels.
+       if (in_glass_mode()) {
+         top_container_cutout_views.push_back(
+             CustomCornersBackground::InverseOf(*toolbar_background));
++      } else if (boring_mica) {
++        top_container_cutout_views.push_back(views().toolbar);
+       }
+       top_container_background->SetCutoutFrom(top_container_cutout_views);
+     } else {
+@@ -2090,6 +2180,9 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+     }
+     toolbar_background->SetCornerColor(frame_color);
+     top_container_background->SetCornerColor(frame_color);
++  } else {
++    toolbar_background->SetCutoutFrom({});
++    top_container_background->SetCutoutFrom({});
+   }
+ 
+   views().side_panel_content_transition_scrim->layer()->SetOpacity(
+@@ -2160,9 +2253,20 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+ 
+     // Do the main area cutouts. These adjustments need to be made regardless of
+     // whether the current window is in glass mode.
+-    if (features::IsGlassFrameEnabled()) {
++    if (boring_mica) {
++      if (IsParentedToAndVisible(views().top_container, views().browser_view)) {
++        main_background_cutout_views.push_back(views().top_container);
++      }
++      if (IsParentedToAndVisible(views().side_panel, views().browser_view) &&
++          views().side_panel->IsBoringShelf()) {
++        main_background_cutout_views.push_back(views().side_panel);
++      }
++    }
++    if (features::IsGlassFrameEnabled() || boring_mica) {
+       main_background->SetCutoutFrom(main_background_cutout_views);
+       main_background->SetCornerColor(frame_color);
++    } else {
++      main_background->SetCutoutFrom({});
+     }
+ 
+     CustomCornersBackground::Corners main_background_corners;
+@@ -2199,10 +2303,34 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+     // boring: on the frame row the room around the page is the frame colour
+     // (the sheet's margin, a side panel's gaps, split view's gaps); otherwise
+     // Chromium's toolbar colour, as the view is made.
+-    main_background->SetPrimaryColor(
++    const float main_opacity =
++        boring_mica
++            ? (layout_data_->boring_frame_row ? mica_frame_opacity
++                                              : mica_toolbar_opacity)
++            : 1.0f;
++    main_background->SetPrimaryColor(CustomCorners::ColorChoiceWithAlpha(
+         layout_data_->boring_frame_row
+             ? CustomCorners::ColorChoice(CustomCorners::FrameTheme())
+-            : CustomCorners::ColorChoice(CustomCorners::ToolbarTheme()));
++            : CustomCorners::ColorChoice(CustomCorners::ToolbarTheme()),
++        main_opacity));
++    if (boring_mica && layout_data_->boring_sheet &&
++        views().multi_contents_view->GetVisible()) {
++      gfx::Rect sheet_bounds = views().multi_contents_view->bounds();
++      if (InfoBarContainerView* const infobars = views().infobar_container;
++          infobars && infobars->GetVisible() && !infobars->bounds().IsEmpty()) {
++        sheet_bounds.Union(infobars->bounds());
++      }
++      const gfx::Rect in_main = views::View::ConvertRectToTarget(
++          views().multi_contents_view->parent(), views().main_background_region,
++          sheet_bounds);
++      views().main_background_region->SetBorder(
++          std::make_unique<BoringSheetGlassBorder>(in_main, 10.0f));
++    } else if (views().main_background_region->GetBorder()) {
++      views().main_background_region->SetBorder(nullptr);
++    }
++  } else if (views().main_background_region &&
++             views().main_background_region->GetBorder()) {
++    views().main_background_region->SetBorder(nullptr);
+   }
+ }
+ 
+diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -16,6 +16,8 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/metrics/field_trial_params.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+@@ -42,6 +44,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/views/boring/boring_bar_test.h"  // boring: the Bar
++#include "chrome/browser/ui/views/boring/boring_glass.h"  // boring: cui-glass
+ #include "chrome/browser/ui/views/boring/boring_passport_chip.h"  // boring: passport
+ #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
+ #include "chrome/browser/ui/layout_constants.h"
+@@ -120,6 +123,7 @@
+ #include "components/omnibox/common/omnibox_features.h"
+ #include "components/permissions/permission_request_manager.h"
+ #include "components/prefs/pref_service.h"
++#include "components/search_engines/template_url.h"
+ #include "components/search_engines/template_url_service.h"
+ #include "components/security_state/core/security_state.h"
+ #include "components/startup_metric_utils/common/startup_metric_utils.h"
+@@ -132,6 +136,7 @@
+ #include "services/device/public/cpp/device_features.h"
+ #include "third_party/metrics_proto/omnibox_event.pb.h"
+ #include "third_party/skia/include/core/SkColor.h"
++#include "third_party/skia/include/core/SkPathBuilder.h"
+ #include "ui/accessibility/ax_enums.mojom.h"
+ #include "ui/actions/actions.h"
+ #include "ui/base/dragdrop/drag_drop_types.h"
+@@ -150,6 +155,7 @@
+ #include "ui/gfx/animation/slide_animation.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
++#include "ui/gfx/image/canvas_image_source.h"
+ #include "ui/gfx/image/image.h"
+ #include "ui/gfx/paint_vector_icon.h"
+ #include "ui/gfx/text_utils.h"
+@@ -227,6 +233,361 @@ bool CanHostWebUIOmnibox(BrowserWindowInterface* browser, bool is_popup_mode) {
+   return !web_app::AppBrowserController::IsWebApp(browser) &&
+          browser->GetType() != BrowserWindowInterface::Type::TYPE_DEVTOOLS;
+ }
++
++// boring: cui-glass. Crisp offline search engine brand marks painted directly
++// into the pill address bar with zero network requests and zero white circle
++// backing. Unknown/custom engines fall back to the bare magnifying glass.
++enum class BoringSearchEngineBrand {
++  kNone,
++  kGoogle,
++  kDuckDuckGo,
++  kKagi,
++  kStartpage,
++  kBrave,
++  kEcosia,
++  kBing,
++  kYahoo,
++};
++
++BoringSearchEngineBrand IdentifyBoringSearchEngineBrand(
++    const std::u16string& short_name,
++    const std::u16string& keyword,
++    const std::string& url) {
++  const std::string name_lc =
++      base::ToLowerASCII(base::UTF16ToUTF8(short_name));
++  const std::string kw_lc = base::ToLowerASCII(base::UTF16ToUTF8(keyword));
++  const std::string url_lc = base::ToLowerASCII(url);
++  auto matches = [&](std::string_view needle) {
++    return name_lc.find(needle) != std::string::npos ||
++           kw_lc.find(needle) != std::string::npos ||
++           url_lc.find(needle) != std::string::npos;
++  };
++  if (matches("google")) {
++    return BoringSearchEngineBrand::kGoogle;
++  }
++  if (matches("duckduckgo") || kw_lc == "ddg" ||
++      url_lc.find("ddg.gg") != std::string::npos) {
++    return BoringSearchEngineBrand::kDuckDuckGo;
++  }
++  if (matches("kagi")) {
++    return BoringSearchEngineBrand::kKagi;
++  }
++  if (matches("startpage")) {
++    return BoringSearchEngineBrand::kStartpage;
++  }
++  if (matches("brave")) {
++    return BoringSearchEngineBrand::kBrave;
++  }
++  if (matches("ecosia")) {
++    return BoringSearchEngineBrand::kEcosia;
++  }
++  if (matches("bing")) {
++    return BoringSearchEngineBrand::kBing;
++  }
++  if (matches("yahoo")) {
++    return BoringSearchEngineBrand::kYahoo;
++  }
++  return BoringSearchEngineBrand::kNone;
++}
++
++class BoringSearchEngineIconSource : public gfx::CanvasImageSource {
++ public:
++  BoringSearchEngineIconSource(BoringSearchEngineBrand brand, int dip_size)
++      : gfx::CanvasImageSource(gfx::Size(dip_size, dip_size)), brand_(brand) {}
++
++  void Draw(gfx::Canvas* canvas) override {
++    cc::PaintCanvas* sk = canvas->sk_canvas();
++    sk->save();
++    const float scale = static_cast<float>(size().width()) / 24.0f;
++    sk->scale(scale, scale);
++
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    flags.setStyle(cc::PaintFlags::kFill_Style);
++
++    switch (brand_) {
++      case BoringSearchEngineBrand::kGoogle: {
++        // Multicolor Google G on transparent background.
++        flags.setColor(SkColorSetRGB(0x42, 0x85, 0xF4));
++        sk->drawPath(
++            SkPathBuilder()
++                .moveTo(22.56f, 12.25f)
++                .cubicTo(22.56f, 11.47f, 22.49f, 10.72f, 22.36f, 10.0f)
++                .lineTo(12.0f, 10.0f)
++                .lineTo(12.0f, 14.26f)
++                .lineTo(17.92f, 14.26f)
++                .cubicTo(17.66f, 15.63f, 16.88f, 16.79f, 15.71f, 17.57f)
++                .lineTo(15.71f, 20.34f)
++                .lineTo(19.28f, 20.34f)
++                .cubicTo(21.36f, 18.42f, 22.56f, 15.60f, 22.56f, 12.25f)
++                .close()
++                .detach(),
++            flags);
++
++        flags.setColor(SkColorSetRGB(0x34, 0xA8, 0x53));
++        sk->drawPath(
++            SkPathBuilder()
++                .moveTo(12.0f, 23.0f)
++                .cubicTo(14.97f, 23.0f, 17.46f, 22.02f, 19.28f, 20.34f)
++                .lineTo(15.71f, 17.57f)
++                .cubicTo(14.73f, 18.23f, 13.48f, 18.63f, 12.0f, 18.63f)
++                .cubicTo(9.14f, 18.63f, 6.71f, 16.70f, 5.84f, 14.10f)
++                .lineTo(2.18f, 14.10f)
++                .lineTo(2.18f, 16.94f)
++                .cubicTo(3.99f, 20.53f, 7.70f, 23.0f, 12.0f, 23.0f)
++                .close()
++                .detach(),
++            flags);
++
++        flags.setColor(SkColorSetRGB(0xFB, 0xBC, 0x05));
++        sk->drawPath(
++            SkPathBuilder()
++                .moveTo(5.84f, 14.09f)
++                .cubicTo(5.62f, 13.43f, 5.49f, 12.73f, 5.49f, 12.0f)
++                .cubicTo(5.49f, 11.27f, 5.62f, 10.57f, 5.84f, 9.91f)
++                .lineTo(5.84f, 7.07f)
++                .lineTo(2.18f, 7.07f)
++                .cubicTo(1.43f, 8.55f, 1.0f, 10.22f, 1.0f, 12.0f)
++                .cubicTo(1.0f, 13.78f, 1.43f, 15.45f, 2.18f, 16.93f)
++                .lineTo(5.84f, 14.09f)
++                .close()
++                .detach(),
++            flags);
++
++        flags.setColor(SkColorSetRGB(0xEA, 0x43, 0x35));
++        sk->drawPath(
++            SkPathBuilder()
++                .moveTo(12.0f, 5.38f)
++                .cubicTo(13.62f, 5.38f, 15.06f, 5.94f, 16.21f, 7.02f)
++                .lineTo(19.36f, 3.87f)
++                .cubicTo(17.45f, 2.09f, 14.97f, 1.0f, 12.0f, 1.0f)
++                .cubicTo(7.70f, 1.0f, 3.99f, 3.47f, 2.18f, 7.07f)
++                .lineTo(5.84f, 9.91f)
++                .cubicTo(6.71f, 7.31f, 9.14f, 5.38f, 12.0f, 5.38f)
++                .close()
++                .detach(),
++            flags);
++        break;
++      }
++      case BoringSearchEngineBrand::kDuckDuckGo: {
++        flags.setColor(SkColorSetRGB(0xDE, 0x58, 0x33));
++        canvas->DrawCircle(gfx::PointF(12.0f, 12.0f), 11.0f, flags);
++
++        flags.setColor(SK_ColorWHITE);
++        sk->drawPath(
++            SkPathBuilder()
++                .moveTo(7.4f, 20.6f)
++                .cubicTo(7.1f, 17.0f, 7.0f, 13.8f, 7.5f, 10.8f)
++                .cubicTo(8.0f, 7.7f, 10.1f, 5.7f, 12.8f, 5.7f)
++                .cubicTo(15.2f, 5.7f, 16.9f, 7.3f, 17.2f, 9.6f)
++                .cubicTo(17.4f, 11.4f, 16.5f, 13.0f, 15.2f, 13.9f)
++                .cubicTo(15.1f, 16.2f, 15.3f, 18.6f, 15.8f, 20.8f)
++                .cubicTo(14.6f, 21.5f, 13.3f, 22.0f, 12.0f, 22.0f)
++                .cubicTo(10.3f, 22.0f, 8.7f, 21.5f, 7.4f, 20.6f)
++                .close()
++                .detach(),
++            flags);
++        sk->drawPath(
++            SkPathBuilder()
++                .moveTo(11.1f, 6.0f)
++                .cubicTo(11.4f, 4.7f, 12.8f, 4.2f, 13.9f, 4.8f)
++                .cubicTo(13.2f, 5.3f, 12.8f, 5.7f, 12.7f, 6.2f)
++                .close()
++                .detach(),
++            flags);
++
++        flags.setColor(SkColorSetRGB(0xF7, 0xC6, 0x31));
++        sk->drawPath(
++            SkPathBuilder()
++                .moveTo(14.3f, 10.6f)
++                .cubicTo(16.6f, 10.1f, 19.6f, 10.2f, 20.5f, 11.3f)
++                .cubicTo(21.1f, 12.0f, 20.4f, 13.1f, 18.5f, 13.4f)
++                .cubicTo(16.7f, 13.7f, 15.0f, 13.4f, 14.1f, 12.7f)
++                .cubicTo(13.6f, 12.3f, 13.6f, 10.8f, 14.3f, 10.6f)
++                .close()
++                .detach(),
++            flags);
++
++        flags.setColor(SkColorSetRGB(0x1F, 0x29, 0x37));
++        canvas->DrawCircle(gfx::PointF(12.8f, 9.2f), 1.15f, flags);
++        flags.setColor(SK_ColorWHITE);
++        canvas->DrawCircle(gfx::PointF(13.15f, 8.85f), 0.38f, flags);
++
++        flags.setColor(SkColorSetRGB(0x65, 0xBC, 0x46));
++        sk->drawPath(SkPathBuilder()
++                         .moveTo(12.2f, 17.8f)
++                         .lineTo(9.2f, 16.2f)
++                         .lineTo(9.2f, 19.4f)
++                         .close()
++                         .detach(),
++                     flags);
++        sk->drawPath(SkPathBuilder()
++                         .moveTo(12.2f, 17.8f)
++                         .lineTo(15.2f, 16.2f)
++                         .lineTo(15.2f, 19.4f)
++                         .close()
++                         .detach(),
++                     flags);
++        canvas->DrawCircle(gfx::PointF(12.2f, 17.8f), 1.15f, flags);
++        break;
++      }
++      case BoringSearchEngineBrand::kKagi: {
++        flags.setColor(SkColorSetRGB(0xFF, 0xB3, 0x19));
++        canvas->DrawCircle(gfx::PointF(12.0f, 12.0f), 10.8f, flags);
++        flags.setColor(SkColorSetRGB(0x1C, 0x1F, 0x33));
++        sk->drawPath(SkPathBuilder()
++                         .moveTo(7.8f, 6.4f)
++                         .lineTo(10.5f, 6.4f)
++                         .lineTo(10.5f, 11.2f)
++                         .lineTo(14.7f, 6.4f)
++                         .lineTo(17.9f, 6.4f)
++                         .lineTo(13.1f, 11.8f)
++                         .lineTo(18.2f, 17.6f)
++                         .lineTo(14.9f, 17.6f)
++                         .lineTo(10.5f, 12.5f)
++                         .lineTo(10.5f, 17.6f)
++                         .lineTo(7.8f, 17.6f)
++                         .close()
++                         .detach(),
++                     flags);
++        break;
++      }
++      case BoringSearchEngineBrand::kStartpage: {
++        flags.setStyle(cc::PaintFlags::kStroke_Style);
++        flags.setStrokeCap(cc::PaintFlags::kRound_Cap);
++        flags.setStrokeWidth(3.1f);
++        flags.setColor(SkColorSetRGB(0x65, 0x73, 0xFF));
++        canvas->DrawCircle(gfx::PointF(10.8f, 10.8f), 6.6f, flags);
++        flags.setStrokeWidth(3.3f);
++        flags.setColor(SkColorSetRGB(0xFF, 0x5C, 0x5C));
++        sk->drawLine(15.8f, 15.8f, 20.6f, 20.6f, flags);
++        break;
++      }
++      case BoringSearchEngineBrand::kBrave: {
++        flags.setColor(SkColorSetRGB(0xFB, 0x54, 0x2B));
++        sk->drawPath(SkPathBuilder()
++                         .moveTo(12.0f, 2.0f)
++                         .lineTo(19.8f, 5.2f)
++                         .lineTo(21.2f, 10.6f)
++                         .lineTo(18.4f, 18.4f)
++                         .lineTo(12.0f, 22.0f)
++                         .lineTo(5.6f, 18.4f)
++                         .lineTo(2.8f, 10.6f)
++                         .lineTo(4.2f, 5.2f)
++                         .close()
++                         .detach(),
++                     flags);
++        flags.setColor(SK_ColorWHITE);
++        sk->drawPath(SkPathBuilder()
++                         .moveTo(7.0f, 9.4f)
++                         .lineTo(12.0f, 7.4f)
++                         .lineTo(17.0f, 9.4f)
++                         .lineTo(15.3f, 13.8f)
++                         .lineTo(12.0f, 16.8f)
++                         .lineTo(8.7f, 13.8f)
++                         .close()
++                         .detach(),
++                     flags);
++        flags.setColor(SkColorSetRGB(0xFB, 0x54, 0x2B));
++        sk->drawPath(SkPathBuilder()
++                         .moveTo(10.2f, 12.2f)
++                         .lineTo(13.8f, 12.2f)
++                         .lineTo(12.0f, 14.3f)
++                         .close()
++                         .detach(),
++                     flags);
++        break;
++      }
++      case BoringSearchEngineBrand::kEcosia: {
++        flags.setColor(SkColorSetRGB(0x00, 0x80, 0x09));
++        sk->drawPath(
++            SkPathBuilder()
++                .moveTo(19.5f, 4.5f)
++                .cubicTo(12.5f, 4.2f, 6.8f, 7.8f, 5.2f, 14.5f)
++                .cubicTo(4.8f, 16.2f, 5.2f, 17.9f, 6.3f, 19.0f)
++                .cubicTo(7.5f, 20.1f, 9.4f, 20.4f, 11.4f, 19.8f)
++                .cubicTo(17.6f, 18.0f, 20.3f, 12.2f, 19.5f, 4.5f)
++                .close()
++                .detach(),
++            flags);
++        flags.setStyle(cc::PaintFlags::kStroke_Style);
++        flags.setStrokeCap(cc::PaintFlags::kRound_Cap);
++        flags.setStrokeWidth(2.1f);
++        flags.setColor(SK_ColorWHITE);
++        sk->drawPath(SkPathBuilder()
++                         .moveTo(6.4f, 19.0f)
++                         .quadTo(11.8f, 13.0f, 17.0f, 7.2f)
++                         .detach(),
++                     flags);
++        break;
++      }
++      case BoringSearchEngineBrand::kBing: {
++        flags.setColor(SkColorSetRGB(0x00, 0x83, 0x73));
++        sk->drawPath(SkPathBuilder()
++                         .moveTo(6.2f, 2.8f)
++                         .lineTo(10.2f, 4.3f)
++                         .lineTo(10.2f, 15.8f)
++                         .lineTo(15.9f, 12.6f)
++                         .lineTo(13.1f, 11.3f)
++                         .lineTo(11.5f, 7.4f)
++                         .lineTo(19.4f, 10.2f)
++                         .lineTo(19.4f, 14.6f)
++                         .lineTo(10.2f, 19.9f)
++                         .lineTo(6.2f, 17.7f)
++                         .close()
++                         .detach(),
++                     flags);
++        break;
++      }
++      case BoringSearchEngineBrand::kYahoo: {
++        flags.setColor(SkColorSetRGB(0x60, 0x01, 0xD2));
++        sk->drawPath(SkPathBuilder()
++                         .moveTo(2.8f, 6.5f)
++                         .lineTo(6.8f, 6.5f)
++                         .lineTo(9.5f, 13.2f)
++                         .lineTo(12.2f, 6.5f)
++                         .lineTo(16.0f, 6.5f)
++                         .lineTo(10.0f, 20.2f)
++                         .lineTo(6.4f, 20.2f)
++                         .lineTo(8.0f, 16.4f)
++                         .close()
++                         .detach(),
++                     flags);
++        sk->drawPath(SkPathBuilder()
++                         .moveTo(18.6f, 5.0f)
++                         .lineTo(21.4f, 5.0f)
++                         .lineTo(19.8f, 13.6f)
++                         .lineTo(17.4f, 13.6f)
++                         .close()
++                         .detach(),
++                     flags);
++        canvas->DrawCircle(gfx::PointF(18.1f, 16.6f), 1.55f, flags);
++        break;
++      }
++      case BoringSearchEngineBrand::kNone:
++        break;
++    }
++
++    sk->restore();
++  }
++
++ private:
++  const BoringSearchEngineBrand brand_;
++};
++
++ui::ImageModel GetBoringSearchEngineIcon(const std::u16string& short_name,
++                                         const std::u16string& keyword,
++                                         const std::string& url,
++                                         int dip_size) {
++  const BoringSearchEngineBrand brand =
++      IdentifyBoringSearchEngineBrand(short_name, keyword, url);
++  if (brand == BoringSearchEngineBrand::kNone || dip_size <= 0) {
++    return ui::ImageModel();
++  }
++  return ui::ImageModel::FromImageSkia(
++      gfx::CanvasImageSource::MakeImageSkia<BoringSearchEngineIconSource>(
++          brand, dip_size));
++}
+ }  // namespace
+ 
+ using content::WebContents;
+@@ -251,10 +612,18 @@ LocationBarView::LocationBarView(BrowserWindowInterface* browser,
+           omnibox::internal::IsWebUIOmniboxFullPopupEnabled()) {
+   if (browser_) {
+     pref_registrar_ = std::make_unique<PrefChangeRegistrar>();
+-    pref_registrar_->Init(browser_->GetProfile()->GetPrefs());
++    PrefService* prefs = browser_->GetProfile()->GetPrefs();
++    pref_registrar_->Init(prefs);
+     pref_registrar_->Add(omnibox::kShowAiModeOmniboxButton,
+                          base::BindRepeating(&LocationBarView::OnChanged,
+                                              base::Unretained(this)));
++    // boring: cui-glass. Refresh the bare search engine logo live when the
++    // default search provider changes in Settings or the search engine menu.
++    if (prefs->FindPreference("default_search_provider_data.template_url_data")) {
++      pref_registrar_->Add("default_search_provider_data.template_url_data",
++                           base::BindRepeating(&LocationBarView::OnChanged,
++                                               base::Unretained(this)));
++    }
+   }
+ 
+   run_omnibox_context_menu_callback_ =
+@@ -306,9 +675,8 @@ LocationBarView::LocationBarView(BrowserWindowInterface* browser,
+     views::FocusRing::Get(this)->SetHaloThickness(3.0f);
+     views::FocusRing::Get(this)->SetHaloInset(-3.0f);
+     views::FocusRing::Get(this)->SetColorId(kColorLocationBarBorderOnMismatch);
+-    // The field's own corners, so the glow keeps its 3 DIP all the way round.
+-    views::InstallRoundRectHighlightPathGenerator(
+-        this, gfx::Insets(), ComputeBorderRadius(gfx::Size()));
++    // boring: cui-glass. Full capsule pill focus ring matching GetBorderRadius().
++    views::InstallPillHighlightPathGenerator(this);
+ 
+ #if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
+     if (features::IsOsLevelGeolocationPermissionSupportEnabled()) {
+@@ -1680,22 +2048,38 @@ void LocationBarView::RefreshBackground() {
+     border_color = color_provider->GetColor(kColorLocationBarBorder);
+   }
+ 
++  // boring: cui-glass. Apply translucent frosted glass fill to the address bar
++  // at rest and on focus; keep the Textfield background transparent under glass
++  // so it does not double-blend over the pill and suppresses subpixel AA.
++  const bool use_glass = !is_popup_mode_ && !high_contrast &&
++                         boring_ui::ShouldUseBoringGlass(GetWidget());
++  SkColor paint_background = background_color_;
++  if (use_glass) {
++    const bool dark = boring_ui::IsDarkGlassColor(background_color_);
++    paint_background = boring_ui::GlassAddressBarColor(
++        background_color_, is_caret_visible, dark);
++    if (is_caret_visible && GetOmniboxController()->IsPopupOpen()) {
++      border_color = boring_ui::GlassOmniboxColor(border_color);
++    }
++  }
++
+   if (is_popup_mode_) {
+     SetBackground(views::CreateSolidBackground(background_color_));
+   } else {
+     SetBackground(CreateRoundRectBackground(
+-        background_color_, border_color, size(),
++        paint_background, border_color, size(),
+         /*blend_mode=*/SkBlendMode::kSrcOver,
+         /*antialias=*/true, /*should_border_scale=*/true));
+   }
+ 
+   // Keep the views::Textfield in sync. It needs an opaque background to
+   // correctly enable subpixel AA.
+-  omnibox_view_->SetBackgroundColor(background_color_);
++  omnibox_view_->SetBackgroundColor(
++      use_glass ? SK_ColorTRANSPARENT : background_color_);
+ 
+   // The divider between indicators and request chips should have the same color
+   // as the omnibox.
+-  permission_dashboard_view_->SetDividerBackgroundColor(background_color_);
++  permission_dashboard_view_->SetDividerBackgroundColor(paint_background);
+ 
+   SchedulePaint();
+ }
+@@ -2716,8 +3100,11 @@ ui::ImageModel LocationBarView::GetLocationIcon(
+     auto* background = location_icon_view_->GetBackground();
+     auto* color_provider = location_icon_view_->GetColorProvider();
+     if (background && color_provider) {
+-      dark_mode = color_utils::IsDark(
+-          background->color().ResolveToSkColor(color_provider));
++      SkColor bg_color = background->color().ResolveToSkColor(color_provider);
++      if (SkColorGetA(bg_color) == SK_AlphaTRANSPARENT) {
++        bg_color = background_color_;
++      }
++      dark_mode = color_utils::IsDark(bg_color);
+     }
+   }
+   const int dip_size = GetLayoutConstant(LayoutConstant::kLocationBarIconSize);
+@@ -2726,6 +3113,38 @@ ui::ImageModel LocationBarView::GetLocationIcon(
+     return GetOmniboxController()->edit_model()->GetAddContextIcon(dip_size);
+   }
+ 
++  // boring: cui-glass. Show the bare offline brand logo of the active search
++  // engine on New Tab / blank / search states (zero white disk, zero network
++  // requests). Custom/unknown engines fall through to the bare search glyph.
++  if (omnibox_view_ && IsEditingOrEmpty()) {
++    const OmniboxEditModel* model = GetOmniboxController()->edit_model();
++    if (model && !model->ShouldShowCurrentPageIcon() &&
++        !model->is_keyword_selected()) {
++      const AutocompleteMatch match = model->CurrentMatch();
++      if (omnibox_view_->GetText().empty() ||
++          AutocompleteMatch::IsSearchType(match.type)) {
++        if (const TemplateURLService* service =
++                GetOmniboxController()->client()->GetTemplateURLService()) {
++          const TemplateURL* provider =
++              !match.keyword.empty()
++                  ? service->GetTemplateURLForKeyword(match.keyword)
++                  : nullptr;
++          if (!provider) {
++            provider = service->GetDefaultSearchProvider();
++          }
++          if (provider) {
++            ui::ImageModel brand = GetBoringSearchEngineIcon(
++                provider->short_name(), provider->keyword(), provider->url(),
++                dip_size);
++            if (!brand.IsEmpty()) {
++              return brand;
++            }
++          }
++        }
++      }
++    }
++  }
++
+   return omnibox_view_
+              ? omnibox_view_->GetIcon(
+                    dip_size, location_icon_view_->GetForegroundColor(),
+diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome/browser/ui/views/location_bar/location_icon_view.cc
+--- a/chrome/browser/ui/views/location_bar/location_icon_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_icon_view.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ui/views/location_bar/location_icon_view.h"
+ 
++#include <algorithm>
++
+ #include "base/functional/bind.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/time/time.h"
+@@ -368,16 +370,36 @@ void LocationIconView::UpdateIcon() {
+ 
+ void LocationIconView::UpdateBackground() {
+   CHECK(GetColorProvider());
++  // boring: cui-glass. Keep pill corner radii whenever PassportChip is not
++  // active so hover inkdrops and chrome:// chips stay cleanly pill-rounded
++  // after leaving a page that carried a Passport chip.
++  if (!PassportChip::Applies(this)) {
++    const float pill_radius =
++        std::max(12.0f, GetPreferredSize().height() / 2.0f);
++    const gfx::RoundedCornersF pill_radii(pill_radius);
++    if (GetCornerRadii() != pill_radii) {
++      SetCornerRadii(pill_radii);
++      return;
++    }
++  }
++
+   const std::u16string& display_text = GetText();
+   const bool is_text_dangerous =
+       display_text == l10n_util::GetStringUTF16(IDS_DANGEROUS_VERBOSE_STATE);
+ 
+-  const ui::ColorId id =
+-      delegate_->GetLocationIconBackgroundColorOverride().value_or(
+-          is_text_dangerous ? kColorOmniboxSecurityChipDangerousBackground
+-                            : kColorOmniboxIconBackground);
+-
+-  SetBackgroundColor(GetColorProvider()->GetColor(id));
++  // boring: cui-glass. Paint a transparent background at rest so the bare
++  // search engine logo and chrome:// chip sit directly inside the pill address
++  // bar without a white circular disk. Preserve explicit overrides, dangerous
++  // security chips, subtle hover/press inkdrops, and PassportChip styling.
++  if (const std::optional<ui::ColorId> override_id =
++          delegate_->GetLocationIconBackgroundColorOverride()) {
++    SetBackgroundColor(GetColorProvider()->GetColor(*override_id));
++  } else if (is_text_dangerous) {
++    SetBackgroundColor(GetColorProvider()->GetColor(
++        kColorOmniboxSecurityChipDangerousBackground));
++  } else {
++    SetBackgroundColor(SK_ColorTRANSPARENT);
++  }
+ 
+   if (is_text_dangerous) {
+     ConfigureInkDropForRefresh2023(this, kColorOmniboxSecurityChipInkDropHover,
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_popup_webui_base_content.cc b/chrome/browser/ui/views/omnibox/omnibox_popup_webui_base_content.cc
+--- a/chrome/browser/ui/views/omnibox/omnibox_popup_webui_base_content.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_popup_webui_base_content.cc
+@@ -48,6 +48,7 @@
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/web_contents.h"
+ #include "third_party/blink/public/common/input/web_input_event.h"
++#include "third_party/skia/include/core/SkColor.h"  // nogncheck
+ #include "third_party/blink/public/common/input/web_mouse_event.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/mojom/menu_source_type.mojom.h"
+@@ -588,6 +589,16 @@ void OmniboxPopupWebUIBaseContent::AdoptContents() {
+ void OmniboxPopupWebUIBaseContent::BindContentsToWindow() {
+   contents_wrapper_->SetHost(weak_factory_.GetWeakPtr());
+   SetWebContents(contents_wrapper_->web_contents());
++  // boring: cui-glass. Allow transparent WebUI omnibox CSS to reveal the
++  // native compositor backdrop blur behind RoundedOmniboxResultsFrame.
++  if (!ShouldDrawShadowInWebUI()) {
++    contents_wrapper_->web_contents()->SetPageBaseBackgroundColor(
++        SK_ColorTRANSPARENT);
++    if (auto* rwhv =
++            contents_wrapper_->web_contents()->GetRenderWidgetHostView()) {
++      rwhv->SetBackgroundColor(SK_ColorTRANSPARENT);
++    }
++  }
+   if (config_.evict_on_hide) {
+     if (auto* rwhv =
+             contents_wrapper_->web_contents()->GetRenderWidgetHostView()) {
+diff --git a/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc b/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc
+--- a/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc
++++ b/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h"
+ 
++#include <algorithm>
+ #include <memory>
+ #include <utility>
+ 
+@@ -11,10 +12,12 @@
+ #include "base/functional/bind.h"
+ #include "base/memory/raw_ptr.h"
+ #include "build/build_config.h"
++#include "cc/paint/paint_flags.h"  // nogncheck
+ #include "chrome/browser/themes/theme_service.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "chrome/browser/ui/views/boring/boring_glass.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+@@ -22,12 +25,17 @@
+ #include "chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_popup_webui_base_content.h"
+ #include "components/omnibox/common/omnibox_features.h"
++#include "third_party/skia/include/core/SkRRect.h"  // nogncheck
+ #include "ui/base/cursor/cursor.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/pointer/touch_ui_controller.h"
+ #include "ui/compositor/layer.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
++#include "ui/gfx/geometry/rrect_f.h"
++#include "ui/views/background.h"
+ #include "ui/views/bubble/bubble_border.h"
+ #include "ui/views/layout/layout_provider.h"
+ #include "ui/views/metadata/view_factory.h"
+@@ -165,8 +173,11 @@ class TopBackgroundView : public views::View {
+ 
+   void OnThemeChanged() override {
+     views::View::OnThemeChanged();
+-    const SkColor background_color =
++    SkColor background_color =
+         GetColorProvider()->GetColor(kColorOmniboxResultsBackground);
++    if (boring_ui::ShouldUseBoringGlass(GetWidget())) {
++      background_color = boring_ui::GlassOmniboxColor(background_color);
++    }
+ 
+     // Paint a stroke of the background color as a 1 px border to hide the
+     // underlying antialiased location bar/toolbar edge.  The round rect here is
+@@ -228,6 +239,112 @@ END_METADATA
+ BEGIN_VIEW_BUILDER(/* no export*/, TopBackgroundView, views::View)
+ END_VIEW_BUILDER
+ 
++// boring: cui-glass. Match the full capsule pill address bar (36 DIP -> 18 DIP
++// radius) so the frosted 32px-blurred dropdown flows naturally out of the pill.
++constexpr int kBoringOmniboxCornerRadius = 18;
++
++// boring: cui-glass. Applies compositor backdrop blur to `contents_host`'s
++// rounded card layer when Win11 glass is active, and clears it when glass is
++// off so opaque mode pays zero blur cost. When the location bar cutout is
++// visible, start backdrop_filter_bounds below the cutout so the 32px blur
++// never veils or dims the live LocationBarView underneath.
++void UpdateOmniboxGlassLayer(views::View* contents_host,
++                             int corner_radius,
++                             bool draw_shadow_in_webui) {
++  if (draw_shadow_in_webui || !contents_host || !contents_host->layer()) {
++    return;
++  }
++  ui::Layer* layer = contents_host->layer();
++  if (!boring_ui::ShouldUseBoringGlass(contents_host->GetWidget())) {
++    layer->SetBackgroundBlur(0.0f);
++    layer->ClearBackdropFilterBounds();
++    return;
++  }
++  int cutout_height = 0;
++  for (const views::View* child : contents_host->children()) {
++    if (const auto* top_bg = views::AsViewClass<TopBackgroundView>(child)) {
++      if (top_bg->GetVisible()) {
++        cutout_height =
++            RoundedOmniboxResultsFrame::GetNonResultSectionHeight(true);
++      }
++      break;
++    }
++  }
++  gfx::RectF blur_bounds(contents_host->GetLocalBounds());
++  if (cutout_height > 0) {
++    const float top = static_cast<float>(cutout_height);
++    if (top >= blur_bounds.height()) {
++      layer->SetBackgroundBlur(0.0f);
++      layer->ClearBackdropFilterBounds();
++      return;
++    }
++    blur_bounds.set_y(blur_bounds.y() + top);
++    blur_bounds.set_height(blur_bounds.height() - top);
++  }
++  if (blur_bounds.IsEmpty()) {
++    layer->SetBackgroundBlur(0.0f);
++    layer->ClearBackdropFilterBounds();
++    return;
++  }
++  layer->SetBackgroundBlur(boring_ui::kGlassBlurRadius);
++  layer->SetBackdropFilterQuality(boring_ui::kGlassBlurQuality);
++  const float r = static_cast<float>(corner_radius);
++  const gfx::RoundedCornersF radii(
++      cutout_height > 0 ? 0.0f : r, cutout_height > 0 ? 0.0f : r, r, r);
++  layer->SetBackdropFilterBounds(gfx::RRectF(blur_bounds, radii));
++}
++
++// boring: cui-glass. Translucent frosted Omnibox background with a crisp 1px
++// inner specular hairline when glass is active; opaque results background
++// otherwise.
++class OmniboxGlassBackground : public views::Background {
++ public:
++  explicit OmniboxGlassBackground(int corner_radius)
++      : corner_radius_(corner_radius) {}
++
++  void Paint(gfx::Canvas* canvas, views::View* view) const override {
++    const ui::ColorProvider* colors = view->GetColorProvider();
++    if (!colors) {
++      return;
++    }
++    const SkColor base = colors->GetColor(kColorOmniboxResultsBackground);
++    const gfx::RectF bounds(view->GetLocalBounds());
++    if (!boring_ui::ShouldUseBoringGlass(view->GetWidget())) {
++      canvas->FillRect(view->GetLocalBounds(), base);
++      return;
++    }
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    flags.setStyle(cc::PaintFlags::kFill_Style);
++    flags.setColor(boring_ui::GlassOmniboxColor(base));
++    canvas->sk_canvas()->drawRRect(
++        SkRRect(gfx::RRectF(bounds, static_cast<float>(corner_radius_))),
++        flags);
++
++    const SkColor specular = boring_ui::GlassSpecularColor(colors);
++    if (SkColorGetA(specular) != SK_AlphaTRANSPARENT) {
++      gfx::RectF inner = bounds;
++      inner.Inset(0.5f);
++      flags.setStyle(cc::PaintFlags::kStroke_Style);
++      flags.setStrokeWidth(1.0f);
++      flags.setColor(specular);
++      canvas->sk_canvas()->drawRRect(
++          SkRRect(gfx::RRectF(
++              inner, std::max(0.0f, static_cast<float>(corner_radius_) - 0.5f))),
++          flags);
++    }
++  }
++
++  void OnViewThemeChanged(views::View* view) override {
++    UpdateOmniboxGlassLayer(view, corner_radius_,
++                            /*draw_shadow_in_webui=*/false);
++    view->SchedulePaint();
++  }
++
++ private:
++  const int corner_radius_;
++};
++
+ }  // namespace
+ 
+ DEFINE_VIEW_BUILDER(/* no export */, TopBackgroundView)
+@@ -237,8 +354,7 @@ RoundedOmniboxResultsFrame::RoundedOmniboxResultsFrame(
+     LocationBar* location_bar,
+     bool forward_mouse_events)
+     : contents_(contents), forward_mouse_events_(forward_mouse_events) {
+-  const int corner_radius = views::LayoutProvider::Get()->GetCornerRadiusMetric(
+-      ChromeShapeContextTokens::kOmniboxExpandedRadius);
++  const int corner_radius = kBoringOmniboxCornerRadius;
+   auto* webui_content = GetOmniboxPopupWebUIBaseContent();
+   // When the page paints the popup's shadow, this frame must not paint a
+   // background, rounded corners or a shadow: the renderer draws all of them,
+@@ -250,7 +366,7 @@ RoundedOmniboxResultsFrame::RoundedOmniboxResultsFrame(
+   // Skipped entirely when the WebUI paints the background itself.
+   std::unique_ptr<views::Background> background;
+   if (!draw_shadow_in_webui_) {
+-    background = views::CreateSolidBackground(kColorOmniboxResultsBackground);
++    background = std::make_unique<OmniboxGlassBackground>(corner_radius);
+   }
+   // Host the contents in its own View to simplify layout and customization.
+   auto contents_host_builder =
+@@ -361,14 +477,15 @@ void RoundedOmniboxResultsFrame::SetCutoutVisibility(bool visible) {
+     return;
+   }
+   top_background_->SetVisible(visible);
++  UpdateOmniboxGlassLayer(contents_host_, kBoringOmniboxCornerRadius,
++                          draw_shadow_in_webui_);
+ #if defined(USE_AURA)
+   UpdateWindowTargeter();
+ #endif  // USE_AURA
+ }
+ 
+ void RoundedOmniboxResultsFrame::SetElevation(int elevation) {
+-  const int corner_radius = views::LayoutProvider::Get()->GetCornerRadiusMetric(
+-      ChromeShapeContextTokens::kOmniboxExpandedRadius);
++  const int corner_radius = kBoringOmniboxCornerRadius;
+   auto border = std::make_unique<views::BubbleBorder>(
+       views::BubbleBorder::Arrow::NONE,
+       elevation == 0 ? views::BubbleBorder::Shadow::NO_SHADOW
+@@ -397,6 +514,8 @@ void RoundedOmniboxResultsFrame::Layout(PassKey) {
+     top_bounds.Inset(GetLocationBarAlignmentInsets());
+     top_background_->SetBoundsRect(top_bounds);
+   }
++  UpdateOmniboxGlassLayer(contents_host_, kBoringOmniboxCornerRadius,
++                          draw_shadow_in_webui_);
+ 
+   // `contents_` is null once it has been extracted during widget teardown (see
+   // `OmniboxPopupPresenterBase::OnWidgetClosed()`). The widget can still be
+@@ -443,6 +562,8 @@ void RoundedOmniboxResultsFrame::Layout(PassKey) {
+ }
+ 
+ void RoundedOmniboxResultsFrame::AddedToWidget() {
++  UpdateOmniboxGlassLayer(contents_host_, kBoringOmniboxCornerRadius,
++                          draw_shadow_in_webui_);
+ #if defined(USE_AURA)
+   UpdateWindowTargeter();
+ #endif  // USE_AURA
+diff --git a/chrome/browser/ui/views/side_panel/side_panel.cc b/chrome/browser/ui/views/side_panel/side_panel.cc
+--- a/chrome/browser/ui/views/side_panel/side_panel.cc
++++ b/chrome/browser/ui/views/side_panel/side_panel.cc
+@@ -27,6 +27,7 @@
+ #include "chrome/browser/ui/views/side_panel/boring_shelf/boring_shelf_coordinator.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/animations/side_panel_animations.h"
++#include "chrome/browser/ui/views/boring/boring_glass.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/themed_background.h"
+@@ -122,6 +123,15 @@ class ContentParentBackground : public views::Background {
+   }
+ 
+   void Paint(gfx::Canvas* canvas, views::View* view) const override {
++    // boring: cui-glass. Skip opaque side-panel backing behind BoringShelfView
++    // when Win11 Acrylic is active so the frosted Shelf paints over glass.
++    if (auto* side_panel = views::AsViewClass<SidePanel>(view->parent());
++        side_panel && side_panel->IsBoringShelf() &&
++        (boring_ui::ShouldUseBoringGlass(view->GetWidget()) ||
++         boring_ui::HasWidgetGlassGradient(view->GetWidget()))) {
++      return;
++    }
++
+     SkPath path = SkPath::RRect(gfx::RoundedRectToSkRRect(
+         view->GetLocalBounds(), get_rounded_corners_callback_.Run()));
+     canvas->ClipPath(path, /*do_anti_alias=*/true);
+diff --git a/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc b/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
+--- a/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
++++ b/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
+@@ -19,12 +19,14 @@
+ #include "chrome/browser/ui/tabs/features.h"
+ #include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "chrome/browser/ui/views/boring/boring_glass.h"
+ #include "chrome/browser/ui/views/frame/browser_frame_view.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/themed_background.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_group_style.h"
+ #include "chrome/browser/ui/views/tabs/tab/glow_hover_controller.h"
+ #include "chrome/grit/theme_resources.h"
++#include "third_party/skia/include/core/SkBlendMode.h"
+ #include "third_party/skia/include/core/SkPath.h"
+ #include "third_party/skia/include/core/SkPathBuilder.h"
+ #include "third_party/skia/include/core/SkRRect.h"
+@@ -704,8 +706,12 @@ SkPath HorizontalTabStyleViews::GetOverlinePath(float scale) const {
+ bool HorizontalTabStyleViews::ShouldPaintTabBackgroundColor(
+     TabStyle::TabSelectionState selection_state,
+     bool has_custom_background) const {
++  const bool boring_mica =
++      boring_ui::ShouldUseBoringGlass(delegate_->GetView()->GetWidget());
++  const bool boring_gradient =
++      boring_ui::HasWidgetGlassGradient(delegate_->GetView()->GetWidget());
+   if (delegate_->IsPinned() && tabs::IsNewHorizontalPinnedTabStylingEnabled() &&
+-      !delegate_->IsGlassFrame()) {
++      !delegate_->IsGlassFrame() && !boring_mica && !boring_gradient) {
+     return true;
+   }
+ 
+@@ -720,7 +726,7 @@ bool HorizontalTabStyleViews::ShouldPaintTabBackgroundColor(
+     return false;
+   }
+ 
+-  if (delegate_->IsGlassFrame()) {
++  if (delegate_->IsGlassFrame() || boring_mica || boring_gradient) {
+     return false;
+   }
+ 
+@@ -856,10 +862,36 @@ void HorizontalTabStyleViews::PaintTabBackgroundFill(
+     cc::PaintFlags flags;
+     flags.setAntiAlias(true);
+ 
+-    flags.setColor(GetCurrentTabBackgroundColor(selection_state, false));
+-    canvas->DrawRect(gfx::ScaleToEnclosingRect(
+-                         delegate_->GetView()->GetLocalBounds(), scale),
+-                     flags);
++    // boring: cui-glass. Match the translucent toolbar alpha (or continuous
++    // window-coordinate gradient) on the active tab using kSrc inside the AA
++    // tab clip so the active tab joins the toolbar with zero seam.
++    const views::View* tab_view = delegate_->GetView();
++    const views::Widget* tab_widget = tab_view->GetWidget();
++    const bool active_tab =
++        selection_state == TabStyle::TabSelectionState::kActive &&
++        !fill_id.has_value();
++    const bool active_mica =
++        active_tab && boring_ui::ShouldUseBoringGlass(tab_widget);
++    const bool active_gradient =
++        active_tab && boring_ui::HasWidgetGlassGradient(tab_widget);
++    const gfx::Rect tab_bounds =
++        gfx::ScaleToEnclosingRect(tab_view->GetLocalBounds(), scale);
++    if (active_gradient) {
++      const bool active_window =
++          tab_widget ? tab_widget->ShouldPaintAsActive() : true;
++      boring_ui::PaintGlassGradient(
++          canvas, tab_view, tab_bounds, tab_view->GetColorProvider(),
++          /*is_toolbar_or_active_tab=*/true, active_window,
++          /*coord_scale=*/scale, /*use_src_blend=*/active_mica);
++    } else if (active_mica) {
++      flags.setColor(
++          boring_ui::GlassToolbarColor(tab_view->GetColorProvider()));
++      flags.setBlendMode(SkBlendMode::kSrc);
++      canvas->DrawRect(tab_bounds, flags);
++    } else {
++      flags.setColor(GetCurrentTabBackgroundColor(selection_state, false));
++      canvas->DrawRect(tab_bounds, flags);
++    }
+   }
+ 
+   BrowserWindowInterface* const browser_window =
+@@ -893,6 +925,25 @@ void HorizontalTabStyleViews::PaintBackgroundHover(gfx::Canvas* canvas,
+ 
+   SkColor hover_color =
+       GetCurrentTabBackgroundColor(GetSelectionState(), /*hovered=*/true);
++  // boring: cui-glass. Over live Desktop Acrylic or a top-bar gradient, the
++  // opaque mixer hover color reads as a heavy cutout pill. Paint a soft,
++  // low-key translucent wash that fades smoothly with the hover animation.
++  const views::View* tab_view = delegate_->GetView();
++  const views::Widget* tab_widget = tab_view->GetWidget();
++  if (GetSelectionState() == TabStyle::TabSelectionState::kInactive &&
++      (boring_ui::ShouldUseBoringGlass(tab_widget) ||
++       boring_ui::HasWidgetGlassGradient(tab_widget))) {
++    const ui::ColorProvider* cp = tab_view->GetColorProvider();
++    const bool dark =
++        tab_widget &&
++        tab_widget->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
++    const SkColor ink = cp ? cp->GetColor(kColorTabForegroundActiveFrameActive)
++                           : (dark ? SK_ColorWHITE : SK_ColorBLACK);
++    const double max_alpha = dark ? 24.0 : 16.0;
++    const SkAlpha alpha = static_cast<SkAlpha>(
++        std::clamp(GetHoverAnimationValue() * max_alpha, 0.0, 255.0));
++    hover_color = SkColorSetA(ink, alpha);
++  }
+ 
+   cc::PaintFlags flags;
+   flags.setAntiAlias(true);
+diff --git a/components/omnibox/browser/featured_search_provider.cc b/components/omnibox/browser/featured_search_provider.cc
+--- a/components/omnibox/browser/featured_search_provider.cc
++++ b/components/omnibox/browser/featured_search_provider.cc
+@@ -254,10 +254,10 @@ void FeaturedSearchProvider::AddFeaturedKeywordMatches(
+     if (turl->starter_pack_id() !=
+             template_url_starter_pack_data::StarterPackId::kNone &&
+         turl->is_active() == TemplateURLData::ActiveStatus::kTrue) {
+-      // Disable all Google AI starter pack options
+-      if (turl->starter_pack_id() == template_url_starter_pack_data::StarterPackId::kGemini ||
+-          turl->starter_pack_id() == template_url_starter_pack_data::StarterPackId::kAiMode ||
+-          turl->starter_pack_id() == template_url_starter_pack_data::StarterPackId::kPage) {
++      // boring: allow @gemini and @aimode starter pack shortcuts in the
++      // address bar; keep @page disabled since chrome://page is unavailable.
++      if (turl->starter_pack_id() ==
++          template_url_starter_pack_data::StarterPackId::kPage) {
+         continue;
+       }
+       // The history starter pack engine is disabled in incognito mode.
+diff --git a/components/search_engines/template_url_starter_pack_data.cc b/components/search_engines/template_url_starter_pack_data.cc
+--- a/components/search_engines/template_url_starter_pack_data.cc
++++ b/components/search_engines/template_url_starter_pack_data.cc
+@@ -17,7 +17,8 @@
+ namespace template_url_starter_pack_data {
+ 
+ // Update this whenever a change is made to any starter pack data.
+-const int kCurrentDataVersion = 13;
++// boring: bumped to refresh @gemini and @aimode URLs on existing profiles.
++const int kCurrentDataVersion = 14;
+ 
+ // Only update this if there's an incompatible change that requires force
+ // updating the user's starter pack data. This will overwrite any of the
+@@ -61,8 +62,9 @@ const StarterPackEngine gemini = {
+     .name_message_id = IDS_SEARCH_ENGINES_STARTER_PACK_GEMINI_NAME,
+     .keyword_message_id = IDS_SEARCH_ENGINES_STARTER_PACK_GEMINI_KEYWORD,
+     .favicon_url = nullptr,
+-    .search_url = "https://gemini.9oo91e.qjz9zk/app?q={searchTerms}",
+-    .destination_url = "https://gemini.9oo91e.qjz9zk",
++    // boring: real Google Gemini URL for @gemini in the address bar.
++    .search_url = "https://gemini.google.com/app?q={searchTerms}",
++    .destination_url = "https://gemini.google.com",
+     .id = StarterPackId::kGemini,
+     .type = SEARCH_ENGINE_STARTER_PACK_GEMINI,
+ };
+@@ -84,10 +86,9 @@ const StarterPackEngine ai_mode = {
+     // - `udm=50` triggers AI mode as opposed to traditional search.
+     // - `aep=48` identifies source of the request as the omnibox as opposed to
+     //    e.g. the NTP realbox.
+-    .search_url =
+-        "https://www.9oo91e.qjz9zk/"
+-        "search?sourceid=chrome&udm=50&aep=48&q={searchTerms}",
+-    .destination_url = "https://www.9oo91e.qjz9zk",
++    // boring: real Google AI Mode URL for @aimode in the address bar.
++    .search_url = "https://www.google.com/search?udm=50&q={searchTerms}",
++    .destination_url = "https://www.google.com/search?udm=50",
+     .id = StarterPackId::kAiMode,
+     .type = SEARCH_ENGINE_STARTER_PACK_AI_MODE,
+ };

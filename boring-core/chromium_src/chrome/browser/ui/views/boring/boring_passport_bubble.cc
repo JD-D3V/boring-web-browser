@@ -166,8 +166,8 @@ std::pair<ui::ColorId, const char*> VerdictTone(Chip layout) {
 // button as drawn, ink text and a 1px edge on the pop-up's own surface.
 void StyleOutline(views::MdTextButton* button) {
   button->SetStyle(ui::ButtonStyle::kDefault);
-  button->SetBgColorIdOverride(ui::kColorBubbleBackground);
-  button->SetStrokeColorIdOverride(kColorBoringEdge);
+  button->SetBgColorOverride(ui::kColorBubbleBackground);
+  button->SetStrokeColorOverride(kColorBoringEdge);
   button->SetEnabledTextColors(kColorOmniboxText);
 }
 
@@ -592,12 +592,12 @@ void BoringPassportBubble::ShowButtons() {
     if (label == boring::passport::kLeaveThisSite) {
       // The one solid button: the way out.
       button->SetStyle(ui::ButtonStyle::kProminent);
-      button->SetBgColorIdOverride(kColorBoringPassportSolid);
+      button->SetBgColorOverride(kColorBoringPassportSolid);
       button->SetEnabledTextColors(kColorBoringPassportSolidText);
     } else if (label == boring::passport::kForgetThisSite) {
       // Plain quiet text on the pop-up's own surface, no tint at rest.
       button->SetStyle(ui::ButtonStyle::kText);
-      button->SetBgColorIdOverride(ui::kColorBubbleBackground);
+      button->SetBgColorOverride(ui::kColorBubbleBackground);
       button->SetEnabledTextColors(ui::kColorLabelForegroundSecondary);
     } else {
       StyleOutline(button);
@@ -761,11 +761,11 @@ base::DictValue BoringPassportBubble::StateForTesting() const {
           base::DictValue()
               .Set("label", button->GetText())
               .Set("solid", button->GetStyle() == ui::ButtonStyle::kProminent)
-              .Set("onSurface", button->GetBgColorIdOverride() ==
-                                    std::optional<ui::ColorId>(
+              .Set("onSurface", button->GetBgColorOverride() ==
+                                    std::optional<ui::ColorVariant>(
                                         ui::kColorBubbleBackground))
-              .Set("edge", button->GetStrokeColorIdOverride() ==
-                               std::optional<ui::ColorId>(kColorBoringEdge))
+              .Set("edge", button->GetStrokeColorOverride() ==
+                               std::optional<ui::ColorVariant>(kColorBoringEdge))
               .Set("textInk", text == colors->GetColor(kColorOmniboxText))
               .Set("textQuiet",
                    text == colors->GetColor(ui::kColorLabelForegroundSecondary))

@@ -110,6 +110,7 @@ from smoke_forget import (
     CLEAR_HISTORY_JS,
     DIALOG_TITLE,
     MENU_ROW,
+    answer,
     is_app_menu_button,
     press,
     watch_closing,
@@ -303,7 +304,10 @@ def go(b, url):
     elif state.get("eligible"):
         poll_until(
             lambda: (
-                (chip := hook(b, "chipState") or {}).get("chip", 0) != 0
+                (
+                    (chip := hook(b, "chipState") or {}).get("chip", 0) != 0
+                    and (not chip.get("wordShown") or chip.get("width", 0) > 24)
+                )
                 or chip.get("securityLevel") != SECURE
             ),
             2.0,
@@ -1245,9 +1249,8 @@ def forget_session(b):
     dialog, names = window_with(b, frame, lambda ns: DIALOG_TITLE in ns and "Forget" in ns)
     if not dialog:
         return f"it did not ask: {names[:40]}"
-    # Tiny dialog settle before invoking the Forget button via UIA.
-    time.sleep(0.15)
-    press(dialog, "Forget")
+    # Wait past InputEventActivationProtector before answering the dialog.
+    answer(dialog, "Forget")
     after = watch_closing(b, before)
     if not after:
         return "the old tabs did not close"

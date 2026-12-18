@@ -5,10 +5,10 @@ Defaults to --dry-run. Pass --apply to actually remove worktrees.
 Safety invariants:
   - Never removes the primary repo root (e.g. E:\\WEBBrowser), the current
     working tree, locked worktrees, or explicitly protected worktrees
-    (port-158, pipeline-speedups).
+    (port-158, port-159, pipeline-speedups).
   - Never removes a worktree with ANY staged, unstaged, or untracked files.
   - Never removes a worktree whose HEAD is not an ancestor of at least one
-    merge target (default: origin/main, port/158).
+    merge target (default: origin/main, port/158, port/159).
   - Never uses `git worktree remove --force` or `git branch -D` on unmerged
     refs.
 
@@ -27,14 +27,17 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_MERGE_TARGETS = ("origin/main", "port/158")
-PROTECTED_WORKTREE_NAMES = frozenset({"webbrowser", "port-158", "pipeline-speedups"})
+DEFAULT_MERGE_TARGETS = ("origin/main", "port/158", "port/159")
+PROTECTED_WORKTREE_NAMES = frozenset(
+    {"webbrowser", "port-158", "port-159", "pipeline-speedups"}
+)
 PROTECTED_BRANCHES = frozenset(
     {
         "main",
         "master",
         "gh-pages",
         "port/158",
+        "port/159",
         "perf/pipeline-speedups",
         "release-4",
     }
@@ -393,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if not is_merged_into_any(primary_root, sha_res.stdout.strip(), targets):
                 continue
-            # Safe delete: verified merged into origin/main or port/158.
+            # Safe delete: verified merged into origin/main, port/158, or port/159.
             del_res = run_git(["branch", "-D", branch], cwd=primary_root)
             if del_res.returncode == 0:
                 deleted_branches += 1

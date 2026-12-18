@@ -37,6 +37,7 @@ instead, run this with --cleanup.
 """
 
 import argparse
+import contextlib
 import ctypes
 import datetime
 import os
@@ -49,12 +50,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_BUILD = r"E:\ung-158-107\build\src\out\Default"
+DEFAULT_BUILD = r"E:\ung-159-58\build\src\out\Default"
 DEFAULT_OUT = r"E:\tmp\r4-window-pass"
 DEFAULT_NET_SECONDS = 90
 # The Chromium this pass is for. A later build of the same branch starts with
 # it too; another major does not.
-EXPECT_VERSION = "158.0.8127."
+EXPECT_VERSION = "159.0.8154."
 
 # Scripts that parse arguments, so `--help` is safe to run on them. A smoke
 # without argparse would START the test on --help, so none of those are asked.
@@ -701,6 +702,8 @@ def run_step(step, ctx):
                 code = proc.wait(timeout=max(1, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 kill_tree(proc.pid)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=5)
                 f.write(f"\n# TIMEOUT after {step.timeout}s, killed\n")
                 status = "TIMEOUT"
                 code = "timeout"
@@ -993,6 +996,11 @@ def main():
         print(f"stop: only {free // 1024**2} MB free on {out.anchor}")
         return 2
     running = processes_under(build)
+    if running:
+        drain_until = time.monotonic() + 5.0
+        while running and time.monotonic() < drain_until:
+            time.sleep(0.25)
+            running = processes_under(build)
     if running:
         print(
             "stop: this build is already running (pid "

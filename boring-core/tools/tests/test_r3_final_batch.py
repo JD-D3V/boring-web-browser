@@ -28,10 +28,13 @@ class GuestSettingsLinks(unittest.TestCase):
     def test_links_hide_when_the_guest_overrides_leave_the_key_out(self):
         patch = read(patch_file("settings-menu-links.patch"))
         for key in ("protection", "reading", "summaries"):
-            self.assertIn(
-                f'+            ?hidden="${{!!this.pageVisibility_ && '
-                f'!this.pageVisibility_.{key}}}"',
+            self.assertRegex(
                 patch,
+                re.compile(
+                    rf'^\+\s+\?hidden="\$\{{!!this\.pageVisibility_ && '
+                    rf'!this\.pageVisibility_\.{key}\}}"',
+                    re.M,
+                ),
                 key,
             )
             # The upstream helper hides only on false, which shows the link

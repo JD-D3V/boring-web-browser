@@ -3,7 +3,7 @@ rem Write <out>\args.gn, bootstrap gn, run gn gen and build bindgen,
 rem for a tree prepared by stage_upstream.py.
 rem
 rem Usage:
-rem   set BORING_ROOT=E:\ung-158-107 && gn_setup.bat
+rem   set BORING_ROOT=E:\ung-159-58 && gn_setup.bat
 rem   gn_setup.bat --dev           (component build in out\Dev, never touches out\Default)
 rem   gn_setup.bat --dev-static    (non-ThinLTO static build in out\Dev)
 rem
@@ -42,7 +42,7 @@ if "%BORING_ROOT%"=="" (
     )
   )
 )
-if "%BORING_ROOT%"=="" set BORING_ROOT=E:\ung-158-107
+if "%BORING_ROOT%"=="" set BORING_ROOT=E:\ung-159-58
 set "SRC=%BORING_ROOT%\build\src"
 
 if "%DEV_MODE%"=="1" (

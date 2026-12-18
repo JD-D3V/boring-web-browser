@@ -56,6 +56,10 @@ class CheckCompileTest(unittest.TestCase):
         st = (OUT / LIKE).stat()
         return st.st_size, st.st_mtime_ns
 
+    @unittest.skipUnless(
+        (OUT / LIKE).is_file(),
+        f"no built object {OUT / LIKE} yet (pre-compile tree)",
+    )
     def test_known_good_file_passes(self):
         before = self.object_state()
         result = run_tool(GOOD_SOURCE)

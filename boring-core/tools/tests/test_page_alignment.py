@@ -15,7 +15,7 @@ from pathlib import Path
 CORE = Path(__file__).resolve().parents[2]
 BORING = CORE / "components" / "boring"
 READER = (
-    CORE / "chromium_src/components/dom_distiller/core/css/distilledpage_desktop.css"
+    CORE / "chromium_src/components/web_distiller/core/css/distilledpage_desktop.css"
 )
 
 
@@ -197,7 +197,7 @@ class Reader(unittest.TestCase):
         # say where that is.
         box = rule(self.css, "#settings-dialog", -2)
         self.assertIn("margin-inline: auto var(--boring-box-end, 12px)", box)
-        script = read(READER.parents[1] / "javascript" / "dom_distiller_viewer_main.js")
+        script = read(READER.parents[1] / "javascript" / "web_distiller_viewer_main.js")
         self.assertIn("style.setProperty('--boring-box-end', end + 'px');", script)
         # In the capture phase: before the listener that opens the box.
         self.assertIn(

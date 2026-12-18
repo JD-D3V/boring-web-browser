@@ -216,7 +216,7 @@ class PicturesTest(unittest.TestCase):
         text = patch("privacy-defaults.patch").read_text(encoding="utf-8")
         gone = [ln for ln in text.splitlines() if ln.startswith("-")]
         added = [ln for ln in text.splitlines() if ln.startswith("+")]
-        for part in ('auto-src="[[url]]"', "image_fetcher_->FetchImage("):
+        for part in ('auto-src="${this.url}"', "image_fetcher_->FetchImage("):
             self.assertTrue(any(part in ln for ln in gone), part)
             self.assertFalse(any(part in ln for ln in added), part)
 

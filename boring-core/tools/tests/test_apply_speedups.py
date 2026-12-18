@@ -463,7 +463,7 @@ class VerifyBuildAndBatsTest(unittest.TestCase):
         build_bat = (TOOLS / "build_chrome.bat").read_text(encoding="utf-8")
         self.assertIn("BORING_OUT", build_bat)
         self.assertIn("ninja_guard.py", build_bat)
-        self.assertIn(r"E:\ung-158-107\build\src", build_bat)
+        self.assertIn(r"E:\ung-159-58\build\src", build_bat)
         self.assertNotIn("%* chrome chromedriver", build_bat)
 
 

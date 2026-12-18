@@ -499,8 +499,9 @@ class PlaceSumsTests(unittest.TestCase):
         self.assertIn("kTabLeadingPadding = 11;", self.ALIGN)
         groups = patch_file("tab-groups.patch").read_text(encoding="utf-8")
         self.assertIn(
-            "group_line_bounds.set_x(TabGroupView::kTabLeadingPadding -", groups
+            "group_line_bounds.set_x(base_child_x - kGroupLineWidth);", groups
         )
+        self.assertIn("TabGroupView::kTabLeadingPadding", groups)
         self.assertIn("MeetsGroupLine(delegate_->GetView())", groups)
 
     def test_shelf_button_is_the_one_over_the_tabs(self):

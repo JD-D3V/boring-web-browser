@@ -186,8 +186,9 @@ return document.body.textContent + '\\n' + texts(document, []).join('\\n');
 # loaded, so a check can tell an update from a reload.
 RECENT_JS = """
 var rows = [...document.querySelectorAll('#recent-list a.recent-row')];
+var host = document.getElementById('recent-btn') || document.getElementById('recent');
 return {host: location.host, loaded: performance.timeOrigin,
-        hidden: document.getElementById('recent').hidden,
+        hidden: host ? host.hidden : true,
         titles: rows.map(r => r.textContent)};
 """
 

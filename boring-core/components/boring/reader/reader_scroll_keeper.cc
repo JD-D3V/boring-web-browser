@@ -10,7 +10,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
-#include "components/dom_distiller/core/url_constants.h"
+#include "components/web_distiller/core/url_constants.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/isolated_world_ids.h"
@@ -174,7 +174,7 @@ void ReaderScrollKeeper::DocumentOnLoadCompletedInPrimaryMainFrame() {
   // Only ever act on the reader page. Any other navigation means the
   // person went somewhere else, and the remembered place is stale.
   if (!contents->GetLastCommittedURL().SchemeIs(
-          dom_distiller::kDomDistillerScheme)) {
+          web_distiller::kWebDistillerScheme)) {
     has_remembered_place_ = false;
     return;
   }

@@ -40,6 +40,7 @@ COPIED = [
     "patches/154/privacy-defaults.patch",
     "patches/157/privacy-defaults.patch",
     "patches/158/privacy-defaults.patch",
+    "patches/159/privacy-defaults.patch",
     "patches/privacy-defaults.patch",
     "tools/net_audit.py",
 ]

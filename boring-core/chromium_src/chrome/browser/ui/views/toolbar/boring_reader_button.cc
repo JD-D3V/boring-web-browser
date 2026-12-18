@@ -10,7 +10,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 #include "chrome/app/vector_icons/vector_icons.h"
-#include "chrome/browser/dom_distiller/tab_utils.h"
+#include "chrome/browser/reader_mode/tab_utils.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/boring/reader/reader_scroll_keeper.h"
@@ -47,7 +47,7 @@ BoringReaderButton::~BoringReaderButton() {
 
 void BoringReaderButton::StopWatching() {
   if (tab_) {
-    dom_distiller::RemoveObserver(tab_.get(), this);
+    web_distiller::RemoveObserver(tab_.get(), this);
   }
   tab_ = nullptr;
 }
@@ -62,7 +62,7 @@ void BoringReaderButton::FollowActiveTab() {
   StopWatching();
   if (tab) {
     tab_ = tab->GetWeakPtr();
-    dom_distiller::AddObserver(tab, this);
+    web_distiller::AddObserver(tab, this);
   }
   Observe(tab);
   ShowIfArticle();
@@ -73,15 +73,15 @@ void BoringReaderButton::PrimaryPageChanged(content::Page& page) {
 }
 
 void BoringReaderButton::OnResult(
-    const dom_distiller::DistillabilityResult& result) {
+    const web_distiller::DistillabilityResult& result) {
   ShowIfArticle();
 }
 
 void BoringReaderButton::ShowIfArticle() {
   bool article = false;
   if (tab_) {
-    const std::optional<dom_distiller::DistillabilityResult> result =
-        dom_distiller::GetLatestResult(tab_.get());
+    const std::optional<web_distiller::DistillabilityResult> result =
+        web_distiller::GetLatestResult(tab_.get());
     // A page that produces no verdict of its own, like chrome://version,
     // leaves the last page's verdict sitting there, so check the answer
     // is about the page we are actually on before believing it.

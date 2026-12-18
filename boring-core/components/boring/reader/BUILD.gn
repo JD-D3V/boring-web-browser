@@ -7,7 +7,7 @@ static_library("reader") {
   ]
   deps = [
     "//base",
-    "//components/dom_distiller/core",
+    "//components/web_distiller/core",
     "//content/public/browser",
     "//content/public/common",
     "//url",
