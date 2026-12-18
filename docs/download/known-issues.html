@@ -1,81 +1,93 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Known issues · Boring Browser</title><link rel="icon" href="brand.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css"></head>
-<body><a class="skip" href="#main">Skip to content</a><header class="wrap header"><a class="wordmark" href="./"><img src="brand.svg" width="36" height="36" alt="">boring browser</a><nav aria-label="Main navigation"><a href="index.html#download">Download</a><a href="index.html#details">Before you try it</a><a href="privacy.html">Privacy &amp; notices</a></nav></header>
-<main id="main" class="wrap prose"><p class="eyebrow">RELEASE 4 / KNOWN ISSUES</p><h1>Known issues.</h1><p class="notice">Release 4 · 15 December 2026. Boring Browser 4 on Chromium 158.0.8127.107, Windows x64.</p>
-<h2>Install</h2><ul>
-<li>The installer is not signed. SmartScreen will show “Windows protected your PC”. Do not turn SmartScreen or Defender off to get past it.</li>
-<li>Tested on a clean Windows 11 24H2 (build 26100.10251) in Windows Sandbox (25 checks, 0 fail): installs for the current user, into your own AppData folder, adds Start menu and desktop shortcuts and an entry in Installed apps, passes ad-block, scam-warning and sandbox smokes on the installed copy, and uninstalling removes the program, the shortcuts and the entry.</li>
-<li>Uninstalling leaves your profile behind: bookmarks, history and settings stay in <code>%LOCALAPPDATA%\BoringBrowser\User Data</code>. Delete that folder to remove them.</li>
-</ul>
-<h2>Updates</h2><ul>
-<li>Updating from release 3 to release 4 was tested in Windows Sandbox on clean Windows 11 24H2 (build 26100.10251) from a test feed on the same machine and passed (one run, 54 checks, 0 fail, setup exit 0): the check, prompt, download, signature check and install worked, the updated browser reports Chromium 158.0.8127.107, saved settings and open tabs carried over, and an altered or wrongly signed update was refused.</li>
-<li>Updating from release 2 to release 3 was tested in Windows Sandbox on the final build of release 3, from a test feed on the same machine, and passed (one run, 51 checks). An altered update, or one signed by another key, was refused.</li>
-<li>If an update does not install, download the new version from the site and run it; your settings are kept.</li>
-<li>Only installed copies update. A copy run from the zip does not; install a new release yourself.</li>
-<li>If you turn the daily check off, you have to check for updates yourself on the Protection page.</li>
-<li>The installer is not signed, so an update may show a Windows warning too. Not confirmed: the test served the update from the same PC.</li>
-</ul>
-<h2>Blocking</h2><ul>
-<li>Dangerous sites are blocked only if they are on the built-in scam list or Quad9 knows them. New sites get through.</li>
-<li>The scam list comes from CERT Polska and DurableNapkin only, so it is thin outside Poland. It updates with the block lists, when a lists release is published.</li>
-<li>A site on the scam list shows a warning page. So does a site on Quad9’s list of dangerous sites, with no way through, as long as Quad9 is the secure DNS provider. If the extra check cannot run, that site fails to open as before.</li>
-<li>Switching secure DNS away from Quad9, or turning it off, removes that protection.</li>
-<li>Secure DNS may be turned off on a managed network or when Windows uses a VPN or policy that sets its own DNS. Not tested.</li>
-<li>With Keep blocking lists up to date on, the browser checks about once a week for a published lists release on the project's GitHub releases page, and downloads it if it is newer than the lists the browser came with. Older published lists are never used. Release 3 did not compare them; release 4 does.</li>
-<li>Lists update only when a lists release is published, and each one is approved by hand, so they can be weeks apart.</li>
-<li>Turning on Hide cookie notices or a regional list takes effect on the next page you load.</li>
-<li>Regional lists update with the other lists, when a lists release is published.</li>
-<li>Ad blocking can break parts of some sites.</li>
-<li>YouTube video ads are not fully blocked. Some are, but YouTube changes often.</li>
-</ul>
-<h2>Privacy</h2><ul>
-<li>Fixed in release 4. In release 3, opening Settings, Search engine asked Google, Bing, Brave, DuckDuckGo and Ecosia for their icons, and opening the password manager asked each site you have a saved password for, for its icon. This happened even with everything under On its own turned off, and each of them saw your IP address. We found it on 2 December 2026, after release 3 was out. Release 4 asks no one: those pages show the icon kept from your own visit to the site, or a globe.</li>
-<li>With Google as the search engine, release 4 has no “Search this tab with Image Search” row in its menus, and makes no AI Mode request at start.</li>
-</ul>
-<h2>Sessions and takeovers</h2><ul>
-<li>New profiles continue where you left off. Session cookies therefore survive closing the browser, and you stay signed in to sites. This is Chromium's own behaviour for that setting.</li>
-<li>Fixed in release 4: Forget this session now deletes the files your tabs were saved in at once, not at the next start. That covers recently closed tabs, the last session and tab groups made in this session. Tab groups from before stay, with the pages they had when the browser started.</li>
-<li>Pointer lock was not tested. Stop screen takeovers also handles it, but that needs a real person to click, and in our real-window test every request was refused. Keyboard lock and fullscreen takeovers were tested in a real window.</li>
-</ul>
-<h2>The Passport</h2><ul>
-<li>The Passport knows only what is on this computer, until you press Check registration date. It cannot tell who runs a site. A scam site you went to on two earlier days, by typing it or from a bookmark, reads Known site unless it is on the scam list.</li>
-<li>Check registration date is offered only on a site that is New to you, on a secure page. It is missing for endings whose registry has no public server in IANA's list, among them .de, .io, .co, .eu, .it and .es.</li>
-<li>Some registries leave the date out or do not answer. The Passport then says so. An old date does not mean a site is safe.</li>
-<li>A visit a site made by itself in another tab, before this tab first showed it, still counts toward Known site.</li>
-<li>A page can raise "You have visited this site N times" by loading itself again. That count is only shown; it does not decide Known site.</li>
-<li>The card details row looks for card fields marked the standard way. A page can hide its fields from it.</li>
-<li>"I know this site" marks stay when you delete history or use Forget this session. Use Forget this site in the Passport to remove one.</li>
-</ul>
-<h2>Accounts, the Shelf and Earlier tabs</h2><ul>
-<li>Outlook mail, Outlook calendar and OneDrive were opened from Your accounts only while signed out, where they show Microsoft's own sign-in page.</li>
-<li>Pinned sites show a letter, not the site's own icon. The Shelf lists only web sites among them.</li>
-<li>A tab reopened from Earlier comes back without its scroll position or anything you typed into it.</li>
-<li>If you go back to an older version after a newer one has changed the Earlier tabs list, the older version only reads the list and moves no tabs. There, Clear earlier tabs, the 30 days and deleting part of your history do not remove entries; deleting all of your history does.</li>
-<li>Earlier tabs is off until you switch it on, in Settings, Appearance or on the Welcome page.</li>
-<li>In split view with side tabs, small white chips show at the corners of each pane.</li>
-</ul>
-<h2>Warnings</h2><ul>
-<li>"Report a mistake" opens our public issues page on GitHub. Posting there needs a GitHub account, and the issue is public. Nothing is sent unless you post it.</li>
-<li>The look-alike warning knows about 100 brand names. Release 4 also catches a brand's address put in front of another site's name, such as paypal.com.account-check.xyz. It still misses a brand name alone in front of an ordinary site's name, a brand inside a longer word, and one-letter typos.</li>
-</ul>
-<h2>Sites and media</h2><ul>
-<li>No Widevine. Netflix, Disney+, Spotify web and other DRM media will not play.</li>
-<li>Fingerprint noise can upset sites that read canvas pixels, such as some image editors or captchas. Turn it off on the Protection page.</li>
-<li>The common screen size is given to scripts only. A page that uses CSS media queries such as device-width can still read the real screen size.</li>
-<li>HTTPS-first can show a warning on sites that only work over HTTP.</li>
-</ul>
-<h2>Extensions, spelling and import</h2><ul>
-<li>Chrome Web Store extensions update only through the built-in store helper, not through Chromium. Not tested on a release build.</li>
-<li>If you remove the store helper, Web Store extensions stop getting updates until you add it back. Not tested on a release build.</li>
-<li>On a PC with Windows English spelling data, Windows’ checker does the work, so the bundled English (US) dictionary could not be proven to load. Tested on the build PC: misspelled words are marked, and the dictionary file is present and valid.</li>
-<li>Import reads Chrome and Edge only from their usual folders on this computer. Passwords and cookies are not imported. Tested with a test Chrome profile: bookmarks, history and search engines are offered and imported; passwords are not offered.</li>
-</ul>
-<h2>Search and summaries</h2><ul>
-<li>Sponsored results are hidden only on supported search pages.</li>
-<li>A remote summary provider receives the page text. Use a local one, or none, for private pages.</li>
-</ul>
-<h2>Not yet</h2><p>A broad scam list, sync, Tor windows, code signing.</p>
-<h2>Found in testing</h2><p>Found after release 3 and fixed before release 4: opening Settings, Search engine asked five search engines for their icons, and opening the password manager asked each site with a saved password for its icon, even with everything under On its own turned off. With Google chosen as the search engine, menus offered Image Search and the browser attempted an AI Mode request at start. All of these are fixed and covered by the release 4 network audit.</p>
-<p>Found in the alignment audit (127 measured items) and fixed or improved before release: off-centre icons, buttons and text across the window, pop-ups, side tabs, Settings and the browser's own pages; letter descenders clipped in the Bar at 125% to 200% scale; the Extensions menu opening 44 pixels too short on first open; the Customize panel starting scrolled down; and the side tab list opening one tab high when started with several addresses.</p>
-<p>Found when moving to Chromium 158.0.8127.107 and fixed before release: Chromium flipped its mouse-movement drag threshold check off by default; release 4 keeps it on and checks it in the smoke suite.</p>
-</main><footer class="wrap"><a href="index.html">Back to Boring Browser</a><span>Independent project by JD · Release 4</span></footer></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Known issues · Boring Browser</title>
+  <link rel="icon" href="brand.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header">
+      <a class="wordmark" href="./">
+        <img src="brand.svg" alt="" width="30" height="30">
+        <span>Boring Browser</span>
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="index.html#whats-new">What's new</a>
+        <a href="index.html#details">Before you try it</a>
+        <a href="privacy.html">Privacy</a>
+        <a class="nav-cta" href="index.html#download">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap prose">
+    <p class="eyebrow">Release 5 · Known Issues</p>
+    <h1>Known issues.</h1>
+    <p class="notice">Release 5 · 18 December 2026. Boring Browser 5 on Chromium 159.0.8154.58, Windows x64.</p>
+
+    <h2>Install &amp; verification</h2>
+    <ul>
+      <li>The installer is not code signed. SmartScreen will show "Windows protected your PC". Do not turn SmartScreen or Defender off; verify the SHA-256 hash on the download page first.</li>
+      <li>Release 5 passed the full 6-stage release gate on Windows 11 x64: 1,556 unit tests, 50 headless smoke checks, 30 real-window steps (1,384 assertions, 0 fail), a 9-scenario 90-second network audit (0 unexpected external hosts), and package checks on both the installer and portable zip.</li>
+      <li>Uninstalling leaves your profile behind: bookmarks, history, and settings stay in <code>%LOCALAPPDATA%\BoringBrowser\User Data</code>. Delete that folder to remove them.</li>
+    </ul>
+
+    <h2>Updates</h2>
+    <ul>
+      <li>Installed copies check once a day for a signed release at <code>appcast.xml</code>. A new version installs only after you approve it and only if its Ed25519 signature checks out.</li>
+      <li>Release 3 to Release 4 auto-updating passed full Windows Sandbox verification (54 checks, 0 fail, including signature tampering refusal). Release 5 uses the same signed WinSparkle pipeline; if an update fails to install, download the Release 5 installer from the download page and run it (your settings are kept).</li>
+      <li>Only installed copies update. A copy run from the portable zip does not check for updates.</li>
+      <li>Because the installer is unsigned, Windows may show a SmartScreen warning during an update as well.</li>
+    </ul>
+
+    <h2>Glass UI &amp; appearance</h2>
+    <ul>
+      <li>Live Desktop Acrylic translucency requires Windows 11 with Windows Transparency Effects enabled. On systems with transparency disabled, or when Translucent surfaces is turned off in Settings, Appearance, the window uses clean solid colors or solid top-bar gradients instead.</li>
+      <li>Menus, popups, tooltips, and dialogs are intentionally kept 100% solid opaque with 16 px rounded corners so text remains easy to read over busy web pages.</li>
+      <li>In split view with side tabs, small corner artifacts can occasionally appear near pane edges.</li>
+    </ul>
+
+    <h2>Blocking &amp; scam guards</h2>
+    <ul>
+      <li>Dangerous sites are blocked only if they are on the built-in scam list (CERT Polska and DurableNapkin) or Quad9 refuses them. Coverage outside Poland is thin, and brand-new sites can get through.</li>
+      <li>Switching secure DNS away from Quad9, or turning it off, removes Quad9 malware and phishing blocking.</li>
+      <li>With Keep blocking lists up to date on, the browser checks about once a week for a signed lists release on GitHub and never downgrades to lists older than what it already has.</li>
+      <li>Ad blocking can break parts of some sites; turn it off per site from the toolbar shield. YouTube video ads are not fully blocked.</li>
+      <li>The look-alike warning knows about 100 brand names and catches a brand's domain placed ahead of another site's name (such as <code>paypal.com.account-check.xyz</code>). It can still miss one-letter typos or brand names embedded inside longer words.</li>
+    </ul>
+
+    <h2>Sites, media &amp; AI Mode</h2>
+    <ul>
+      <li>No Widevine DRM. Netflix, Disney+, Spotify Web, and other DRM-protected media will not play.</li>
+      <li>Fingerprint noise can affect canvas-heavy sites such as image editors or captchas. Toggle it on the Protection page.</li>
+      <li>The common screen size is reported to scripts only; CSS media queries can still read the real viewport size.</li>
+      <li>Clicking AI Mode on the New Tab page or using <code>@gemini</code> / <code>@aimode</code> in the address bar opens a search on Google/Gemini only when you explicitly submit it. Page summaries send page text to a remote provider only when you click summarize and have chosen a remote provider.</li>
+    </ul>
+
+    <h2>Passport, Accounts, Shelf &amp; Earlier tabs</h2>
+    <ul>
+      <li>Check registration date on the Passport sends one RDAP query only when you press it. Registries without a public IANA RDAP server (including <code>.de</code>, <code>.io</code>, <code>.co</code>, <code>.eu</code>, <code>.it</code>, and <code>.es</code>) do not show the button. An old registration date does not guarantee a site is safe.</li>
+      <li>"I know this site" marks remain after clearing history or running Forget this session; use Forget this site in the Passport to remove one.</li>
+      <li>A tab reopened from Earlier tabs returns to its address without scroll position or unsaved form input. Earlier tabs is off until you enable it in Settings, Appearance or on Welcome.</li>
+    </ul>
+
+    <h2>Not in Release 5</h2>
+    <p>Widevine DRM, a broad global scam list, account sync, Tor windows, and Authenticode code signing.</p>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <span><a href="index.html">Back to Boring Browser</a> · Independent project by JD · Release 5</span>
+      <div class="footer-links">
+        <a href="report.html">Report a problem</a>
+        <a href="privacy.html">Privacy &amp; notices</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

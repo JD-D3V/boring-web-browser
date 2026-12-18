@@ -8,8 +8,8 @@ which is itself a patch set over stock Chromium that strips Google's
 services, telemetry and background calls. Chromium's Blink engine, V8, the
 sandbox and site isolation are all upstream and untouched.
 
-Release 4 base: **Chromium 158.0.8127.107** (ungoogled-chromium tag
-`158.0.8127.107-1.1`). See [LIMITATIONS.md](LIMITATIONS.md).
+Release 5 base: **Chromium 159.0.8154.58** (ungoogled-chromium tag
+`159.0.8154.58-1.1`). See [LIMITATIONS.md](LIMITATIONS.md).
 
 ## The layers
 

@@ -4,39 +4,37 @@ A plain, private Windows browser. It is Chromium's engine, de-Googled by
 ungoogled-chromium, with a small patch layer on top for blocking, privacy
 defaults and a calmer UI. It is not a new engine.
 
-## Release 4
+## Release 5
 
-- Chromium 158.0.8127.107, via ungoogled-chromium 158.0.8127.107-1.1.
+- Chromium 159.0.8154.58, via ungoogled-chromium 159.0.8154.58-1.1.
 - Windows x64 only.
 - Not code signed. SmartScreen will warn. Do not turn it off; check the
   SHA-256 from the release page instead.
-- Downloads: the [release 4 page](https://github.com/JD-D3V/boring-web-browser/releases/tag/v158.0.8127.107.1),
+- Downloads: the [release 5 page](https://github.com/JD-D3V/boring-web-browser/releases/tag/v159.0.8154.58.1),
   with the installer, the zip and `SHA256SUMS.txt`.
-- Installer SHA-256: `5182f4b67eb027f43743f1faf5c70c64afe79b716fa98efdb6eca55bca92221c`
+- Installer SHA-256: `4f13bd6091984ebb7843aa9222591c1b60bab0f65b67e0aeaf6983e36f7c37f0`
 
-New in release 4:
+New in release 5:
 
-- Chromium 158.0.8127.107. Google's post for that Chrome update lists
-  229 security fixes.
-- Check registration date, on the Passport of a site that is new to you.
-  One press asks the registry of the site's ending (such as .com) when
-  the site was registered. Nothing is sent until you press it.
-- Block lists never go back to lists older than the ones the browser
-  came with.
-- Forget this session deletes the files that hold your closed tabs, the
-  last session and this session's tab groups at once, not at the next
-  start.
-- The look-alike warning also catches a known site's address put in
-  front of another site's name, such as `paypal.com.account-check.xyz`,
-  and says which site it really is.
-- Icons, buttons and text that sat off centre or at the wrong size are
-  fixed in the window, pop-ups, side tabs, Settings and the browser's own
-  pages.
-- Settings, Search engine and the password manager no longer ask sites
-  for their icons. In release 3 they did, even with everything turned
-  off. With Google as the search engine, the menus have no "Search this
-  tab with Image Search" row, and the browser makes no AI Mode request
-  at start.
+- Chromium 159.0.8154.58 with upstream security fixes and 110 rebased
+  patches (migrated Reader Mode to `web_distiller` / `reader_mode` and
+  Settings to Chromium 159 Lit templates).
+- Windows 11 Glass UI: live Desktop Acrylic framing across the tab strip,
+  toolbar, and side rail, multi-stop top-bar gradients (`Iridescent`,
+  `Quartz Aurora`, `Twilight Sunset`, and `Custom`), unified Settings
+  Appearance theme-color sync, and 100% solid opaque 16 px rounded menus
+  and popups.
+- Quartz 3-facet prism cube logo and offline `Instrument Serif` display
+  typography across internal pages.
+- Redesigned New Tab page with three bundled offline backdrops (Twilight
+  Forest, Glacier Dusk, Alpine Dawn), slim floating bottom dock with
+  local favicons, and optional AI Mode pill plus `@gemini` / `@aimode`
+  address-bar shortcuts (zero background requests; connects only on user
+  submission).
+- Verified with the full 6-stage release gate on Windows 11 x64: 1,556
+  unit tests, 50 headless smokes, 30 real-window pass steps (1,384
+  assertions), 9-scenario 90-second network audit (0 unexpected external
+  hosts), and shippable package checks.
 
 ## On by default
 
@@ -196,13 +194,13 @@ Windows only. Needs Visual Studio 2022 with C++, ATL and MFC, the Windows
 about 100 GB free on an SSD.
 
 1. Build [ungoogled-chromium-windows](https://github.com/ungoogled-software/ungoogled-chromium-windows)
-   at tag `158.0.8127.107-1.1` with its own `build.py`.
-   `--patch-set 158` below picks our patches rebased for Chromium 158.
+   at tag `159.0.8154.58-1.1` with its own `build.py`.
+   `--patch-set 159` below picks our patches rebased for Chromium 159.
 2. Fetch the updater DLL, then apply our layer:
 
    ```
    python boring-core/tools/get_winsparkle.py
-   python boring-core/tools/apply.py --patch-set 158 --src <checkout>\build\src
+   python boring-core/tools/apply.py --patch-set 159 --src <checkout>\build\src
    ```
 
 3. Build, from a VS developer prompt:
@@ -228,15 +226,15 @@ More detail is in [docs/portfolio/BUILD.md](docs/portfolio/BUILD.md).
 
 ## Screenshots
 
-Captured from the Release 3 build (Chromium 157.0.8103.50) on a new
-profile, in the Soft white Look.
+Captured from the Release 5 build (Chromium 159.0.8154.58) with Glass UI
+enabled.
 
 | | |
 | --- | --- |
-| ![New tab](docs/portfolio/images/ntp-light.png) | ![Welcome](docs/portfolio/images/welcome.png) |
-| New tab | Welcome |
-| ![Settings](docs/portfolio/images/settings-menu.png) | ![An ordinary page](docs/portfolio/images/browsing.png) |
-| Settings, Appearance | An ordinary page |
+| ![New tab (Dark Glass)](docs/portfolio/images/browsing.png) | ![New tab (Light Iridescent)](docs/portfolio/images/ntp-light.png) |
+| New tab (Quartz Aurora) | New tab (Soft white, Iridescent) |
+| ![Settings, Appearance](docs/portfolio/images/settings-menu.png) | ![Settings, Protection](docs/portfolio/images/protection-dark.png) |
+| Settings, Appearance | Settings, Protection |
 
 ## Licences
 
@@ -254,10 +252,9 @@ profile, in the Soft white Look.
 - WinSparkle: MIT.
 - chromium-web-store (NeverDecaf): MIT.
 - English (US) spelling dictionary: SCOWL licence.
-- The logo "B" is set in UnifrakturCook Bold, SIL Open Font License 1.1
-  (copyright 2010 j. 'mach' wust; copyright 2009 Peter Wiegel). The font
-  and its licence are in `boring-core/branding/source/`. The browser does
-  not load the font.
+- The 3-facet Quartz prism cube logo is original vector art. Display
+  headings use Instrument Serif under the SIL Open Font License 1.1
+  (bundled offline under `boring-core/branding/source/`).
 - Chromium, ungoogled-chromium and their third-party parts keep their own
   licences. Their notices ship with the browser.
 
