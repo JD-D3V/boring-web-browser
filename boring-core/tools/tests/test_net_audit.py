@@ -109,7 +109,8 @@ class DwellAndParallelAuditTest(unittest.TestCase):
 
     def test_cli_jobs_default_and_serial_override(self):
         args = net_audit.parse_args(["--all"])
-        self.assertEqual(args.jobs, 4)
+        self.assertEqual(net_audit.DEFAULT_JOBS, 8)
+        self.assertEqual(args.jobs, 8)
         self.assertFalse(args.serial)
 
         args_serial = net_audit.parse_args(["--all", "--serial"])

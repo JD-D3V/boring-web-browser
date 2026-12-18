@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Run checks against the built browser and print a summary.
 
-Defaults to headless-only mode (6 parallel workers) and strips
+Defaults to headless-only mode (8 parallel workers) and strips
 BORING_ALLOW_HEADFUL from child environments so hybrid checks never open
 real windows unless --include-headful or --native-only is passed.
 
 Usage:
   python smoke_all.py
-  python smoke_all.py --jobs 6 --changed HEAD~1
+  python smoke_all.py --jobs 8 --changed HEAD~1
   python smoke_all.py --failed-only
   python smoke_all.py --only scam,adblock --force
   python smoke_all.py --include-headful          # requires BORING_ALLOW_HEADFUL=1
@@ -36,7 +36,7 @@ IMPACT_MAP_PATH = Path(HERE) / "impact_map.json"
 
 # A check that does not apply to this build. See smoke_widevine.py.
 NOT_APPLICABLE = 3
-DEFAULT_HEADLESS_JOBS = 6
+DEFAULT_HEADLESS_JOBS = 8
 FAILURES_FILE = ".smoke-failures.json"
 PROOF_FILE = "proof-state.json"
 STAMP_BINARIES = ("chrome.exe", "chrome.dll", "boring_adblock.dll")
@@ -45,11 +45,19 @@ SHARED_HARNESS_FILES = ("drive.py", "safe_ports.py", "smoke_local.py")
 # Default cold-run duration hints (seconds) for LPT parallel scheduling so the
 # slowest headless smokes start first instead of creating a long tail.
 DEFAULT_SLOW_HINTS = {
+    "smoke_phone_banner.py": 115.0,
+    "smoke_colours.py": 95.0,
     "smoke_settings_layout.py": 90.0,
-    "smoke_colours.py": 85.0,
+    "smoke_lists.py": 75.0,
     "smoke_folder_copy.py": 69.0,
+    "smoke_cookies.py": 57.0,
+    "smoke_debounce.py": 54.0,
     "smoke_scam_guards.py": 46.0,
-    "smoke_adblock.py": 30.0,
+    "smoke_session_copies.py": 35.0,
+    "smoke_own_lists.py": 32.0,
+    "smoke_takeover.py": 25.0,
+    "smoke_apps_rows.py": 16.0,
+    "smoke_adblock.py": 3.0,
 }
 
 CHECKS = [

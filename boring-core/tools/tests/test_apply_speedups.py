@@ -174,7 +174,7 @@ class ApplyCargoSkipTest(unittest.TestCase):
             f.write(text)
 
     def _fake_cargo(self, cmd, cwd=None):
-        rel_dir = os.path.join(cwd, "target", "release")
+        rel_dir = apply.rust_release_dir(cwd)
         os.makedirs(rel_dir, exist_ok=True)
         for rel in apply.RUST_ARTIFACTS:
             with open(os.path.join(rel_dir, os.path.basename(rel)), "wb") as f:
@@ -182,7 +182,10 @@ class ApplyCargoSkipTest(unittest.TestCase):
         return subprocess.CompletedProcess(cmd, 0)
 
     def test_cargo_skipped_when_inputs_unchanged_and_rebuilt_on_change_or_force(self):
+        clean_env = dict(os.environ)
+        clean_env.pop("CARGO_TARGET_DIR", None)
         with (
+            mock.patch.dict(os.environ, clean_env, clear=True),
             mock.patch.object(
                 apply.subprocess, "run", side_effect=self._fake_cargo
             ) as run_mock,
@@ -211,6 +214,35 @@ class ApplyCargoSkipTest(unittest.TestCase):
             )
             self.assertTrue(apply.build_rust(self.tmp, rust_dir=self.rust))
             self.assertEqual(run_mock.call_count, 4)
+
+    def test_cargo_honors_shared_cargo_target_dir_across_worktrees(self):
+        shared_target = os.path.join(self.tmp, "shared-target")
+        worktree2_rust = os.path.join(self.tmp, "worktree2", "rust")
+        shutil.copytree(self.rust, worktree2_rust)
+        with (
+            mock.patch.dict(
+                os.environ, {"CARGO_TARGET_DIR": shared_target}, clear=False
+            ),
+            mock.patch.object(
+                apply.subprocess, "run", side_effect=self._fake_cargo
+            ) as run_mock,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(
+                apply.rust_release_dir(self.rust),
+                os.path.join(shared_target, "release"),
+            )
+            # First worktree populates shared CARGO_TARGET_DIR/release.
+            self.assertTrue(apply.build_rust(self.tmp, rust_dir=self.rust))
+            self.assertEqual(run_mock.call_count, 1)
+            self.assertTrue(
+                os.path.isfile(
+                    os.path.join(shared_target, "release", "boring_adblock.dll")
+                )
+            )
+            # Fresh worktree with identical rust inputs reuses shared target dir.
+            self.assertFalse(apply.build_rust(self.tmp, rust_dir=worktree2_rust))
+            self.assertEqual(run_mock.call_count, 1)
 
 
 class ApplyOverlayAndOutDirTest(unittest.TestCase):
@@ -421,6 +453,12 @@ class VerifyBuildAndBatsTest(unittest.TestCase):
         self.assertIn("enable_widevine=true", gn_bat)
         self.assertIn('cc_wrapper="sccache"', gn_bat)
         self.assertIn(r"SCCACHE_DIR=E:\sccache", gn_bat)
+        self.assertIn("SCCACHE_CACHE_SIZE=60G", gn_bat)
+        self.assertIn('endlocal & set "SCCACHE_DIR=%SCCACHE_DIR%"', gn_bat)
+        self.assertIn("enable_vr=false", gn_bat)
+        self.assertIn("enable_openxr=false", gn_bat)
+        self.assertIn("pdf_enable_xfa=false", gn_bat)
+        self.assertIn("enable_pdf_save_to_drive=false", gn_bat)
 
         build_bat = (TOOLS / "build_chrome.bat").read_text(encoding="utf-8")
         self.assertIn("BORING_OUT", build_bat)

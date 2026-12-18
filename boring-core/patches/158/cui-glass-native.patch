@@ -1728,7 +1728,7 @@ index c1058db..11d30af 100644
    }
  
    if (fill_id.has_value()) {
-@@ -899,9 +931,28 @@ void HorizontalTabStyleViews::PaintBackgroundHover(gfx::Canvas* canvas,
+@@ -899,8 +931,27 @@ void HorizontalTabStyleViews::PaintBackgroundHover(gfx::Canvas* canvas,
        GetPath(TabStyle::PathType::kHighlight, canvas->image_scale(), {});
    canvas->ClipPath(fill_path, true);
  

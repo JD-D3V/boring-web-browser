@@ -49,8 +49,8 @@ import sys
 import tempfile
 import time
 
-from capture_app_menu import shoot_popup
 import page_checks
+from capture_app_menu import shoot_popup
 from capture_native import frame_window
 from capture_search_menu import grab_raw, window_rect
 from drive import CHROME, Browser
@@ -726,9 +726,11 @@ def menus_with_google(args):
             b.get(ARTICLE)
             frame = frame_window(CHROME, under=b.proc.pid)
             menu, top = open_menu(b, frame)
-            with contextlib.suppress(LookupError, RuntimeError, OSError):
-                with Window(frame) as w:
-                    w.press(is_app_menu_button, COLLAPSE)
+            with (
+                contextlib.suppress(LookupError, RuntimeError, OSError),
+                Window(frame) as w,
+            ):
+                w.press(is_app_menu_button, COLLAPSE)
             for kind in ("mousePressed", "mouseReleased"):
                 press = {"type": kind, "x": 400, "y": 30, "button": "right"}
                 b._req(
@@ -768,14 +770,18 @@ def compare(before, after):
     return problems
 
 
-def main():
+def parse_args(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--save", help="write what the menu holds to this file")
     ap.add_argument("--compare", help="a file --save wrote on the old build")
     ap.add_argument("--dark", action="store_true")
     ap.add_argument("--shot", help="keep the picture of the open menu here")
     page_checks.add_captures_option(ap)
-    opts = ap.parse_args()
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    opts = parse_args(argv)
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
 
     args = [
@@ -801,21 +807,27 @@ def main():
         )
         if both:
             print("saved", both)
-        for name, prefix in (
-            ("New tab", "chrome://"),
-            ("Settings", "chrome://settings"),
-            ("Protection", "chrome://boring-protection"),
-            ("About Boring Browser", "chrome://settings/help"),
-        ):
-            pressed.append(press_opens_tab(b, frame, name, prefix))
-        pressed.append(press_reading_mode(b, frame))
-        pressed.append(press_forget(b, frame))
-    steps, settings = walk_keys(args)
-    pressed += [mouse_opens_settings(args, step) for step in MOUSE_STEPS]
-    pressed += menus_with_google(args)
+        if not opts.dark:
+            for name, prefix in (
+                ("New tab", "chrome://"),
+                ("Settings", "chrome://settings"),
+                ("Protection", "chrome://boring-protection"),
+                ("About Boring Browser", "chrome://settings/help"),
+            ):
+                pressed.append(press_opens_tab(b, frame, name, prefix))
+            pressed.append(press_reading_mode(b, frame))
+            pressed.append(press_forget(b, frame))
+    steps, settings = [], False
+    if opts.dark:
+        print("dark run: skipped theme-independent functional launches")
+    else:
+        steps, settings = walk_keys(args)
+        pressed += [mouse_opens_settings(args, step) for step in MOUSE_STEPS]
+        pressed += menus_with_google(args)
 
     print("top level:", menu["top"])
-    print("keys:", steps)
+    if not opts.dark:
+        print("keys:", steps)
     for row, names in menu["submenus"].items():
         print(f"{row}: {names}")
     if opts.save:
@@ -826,7 +838,8 @@ def main():
     problems = check_layout(menu) + check_rows(menu) + check_upstream_names(menu)
     problems += check_places(menu["places"])
     problems += [p for p in pressed if p]
-    problems += check_keys(steps, settings)
+    if not opts.dark:
+        problems += check_keys(steps, settings)
     if opts.compare:
         with open(opts.compare, encoding="utf-8") as f:
             problems += compare(json.load(f), menu)

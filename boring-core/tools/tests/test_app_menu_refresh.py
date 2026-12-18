@@ -539,10 +539,66 @@ class SmokeWiringTest(unittest.TestCase):
     def test_the_window_pass_checks_the_smokes_height(self):
         smoke = (TOOLS / "smoke_app_menu.py").read_text(encoding="utf-8")
         height = re.search(r"^MENU_HEIGHT = (\d+)$", smoke, re.M).group(1)
-        wiring = (TOOLS / "run_window_pass.py").read_text(encoding="utf-8")
-        self.assertEqual(
-            re.findall(r'"--expect-height",\s*"(\d+)"', wiring), [height, height]
-        )
+        self.assertEqual(height, "667")
+        self.assertIn("shoot_popup(", smoke)
+        self.assertIn("abs(height - MENU_HEIGHT) > TOLERANCE", smoke)
+        if str(TOOLS) not in sys.path:
+            sys.path.insert(0, str(TOOLS))
+        import run_window_pass
+
+        steps = {s.id: s for s in run_window_pass.build_steps(Path("E:/tmp/x"), 90)}
+        self.assertNotIn("5d-app-menu", steps)
+        cmds = steps["1l-app-menu-finish"].commands
+        self.assertEqual(len(cmds), 2)
+        self.assertEqual(Path(cmds[0][0]).name, "smoke_app_menu.py")
+        self.assertNotIn("--dark", cmds[0])
+        self.assertEqual(Path(cmds[1][0]).name, "smoke_app_menu.py")
+        self.assertIn("--dark", cmds[1])
+
+    def test_dark_run_skips_theme_independent_functional_launches(self):
+        import contextlib
+        import io
+
+        sm = smoke_module()
+        fake_menu = {
+            "top": list(sm.LAYOUT),
+            "submenus": {},
+            "height": sm.MENU_HEIGHT,
+            "places": {},
+            "rows": {},
+        }
+        fake_browser = mock.MagicMock()
+        fake_browser.__enter__.return_value = fake_browser
+        fake_browser.proc.pid = 1234
+
+        with (
+            mock.patch.object(sm.ctypes.windll.shcore, "SetProcessDpiAwareness"),
+            mock.patch.object(sm, "Browser", return_value=fake_browser),
+            mock.patch.object(sm, "frame_window", return_value=99),
+            mock.patch.object(sm, "read_menu", return_value=fake_menu) as m_read,
+            mock.patch.object(sm.page_checks, "save_capture", return_value="cap.png") as m_cap,
+            mock.patch.object(sm, "check_places", return_value=[]) as m_places,
+            mock.patch.object(sm, "press_opens_tab", return_value=None) as m_tab,
+            mock.patch.object(sm, "press_reading_mode", return_value=None) as m_read_mode,
+            mock.patch.object(sm, "press_forget", return_value=None) as m_forget,
+            mock.patch.object(sm, "walk_keys", return_value=([], True)) as m_keys,
+            mock.patch.object(sm, "mouse_opens_settings", return_value=None) as m_mouse,
+            mock.patch.object(sm, "menus_with_google", return_value=[]) as m_google,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            rc = sm.main(["--dark", "--captures", "E:/tmp/caps"])
+
+        self.assertEqual(rc, 0)
+        m_read.assert_called_once()
+        m_cap.assert_called_once()
+        self.assertTrue(m_cap.call_args.kwargs["dark"])
+        m_places.assert_called_once()
+        m_tab.assert_not_called()
+        m_read_mode.assert_not_called()
+        m_forget.assert_not_called()
+        m_keys.assert_not_called()
+        m_mouse.assert_not_called()
+        m_google.assert_not_called()
 
     def test_settings_may_open_in_the_new_tab_page_in_front(self):
         # Settings over a New tab page loads in that tab, no new handle

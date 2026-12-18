@@ -71,6 +71,7 @@ set PATH=%LOCALAPPDATA%\Microsoft\WinGet\Links;%PATH%
 set USE_SCCACHE=0
 if "%DEV_MODE%"=="1" (
   if "%SCCACHE_DIR%"=="" set "SCCACHE_DIR=E:\sccache"
+  if "%SCCACHE_CACHE_SIZE%"=="" set "SCCACHE_CACHE_SIZE=60G"
   where sccache >nul 2>&1
   if not errorlevel 1 set USE_SCCACHE=1
 )
@@ -97,11 +98,20 @@ if not exist "%OUT_DIR%\args.gn" (
     >>"%OUT_DIR%\args.gn" echo enable_widevine=true
     if "%USE_SCCACHE%"=="1" (
       >>"%OUT_DIR%\args.gn" echo cc_wrapper="sccache"
-      echo enabled cc_wrapper="sccache", SCCACHE_DIR=%SCCACHE_DIR%
+      echo enabled cc_wrapper="sccache", SCCACHE_DIR=%SCCACHE_DIR%, SCCACHE_CACHE_SIZE=%SCCACHE_CACHE_SIZE%
     )
-    echo wrote dev args.gn in %OUT_DIR%
   ) else (
     copy /b "%BORING_ROOT%\ungoogled-chromium\flags.gn" + "%BORING_ROOT%\flags.windows.gn" "%OUT_DIR%\args.gn" >nul || exit /b 1
+  )
+  >>"%OUT_DIR%\args.gn" echo.
+  >>"%OUT_DIR%\args.gn" echo # Boring Browser unused-bloat trims
+  >>"%OUT_DIR%\args.gn" echo enable_vr=false
+  >>"%OUT_DIR%\args.gn" echo enable_openxr=false
+  >>"%OUT_DIR%\args.gn" echo pdf_enable_xfa=false
+  >>"%OUT_DIR%\args.gn" echo enable_pdf_save_to_drive=false
+  if "%DEV_MODE%"=="1" (
+    echo wrote dev args.gn in %OUT_DIR%
+  ) else (
     echo wrote args.gn in %OUT_DIR%
   )
 ) else (
@@ -124,4 +134,7 @@ if not exist "third_party\rust-toolchain\bin\bindgen.exe" (
   python3 tools\rust\build_bindgen.py --skip-test || exit /b 1
 )
 echo GN_SETUP_OK
+if "%USE_SCCACHE%"=="1" (
+  endlocal & set "SCCACHE_DIR=%SCCACHE_DIR%" & set "SCCACHE_CACHE_SIZE=%SCCACHE_CACHE_SIZE%" & exit /b 0
+)
 exit /b 0

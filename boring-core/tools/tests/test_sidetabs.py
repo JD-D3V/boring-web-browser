@@ -58,6 +58,18 @@ class StateTests(unittest.TestCase):
         s = smoke_sidetabs.side_tabs_state([smoke_sidetabs.TOGGLE, "Weather"])
         self.assertFalse(s["open_heading"])
 
+    def test_seed_profile_disables_glass_by_default(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "profile"
+            smoke_sidetabs.seed_profile(profile, True, bookmarks=False)
+            prefs = json.loads((profile / "Default" / "Preferences").read_text(encoding="utf-8"))
+        self.assertEqual(prefs["vertical_tabs"], {"enabled": True})
+        self.assertEqual(prefs["bookmark_bar"], {"show_on_all_tabs": False})
+        self.assertIs(prefs["boring"]["appearance"]["glass"], False)
+
 
 class HeadingPlaceTests(unittest.TestCase):
     """cui-look-4: "Open tabs" between the groups and the loose tabs."""

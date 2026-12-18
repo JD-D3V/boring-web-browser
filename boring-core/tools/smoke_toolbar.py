@@ -75,6 +75,7 @@ import argparse
 import contextlib
 import ctypes
 import json
+import math
 import os
 import shutil
 import sys
@@ -302,7 +303,9 @@ def measure(path, theme):
         im = im.convert("RGB")
         w, h = im.size
         bar = BAR_RGB[theme]
-        top = next(y for y in range(h) if im.getpixel((3, y)) == bar)
+        top = next((y for y in range(h) if im.getpixel((3, y)) == bar), None)
+        if top is None:
+            return {"toolbar": -1, "bars": -1, "arrow": (0, 0, 0), "before": None, "after": None}
         line = next((y for y in range(top, h) if im.getpixel((3, y)) != bar), h)
         # The address bar's rows (with its focus ring when focused): the
         # first non-bar row, down to the last within 42 of it; bookmarks
@@ -423,18 +426,32 @@ def field_text(under):
 
 
 def check_glow(checks, picture, box):
-    """The light round the focused field is 3 wide outside its 9 DIP corners
-    too: there is light where a corner of 12 has it and one of 21 (a pill of
-    the field's height) has none. `box` is the field's, in the picture."""
-    _, rows, _ = picture
+    """The light round the focused field is 3 DIP wide outside its full capsule
+    pill (radius = height / 2, InstallPillHighlightPathGenerator): there is
+    glow over the field and at all four 45-degree arcs of its pill ends, and
+    none at the outer bounding-box corners where a 9 DIP corner would have it.
+    `box` is the field's, in the picture."""
+    _, rows, scale = picture
     left, top, right, bottom = (round(v) for v in box)
-    middle = rows[top - 2][(left + right) // 2]
-    ground = rows[top - 8][(left + right) // 2]
-    corners = [rows[y][x] for y in (top + 4, bottom - 5) for x in (left - 1, right)]
+    r = (bottom - top) / 2
+    cx_l, cx_r, cy = left + r, right - r, (top + bottom) / 2
+    d = (r + 1.5 * scale) / math.sqrt(2)
+    middle = rows[top - max(1, round(1.5 * scale))][(left + right) // 2]
+    ground = rows[top - max(4, round(5 * scale))][(left + right) // 2]
+    arcs = [
+        rows[round(cy - d - 0.5)][round(cx_l - d - 0.5)],
+        rows[round(cy - d - 0.5)][round(cx_r + d - 0.5)],
+        rows[round(cy + d - 0.5)][round(cx_l - d - 0.5)],
+        rows[round(cy + d - 0.5)][round(cx_r + d - 0.5)],
+    ]
+    dy_out = round(4 * scale)
+    outside = [rows[y][x] for y in (top + dy_out, bottom - dy_out - 1) for x in (left - 1, right)]
     checks(
-        "the glow round the address field has the field's corners",
-        distance(middle, ground) > 12 and all(distance(c, middle) <= 24 and distance(c, ground) > 8 for c in corners),
-        f"beside the field {corners}, over it {middle}, the bar {ground}",
+        "the glow round the address field follows its pill corners",
+        distance(middle, ground) > 12
+        and all(distance(c, middle) <= 24 and distance(c, ground) > 8 for c in arcs)
+        and all(distance(c, ground) <= 8 for c in outside),
+        f"pill arcs {arcs}, outside corners {outside}, over it {middle}, the bar {ground}",
     )
 
 
@@ -559,6 +576,18 @@ def window_band(title, timeout=15):
 # boring: end fix-3b
 
 
+def opaque_prefs(prefs=None):
+    """Return a copy of `prefs` with Desktop Acrylic glass turned off so
+    PrintWindow opaque-pixel geometry checks read exact surface colours."""
+    out = dict(prefs) if prefs else {}
+    boring = dict(out.get("boring") or {})
+    appearance = dict(boring.get("appearance") or {})
+    appearance.setdefault("glass", False)
+    boring["appearance"] = appearance
+    out["boring"] = boring
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=r"E:\tmp\cui-toolbar\shots", help="folder for the photographs")
@@ -610,8 +639,7 @@ def main():
     def new_profile(name, prefs=None, bookmarks=None):
         where = work / name
         (where / "Default").mkdir(parents=True)
-        if prefs:
-            (where / "Default" / "Preferences").write_text(json.dumps(prefs), encoding="utf-8")
+        (where / "Default" / "Preferences").write_text(json.dumps(opaque_prefs(prefs)), encoding="utf-8")
         if bookmarks:
             (where / "Default" / "Bookmarks").write_text(json.dumps(bookmarks), encoding="utf-8")
         return where

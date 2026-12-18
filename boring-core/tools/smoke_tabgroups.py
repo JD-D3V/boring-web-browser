@@ -86,7 +86,7 @@ EXTENSION = {
     "page.html": "<!doctype html><title>page</title><script src=page.js></script>",
     "page.js": "document.title = new URLSearchParams(location.search).get('t');",
     "run.js": r"""
-const COLOURS = %s;
+const COLOURS = __COLOURS__;
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 const page = (t) => chrome.runtime.getURL('page.html?t=' + encodeURIComponent(t));
 async function me() { return chrome.tabs.getCurrent(); }
@@ -128,7 +128,7 @@ window.sceneColours = async () => {
   return finish();
 };
 window.openBlank = async () => (await chrome.tabs.create({url: 'about:blank', active: true})).id;
-""" % json.dumps(COLOURS),
+""".replace("__COLOURS__", json.dumps(COLOURS)),
 }
 
 
@@ -179,7 +179,7 @@ def label_ink(group_rgb):
 def tint(group_rgb, dark):
     """TabGroupStyle::GetTabTint, for a light or a dark strip."""
     base, alpha = ((0, 0, 0), 0.22) if dark else ((255, 255, 255), 0.15)
-    return tuple(round(g * alpha + b * (1 - alpha)) for g, b in zip(group_rgb, base))
+    return tuple(round(g * alpha + b * (1 - alpha)) for g, b in zip(group_rgb, base, strict=False))
 
 
 # --- pictures --------------------------------------------------------------
@@ -206,7 +206,7 @@ def read_png(path):
 
 
 def near(a, b, tol=TOLERANCE):
-    return all(abs(x - y) <= tol for x, y in zip(a, b))
+    return all(abs(x - y) <= tol for x, y in zip(a, b, strict=False))
 
 
 def runs(values):
@@ -405,6 +405,15 @@ def call(b, fn):
     )
 
 
+def seed_profile(profile, glass=False):
+    """Seed a fresh profile with Desktop Acrylic glass turned off so PrintWindow
+    pixel checks match the exact mixer group and wash colours."""
+    default = Path(profile) / "Default"
+    default.mkdir(parents=True, exist_ok=True)
+    prefs = {"boring": {"appearance": {"glass": bool(glass)}}}
+    (default / "Preferences").write_text(json.dumps(prefs), encoding="utf-8")
+
+
 def run_scene(name, extra, design, out, size, binary, captures=None):
     from capture_native import frame_window, grab, user32
     from drive import OFFSCREEN, Browser
@@ -415,6 +424,8 @@ def run_scene(name, extra, design, out, size, binary, captures=None):
     w, h = size
     results, shots = {}, []
     with tempfile.TemporaryDirectory(prefix="tabgroups-", dir=os.environ.get("TMP")) as work:
+        profile = Path(work) / "profile"
+        seed_profile(profile)
         ext = Path(work) / "ext"
         ext.mkdir()
         args = [
@@ -426,7 +437,7 @@ def run_scene(name, extra, design, out, size, binary, captures=None):
             "--force-color-profile=srgb",
         ] + extra
         with Browser(
-            user_data_dir=str(Path(work) / "profile"),
+            user_data_dir=str(profile),
             args=args,
             keep_switches=["enable-automation"],
             headful=True,

@@ -70,7 +70,9 @@ ARGPARSE_TOOLS = {
     "smoke_site_panel.py",
     "smoke_forget.py",
     "smoke_app_menu.py",
+    "smoke_apps_rows.py",
     "smoke_colours.py",
+    "smoke_takeover.py",
     "smoke_tabs.py",
     "smoke_vtabs.py",
     "smoke_quick_buttons.py",
@@ -382,7 +384,7 @@ def build_steps(out, net_seconds):
         Step(
             "2-takeover",
             "screen takeover: pointer lock and keyboard lock, real window",
-            [tool("smoke_takeover.py")],
+            [tool("smoke_takeover.py", "--headful-only")],
             900,
             "the scam stand-in page takes the browser window FULLSCREEN, muted, for a "
             "few seconds at a time; the script ends it with Esc through DevTools and "
@@ -393,7 +395,7 @@ def build_steps(out, net_seconds):
         Step(
             "3-apps-rows",
             "add-on Remove question: Cancel keeps, Remove removes",
-            [tool("smoke_apps_rows.py")],
+            [tool("smoke_apps_rows.py", "--headful-only")],
             900,
             "browser windows off screen; Chromium's own Remove question appears in "
             "one and is answered through UI Automation",
@@ -402,7 +404,14 @@ def build_steps(out, net_seconds):
         Step(
             "3b-colours",
             "Look and accent colours: Customize side panel and captures, light and dark",
-            [tool("smoke_colours.py", "--captures", str(shots / "colours"))],
+            [
+                tool(
+                    "smoke_colours.py",
+                    "--headful-only",
+                    "--captures",
+                    str(shots / "colours"),
+                )
+            ],
             900,
             "browser windows off screen; the Customize side panel is checked and "
             "each Look is photographed in light and dark",
@@ -481,30 +490,6 @@ def build_steps(out, net_seconds):
                     "--group",
                     "quad9",
                 )
-            ],
-            600,
-            "two browser launches off screen",
-            smoke_lines,
-        ),
-        Step(
-            "5d-app-menu",
-            "pictures: app menu, light and dark",
-            [
-                tool(
-                    "capture_app_menu.py",
-                    "--expect-height",
-                    "667",
-                    "--out",
-                    str(shots / "app-menu" / "app-menu-light.png"),
-                ),
-                tool(
-                    "capture_app_menu.py",
-                    "--dark",
-                    "--expect-height",
-                    "667",
-                    "--out",
-                    str(shots / "app-menu" / "app-menu-dark.png"),
-                ),
             ],
             600,
             "two browser launches off screen",
@@ -621,7 +606,8 @@ def sweep(build):
     left = processes_under(build)
     for pid, _ in left:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
-    time.sleep(1.0)
+    if left:
+        time.sleep(1.0)
     return len(left)
 
 

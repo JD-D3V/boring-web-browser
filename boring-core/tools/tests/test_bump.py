@@ -809,3 +809,140 @@ def test_scratch_dirs_are_only_ever_inside_the_state_dir(tmp_path):
         bump.fresh_dir(tmp_path / "build" / "src")
     made = bump.fresh_dir(tmp_path / bump.STATE_DIR / "scan")
     assert made.is_dir()
+
+
+# ---------------------------------------------- build speedups & env
+
+
+def test_default_and_override_ninja_jobs(monkeypatch):
+    monkeypatch.setattr(bump.os, "cpu_count", lambda: 16)
+    assert bump.default_ninja_jobs() == 15
+    assert bump.resolve_ninja_jobs(None) == 15
+    assert bump.resolve_ninja_jobs(12) == 12
+
+    monkeypatch.setattr(bump.os, "cpu_count", lambda: 1)
+    assert bump.default_ninja_jobs() == 1
+
+    monkeypatch.setattr(bump.os, "cpu_count", lambda: None)
+    assert bump.default_ninja_jobs() == 15
+
+    with pytest.raises(ValueError, match="--jobs"):
+        bump.resolve_ninja_jobs(0)
+
+
+def test_do_compile_uses_explicit_jobs_and_normal_priority_by_default(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", "")
+    monkeypatch.setattr(bump.os, "cpu_count", lambda: 16)
+
+    def run_compile(ns):
+        root = tmp_path / f"ung-{ns.jobs}-{ns.low_priority}"
+        (root / "boring-bump").mkdir(parents=True)
+        state = {
+            "major": 160,
+            "prev": str(tmp_path / "p"),
+            "source": "clone",
+            "tag": "160.0.1.2-1.1",
+        }
+        b = bump.Bump(root, state, ns)
+        b.take_lock()
+        seen = {}
+
+        def fake_popen(cmd, **kw):
+            seen["cmd"] = [str(c) for c in cmd]
+            seen["creationflags"] = kw.get("creationflags", 0)
+            write_holder(root / bump.LOCK_NAME, owner="bump-160-compile", pid=777)
+            return FakeProc(777)
+
+        monkeypatch.setattr(bump.subprocess, "Popen", fake_popen)
+        assert b.do_compile() == "started"
+        bat = (root / bump.STATE_DIR / "compile.bat").read_text(encoding="utf-8")
+        return bat, seen["creationflags"]
+
+    bat_default, flags_default = run_compile(
+        types.SimpleNamespace(vcvars="vcvars64.bat", jobs=None, low_priority=False)
+    )
+    assert "-C out\\Default -j 15 chrome chromedriver" in bat_default
+    if os.name == "nt":
+        assert flags_default == bump.DETACHED
+        assert (flags_default & bump.BELOW_NORMAL) == 0
+
+    bat_custom, flags_low = run_compile(
+        types.SimpleNamespace(vcvars="vcvars64.bat", jobs=10, low_priority=True)
+    )
+    assert "-C out\\Default -j 10 chrome chromedriver" in bat_custom
+    if os.name == "nt":
+        assert flags_low == (bump.DETACHED | bump.BELOW_NORMAL)
+
+
+def test_call_uses_normal_priority_by_default_and_honors_low_priority(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", "")
+    root = tmp_path / "ung-160"
+    (root / "boring-bump").mkdir(parents=True)
+    state = {"major": 160, "prev": str(tmp_path / "p"), "source": "clone"}
+    seen_flags = []
+
+    def fake_call(cmd, **kw):
+        seen_flags.append(kw.get("creationflags", 0))
+        return 0
+
+    monkeypatch.setattr(bump.subprocess, "call", fake_call)
+
+    b_normal = bump.Bump(root, state, types.SimpleNamespace(low_priority=False))
+    b_normal.call(["echo", "hi"], root / "boring-bump" / "a.log")
+    b_low = bump.Bump(root, state, types.SimpleNamespace(low_priority=True))
+    b_low.call(["echo", "hi"], root / "boring-bump" / "b.log")
+
+    assert seen_flags[0] == 0
+    if os.name == "nt":
+        assert seen_flags[1] == bump.BELOW_NORMAL
+    else:
+        assert seen_flags[1] == 0
+
+
+def test_rust_build_env_and_do_layer_set_cargo_target_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", "")
+    assert bump.rust_build_env({})["CARGO_TARGET_DIR"] == bump.DEFAULT_CARGO_TARGET_DIR
+    assert (
+        bump.rust_build_env({"CARGO_TARGET_DIR": ""})["CARGO_TARGET_DIR"]
+        == bump.DEFAULT_CARGO_TARGET_DIR
+    )
+    assert (
+        bump.rust_build_env({"CARGO_TARGET_DIR": r"D:\custom-rust"})["CARGO_TARGET_DIR"]
+        == r"D:\custom-rust"
+    )
+
+    root = tmp_path / "ung-160"
+    (root / "boring-bump").mkdir(parents=True)
+    state = {"major": 160, "prev": str(tmp_path / "p"), "source": "clone"}
+    b = bump.Bump(root, state, types.SimpleNamespace(no_rust=False, low_priority=False))
+
+    captured = []
+
+    def fake_call(cmd, log, **kw):
+        captured.append((cmd, kw.get("env")))
+        return 0
+
+    monkeypatch.setattr(b, "call", fake_call)
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    b.do_layer()
+    assert captured[0][1]["CARGO_TARGET_DIR"] == bump.DEFAULT_CARGO_TARGET_DIR
+
+    monkeypatch.setenv("CARGO_TARGET_DIR", r"D:\keep-mine")
+    b.do_layer()
+    assert captured[1][1]["CARGO_TARGET_DIR"] == r"D:\keep-mine"
+
+
+def test_args_gn_keeps_pgo_phase_2_default_and_tarball_support(ung):
+    root, find_spec = ung
+    (root / "flags.windows.gn").write_text(
+        'chrome_pgo_phase=2\ntarget_cpu="x64"\n', encoding="utf-8"
+    )
+    clone_out = bump.args_gn_from_build_py(BUILD_PY, root, False, find_spec)
+    assert bump.args_gn_values(clone_out)["chrome_pgo_phase"] == "2"
+
+    tarball_out = bump.args_gn_from_build_py(BUILD_PY, root, True, find_spec)
+    assert bump.args_gn_values(tarball_out)["chrome_pgo_phase"] == "0"

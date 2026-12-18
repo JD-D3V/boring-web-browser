@@ -52,6 +52,7 @@ STATE_DIR = "boring-bump"
 LOCK_NAME = "boring-build.lock"
 BELOW_NORMAL = 0x00004000
 DETACHED = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+DEFAULT_CARGO_TARGET_DIR = r"E:\tmp\boring-rust-target"
 
 # Stage name, free space it needs in GB (rough: the 154 and 157 trees were
 # about 46 GB each, source plus out\Default), and what it replaces.
@@ -66,7 +67,7 @@ STAGES = [
     ("layer", 1, "apply.py --patch-set <major>"),
     ("toolchain", 3, "pre_ninja.bat, copy_rustc_dev.py, MINIBRANCH, gnbin"),
     ("gn", 0, "gn_gen.bat and gn_check.bat"),
-    ("compile", 30, "run_ninja.bat at below normal"),
+    ("compile", 30, "run_ninja.bat"),
     ("record", 0, "writing down the tag we are on"),
 ]
 NAMES = [s[0] for s in STAGES]
@@ -652,6 +653,28 @@ def find_run(lines, run):
     return -1
 
 
+def default_ninja_jobs():
+    """Default ninja -j: N-1 (e.g. 15 on 8C/16T) to avoid Ninja's N+2 L3 contention."""
+    return max(1, (os.cpu_count() or 16) - 1)
+
+
+def resolve_ninja_jobs(jobs=None):
+    """Resolve an explicit --jobs override or fall back to default_ninja_jobs()."""
+    if jobs is None:
+        return default_ninja_jobs()
+    if jobs < 1:
+        raise ValueError("--jobs must be >= 1")
+    return jobs
+
+
+def rust_build_env(base_env=None):
+    """Environment for apply.py / boring-core/rust builds with a shared target dir."""
+    env = dict(os.environ if base_env is None else base_env)
+    if not env.get("CARGO_TARGET_DIR"):
+        env["CARGO_TARGET_DIR"] = DEFAULT_CARGO_TARGET_DIR
+    return env
+
+
 def git_env(*no_repo_dirs):
     """Environment that keeps git from finding a repository above these dirs.
 
@@ -699,17 +722,22 @@ class Bump:
     def log(self, name):
         return self.dir / f"{name}.log"
 
+    def priority_flags(self):
+        """Windows creationflags for process priority (Normal by default)."""
+        if os.name == "nt" and getattr(self.args, "low_priority", False):
+            return BELOW_NORMAL
+        return 0
+
     def call(self, cmd, log, **kw):
-        """Run cmd at below normal priority, output to log; return the exit code."""
+        """Run cmd (Normal priority by default; BELOW_NORMAL with --low-priority)."""
         with open(log, "a", encoding="utf-8") as f:
             f.write(f"\n=== {now()} {' '.join(str(c) for c in cmd)}\n")
             f.flush()
-            flags = BELOW_NORMAL if os.name == "nt" else 0
             return subprocess.call(
                 [str(c) for c in cmd],
                 stdout=f,
                 stderr=subprocess.STDOUT,
-                creationflags=flags,
+                creationflags=self.priority_flags(),
                 **kw,
             )
 
@@ -813,7 +841,11 @@ class Bump:
             "--patch-set",
             self.set,
         ]
-        if self.call(cmd + ["--no-patches", "--no-rust"], self.log("pristine")):
+        if self.call(
+            cmd + ["--no-patches", "--no-rust"],
+            self.log("pristine"),
+            env=rust_build_env(),
+        ):
             raise NeedsHuman(
                 f"apply.py --no-patches failed, see {self.log('pristine')}"
             )
@@ -1069,9 +1101,9 @@ class Bump:
             "--patch-set",
             self.set,
         ]
-        if self.args.no_rust:
+        if getattr(self.args, "no_rust", False):
             cmd.append("--no-rust")
-        if self.call(cmd, self.log("layer")):
+        if self.call(cmd, self.log("layer"), env=rust_build_env()):
             raise NeedsHuman(f"apply.py failed, see {self.log('layer')}")
         return "components, overlay, patches and rebrand in the tree"
 
@@ -1143,10 +1175,11 @@ class Bump:
 
     def do_compile(self):
         log = self.log("compile")
+        jobs = resolve_ninja_jobs(getattr(self.args, "jobs", None))
         body = (
             f'set "PATH={self.dir / "gnbin"};%PATH%"\n'
             f'echo START %DATE% %TIME% >> "{log}"\n'
-            f'third_party\\ninja\\ninja.exe -C out\\Default chrome chromedriver >> "{log}" 2>&1\n'
+            f'third_party\\ninja\\ninja.exe -C out\\Default -j {jobs} chrome chromedriver >> "{log}" 2>&1\n'
             "set RC=%ERRORLEVEL%\n"
             f'echo DONE RC=%RC% >> "{log}"\n'
         )
@@ -1175,12 +1208,13 @@ class Bump:
             compile_owner, f"bump compile {self.state['tag']}", HANDOVER_LEASE
         )
         self.lock = None
+        flags = (DETACHED if os.name == "nt" else 0) | self.priority_flags()
         with open(self.dir / "compile-launch.log", "a", encoding="utf-8") as out:
             proc = subprocess.Popen(
                 [str(c) for c in cmd],
                 stdout=out,
                 stderr=subprocess.STDOUT,
-                creationflags=BELOW_NORMAL | DETACHED if os.name == "nt" else 0,
+                creationflags=flags,
                 close_fds=True,
             )
         confirm_handover(self.root / LOCK_NAME, compile_owner, proc)
@@ -1482,6 +1516,18 @@ def main(argv=None):
     ap.add_argument(
         "--no-rust", action="store_true", help="do not cargo build the adblock DLL"
     )
+    ap.add_argument(
+        "--jobs",
+        "-j",
+        type=int,
+        default=None,
+        help=f"parallel jobs passed to ninja -j (default: {default_ninja_jobs()})",
+    )
+    ap.add_argument(
+        "--low-priority",
+        action="store_true",
+        help="run build subprocesses and ninja at BELOW_NORMAL priority",
+    )
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--redo", choices=NAMES)
     ap.add_argument("--accept-scan", action="store_true")
@@ -1494,6 +1540,8 @@ def main(argv=None):
     )
     ap.add_argument("--write-port", metavar="PATCH")
     args = ap.parse_args(argv)
+    if args.jobs is not None and args.jobs < 1:
+        ap.error("--jobs must be >= 1")
 
     root = Path(args.dir).resolve()
     state_path = root / STATE_DIR / "state.json"
@@ -1584,7 +1632,8 @@ def main(argv=None):
                 print(f"\nSTOPPED at {name}: {stop}\nStill to run: {', '.join(left)}")
                 return 3
             if note == "started":
-                mark(state, name, "running", "ninja started at below normal priority")
+                priority = "below normal" if args.low_priority else "normal"
+                mark(state, name, "running", f"ninja started at {priority} priority")
                 save_state(state_path, state)
                 print(
                     f"compile started in the background, log {bump.log('compile')}.\n"

@@ -72,6 +72,18 @@ class ShelfStateTests(unittest.TestCase):
     def test_no_file_asked_means_no_file(self):
         self.assertFalse(smoke_shelf.shelf_state(self.NAMES, [])["file"])
 
+    def test_seed_profile_disables_glass_by_default(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "profile"
+            downloads = Path(tmp) / "downloads"
+            smoke_shelf.seed_profile(profile, downloads)
+            prefs = json.loads((profile / "Default" / "Preferences").read_text(encoding="utf-8"))
+        self.assertEqual(prefs["download"]["default_directory"], str(downloads))
+        self.assertIs(prefs["boring"]["appearance"]["glass"], False)
+
 
 class MeetingTests(unittest.TestCase):
     """Where the Shelf meets the page: smoke_shelf.meeting on a drawing."""

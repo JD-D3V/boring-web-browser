@@ -556,6 +556,18 @@ def rust_inputs_hash(rust_dir):
     return h.hexdigest()
 
 
+def rust_release_dir(rust_dir=None, env=None):
+    """Release artifact directory for boring-core/rust, honoring CARGO_TARGET_DIR."""
+    rust = rust_dir or os.path.join(CORE, "rust")
+    env_map = os.environ if env is None else env
+    target_dir = (env_map.get("CARGO_TARGET_DIR") or "").strip()
+    if target_dir:
+        if not os.path.isabs(target_dir):
+            target_dir = os.path.join(rust, target_dir)
+        return os.path.join(target_dir, "release")
+    return os.path.join(rust, "target", "release")
+
+
 def build_rust(src, force=False, rust_dir=None):
     """Build the Rust adblock library unless its inputs and outputs are unchanged.
 
@@ -564,7 +576,7 @@ def build_rust(src, force=False, rust_dir=None):
     rust = rust_dir or os.path.join(CORE, "rust")
     if not os.path.exists(os.path.join(rust, "Cargo.toml")):
         return False
-    release_dir = os.path.join(rust, "target", "release")
+    release_dir = rust_release_dir(rust)
     stamp_path = os.path.join(release_dir, RUST_HASH_STAMP)
     expected_outputs = [
         os.path.join(release_dir, os.path.basename(rel)) for rel in RUST_ARTIFACTS
@@ -679,7 +691,10 @@ def main():
             boring_dst,
             keep=GENERATED,
         )
+        rust_out = rust_release_dir()
         for rel, source in GENERATED.items():
+            if rel in RUST_GENERATED:
+                source = os.path.join(rust_out, os.path.basename(rel))
             if not os.path.exists(source):
                 if rel in RUST_GENERATED:
                     continue
