@@ -47,6 +47,7 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "content/public/browser/web_ui_message_handler.h"
@@ -83,27 +84,96 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 <link rel="stylesheet" href="chrome://theme/colors.css?sets=ui,chrome">
 <style>
   :root { color-scheme: light dark;
-    --surface: var(--color-location-bar-background, light-dark(#faf9f6, #1c2422));
-    --paper: var(--color-dialog-background, light-dark(#ffffff, #252e2b));
-    --ink: var(--color-dialog-foreground, light-dark(#242e2d, #e8ede7));
-    --muted: var(--color-label-foreground-secondary, light-dark(#5d6966, #adb9b2));
-    --line: var(--color-bubble-border, light-dark(#d8ddd7, #414e47));
+    --surface: var(--color-new-tab-page-background, light-dark(#f8f7f4, #151514));
+    --paper: var(--color-dialog-background, light-dark(#ffffff, #20201e));
+    --ink: var(--color-dialog-foreground, light-dark(#1f1e1c, #ecebe7));
+    --muted: var(--color-label-foreground-secondary, light-dark(#5d5a54, #a9a79f));
+    --line: var(--color-bubble-border, light-dark(#e2dfd9, #2d2d2a));
     /* Control edges: 3:1 or more against the page in both themes. */
     --field: color-mix(in srgb, var(--ink) 52%, var(--surface));
-    --accent: var(--color-sys-primary, light-dark(#176b5b, #92d4bb));
-    --on-accent: var(--color-sys-on-primary, light-dark(#faf9f6, #092b25));
-    --soft: var(--color-sys-primary-container, light-dark(#e5f1eb, #273f35));
+    --accent: var(--color-sys-primary, light-dark(#4f46e5, #9b98ff));
+    --on-accent: var(--color-sys-on-primary, light-dark(#ffffff, #111110));
+    --soft: var(--color-sys-primary-container, light-dark(#f0eeea, #292927));
     --warning: light-dark(#9e3e24, #ffb69c);
     --warning-soft: light-dark(#fbebe4, #412f28);
+    --glass-mesh:
+      radial-gradient(ellipse 68% 56% at 14% 8%,
+        color-mix(in srgb, var(--accent) 20%, transparent) 0%,
+        color-mix(in srgb, var(--accent) 7%, transparent) 46%,
+        transparent 74%),
+      radial-gradient(ellipse 60% 52% at 86% 14%,
+        var(--boring-glass-mesh-a, rgba(125, 182, 248, 0.22)) 0%,
+        color-mix(in srgb, var(--boring-glass-mesh-a, rgba(125, 182, 248, 0.22)) 38%, transparent) 46%,
+        transparent 72%),
+      radial-gradient(ellipse 56% 48% at 52% 46%,
+        var(--boring-glass-mesh-b, rgba(192, 174, 246, 0.20)) 0%,
+        color-mix(in srgb, var(--boring-glass-mesh-b, rgba(192, 174, 246, 0.20)) 42%, transparent) 48%,
+        transparent 74%),
+      radial-gradient(ellipse 68% 48% at 62% 96%,
+        color-mix(in srgb, var(--accent) 17%, transparent) 0%,
+        transparent 66%);
+    --glass-surface: var(--color-boring-glass-surface,
+        light-dark(rgba(255, 255, 255, 0.55), rgba(28, 28, 26, 0.52)));
+    --glass-specular: var(--color-boring-glass-specular,
+        light-dark(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.25)));
+    --glass-line: var(--color-boring-glass-line,
+        light-dark(rgba(255, 255, 255, 0.65), rgba(255, 255, 255, 0.20)));
+    --glass-blur: var(--boring-glass-blur, blur(28px) saturate(190%));
+    --glass-sheen: linear-gradient(180deg,
+        light-dark(rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.11)) 0%,
+        light-dark(rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.03)) 18%,
+        transparent 48%);
+    --glass-ring: light-dark(rgba(16, 24, 40, 0.07), rgba(0, 0, 0, 0.34));
+    --glass-shadow-a: light-dark(rgba(16, 24, 40, 0.05), rgba(0, 0, 0, 0.34));
+    --glass-shadow-b: light-dark(rgba(16, 24, 40, 0.12), rgba(0, 0, 0, 0.50));
+    --glass-shadow: 0 0 0 1px var(--glass-ring),
+        0 2px 6px var(--glass-shadow-a),
+        0 14px 36px -8px var(--glass-shadow-b);
+    --glass-soft: color-mix(in srgb, var(--soft) 72%, transparent);
+    --glass-warning-soft: color-mix(in srgb, var(--warning-soft) 78%, transparent);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --glass-mesh:
+        radial-gradient(ellipse 68% 56% at 14% 8%,
+          color-mix(in srgb, var(--accent) 30%, transparent) 0%,
+          color-mix(in srgb, var(--accent) 12%, transparent) 46%,
+          transparent 74%),
+        radial-gradient(ellipse 60% 52% at 86% 14%,
+          var(--boring-glass-mesh-a, rgba(96, 156, 248, 0.26)) 0%,
+          color-mix(in srgb, var(--boring-glass-mesh-a, rgba(96, 156, 248, 0.26)) 38%, transparent) 46%,
+          transparent 72%),
+        radial-gradient(ellipse 56% 48% at 52% 46%,
+          var(--boring-glass-mesh-b, rgba(154, 134, 238, 0.24)) 0%,
+          color-mix(in srgb, var(--boring-glass-mesh-b, rgba(154, 134, 238, 0.24)) 38%, transparent) 48%,
+          transparent 74%),
+        radial-gradient(ellipse 68% 48% at 62% 96%,
+          color-mix(in srgb, var(--accent) 22%, transparent) 0%,
+          transparent 66%);
+    }
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   body { font: 14px/1.6 "Segoe UI", system-ui, sans-serif; margin: 0;
-         background: var(--surface); color: var(--ink);
-         padding: 3em 1.5em; display: flex; justify-content: center; }
-  .page { width: 46em; max-width: 100%; }
-  h1 { font-size: 2.3em; letter-spacing: -0.045em; font-weight: 550;
-       line-height: 1.1; margin: 0 0 0.2em; }
+         min-height: 100vh;
+         background-color: var(--surface); background-image: var(--glass-mesh);
+         background-attachment: fixed; color: var(--ink);
+         padding: 3em 1.5em; display: flex; justify-content: center;
+         align-items: flex-start; }
+  .page { width: 46em; max-width: 100%; padding: 28px 32px; border-radius: 14px;
+          background-color: var(--glass-surface);
+          background-image: var(--glass-sheen);
+          backdrop-filter: var(--glass-blur);
+          border: 1px solid var(--glass-line);
+          box-shadow: inset 0 1px 0 var(--glass-specular), var(--glass-shadow); }
+  .page-head { display: flex; align-items: baseline;
+               justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  .settings-link { font-size: 13px; font-weight: 500; text-decoration: none;
+                   white-space: nowrap; }
+  h1 { font-family: var(--boring-font-display, 'Boring Display',
+         'Sitka Display', Georgia, serif);
+       font-size: 2.85em; letter-spacing: -0.02em; font-weight: 400;
+       line-height: 1.08; margin: 0 0 0.18em; }
   .muted { color: var(--muted); margin: 0 0 1.6em; }
   .state-row { padding: 16px 0; border-top: 1px solid var(--line); }
   .state-row:first-of-type { border-top: none; }
@@ -183,10 +253,10 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                             background: var(--surface); }
   .switch:disabled { opacity: 0.55; cursor: not-allowed; }
   .switch:focus-visible { outline-offset: 3px; }
-  .information { padding: 16px 18px; background: var(--soft);
+  .information { padding: 16px 18px; background: var(--glass-soft);
                  border-radius: 8px; color: var(--ink); font-size: 13px;
                  line-height: 1.6; margin-top: 16px; }
-  .warning-note { background: var(--warning-soft); }
+  .warning-note { background: var(--glass-warning-soft); }
   .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
   .primary, .secondary { min-height: 40px; padding: 10px 18px;
                           border-radius: 7px; font-weight: 600;
@@ -267,8 +337,27 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     .primary:active, .secondary:active, .text-button:active { transform: none; }
     .state-value, .site-list li, .problem-list li { animation: none; }
   }
+  @media (prefers-reduced-transparency: reduce),
+         (prefers-contrast: more),
+         (forced-colors: active) {
+    :root {
+      --glass-mesh: none; --glass-sheen: none; --glass-blur: none;
+      --glass-surface: var(--surface); --glass-specular: transparent;
+      --glass-line: transparent; --glass-soft: var(--soft);
+      --glass-warning-soft: var(--warning-soft);
+      --glass-shadow: 0 0 0 0 transparent;
+    }
+  }
+  @container style(--boring-glass: 0) {
+    body {
+      --glass-mesh: none; --glass-sheen: none; --glass-blur: none;
+      --glass-soft: var(--soft);
+      --glass-warning-soft: var(--warning-soft);
+      --glass-shadow: 0 0 0 0 transparent;
+    }
+  }
   @media (forced-colors: active) {
-    button, input, select, textarea { border: 1px solid ButtonText; }
+    .page, button, input, select, textarea { border: 1px solid ButtonText; }
     .primary { background: Highlight; color: HighlightText; }
     .switch { appearance: auto; width: auto; height: auto; }
     .switch::before { display: none; }
@@ -277,7 +366,10 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 </head>
 <body>
 <div class="page">
-  <h1>Protection</h1>
+  <header class="page-head">
+    <h1>Protection</h1>
+    <a class="text-button settings-link" href="chrome://settings/protection">Open Protection settings</a>
+  </header>
   <p class="muted">Useful safeguards. Clear choices.</p>
 
   <div class="state-row">
@@ -1321,6 +1413,28 @@ document.querySelectorAll('input[name="memory-level"]').forEach(
   });
 });
 
+var colorSeq = 0;
+function refreshThemeColors() {
+  var seq = ++colorSeq;
+  var old = document.querySelector(
+      'link[rel="stylesheet"][href^="chrome://theme/colors.css"]');
+  if (!old || !old.parentNode) return;
+  var next = document.createElement('link');
+  next.rel = 'stylesheet';
+  next.href = 'chrome://theme/colors.css?sets=ui,chrome&v=' + seq;
+  next.onload = function() {
+    if (seq !== colorSeq) { next.remove(); return; }
+    var links = document.querySelectorAll(
+        'link[rel="stylesheet"][href^="chrome://theme/colors.css"]');
+    for (var i = 0; i < links.length; i++) {
+      if (links[i] !== next) links[i].remove();
+    }
+  };
+  next.onerror = function() { next.remove(); };
+  old.parentNode.insertBefore(next, old.nextSibling);
+}
+window.refreshThemeColors = refreshThemeColors;
+
 window.loadProtection = load;
 window.showLevel = showLevel;
 window.showFilterProblems = showFilterProblems;
@@ -1391,6 +1505,7 @@ const base::ListValue* ConnectionList() {
 constexpr char kWebStoreExtensionId[] = "ocaahdebbfolfmndjeplogmgcagdmblk";
 
 class ProtectionMessageHandler : public content::WebUIMessageHandler,
+                                 public content::WebContentsObserver,
                                  public extensions::ExtensionRegistryObserver,
                                  public extensions::PermissionsManager::Observer,
                                  public extensions::ExtensionUninstallDialog::Delegate {
@@ -1541,6 +1656,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   // open, in this window or another, so follow the pref while the page
   // can be told.
   void OnJavascriptAllowed() override {
+    Observe(web_ui()->GetWebContents());
     PrefService* prefs = GetPrefs();
     if (!prefs) {
       return;
@@ -1586,10 +1702,17 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void OnJavascriptDisallowed() override {
+    Observe(nullptr);
     folder_subscription_ = {};
     registrar_.RemoveAll();
     extensions_observation_.Reset();
     permissions_observation_.Reset();
+  }
+
+  void OnColorProviderChanged() override {
+    if (IsJavascriptAllowed()) {
+      CallJavascriptFunction("refreshThemeColors");
+    }
   }
 
   // extensions::ExtensionRegistryObserver:

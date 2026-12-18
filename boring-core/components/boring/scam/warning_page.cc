@@ -6,6 +6,9 @@
 #include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "components/prefs/pref_service.h"
+#include "components/user_prefs/user_prefs.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/web_contents.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/color/color_id.h"
@@ -30,21 +33,27 @@ constexpr char kPageTop[] = R"HTML(<!DOCTYPE html>
   %COLOURS%
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { background: var(--page); color: var(--ink);
+  body { background-color: var(--page); background-image: var(--halo);
+         background-attachment: fixed; color: var(--ink);
          font: 14px/1.5 system-ui, "Segoe UI", sans-serif;
          margin: 0; display: flex; min-height: 100vh; align-items: center;
          justify-content: center; }
   .warning-page { width: 520px; max-width: calc(100% - 32px); margin: 40px 0;
                   display: flex; flex-direction: column; gap: 20px;
                   padding: 32px; border-radius: 12px;
-                  background: var(--surface);
-                  box-shadow: 0 0 0 1px var(--line), 0 1px 2px var(--shadow); }
+                  background-color: var(--surface);
+                  box-shadow: inset 0 1px 0 var(--specular),
+                              0 0 0 1px var(--line),
+                              0 1px 2px var(--shadow),
+                              0 12px 32px -6px var(--shadow-deep); }
   .warning-symbol { width: 44px; height: 44px; display: grid;
                     place-items: center; border-radius: 10px;
                     color: var(--bad); background: var(--bad-tint); }
   .words { display: flex; flex-direction: column; gap: 8px; }
-  h1 { margin: 0; font-size: 24px; font-weight: 600;
-       letter-spacing: -0.015em; line-height: 1.25; }
+  h1 { margin: 0;
+       font-family: 'Boring Display', 'Sitka Display', Georgia, serif;
+       font-size: 32px; font-weight: 400;
+       letter-spacing: -0.02em; line-height: 1.08; }
   /* No sentence ends with one word on a line of its own. */
   p { margin: 0; text-wrap: pretty; }
   .host { font-weight: 600; overflow-wrap: anywhere; }
@@ -78,6 +87,11 @@ constexpr char kPageTop[] = R"HTML(<!DOCTYPE html>
   @media (prefers-reduced-motion: reduce) {
     .primary, .secondary { transition: none; }
     .primary:active, .secondary:active { transform: none; }
+  }
+  @media (prefers-reduced-transparency: reduce),
+         (prefers-contrast: more),
+         (forced-colors: active) {
+    :root { --halo: none; --specular: transparent; --shadow-deep: transparent; }
   }
   @media (max-width: 480px) { .warning-page { padding: 24px; } }
   @media (forced-colors: active) {
@@ -170,6 +184,13 @@ std::string ColourVariables(content::WebContents* contents) {
   const ui::ColorProvider& provider = contents->GetColorProvider();
   const bool dark =
       color_utils::IsDark(provider.GetColor(ui::kColorDialogBackground));
+  bool glass = true;
+  if (content::BrowserContext* context = contents->GetBrowserContext()) {
+    if (PrefService* prefs = user_prefs::UserPrefs::Get(context);
+        prefs && prefs->FindPreference("boring.appearance.glass")) {
+      glass = prefs->GetBoolean("boring.appearance.glass");
+    }
+  }
   const std::string looks = base::StrCat(
       {"    --page: ", Hex(provider.GetColor(kColorNewTabPageBackground)),
        "; --surface: ", Hex(provider.GetColor(kColorToolbar)),
@@ -179,11 +200,26 @@ std::string ColourVariables(content::WebContents* contents) {
        "; --ink: ", Hex(provider.GetColor(kColorToolbarText)),
        ";\n    --ink2: ",
        Hex(provider.GetColor(kColorOmniboxTextDimmed)), ";\n"});
+  const std::string atmosphere =
+      !glass
+          ? "    --halo: none; --specular: transparent;\n"
+            "    --shadow-deep: transparent;\n"
+          : (dark
+                 ? "    --halo: radial-gradient(ellipse 68% 55% at 50% 42%, "
+                   "rgba(255,154,143,0.07), transparent 68%);\n"
+                   "    --specular: rgba(255,255,255,0.10);\n"
+                   "    --shadow-deep: rgba(0,0,0,0.45);\n"
+                 : "    --halo: radial-gradient(ellipse 68% 55% at 50% 42%, "
+                   "rgba(163,39,28,0.045), transparent 68%);\n"
+                   "    --specular: rgba(255,255,255,0.85);\n"
+                   "    --shadow-deep: rgba(16,24,40,0.08);\n");
   return dark ? base::StrCat({":root { color-scheme: dark;\n", looks,
+                              atmosphere,
                               "    --bad: #ff9a8f; --bad-tint: #3b1c1a;\n"
                               "    --solid: #e8e9ed; --solid-ink: #14151a;\n"
                               "    --shadow: rgba(0,0,0,0.55); }"})
               : base::StrCat({":root { color-scheme: light;\n", looks,
+                              atmosphere,
                               "    --bad: #a3271c; --bad-tint: #fbe6e3;\n"
                               "    --solid: #1a1c22; --solid-ink: #ffffff;\n"
                               "    --shadow: rgba(16,24,40,0.16); }"});

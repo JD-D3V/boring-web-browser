@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
-r"""Resumable release-verification orchestrator with zero stage overlap.
+r"""Resumable release-verification orchestrator with safe wave parallelism.
 
-Runs each verification stage once in order and caches passed stages in
-release-gate-state.json keyed by sha256(chrome.exe, chrome.dll,
+Runs each verification stage once in non-conflicting waves and caches passed
+stages in release-gate-state.json keyed by sha256(chrome.exe, chrome.dll,
 boring_adblock.dll) plus the repository's git tree hash:
 
-  1. unit      offline Python tool tests (pytest -n auto) + connections check
-  2. headless  smoke_all.py strictly headless-only (BORING_ALLOW_HEADFUL unset)
-  3. window    run_window_pass.py (skips 4-net-audit so net runs only once)
-  4. net       net_audit.py --all (single run, full dwell windows)
-  5. look      icon_identity.py plus optional measure_native / pages_look
-  6. package   mini_installer, package.py, check_package.py, branded leftovers
+  Wave A (parallel):  unit + look (icon_identity) || headless (smoke_all --jobs 8)
+  Wave B (serial):    window (run_window_pass, skips 4-net-audit)
+  Wave C (parallel):  net (net_audit --all --seconds 90 --jobs 8) || package
+
+Legacy headful look captures (measure_native.py / pages_look.py) only run when
+explicitly opted in via --with-look-capture (or --look-dir), in their own
+serial desktop wave.
 
 Re-running after fixing one failure skips every stage whose binary + git tree
 fingerprint is unchanged, unless --force is passed.
 
 Usage:
   python release_gate.py --dry-run
-  python release_gate.py --tree E:\ung-158-107 --out-dir out\Default --stage all
+  python release_gate.py --tree E:\ung-159-58 --out-dir out\Default --stage all
   python release_gate.py --stage unit --stage headless
   python release_gate.py --stage package --force
 """
@@ -25,6 +26,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -32,6 +34,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -44,8 +47,10 @@ REPO = CORE.parent
 STAGES = ("unit", "headless", "window", "net", "look", "package")
 FINGERPRINT_BINARIES = ("chrome.exe", "chrome.dll", "boring_adblock.dll")
 STATE_FILENAME = "release-gate-state.json"
-DEFAULT_TREE = Path(r"E:\ung-158-107")
+DEFAULT_TREE = Path(r"E:\ung-159-58")
 DEFAULT_JOBS = min(12, os.cpu_count() or 12)
+DEFAULT_HEADLESS_JOBS = 8
+DEFAULT_NET_JOBS = 8
 DEFAULT_NET_SECONDS = 90
 
 
@@ -62,6 +67,12 @@ class StagePlan:
     name: str
     commands: list[CommandSpec]
     note: str = ""
+
+
+@dataclass
+class Wave:
+    name: str
+    lanes: list[list[str]]
 
 
 def default_tree_root() -> Path:
@@ -229,11 +240,20 @@ def newest_artifact(directory: Path, pattern: str) -> Path | None:
     return hits[-1] if hits else None
 
 
-def find_look_dir(explicit: str | None = None) -> Path | None:
-    """Locate optional measure_native.py / pages_look.py folder if present."""
+def find_look_dir(
+    explicit: str | None = None, *, with_capture: bool = False
+) -> Path | None:
+    """Locate optional legacy measure_native.py / pages_look.py folder.
+
+    Returns None unless `explicit` is given or `with_capture=True`, so the look
+    stage runs icon_identity.py without accidentally triggering the 18-25 min
+    legacy capture pass on checkouts where look107 exists.
+    """
     if explicit:
         path = Path(explicit)
         return path if path.is_dir() else None
+    if not with_capture:
+        return None
     for candidate in (
         HERE,
         REPO / ".workflow" / "scratch" / "r4" / "build" / "look107",
@@ -243,6 +263,56 @@ def find_look_dir(explicit: str | None = None) -> Path | None:
     return None
 
 
+def _stage_uses_headful(plan: StagePlan) -> bool:
+    return any(
+        spec.env_overrides.get("BORING_ALLOW_HEADFUL") == "1"
+        for spec in plan.commands
+    )
+
+
+def build_execution_waves(
+    selected: list[str],
+    plans: dict[str, StagePlan],
+    *,
+    serial: bool = False,
+) -> list[Wave]:
+    """Group selected stages into safe execution waves.
+
+    - Wave A (parallel): unit + look (when offline icon_identity only) || headless
+    - Wave B (serial, exclusive desktop): window (and look if headful capture enabled)
+    - Wave C (parallel): net || package
+    """
+    if serial:
+        return [Wave(stage, [[stage]]) for stage in selected]
+
+    selected_set = set(selected)
+    look_headful = "look" in plans and _stage_uses_headful(plans["look"])
+    waves: list[Wave] = []
+
+    lane_a1 = [
+        s
+        for s in ("unit", "look")
+        if s in selected_set and (s != "look" or not look_headful)
+    ]
+    lane_a2 = ["headless"] if "headless" in selected_set else []
+    wave_a_lanes = [lane for lane in (lane_a1, lane_a2) if lane]
+    if wave_a_lanes:
+        waves.append(Wave("Wave A", wave_a_lanes))
+
+    if "window" in selected_set:
+        waves.append(Wave("Wave B", [["window"]]))
+    if look_headful and "look" in selected_set:
+        waves.append(Wave("Wave B (look capture)", [["look"]]))
+
+    lane_c1 = ["net"] if "net" in selected_set else []
+    lane_c2 = ["package"] if "package" in selected_set else []
+    wave_c_lanes = [lane for lane in (lane_c1, lane_c2) if lane]
+    if wave_c_lanes:
+        waves.append(Wave("Wave C", wave_c_lanes))
+
+    return waves
+
+
 def build_stage_plans(
     tree: Path,
     out_dir: Path,
@@ -250,6 +320,8 @@ def build_stage_plans(
     *,
     jobs: int = DEFAULT_JOBS,
     net_seconds: int = DEFAULT_NET_SECONDS,
+    headless_jobs: int = DEFAULT_HEADLESS_JOBS,
+    net_jobs: int = DEFAULT_NET_JOBS,
     look_dir: Path | None = None,
 ) -> dict[str, StagePlan]:
     """Construct the exact non-overlapping command plan for every stage."""
@@ -296,6 +368,8 @@ def build_stage_plans(
                 str(HERE / "smoke_all.py"),
                 "--out-dir",
                 str(out_dir),
+                "--jobs",
+                str(max(1, int(headless_jobs))),
             ],
             cwd=HERE,
             env_overrides=headless_env,
@@ -335,6 +409,8 @@ def build_stage_plans(
                 "--all",
                 "--seconds",
                 str(net_seconds),
+                "--jobs",
+                str(max(1, int(net_jobs))),
                 "--out",
                 str(logs_dir / "net"),
             ],
@@ -541,7 +617,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--tree",
         default=None,
-        help="Chromium build tree root (defaults to UPSTREAM_VERSION '# tree' or E:\\ung-158-107)",
+        help="Chromium build tree root (defaults to UPSTREAM_VERSION '# tree' or E:\\ung-159-58)",
     )
     ap.add_argument(
         "--out-dir",
@@ -589,7 +665,17 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--look-dir",
         default=None,
-        help="optional directory containing measure_native.py / pages_look.py",
+        help="optional directory containing measure_native.py / pages_look.py (implies --with-look-capture)",
+    )
+    ap.add_argument(
+        "--with-look-capture",
+        action="store_true",
+        help="also run legacy measure_native.py / pages_look.py capture pass in look stage",
+    )
+    ap.add_argument(
+        "--serial",
+        action="store_true",
+        help="disable wave parallelism and run selected stages one at a time",
     )
     ap.add_argument(
         "--keep-going",
@@ -597,6 +683,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="continue running remaining stages after a failure",
     )
     return ap
+
+
+def _describe_wave(wave: Wave) -> str:
+    mode = "parallel" if len(wave.lanes) > 1 else "serial"
+    lanes_text = " || ".join(" + ".join(lane) for lane in wave.lanes)
+    return f"{wave.name} ({mode}: {lanes_text})"
 
 
 def main(argv: list[str] | None = None, *, runner=run_command_spec) -> int:
@@ -625,7 +717,7 @@ def main(argv: list[str] | None = None, *, runner=run_command_spec) -> int:
 
     fingerprint = compute_fingerprint(out_dir, REPO)
     state = load_state(state_path)
-    look_dir = find_look_dir(args.look_dir)
+    look_dir = find_look_dir(args.look_dir, with_capture=args.with_look_capture)
     plans = build_stage_plans(
         tree,
         out_dir,
@@ -634,6 +726,7 @@ def main(argv: list[str] | None = None, *, runner=run_command_spec) -> int:
         net_seconds=args.net_seconds,
         look_dir=look_dir,
     )
+    waves = build_execution_waves(selected, plans, serial=args.serial)
 
     print(f"release_gate: tree={tree} out={out_dir}")
     print(
@@ -643,17 +736,21 @@ def main(argv: list[str] | None = None, *, runner=run_command_spec) -> int:
         print(f"  {name:<20} {digest[:16] if digest else 'MISSING'}")
     print(f"  state file:  {state_path}")
     print(f"  stages:      {', '.join(selected)}")
+    print(f"  waves:       {'; '.join(_describe_wave(w) for w in waves)}")
 
     if args.dry_run:
         print("\nDry run plan (nothing executed):")
-        for stage in selected:
-            cached = (not args.force) and is_stage_cached(
-                state, stage, fingerprint["key"]
-            )
-            tag = "CACHED (would skip)" if cached else "RUN"
-            print(f"\n[{stage}] {tag}")
-            for spec in plans[stage].commands:
-                print(f"  ({spec.label}) $ {' '.join(spec.argv)}")
+        for wave in waves:
+            print(f"\n-- {_describe_wave(wave)} --")
+            for lane in wave.lanes:
+                for stage in lane:
+                    cached = (not args.force) and is_stage_cached(
+                        state, stage, fingerprint["key"]
+                    )
+                    tag = "CACHED (would skip)" if cached else "RUN"
+                    print(f"\n[{stage}] {tag}")
+                    for spec in plans[stage].commands:
+                        print(f"  ({spec.label}) $ {' '.join(spec.argv)}")
         return 0
 
     state["version"] = 1
@@ -662,40 +759,85 @@ def main(argv: list[str] | None = None, *, runner=run_command_spec) -> int:
     state["git_tree"] = fingerprint["git_tree"]
     state.setdefault("stages", {})
 
-    results: list[tuple[str, str, float]] = []
+    state_lock = threading.Lock()
+    results_by_stage: dict[str, tuple[str, float]] = {}
     failed = 0
-    for stage in selected:
-        if not args.force and is_stage_cached(state, stage, fingerprint["key"]):
-            print(
-                f"\n[{stage}] CACHED (fingerprint {fingerprint['key'][:12]} unchanged)"
+
+    def _run_lane(lane_stages: list[str]) -> int:
+        lane_failed = 0
+        for stage in lane_stages:
+            with state_lock:
+                print(f"\n[{stage}] running...", flush=True)
+            code, elapsed, log_path = run_stage(
+                plans[stage], tree, out_dir, logs_dir, runner=runner
             )
-            results.append((stage, "cached", 0.0))
+            status = "pass" if code == 0 else "fail"
+            with state_lock:
+                state["stages"][stage] = {
+                    "status": status,
+                    "exit_code": code,
+                    "fingerprint": fingerprint["key"],
+                    "seconds": round(elapsed, 2),
+                    "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                    "log": str(log_path),
+                }
+                save_state(state_path, state)
+                print(
+                    f"[{stage}] {status.upper()} (exit {code}, {elapsed:.1f}s) -> {log_path}",
+                    flush=True,
+                )
+                results_by_stage[stage] = (status, elapsed)
+            if code != 0:
+                lane_failed += 1
+                if not args.keep_going:
+                    break
+        return lane_failed
+
+    for wave in waves:
+        active_lanes: list[list[str]] = []
+        for lane in wave.lanes:
+            pending: list[str] = []
+            for stage in lane:
+                if not args.force and is_stage_cached(
+                    state, stage, fingerprint["key"]
+                ):
+                    with state_lock:
+                        print(
+                            f"\n[{stage}] CACHED (fingerprint {fingerprint['key'][:12]} unchanged)",
+                            flush=True,
+                        )
+                        results_by_stage[stage] = ("cached", 0.0)
+                else:
+                    pending.append(stage)
+            if pending:
+                active_lanes.append(pending)
+
+        if not active_lanes:
             continue
-        print(f"\n[{stage}] running...", flush=True)
-        code, elapsed, log_path = run_stage(
-            plans[stage], tree, out_dir, logs_dir, runner=runner
-        )
-        status = "pass" if code == 0 else "fail"
-        state["stages"][stage] = {
-            "status": status,
-            "exit_code": code,
-            "fingerprint": fingerprint["key"],
-            "seconds": round(elapsed, 2),
-            "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "log": str(log_path),
-        }
-        save_state(state_path, state)
-        print(f"[{stage}] {status.upper()} (exit {code}, {elapsed:.1f}s) -> {log_path}")
-        results.append((stage, status, elapsed))
-        if code != 0:
-            failed += 1
-            if not args.keep_going:
-                break
+
+        wave_failed = 0
+        if len(active_lanes) == 1:
+            wave_failed += _run_lane(active_lanes[0])
+        else:
+            with state_lock:
+                print(f"\n-- {_describe_wave(wave)} --", flush=True)
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=len(active_lanes)
+            ) as pool:
+                futures = [pool.submit(_run_lane, lane) for lane in active_lanes]
+                for fut in concurrent.futures.as_completed(futures):
+                    wave_failed += fut.result()
+
+        failed += wave_failed
+        if wave_failed and not args.keep_going:
+            break
 
     print("\nSummary")
     print("-------")
-    for stage, status, elapsed in results:
-        print(f"  {stage:<12} {status:<8} {elapsed:6.1f}s")
+    for stage in selected:
+        if stage in results_by_stage:
+            status, elapsed = results_by_stage[stage]
+            print(f"  {stage:<12} {status:<8} {elapsed:6.1f}s")
     return 1 if failed else 0
 
 

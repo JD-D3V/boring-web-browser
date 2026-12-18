@@ -22,6 +22,7 @@
 #include "components/url_formatter/elide_url.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
 #include "third_party/omnibox_proto/groups.pb.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "ui/native_theme/native_theme.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -77,22 +78,39 @@ struct SettingsRow {
 constexpr SettingsRow kSettingsRows[] = {
     {u"Appearance: light or dark", u"appearance dark light mode theme",
      "chrome://settings/appearance"},
-    {u"Appearance: look", u"look colour color soft slate dusk",
+    {u"Appearance: look and accent",
+     u"look accent colour color soft slate dusk",
      "chrome://settings/appearance"},
-    {u"Appearance: tabs on top or side", u"tabs side vertical",
+    {u"Appearance: translucent surfaces",
+     u"translucent surfaces glass acrylic blur",
      "chrome://settings/appearance"},
+    {u"Appearance: side tabs and shelf",
+     u"tabs top side vertical shelf sidebar", "chrome://settings/appearance"},
     {u"Appearance: bookmarks bar", u"bookmarks bar",
      "chrome://settings/appearance"},
     {u"Appearance: toolbar buttons", u"toolbar buttons",
      "chrome://settings/appearance"},
+    {u"Customize profile and theme color",
+     u"profile theme color colour customize avatar",
+     "chrome://settings/manageProfile"},
     {u"Protection", u"protection blocking ads scam trackers",
      "chrome://settings/protection"},
+    {u"Reading", u"reading reader mode font", "chrome://settings/reading"},
+    {u"Page summaries", u"page summaries ai summarize key",
+     "chrome://settings/summaries"},
+    {u"Accounts", u"accounts mail email calendar files",
+     "chrome://settings/accounts"},
     {u"Search engine", u"search engine duckduckgo",
      "chrome://settings/search"},
     {u"Privacy", u"privacy cookies permissions", "chrome://settings/privacy"},
     {u"Passwords", u"passwords", "chrome://password-manager"},
+    {u"Performance", u"performance memory saver sleep tabs speed",
+     "chrome://settings/performance"},
     {u"Downloads", u"downloads folder", "chrome://settings/downloads"},
     {u"Languages", u"languages spelling", "chrome://settings/languages"},
+    {u"Extensions", u"extensions addons plugins", "chrome://extensions"},
+    {u"Reset settings", u"reset settings restore default",
+     "chrome://settings/reset"},
     {u"About Boring Browser", u"about version update",
      "chrome://settings/help"},
 };
@@ -210,11 +228,36 @@ bool IsDarkNow(Profile* profile) {
 
 // The Look pref (components/boring/core/boring_prefs.h kAppearanceLook).
 constexpr char kLookPref[] = "boring.appearance.look";
+// Chromium's profile theme colour and greyscale prefs (theme_service.cc).
+constexpr char kUserColorPref[] = "browser.theme.user_color2";
+constexpr char kGrayscalePref[] = "browser.theme.is_grayscale2";
+// Our registered default seed (frame-color.patch, cui-colours.patch).
+constexpr SkColor kBoringSeed = SkColorSetRGB(0x4f, 0x46, 0xe5);
+
+bool HasPickedOrGreyTheme(Profile* profile) {
+  const ThemeService* themes = ThemeServiceFactory::GetForProfile(profile);
+  if (themes && (themes->GetThemeSupplier() || themes->UsingPolicyTheme() ||
+                 themes->UsingDeviceTheme())) {
+    return false;
+  }
+  const PrefService* prefs = profile->GetPrefs();
+  if (prefs->FindPreference(kGrayscalePref) &&
+      prefs->GetBoolean(kGrayscalePref)) {
+    return true;
+  }
+  if (!prefs->FindPreference(kUserColorPref)) {
+    return false;
+  }
+  const SkColor user_color =
+      static_cast<SkColor>(prefs->GetInteger(kUserColorPref));
+  return user_color != SK_ColorTRANSPARENT && user_color != kBoringSeed;
+}
 
 bool IsDusk(Profile* profile) {
   const PrefService* prefs = profile->GetPrefs();
   return prefs->FindPreference(kLookPref) &&
-         prefs->GetString(kLookPref) == "dusk";
+         prefs->GetString(kLookPref) == "dusk" &&
+         !HasPickedOrGreyTheme(profile);
 }
 
 }  // namespace

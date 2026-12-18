@@ -17,6 +17,7 @@ static_library("newtab") {
     "//components/boring/core",
     "//components/boring/passport",  # cui-passport: its test hook
     "//components/boring/scam",
+    "//components/boring/search",
     "//components/pref_registry",
     "//components/prefs",
     "//components/user_prefs",

@@ -113,7 +113,9 @@ def main():
     server = serve()
     page_url = f"http://127.0.0.1:{server.server_address[1]}/plain"
     with (
-        tempfile.TemporaryDirectory(prefix="search-menu-", dir=OUT) as profile,
+        tempfile.TemporaryDirectory(
+            prefix="search-menu-", dir=OUT, ignore_cleanup_errors=True
+        ) as profile,
         Browser(
             user_data_dir=profile,
             args=[TEST_SWITCH, OFFLINE, "--window-size=1360,900"],

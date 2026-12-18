@@ -15,7 +15,7 @@ from pathlib import Path
 CORE = Path(__file__).resolve().parents[2]
 BORING = CORE / "components" / "boring"
 READER = (
-    CORE / "chromium_src/components/dom_distiller/core/css/distilledpage_desktop.css"
+    CORE / "chromium_src/components/web_distiller/core/css/distilledpage_desktop.css"
 )
 
 
@@ -36,35 +36,55 @@ class NewTabPage(unittest.TestCase):
     def setUp(self):
         self.page = read(BORING / "newtab" / "newtab_ui.cc")
 
-    def test_the_tiles_are_as_wide_as_the_heading_and_the_list(self):
-        row = rule(self.page, ".shortcuts")
-        self.assertIn("--columns: 4", row)
-        self.assertIn(
-            "grid-template-columns: repeat(var(--columns), minmax(0, 1fr))", row
-        )
-        # Fewer than a full row share it. The script says how many there are.
-        for n in (1, 2, 3):
-            self.assertIn(
-                f"--columns: {n}", rule(self.page, f'.shortcuts[data-sites="{n}"]')
-            )
-        self.assertIn(
-            "if (list.length < 4) ul.dataset.sites = list.length || 1;", self.page
-        )
-        # Add a site is a row of its own there, so Edit moves no tile.
-        self.assertIn(
-            "grid-column: 1 / -1", rule(self.page, ".shortcuts[data-sites] .add-cell")
-        )
+    def test_hero_search_and_floating_dock_layout(self):
+        self.assertIn("width: 560px", rule(self.page, ".home"))
+        bar = rule(self.page, ".search-bar")
+        self.assertIn("max-width: 560px", bar)
+        self.assertIn("height: 48px", bar)
+        self.assertIn("border-radius: 999px", bar)
+        self.assertNotIn(".actions {", self.page)
+        dock = rule(self.page, ".ntp-dock")
+        self.assertIn("position: fixed", dock)
+        self.assertIn("bottom: 24px", dock)
+        self.assertIn("border-radius: 28px", dock)
+        self.assertIn("backdrop-filter: var(--dock-blur)", dock)
 
-    def test_the_tiles_outline_is_the_lists(self):
-        line = "box-shadow: 0 0 0 1px var(--line)"
-        self.assertIn(line, rule(self.page, ".shortcut"))
-        self.assertIn(line, rule(self.page, ".recent-list"))
-
-    def test_the_hidden_add_a_site_takes_no_place_in_the_row(self):
-        self.assertIn(
-            ".pinned:not(.editing):not(.empty) .add-cell { display: none; }", self.page
-        )
+    def test_shortcut_dock_badges_are_compact_squircles(self):
+        strip = rule(self.page, ".shortcuts")
+        self.assertIn("display: flex", strip)
+        self.assertIn("align-items: flex-start", strip)
+        li = rule(self.page, ".shortcuts li")
+        self.assertIn("width: 82px", li)
+        mark = rule(self.page, ".shortcut-mark")
+        self.assertIn("width: 28px", mark)
+        self.assertIn("height: 28px", mark)
+        fav = rule(self.page, ".shortcut-mark .site-favicon")
+        self.assertIn("width: 18px", fav)
+        self.assertIn("height: 18px", fav)
+        self.assertIn("border-radius: 4px", fav)
+        rfav = rule(self.page, ".recent-mark .site-favicon")
+        self.assertIn("width: 20px", rfav)
+        self.assertIn("height: 20px", rfav)
         self.assertIn("node('li', 'add-cell')", self.page)
+        self.assertIn("Add shortcut", self.page)
+
+    def test_popovers_and_dialogs_are_solid_opaque(self):
+        for selector in (".recent-panel", ".customize-panel", ".editor"):
+            body = rule(self.page, selector)
+            self.assertIn("border-radius: 18px", body, selector)
+            self.assertIn(
+                "background-color: var(--color-bubble-background, var(--paper))",
+                body,
+                selector,
+            )
+            self.assertIn(
+                "border: 1px solid var(--color-bubble-border, var(--line))",
+                body,
+                selector,
+            )
+            self.assertNotIn("backdrop-filter", body, selector)
+        self.assertIn("border-radius: 999px", rule(self.page, ".wp-btn"))
+        self.assertIn("border-radius: 999px", rule(self.page, ".primary, .secondary"))
 
     def test_account_chips_wrap_and_keep_their_size(self):
         self.assertIn("flex-wrap: wrap", rule(self.page, ".top"))
@@ -72,7 +92,7 @@ class NewTabPage(unittest.TestCase):
         self.assertIn("max-width: 100%", rule(self.page, ".chip"))
 
     def test_the_cross_and_the_plus_are_line_icons(self):
-        self.assertIn("remove.append(glyph(CROSS_ICON, 14));", self.page)
+        self.assertIn("remove.append(glyph(CROSS_ICON, 12));", self.page)
         self.assertIn("mark.append(glyph(PLUS_ICON, 14));", self.page)
         self.assertNotIn("×", self.page)
         self.assertNotIn("'+')", self.page)
@@ -177,7 +197,7 @@ class Reader(unittest.TestCase):
         # say where that is.
         box = rule(self.css, "#settings-dialog", -2)
         self.assertIn("margin-inline: auto var(--boring-box-end, 12px)", box)
-        script = read(READER.parents[1] / "javascript" / "dom_distiller_viewer_main.js")
+        script = read(READER.parents[1] / "javascript" / "web_distiller_viewer_main.js")
         self.assertIn("style.setProperty('--boring-box-end', end + 'px');", script)
         # In the capture phase: before the listener that opens the box.
         self.assertIn(

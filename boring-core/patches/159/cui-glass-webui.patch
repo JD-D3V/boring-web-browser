@@ -1,0 +1,2713 @@
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -258,6 +258,19 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+   // kAppearanceGlass); the literal must stay in sync.
+   (*s_allowlist)["boring.appearance.glass"] =
+       settings_api::PrefType::kBoolean;
++  // boring: cui-settings-sync. Mirror Chrome theme picker prefs into
++  // Settings -> Appearance so Look, Light or dark, Accent, and Theme color
++  // stay live-synced with Customize profile.
++  (*s_allowlist)["browser.theme.user_color2"] =
++      settings_api::PrefType::kNumber;
++  (*s_allowlist)["browser.theme.is_grayscale2"] =
++      settings_api::PrefType::kBoolean;
++  // boring: cui-glass. Top bar frosted glass gradient preset and custom
++  // color stops in Settings, Appearance (boring_prefs.h).
++  (*s_allowlist)["boring.appearance.gradient"] =
++      settings_api::PrefType::kString;
++  (*s_allowlist)["boring.appearance.gradient_colors"] =
++      settings_api::PrefType::kString;
+ 
+   // Miscellaneous
+   (*s_allowlist)[::embedder_support::kAlternateErrorPagesEnabled] =
+diff --git a/chrome/browser/resources/omnibox_popup/omnibox_popup.html b/chrome/browser/resources/omnibox_popup/omnibox_popup.html
+--- a/chrome/browser/resources/omnibox_popup/omnibox_popup.html
++++ b/chrome/browser/resources/omnibox_popup/omnibox_popup.html
+@@ -21,6 +21,22 @@
+       margin: 0;
+       overflow: hidden;
+     }
++
++    /* boring: cui-glass-webui. Let the native compositor blur behind the
++     * omnibox popup show through when translucent surfaces are on. */
++    @container style(--boring-glass: 1) {
++      body {
++        background-color: transparent;
++      }
++    }
++
++    @media (prefers-reduced-transparency: reduce),
++           (prefers-contrast: more),
++           (forced-colors: active) {
++      body {
++        background-color: var(--color-omnibox-results-background);
++      }
++    }
+   </style>
+ </head>
+ <body>
+diff --git a/chrome/browser/resources/omnibox_popup/omnibox_popup_document_style.css b/chrome/browser/resources/omnibox_popup/omnibox_popup_document_style.css
+--- a/chrome/browser/resources/omnibox_popup/omnibox_popup_document_style.css
++++ b/chrome/browser/resources/omnibox_popup/omnibox_popup_document_style.css
+@@ -33,3 +33,19 @@ body:has([webui-shadow-enabled_]) {
+   padding: 16px 16px 28px;
+ }
+ /* LINT.ThenChange(//chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc:ShadowInsets) */
++
++/* boring: cui-glass-webui. Let the native compositor blur behind the
++ * omnibox popup show through when translucent surfaces are on. */
++@container style(--boring-glass: 1) {
++  body {
++    background-color: transparent;
++  }
++}
++
++@media (prefers-reduced-transparency: reduce),
++       (prefers-contrast: more),
++       (forced-colors: active) {
++  body {
++    background-color: var(--color-omnibox-results-background);
++  }
++}
+diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.css b/chrome/browser/resources/settings/appearance_page/appearance_page.css
+--- a/chrome/browser/resources/settings/appearance_page/appearance_page.css
++++ b/chrome/browser/resources/settings/appearance_page/appearance_page.css
+@@ -72,12 +72,23 @@
+ /* boring: cui-look-3. A card on the page token (screen C10): the surface,
+  * the hairline and 10px corners, 20px apart. */
+ .cui-card {
+-  background: var(--cui-surface);
++  backdrop-filter: var(--boring-glass-backdrop);
++  background-color: var(--boring-glass-surface);
++  background-image: var(--boring-glass-sheen);
+   border-radius: 10px;
+-  box-shadow: 0 0 0 1px var(--cui-line);
++  box-shadow: inset 0 1px 0 var(--boring-glass-specular),
++              0 0 0 1px var(--boring-glass-line),
++              var(--boring-glass-shadow);
+   margin-block: 16px 20px;
+ }
+ 
++@media (forced-colors: active) {
++  .cui-card {
++    border: 1px solid ButtonText;
++    box-shadow: none;
++  }
++}
++
+ .boring-subline {
+   color: var(--cui-ink2);
+   font-size: 13px;
+@@ -91,13 +102,28 @@
+ }
+ 
+ .cui-segmented {
+-  background: var(--cui-field);
++  background-color: color-mix(in srgb, var(--cui-field) 66%, transparent);
+   border-radius: 8px;
+-  box-shadow: inset 0 0 0 1px var(--cui-line);
++  box-shadow: inset 0 0 0 1px var(--cui-line),
++              0 1px 0 var(--boring-glass-specular);
+   display: flex;
+   padding: 3px;
+ }
+ 
++@container style(--boring-glass: 0) {
++  .cui-segmented {
++    background-color: var(--cui-field);
++  }
++}
++
++@media (prefers-reduced-transparency: reduce),
++       (prefers-contrast: more),
++       (forced-colors: active) {
++  .cui-segmented {
++    background-color: var(--cui-field);
++  }
++}
++
+ .cui-mode {
+   background: none;
+   border: 0;
+@@ -112,8 +138,9 @@
+ }
+ 
+ .cui-mode[aria-pressed='true'] {
+-  background: var(--cui-surface);
+-  box-shadow: 0 0 0 1px var(--cui-line2);
++  background-color: var(--boring-glass-elevated);
++  box-shadow: inset 0 1px 0 var(--boring-glass-specular),
++              0 0 0 1px var(--cui-line2);
+   color: inherit;
+   font-weight: 500;
+ }
+@@ -336,3 +363,220 @@
+ #bookmarksRow settings-dropdown-menu::part(select) {
+   border-color: var(--cui-edge);
+ }
++
++/* boring: cui-settings-sync. Theme color picker row inside #boringLookCard,
++ * live-synced with Customize profile. */
++.cui-theme-row {
++  display: flex;
++  flex-direction: column;
++  gap: 12px;
++  padding: 0 var(--cr-section-padding) 14px;
++}
++
++.cui-theme-header {
++  align-items: baseline;
++  display: flex;
++  flex-wrap: wrap;
++  gap: 4px 12px;
++  justify-content: space-between;
++  padding-top: 14px;
++}
++
++.cui-theme-link {
++  background: none;
++  border: 0;
++  border-radius: 6px;
++  color: var(--boring-accent);
++  cursor: pointer;
++  font: inherit;
++  font-size: 13px;
++  font-weight: 500;
++  padding: 2px 4px;
++}
++
++.cui-theme-link:hover {
++  text-decoration: underline;
++}
++
++.cui-theme-link:focus-visible {
++  outline: 2px solid var(--cr-focus-outline-color);
++  outline-offset: 2px;
++}
++
++.cui-theme-row cr-theme-color-picker {
++  --cr-theme-color-padding: 5px;
++  --cr-theme-color-picker-column-width: 44px;
++  --cr-theme-color-picker-grid-gap: 8px;
++  --cr-theme-color-picker-grid-padding: 0;
++  display: block;
++  max-width: 100%;
++  overflow-x: auto;
++  overflow-y: hidden;
++}
++
++/* boring: cui-glass. Top bar gradient preset strip and custom stop picker
++ * inside #boringLookCard. */
++.cui-gradient-row {
++  display: flex;
++  flex-direction: column;
++  gap: 12px;
++  padding: 0 var(--cr-section-padding) 14px;
++}
++
++.cui-gradient-header {
++  display: flex;
++  flex-direction: column;
++  gap: 2px;
++  padding-top: 14px;
++}
++
++.cui-gradients {
++  align-items: center;
++  display: flex;
++  flex-wrap: wrap;
++  gap: 8px;
++}
++
++.cui-grad-pill {
++  align-items: center;
++  background: none;
++  border: 0;
++  border-radius: 8px;
++  box-shadow: inset 0 0 0 1px var(--cui-line);
++  color: inherit;
++  cursor: pointer;
++  display: inline-flex;
++  font: inherit;
++  font-size: 13px;
++  gap: 8px;
++  height: 34px;
++  padding: 0 12px 0 8px;
++  white-space: nowrap;
++}
++
++.cui-grad-pill:hover {
++  background-color: color-mix(in srgb, var(--cui-field) 72%, transparent);
++}
++
++.cui-grad-pill[aria-pressed='true'] {
++  background-color: var(--boring-glass-elevated);
++  box-shadow: inset 0 0 0 2px var(--boring-accent);
++  font-weight: 500;
++}
++
++.cui-grad-pill:focus-visible {
++  outline: 2px solid var(--cr-focus-outline-color);
++  outline-offset: 2px;
++}
++
++.cui-grad-swatch {
++  border-radius: 5px;
++  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
++  display: inline-block;
++  flex-shrink: 0;
++  height: 18px;
++  width: 28px;
++}
++
++.cui-grad-swatch.none {
++  background: var(--cui-field);
++}
++
++.cui-grad-swatch.iridescent {
++  background: linear-gradient(90deg, #9ce8f7, #f9c4de, #fce39d, #cfc4fa);
++}
++
++.cui-grad-swatch.quartz {
++  background: linear-gradient(90deg, #a5eefa, #bac8fd, #d4c2fc);
++}
++
++.cui-grad-swatch.sunset {
++  background: linear-gradient(90deg, #a8d8d8, #fbc5a3, #c7c2ec);
++}
++
++.cui-grad-swatch.custom {
++  background: var(
++      --cui-grad-custom,
++      linear-gradient(90deg, #38bdf8, #f472b6, #fbbf24));
++}
++
++@media (prefers-color-scheme: dark) {
++  .cui-grad-swatch {
++    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
++  }
++
++  .cui-grad-swatch.iridescent {
++    background: linear-gradient(90deg, #134a5e, #592246, #5a4414, #2f2763);
++  }
++
++  .cui-grad-swatch.quartz {
++    background: linear-gradient(90deg, #0e4d5c, #24296b, #3b2466);
++  }
++
++  .cui-grad-swatch.sunset {
++    background: linear-gradient(90deg, #143b47, #633128, #262854);
++  }
++}
++
++.cui-grad-custom-row {
++  align-items: center;
++  display: flex;
++  flex-wrap: wrap;
++  gap: 8px;
++  padding-top: 2px;
++}
++
++.cui-grad-stop {
++  align-items: center;
++  border-radius: 7px;
++  box-shadow: inset 0 0 0 1px var(--cui-edge);
++  cursor: pointer;
++  display: inline-flex;
++  font-size: 12.5px;
++  gap: 6px;
++  height: 30px;
++  padding: 0 8px;
++}
++
++.cui-grad-stop:focus-within {
++  outline: 2px solid var(--cr-focus-outline-color);
++  outline-offset: 2px;
++}
++
++.cui-grad-stop-label {
++  color: var(--cui-ink2);
++  font-weight: 500;
++}
++
++.cui-grad-color {
++  background: none;
++  border: 0;
++  border-radius: 4px;
++  cursor: pointer;
++  height: 20px;
++  padding: 0;
++  width: 24px;
++}
++
++.cui-grad-action {
++  background: none;
++  border: 0;
++  border-radius: 7px;
++  box-shadow: inset 0 0 0 1px var(--cui-edge);
++  color: inherit;
++  cursor: pointer;
++  font: inherit;
++  font-size: 12.5px;
++  font-weight: 500;
++  height: 30px;
++  padding: 0 10px;
++}
++
++.cui-grad-action:hover {
++  background-color: color-mix(in srgb, var(--cui-field) 72%, transparent);
++}
++
++.cui-grad-action:focus-visible {
++  outline: 2px solid var(--cr-focus-outline-color);
++  outline-offset: 2px;
++}
+diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
+--- a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
++++ b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
+@@ -42,7 +42,7 @@ export function getHtml(this: SettingsAppearancePageElement) {
+         <div class="cui-looks" role="group" aria-labelledby="boringLookLabel">
+           ${this.boringLooks_.map(item => html`
+             <button class="cui-look" data-value="${item.value}"
+-                aria-pressed="${this.boringLookPref_?.value === item.value}"
++                aria-pressed="${this.isBoringLookSelected_(item.value)}"
+                 @click="${this.onBoringLookClick_}">
+               <span class="cui-preview ${item.value}" aria-hidden="true">
+                 <span class="cui-tabs"><span></span><span></span></span>
+@@ -58,6 +58,70 @@ export function getHtml(this: SettingsAppearancePageElement) {
+         </div>
+       </div>
+     ` : ''}
++<if expr="not is_chromeos">
++    <div id="boringThemeColorRow" class="cui-theme-row hr">
++      <div class="cui-theme-header">
++        <div>
++          <div id="boringThemeColorLabel" class="cui-title">Theme color</div>
++          <div class="secondary">
++            Tint the window frame and top bar glass. Syncs with your profile.
++          </div>
++        </div>
++        <button id="customizeProfileLink" class="cui-theme-link" type="button"
++            @click="${this.onCustomizeProfileClick_}">
++          Customize profile
++        </button>
++      </div>
++      <cr-theme-color-picker columns="${this.themeColorColumns_}">
++      </cr-theme-color-picker>
++    </div>
++</if>
++    ${this.boringGradientPref_ ? html`
++      <div id="boringGradientRow" class="cui-gradient-row hr">
++        <div class="cui-gradient-header">
++          <div id="boringGradientLabel" class="cui-title">Top bar gradient</div>
++          <div class="secondary">
++            Iridescent, Quartz Aurora, Twilight Sunset, or your own colors.
++          </div>
++        </div>
++        <div class="cui-gradients" role="group"
++            aria-labelledby="boringGradientLabel">
++          ${this.boringGradients_.map(item => html`
++            <button class="cui-grad-pill" type="button"
++                data-value="${item.value}"
++                aria-pressed="${this.isBoringGradientSelected_(item.value)}"
++                @click="${this.onBoringGradientClick_}">
++              <span class="cui-grad-swatch ${item.value}" aria-hidden="true"
++                  style="${item.value === 'custom' ?
++                      `--cui-grad-custom: ${this.customGradientCss_()}` :
++                      ''}"></span>
++              <span>${item.name}</span>
++            </button>
++          `)}
++        </div>
++        ${this.isCustomGradient_() ? html`
++          <div id="boringGradientCustomStops" class="cui-grad-custom-row">
++            ${this.customGradientStops_().map((color, index) => html`
++              <label class="cui-grad-stop">
++                <span class="cui-grad-stop-label">Color ${index + 1}</span>
++                <input class="cui-grad-color" type="color"
++                    data-index="${index}"
++                    aria-label="Gradient color ${index + 1}"
++                    .value="${color}"
++                    @input="${this.onBoringGradientColorInput_}"
++                    @change="${this.onBoringGradientColorChange_}">
++              </label>
++            `)}
++            <button id="boringGradientToggleThird" class="cui-grad-action"
++                type="button"
++                @click="${this.onBoringGradientToggleThirdClick_}">
++              ${this.customGradientStops_().length >= 3 ?
++                  'Remove 3rd' : 'Add 3rd color'}
++            </button>
++          </div>
++        ` : ''}
++      </div>
++    ` : ''}
+     ${this.boringAccentPref_ ? html`
+       <div id="boringAccentRow" class="cr-row">
+         <div id="boringAccentLabel" class="flex cr-padded-text cui-title">
+@@ -67,7 +131,7 @@ export function getHtml(this: SettingsAppearancePageElement) {
+           ${this.boringAccents_.map(item => html`
+             <button class="cui-dot ${item.low ? 'low' : ''}"
+                 data-value="${item.value}" aria-label="${item.name}"
+-                aria-pressed="${this.boringAccentPref_?.value === item.value}"
++                aria-pressed="${this.isBoringAccentSelected_(item.value)}"
+                 style="--cui-dot: ${item.value}"
+                 @click="${this.onBoringAccentClick_}"></button>
+           `)}
+@@ -83,6 +147,11 @@ export function getHtml(this: SettingsAppearancePageElement) {
+         </div>
+       </div>
+     ` : ''}
++    <settings-toggle-button id="boringGlassToggle" class="hr"
++        pref-key="boring.appearance.glass"
++        label="Translucent surfaces"
++        sub-label="Translucent glass panels and window frame. Off when Windows transparency is off.">
++    </settings-toggle-button>
+     </div>
+     <!-- boring: cui-look-3. Tabs, Earlier tabs, Bookmarks and Toolbar
+          buttons on the second card. -->
+@@ -90,7 +159,7 @@ export function getHtml(this: SettingsAppearancePageElement) {
+     <div id="tabsRow" class="cr-row first">
+       <div class="flex cr-padded-text" aria-hidden="true">
+         <div class="cui-title">Tabs</div>
+-        <div class="secondary">Along the top, or down the side in the Shelf.</div>
++        <div class="secondary">Along the top, or as side tabs in the Shelf.</div>
+       </div>
+       <settings-dropdown-menu id="tabStripPosition" label="Tabs"
+           pref-key="vertical_tabs.enabled"
+diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.ts b/chrome/browser/resources/settings/appearance_page/appearance_page.ts
+--- a/chrome/browser/resources/settings/appearance_page/appearance_page.ts
++++ b/chrome/browser/resources/settings/appearance_page/appearance_page.ts
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ import 'chrome://resources/cr_components/managed_dialog/managed_dialog.js';
++import 'chrome://resources/cr_components/theme_color_picker/theme_color_picker.js';
+ import 'chrome://resources/cr_elements/cr_button/cr_button.js';
+ import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
+ import '../controls/controlled_radio_button.js';
+@@ -157,6 +158,14 @@ export class SettingsAppearancePageElement extends
+       boringBookmarksOptions_: {type: Array},
+       boringAccentPref_: {type: Object},
+       boringAccents_: {type: Array},
++      // boring: cui-settings-sync. Chrome theme picker prefs and picker layout.
++      themeUserColorPref_: {type: Object},
++      themeIsGrayscalePref_: {type: Object},
++      themeColorColumns_: {type: Number},
++      // boring: cui-glass. Top bar gradient preset and custom stops.
++      boringGradientPref_: {type: Object},
++      boringGradientColorsPref_: {type: Object},
++      boringGradients_: {type: Array},
+ 
+       // <if expr="is_linux">
+       themeSystemThemePref_: {type: Object},
+@@ -258,6 +267,33 @@ export class SettingsAppearancePageElement extends
+     {value: 'true', name: 'Bar on top'},
+     {value: 'false', name: 'Off'},
+   ];
++  // boring: cui-settings-sync. Mirrored Chrome theme picker prefs.
++  protected accessor themeUserColorPref_: PrefObject<number>|undefined =
++      undefined;
++  protected accessor themeIsGrayscalePref_: PrefObject<boolean>|undefined =
++      undefined;
++  protected accessor themeColorColumns_: number = 8;
++  private themePickerSixFit_: MediaQueryList = matchMedia('(max-width: 640px)');
++  private themePickerFourFit_: MediaQueryList =
++      matchMedia('(max-width: 460px)');
++  private updateThemeColorColumns_ = () => {
++    this.themeColorColumns_ = this.themePickerFourFit_.matches ? 4 :
++        this.themePickerSixFit_.matches                        ? 6 :
++                                                                 8;
++  };
++  // boring: cui-glass. Top bar frosted glass gradient state.
++  protected accessor boringGradientPref_: PrefObject<string>|undefined =
++      undefined;
++  protected accessor boringGradientColorsPref_: PrefObject<string>|undefined =
++      undefined;
++  protected accessor boringGradients_:
++      Array<{value: string, name: string}> = [
++        {value: 'none', name: 'None'},
++        {value: 'iridescent', name: 'Iridescent'},
++        {value: 'quartz', name: 'Quartz Aurora'},
++        {value: 'sunset', name: 'Twilight Sunset'},
++        {value: 'custom', name: 'Custom'},
++      ];
+ 
+   // <if expr="is_linux">
+   private accessor themeSystemThemePref_: PrefObject<number>|undefined =
+@@ -377,11 +413,16 @@ export class SettingsAppearancePageElement extends
+       'autogenerated.theme.policy.color': 'themePolicyColorPref_',
+       // boring: cui-settings
+       'boring.appearance.accent': 'boringAccentPref_',
++      'boring.appearance.gradient': 'boringGradientPref_',
++      'boring.appearance.gradient_colors': 'boringGradientColorsPref_',
+       'boring.appearance.look': 'boringLookPref_',
+       'browser.pin_contextual_task_button': 'pinContextualTaskButtonPref_',
+       'browser.pin_split_tab_button': 'pinSplitTabButtonPref_',
+       'browser.show_forward_button': 'showForwardButtonPref_',
+       'browser.show_home_button': 'showHomeButtonPref_',
++      // boring: cui-settings-sync
++      'browser.theme.is_grayscale2': 'themeIsGrayscalePref_',
++      'browser.theme.user_color2': 'themeUserColorPref_',
+       'extensions.theme.id': 'themeIdPref_',
+       // <if expr="is_linux">
+       'extensions.theme.system_theme': 'themeSystemThemePref_',
+@@ -410,10 +451,20 @@ export class SettingsAppearancePageElement extends
+                       ?.value;
+             });
+     this.colorSchemeModeBrowserProxy_.handler.initializeColorSchemeMode();
++
++    this.updateThemeColorColumns_();
++    this.themePickerSixFit_.addEventListener(
++        'change', this.updateThemeColorColumns_);
++    this.themePickerFourFit_.addEventListener(
++        'change', this.updateThemeColorColumns_);
+   }
+ 
+   override disconnectedCallback() {
+     super.disconnectedCallback();
++    this.themePickerSixFit_.removeEventListener(
++        'change', this.updateThemeColorColumns_);
++    this.themePickerFourFit_.removeEventListener(
++        'change', this.updateThemeColorColumns_);
+     assert(this.setColorSchemeModeListenerId_);
+     this.colorSchemeModeBrowserProxy_.callbackRouter.removeListener(
+         this.setColorSchemeModeListenerId_);
+@@ -668,10 +719,116 @@ export class SettingsAppearancePageElement extends
+     this.colorSchemeModeBrowserProxy_.handler.setColorSchemeMode(value);
+   }
+ 
++  // boring: cui-settings-sync. True when a Chrome profile theme color or
++  // grayscale is active instead of one of Boring's three Looks.
++  protected isPickedThemeActive_(): boolean {
++    if (this.themeIsGrayscalePref_?.value) {
++      return true;
++    }
++    const color = this.themeUserColorPref_?.value;
++    if (typeof color !== 'number') {
++      return false;
++    }
++    const argb = color >>> 0;
++    // 0 is SK_ColorTRANSPARENT (unset); 0xff4f46e5 is Boring's default seed.
++    return argb !== 0 && argb !== 0xff4f46e5;
++  }
++
+   // boring: cui-settings, Dusk is always dark, so Light or dark does not
+   // apply while it is picked (theme_service.cc, cui-colours.patch).
++  // When a profile theme color or grayscale is active, Light or dark applies.
+   protected isDuskLook_(): boolean {
+-    return this.boringLookPref_?.value === 'dusk';
++    return this.boringLookPref_?.value === 'dusk' &&
++        !this.isPickedThemeActive_();
++  }
++
++  protected isBoringLookSelected_(value: string): boolean {
++    return !this.isPickedThemeActive_() && this.boringLookPref_?.value === value;
++  }
++
++  protected isBoringAccentSelected_(value: string): boolean {
++    if (this.isPickedThemeActive_() &&
++        this.boringAccentPref_?.value === '#4f46e5') {
++      return false;
++    }
++    return this.boringAccentPref_?.value === value;
++  }
++
++  protected onCustomizeProfileClick_(): void {
++    if (routes.MANAGE_PROFILE) {
++      Router.getInstance().navigateTo(routes.MANAGE_PROFILE);
++    }
++  }
++
++  // boring: cui-glass. Top bar frosted glass gradient preset and custom stops.
++  protected activeBoringGradient_(): string {
++    const value = this.boringGradientPref_?.value;
++    if (value === 'iridescent' || value === 'quartz' || value === 'sunset' ||
++        value === 'custom') {
++      return value;
++    }
++    return 'none';
++  }
++
++  protected isBoringGradientSelected_(value: string): boolean {
++    return this.activeBoringGradient_() === value;
++  }
++
++  protected isCustomGradient_(): boolean {
++    return this.activeBoringGradient_() === 'custom';
++  }
++
++  protected customGradientStops_(): string[] {
++    const raw = this.boringGradientColorsPref_?.value || '';
++    const parsed = raw.split(',')
++                       .map(part => part.trim().toLowerCase())
++                       .filter(part => /^#[0-9a-f]{6}$/.test(part))
++                       .slice(0, 3);
++    if (parsed.length < 2) {
++      return ['#38bdf8', '#f472b6', '#fbbf24'];
++    }
++    return parsed;
++  }
++
++  protected customGradientCss_(): string {
++    return `linear-gradient(90deg, ${this.customGradientStops_().join(', ')})`;
++  }
++
++  protected onBoringGradientClick_(e: Event): void {
++    const value = (e.currentTarget as HTMLElement).dataset['value'];
++    if (value) {
++      PrefService.getInstance().setPrefValue(
++          'boring.appearance.gradient', value);
++    }
++  }
++
++  protected onBoringGradientColorInput_(e: Event): void {
++    this.onBoringGradientColorChange_(e);
++  }
++
++  protected onBoringGradientColorChange_(e: Event): void {
++    const input = e.target as HTMLInputElement;
++    const index = Number(input.dataset['index']);
++    const color = input.value.toLowerCase();
++    if (!Number.isInteger(index) || index < 0 || index > 2 ||
++        !/^#[0-9a-f]{6}$/.test(color)) {
++      return;
++    }
++    const stops = this.customGradientStops_().slice();
++    if (index >= stops.length) {
++      return;
++    }
++    stops[index] = color;
++    PrefService.getInstance().setPrefValue(
++        'boring.appearance.gradient_colors', stops.join(','));
++  }
++
++  protected onBoringGradientToggleThirdClick_(): void {
++    const stops = this.customGradientStops_().slice();
++    const next =
++        stops.length >= 3 ? stops.slice(0, 2) : [...stops, '#fbbf24'];
++    PrefService.getInstance().setPrefValue(
++        'boring.appearance.gradient_colors', next.join(','));
+   }
+ 
+   // boring: cui-settings, the accent only as "#" and six hex digits before
+diff --git a/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts b/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts
+--- a/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts
++++ b/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts
+@@ -64,20 +64,14 @@ export function getHtml(this: SettingsAutofillPageElement) {
+   <collapsible-autofill-settings-card></collapsible-autofill-settings-card>
+ </settings-section>
+ 
+-<settings-section page-title="$i18n{yourSavedInfoRelatedServicesTitle}">
++<!-- boring: removed Related Google services heading and dead Google Wallet
++     and Google Account links; keep Password Manager. -->
++<settings-section page-title="Passwords">
+   <div route-path="default">
+     <cr-link-row id="passwordManagerButton" label="$i18n{localPasswordManager}"
+         @click="${this.onPasswordManagerRelatedServiceClick_}"
+         start-icon="cr20:password-manager" external>
+     </cr-link-row>
+-    <cr-link-row id="googleWalletButton" label="$i18n{googleWalletTitle}"
+-        @click="${this.onGoogleWalletRelatedServiceClick_}"
+-        start-icon="settings20:wallet" external>
+-    </cr-link-row>
+-    <cr-link-row id="googleAccountButton" label="$i18n{googleAccount}"
+-        @click="${this.onGoogleAccountRelatedServiceClick_}"
+-        start-icon="settings20:google" external>
+-    </cr-link-row>
+   </div>
+ </settings-section>
+ <!--_html_template_end_-->`;
+diff --git a/chrome/browser/resources/settings/boring_page/boring_protection_page.html b/chrome/browser/resources/settings/boring_page/boring_protection_page.html
+--- a/chrome/browser/resources/settings/boring_page/boring_protection_page.html
++++ b/chrome/browser/resources/settings/boring_page/boring_protection_page.html
+@@ -4,7 +4,7 @@
+         --boring-ink: var(--color-dialog-foreground, #242e2d);
+         --boring-muted: var(--color-label-foreground-secondary, #5d6966);
+         --boring-line: var(--color-bubble-border, #d8ddd7);
+-        --boring-accent: var(--color-sys-primary, #176b5b);
++        --boring-accent: var(--color-sys-primary, #4f46e5);
+         --boring-soft: var(--color-sys-primary-container, #e5f1eb);
+       }
+ 
+@@ -13,11 +13,21 @@
+           --boring-ink: var(--color-dialog-foreground, #e8ede7);
+           --boring-muted: var(--color-label-foreground-secondary, #adb9b2);
+           --boring-line: var(--color-bubble-border, #414e47);
+-          --boring-accent: var(--color-sys-primary, #92d4bb);
++          --boring-accent: var(--color-sys-primary, #9b98ff);
+           --boring-soft: var(--color-sys-primary-container, #273f35);
+         }
+       }
+ 
++      settings-section {
++        --cr-card-backdrop-filter: var(--boring-glass-backdrop);
++        --cr-card-background-color: var(--boring-glass-surface);
++        --cr-card-background-image: var(--boring-glass-sheen);
++        --cr-card-border-radius: 10px;
++        --cr-card-shadow: inset 0 1px 0 var(--boring-glass-specular),
++                          0 0 0 1px var(--boring-glass-line),
++                          var(--boring-glass-shadow);
++      }
++
+       /* Lines up with the page heading and the rows below: settings-section
+          insets its own #header by --cr-section-padding, and settings-toggle-
+          button/cr-link-row inset themselves the same way, but a plain
+@@ -30,7 +40,7 @@
+         color: var(--boring-muted);
+         font-size: 13px;
+         margin: 0 0 12px;
+-        padding-block-start: 4px;
++        padding-block-start: 14px;
+         padding-inline: var(--cr-section-padding);
+       }
+     </style>
+@@ -48,6 +58,8 @@
+       </settings-toggle-button>
+       <settings-toggle-button id="noScamBypassToggle" class="hr"
+           pref-key="boring.protection.no_scam_bypass"
++          no-set-pref
++          on-settings-boolean-control-change="onNoScamBypassChange_"
+           label="No way past scam warnings"
+           sub-label="Takes away the continue anyway link on a scam warning.">
+       </settings-toggle-button>
+@@ -62,3 +74,23 @@
+           sub-label="Checks for newer lists about once a week. No account, no cookie, nothing about you or the pages you visit.">
+       </settings-toggle-button>
+     </settings-section>
++    <template is="dom-if" if="[[showConfirmOff_]]" restamp>
++      <cr-dialog id="confirmNoBypassOffDialog" show-on-attach
++          on-close="onConfirmOffDialogClosed_">
++        <div slot="title">Turn off "No way past scam warnings"?</div>
++        <div slot="body">
++          Nobody from a bank or tech company will ever ask you to turn this off.
++          If someone is asking, hang up.
++        </div>
++        <div slot="button-container">
++          <cr-button id="turnOffNoBypass" class="cancel-button"
++              on-click="onConfirmNoBypassOff_">
++            Turn it off
++          </cr-button>
++          <cr-button id="keepOnNoBypass" class="action-button" autofocus
++              on-click="onCancelNoBypassOff_">
++            Keep it on
++          </cr-button>
++        </div>
++      </cr-dialog>
++    </template>
+diff --git a/chrome/browser/resources/settings/boring_page/boring_protection_page.ts b/chrome/browser/resources/settings/boring_page/boring_protection_page.ts
+--- a/chrome/browser/resources/settings/boring_page/boring_protection_page.ts
++++ b/chrome/browser/resources/settings/boring_page/boring_protection_page.ts
+@@ -10,14 +10,18 @@
+  * page links there rather than re-implementing that polling, so nothing
+  * shown here can drift from what the browser is actually doing.
+  */
++import 'chrome://resources/cr_elements/cr_button/cr_button.js';
++import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
+ import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
+ import 'chrome://resources/cr_elements/cr_shared_style.css.js';
+ import '../controls/settings_toggle_button.js';
+ import '../settings_page/settings_section.js';
+ import '../settings_shared.css.js';
+ 
++import type {CrDialogElement} from 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
+ import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
+ 
++import type {SettingsToggleButtonElement} from '../controls/settings_toggle_button.js';
+ import {getSearchManager} from '../search_settings.js';
+ import type {SettingsPlugin} from '../settings_main/settings_plugin.js';
+ 
+@@ -35,10 +39,63 @@ export class BoringProtectionPageElement extends PolymerElement implements
+     return getTemplate();
+   }
+ 
++  static get properties() {
++    return {
++      showConfirmOff_: {
++        type: Boolean,
++        value: false,
++      },
++    };
++  }
++
++  declare private showConfirmOff_: boolean;
++
+   private onProtectionDetailsClick_() {
+     window.open('chrome://boring-protection');
+   }
+ 
++  private onNoScamBypassChange_(e: Event) {
++    const toggle = e.currentTarget as SettingsToggleButtonElement;
++    if (toggle.checked) {
++      toggle.sendPrefChange();
++      return;
++    }
++    // Turning OFF requires explicit confirmation matching
++    // chrome://boring-protection so a scammer cannot talk someone into
++    // disabling it in one click.
++    toggle.resetToPrefValue();
++    this.showConfirmOff_ = true;
++  }
++
++  private onCancelNoBypassOff_() {
++    const dialog = this.shadowRoot!.querySelector<CrDialogElement>(
++        '#confirmNoBypassOffDialog');
++    if (dialog && dialog.open) {
++      dialog.cancel();
++    } else {
++      this.showConfirmOff_ = false;
++    }
++  }
++
++  private onConfirmNoBypassOff_() {
++    const dialog = this.shadowRoot!.querySelector<CrDialogElement>(
++        '#confirmNoBypassOffDialog');
++    if (dialog && dialog.open) {
++      dialog.close();
++    }
++    this.showConfirmOff_ = false;
++    const toggle = this.shadowRoot!.querySelector<SettingsToggleButtonElement>(
++        '#noScamBypassToggle');
++    if (toggle) {
++      toggle.checked = false;
++      toggle.sendPrefChange();
++    }
++  }
++
++  private onConfirmOffDialogClosed_() {
++    this.showConfirmOff_ = false;
++  }
++
+   // SettingsPlugin implementation
+   async searchContents(query: string) {
+     const searchRequest = await getSearchManager().search(query, this);
+diff --git a/chrome/browser/resources/settings/boring_page/boring_reading_page.html b/chrome/browser/resources/settings/boring_page/boring_reading_page.html
+--- a/chrome/browser/resources/settings/boring_page/boring_reading_page.html
++++ b/chrome/browser/resources/settings/boring_page/boring_reading_page.html
+@@ -14,6 +14,16 @@
+         }
+       }
+ 
++      settings-section {
++        --cr-card-backdrop-filter: var(--boring-glass-backdrop);
++        --cr-card-background-color: var(--boring-glass-surface);
++        --cr-card-background-image: var(--boring-glass-sheen);
++        --cr-card-border-radius: 10px;
++        --cr-card-shadow: inset 0 1px 0 var(--boring-glass-specular),
++                          0 0 0 1px var(--boring-glass-line),
++                          var(--boring-glass-shadow);
++      }
++
+       /* These are plain slotted elements inside settings-section, so each
+          one needs the same --cr-section-padding inset that the heading and
+          a real row control (settings-toggle-button, cr-link-row) already
+@@ -28,7 +38,7 @@
+         color: var(--boring-muted);
+         font-size: 13px;
+         margin: 0 0 12px;
+-        padding-block-start: 4px;
++        padding-block-start: 14px;
+         padding-inline: var(--cr-section-padding);
+       }
+ 
+@@ -41,12 +51,14 @@
+       }
+ 
+       .boring-information {
+-        background: var(--boring-soft);
++        background: var(--boring-glass-soft);
++        border: 1px solid var(--boring-glass-line);
+         border-radius: 8px;
++        box-shadow: inset 0 1px 0 var(--boring-glass-specular);
+         color: var(--boring-ink);
+         font-size: 13px;
+         line-height: 1.6;
+-        margin-block-start: 24px;
++        margin-block: 24px 20px;
+         margin-inline: var(--cr-section-padding);
+         padding: 16px 18px;
+       }
+diff --git a/chrome/browser/resources/settings/boring_page/boring_summaries_page.html b/chrome/browser/resources/settings/boring_page/boring_summaries_page.html
+--- a/chrome/browser/resources/settings/boring_page/boring_summaries_page.html
++++ b/chrome/browser/resources/settings/boring_page/boring_summaries_page.html
+@@ -14,6 +14,16 @@
+         }
+       }
+ 
++      settings-section {
++        --cr-card-backdrop-filter: var(--boring-glass-backdrop);
++        --cr-card-background-color: var(--boring-glass-surface);
++        --cr-card-background-image: var(--boring-glass-sheen);
++        --cr-card-border-radius: 10px;
++        --cr-card-shadow: inset 0 1px 0 var(--boring-glass-specular),
++                          0 0 0 1px var(--boring-glass-line),
++                          var(--boring-glass-shadow);
++      }
++
+       /* A plain slotted element inside settings-section needs its own
+          --cr-section-padding inset to line text up with the heading and
+          with a real row control; .cr-row (used for the status row below)
+@@ -25,7 +35,7 @@
+         color: var(--boring-muted);
+         font-size: 13px;
+         margin: 0 0 4px;
+-        padding-block-start: 4px;
++        padding-block-start: 14px;
+         padding-inline: var(--cr-section-padding);
+       }
+ 
+@@ -35,19 +45,21 @@
+       }
+ 
+       .boring-information {
+-        background: var(--boring-soft);
++        background: var(--boring-glass-soft);
++        border: 1px solid var(--boring-glass-line);
+         border-radius: 8px;
++        box-shadow: inset 0 1px 0 var(--boring-glass-specular);
+         color: var(--boring-ink);
+         font-size: 13px;
+         line-height: 1.6;
+-        margin-block-start: 24px;
++        margin-block: 24px 20px;
+         margin-inline: var(--cr-section-padding);
+         padding: 16px 18px;
+       }
+     </style>
+     <settings-section page-title="Page summaries"
+         class="cr-centered-card-container">
+-      <div class="boring-subline">Optional. Only when you ask.</div>
++      <div class="boring-subline">Optional AI summary, only when you ask.</div>
+       <div class="cr-row first">
+         <div class="cr-padded-text flex">Page summaries</div>
+         <div class="cr-secondary-text">
+@@ -55,7 +67,7 @@
+         </div>
+       </div>
+       <cr-button id="setUpButton" on-click="onSetUpClick_">
+-        Set up page summaries
++        Set up AI page summaries
+       </cr-button>
+       <div class="boring-information">
+         [[computeDestinationNote_(providerPref_.value)]]
+diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/browser/resources/settings/page_visibility.ts
+--- a/chrome/browser/resources/settings/page_visibility.ts
++++ b/chrome/browser/resources/settings/page_visibility.ts
+@@ -25,9 +25,8 @@ export interface PageVisibility {
+   // boring: Accounts. Hidden in a guest session (below): nobody is
+   // signed in to anything there.
+   accounts?: boolean;
+-  // boring: our own pages. Left out of the guest-mode overrides below on
+-  // purpose, so Protection, Reading and Page summaries stay reachable even
+-  // in a guest session.
++  // boring: our own pages. Hidden in a guest session (below) to match
++  // settings_menu.html cleanly with no hidden live routes.
+   protection?: boolean;
+   reading?: boolean;
+   summaries?: boolean;
+@@ -74,8 +73,12 @@ function createPageVisibility(): PageVisibility|undefined {
+     people: false,
+     performance: false,
+     privacy: false,
++    // boring: match settings_menu.html in a guest session.
++    protection: false,
++    reading: false,
+     reset: false,
+     safetyHub: false,
++    summaries: false,
+     system: false,
+     yourSavedInfo: false,
+   };
+diff --git a/chrome/browser/resources/settings/people_page/people_page.html.ts b/chrome/browser/resources/settings/people_page/people_page.html.ts
+--- a/chrome/browser/resources/settings/people_page/people_page.html.ts
++++ b/chrome/browser/resources/settings/people_page/people_page.html.ts
+@@ -34,6 +34,7 @@ export function getHtml(this: SettingsPeoplePageElement) {
+           </div>
+           <div class="flex cr-row-gap cr-padded-text text-elide">
+             <span id="profile-name">${this.profileName_}</span>
++            <div class="secondary">Customize profile and theme color</div>
+           </div>
+           <!-- boring: the link rows' arrow, not the filled one. -->
+           <cr-icon-button class="subpage-arrow" iron-icon="cr:chevron-right"
+@@ -73,7 +74,7 @@ export function getHtml(this: SettingsPeoplePageElement) {
+ </if>
+ 
+     <!-- Shared Elements -->
+-    <cr-link-row id="account-subpage-row" class="cr-row first"
++    <cr-link-row id="account-subpage-row" class="cr-row first" no-search
+         @click="${this.onAccountClick_}" .label="${this.primaryAccountName_}"
+         .subLabel="${this.getAccountRowSubtitle_()}"
+         role-description="$i18n{subpageArrowRoleDescription}"
+@@ -85,26 +86,8 @@ export function getHtml(this: SettingsPeoplePageElement) {
+       </div>
+     </cr-link-row>
+ 
+-    <cr-link-row id="sync-setup" label="$i18n{syncAndNonPersonalizedServices}"
+-        .subLabel="${this.getSyncAndNonPersonalizedServicesSubtext_()}"
+-        @click="${this.onSyncClick_}"
+-        role-description="$i18n{subpageArrowRoleDescription}"
+-        ?hidden="${this.shouldHideSyncSetupLinkRow_()}">
+-    </cr-link-row>
+-
+-    <cr-link-row id="google-services" label="$i18n{googleServicesPageTitle}"
+-        @click="${this.onGoogleServicesClick_}"
+-        role-description="$i18n{subpageArrowRoleDescription}"
+-        ?hidden="${!this.shouldHideSyncSetupLinkRow_()}">
+-    </cr-link-row>
+-
+ <if expr="not is_chromeos">
+     ${this.signinAllowed_ ? html`
+-      <cr-link-row id="manage-google-account" label="$i18n{manageGoogleAccount}"
+-          ?hidden="${!this.shouldShowGoogleAccount_}"
+-          @click="${this.onGoogleAccountClick_}" external>
+-      </cr-link-row>
+-
+       <cr-link-row id="edit-profile" label="$i18n{profileNameAndPicture}"
+           @click="${this.onProfileClick_}">
+       </cr-link-row>
+diff --git a/chrome/browser/resources/settings/people_page/people_page_index.html.ts b/chrome/browser/resources/settings/people_page/people_page_index.html.ts
+--- a/chrome/browser/resources/settings/people_page/people_page_index.html.ts
++++ b/chrome/browser/resources/settings/people_page/people_page_index.html.ts
+@@ -14,31 +14,12 @@ export function getHtml(this: SettingsPeoplePageIndexElement) {
+       route-path="${this.routes_.PEOPLE.path}">
+   </settings-people-page>
+ 
+-  <settings-sync-page slot="view" id="sync" data-parent-view-id="parent"
+-      route-path="${this.routes_.SYNC.path}">
+-  </settings-sync-page>
+-
+-  <settings-sync-controls-page slot="view" id="syncControls"
+-      data-parent-view-id="parent"
+-      route-path="${this.routes_.SYNC_ADVANCED.path}">
+-  </settings-sync-controls-page>
+-
+ <if expr="not is_chromeos">
+   <settings-manage-profile slot="view" id="manageProfile"
+       data-parent-view-id="parent"
+       route-path="${this.routes_.MANAGE_PROFILE.path}">
+   </settings-manage-profile>
+ </if>
+-
+-  ${this.replaceSyncPromosWithSignInPromos_ ? html`
+-    <settings-account-page slot="view" id="account" data-parent-view-id="parent"
+-        route-path="${this.routes_.ACCOUNT.path}">
+-    </settings-account-page>
+-    <settings-google-services-page slot="view" id="googleServices"
+-        data-parent-view-id="parent"
+-        route-path="${this.routes_.GOOGLE_SERVICES.path}">
+-    </settings-google-services-page>
+-  ` : ''}
+ </cr-view-manager>
+ <!--_html_template_end_-->`;
+ }
+diff --git a/chrome/browser/resources/settings/people_page/people_page_index.ts b/chrome/browser/resources/settings/people_page/people_page_index.ts
+--- a/chrome/browser/resources/settings/people_page/people_page_index.ts
++++ b/chrome/browser/resources/settings/people_page/people_page_index.ts
+@@ -6,10 +6,8 @@ import 'chrome://resources/cr_elements/cr_view_manager/cr_view_manager.js';
+ import './people_page.js';
+ 
+ import type {CrViewManagerElement} from 'chrome://resources/cr_elements/cr_view_manager/cr_view_manager.js';
+-import {assert} from 'chrome://resources/js/assert.js';
+ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ 
+-import {loadTimeData} from '../i18n_setup.js';
+ import {routes} from '../route.js';
+ import {RouteObserverMixinLit} from '../router.js';
+ import type {Route, SettingsRoutes} from '../router.js';
+@@ -46,13 +44,10 @@ export class SettingsPeoplePageIndexElement extends
+   static override get properties() {
+     return {
+       routes_: {type: Object},
+-      replaceSyncPromosWithSignInPromos_: {type: Boolean},
+     };
+   }
+ 
+   protected accessor routes_: SettingsRoutes = routes;
+-  protected accessor replaceSyncPromosWithSignInPromos_: boolean =
+-      loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos');
+ 
+   override currentRouteChanged(newRoute: Route, oldRoute?: Route) {
+     super.currentRouteChanged(newRoute, oldRoute);
+@@ -71,23 +66,6 @@ export class SettingsPeoplePageIndexElement extends
+           this.$.viewManager.switchView(
+               'parent', 'no-animation', 'no-animation');
+           break;
+-        case routes.SYNC:
+-          this.$.viewManager.switchView('sync', 'no-animation', 'no-animation');
+-          break;
+-        case routes.SYNC_ADVANCED:
+-          this.$.viewManager.switchView(
+-              'syncControls', 'no-animation', 'no-animation');
+-          break;
+-        case routes.ACCOUNT:
+-          assert(this.replaceSyncPromosWithSignInPromos_);
+-          this.$.viewManager.switchView(
+-              'account', 'no-animation', 'no-animation');
+-          break;
+-        case routes.GOOGLE_SERVICES:
+-          assert(this.replaceSyncPromosWithSignInPromos_);
+-          this.$.viewManager.switchView(
+-              'googleServices', 'no-animation', 'no-animation');
+-          break;
+         // <if expr="not is_chromeos">
+         case routes.IMPORT_DATA:
+         case routes.SIGN_OUT:
+diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page_index.html b/chrome/browser/resources/settings/privacy_page/privacy_page_index.html
+--- a/chrome/browser/resources/settings/privacy_page/privacy_page_index.html
++++ b/chrome/browser/resources/settings/privacy_page/privacy_page_index.html
+@@ -15,10 +15,15 @@
+     show-all$="[[shouldShowAll]]">
+ 
+   <template is="dom-if" if="[[showPage_(pageVisibility_.safetyHub)]]">
+-    <template is="dom-if" if="[[renderView_(
+-        routes_.PRIVACY, currentRoute, inSearchMode)]]" update-when-false>
+-      <settings-safety-hub-entry-point slot="view" id="safetyHubEntryPoint">
+-      </settings-safety-hub-entry-point>
++    <!-- boring: Safety Hub entry point is omitted from Privacy; do not stamp
++         it in search mode either, or searching "safety" surfaces a hidden card. -->
++    <template is="dom-if" if="[[!inSearchMode]]">
++      <template is="dom-if" if="[[renderView_(
++          routes_.PRIVACY, currentRoute, false)]]" update-when-false>
++        <settings-safety-hub-entry-point slot="view" id="safetyHubEntryPoint"
++            no-search>
++        </settings-safety-hub-entry-point>
++      </template>
+     </template>
+ 
+     <template is="dom-if" if="[[renderView_(
+diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
+--- a/chrome/browser/resources/settings/route.ts
++++ b/chrome/browser/resources/settings/route.ts
+@@ -148,10 +148,8 @@ function addPrivacyChildRoutes(r: Partial<SettingsRoutes>) {
+  * Add all of the child routes that originate from the people/home route.
+  */
+ function addSharedPeopleRoutes(r: Partial<SettingsRoutes>, parent: Route) {
+-  if (loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos')) {
+-    r.ACCOUNT = parent.createChild('/account');
+-    r.GOOGLE_SERVICES = parent.createChild('/googleServices');
+-  }
++  // boring: Google Sync, Account, and Services routes are removed so they
++  // cannot be navigated directly or leak ghost results into Settings Search.
+   // <if expr="not is_chromeos">
+   r.SIGN_OUT = parent.createChild('/signOut');
+   r.SIGN_OUT.isNavigableDialog = true;
+@@ -159,9 +157,6 @@ function addSharedPeopleRoutes(r: Partial<SettingsRoutes>, parent: Route) {
+   r.IMPORT_DATA.isNavigableDialog = true;
+   r.MANAGE_PROFILE = parent.createChild('/manageProfile');
+   // </if>
+-
+-  r.SYNC = parent.createChild('/syncSetup');
+-  r.SYNC_ADVANCED = r.SYNC.createChild('/syncSetup/advanced');
+ }
+ 
+ /**
+@@ -416,8 +411,10 @@ export let routes: SettingsRoutes = Router.getInstance().getRoutes();
+ // Returns the "effective" route when at chrome://settings/.
+ export function getTopLevelRoute(): Route {
+   if (!loadTimeData.getBoolean('isGuest')) {
+-    return loadTimeData.getString('settingsRefresh2026') !== '' ? routes.BASIC :
+-                                                                  routes.PEOPLE;
++    // boring: Protection is the first sidebar entry, matching the nav order.
++    return routes.PROTECTION ||
++        (loadTimeData.getString('settingsRefresh2026') !== '' ? routes.BASIC :
++                                                                routes.PEOPLE);
+   }
+ 
+   let guestTopLevelRoute = routes.SEARCH;
+diff --git a/chrome/browser/resources/settings/search_page/search_page.html.ts b/chrome/browser/resources/settings/search_page/search_page.html.ts
+--- a/chrome/browser/resources/settings/search_page/search_page.html.ts
++++ b/chrome/browser/resources/settings/search_page/search_page.html.ts
+@@ -94,6 +94,17 @@ export function getHtml(this: SettingsSearchPageElement) {
+           role-description="$i18n{subpageArrowRoleDescription}">
+       </cr-link-row>
+     ` : ''}
++
++    ${!this.isGuest_ ? html`
++      <!-- boring: keep search suggestions reachable after removing the hidden
++           Google Services subpage. -->
++      <settings-toggle-button id="searchSuggestToggle"
++          class="hr"
++          pref-key="search.suggest_enabled"
++          label="$i18n{searchSuggestPref}"
++          sub-label="$i18n{searchSuggestPrefDesc}">
++      </settings-toggle-button>
++    ` : ''}
+   </div>
+ </settings-section>
+ <!--_html_template_end_-->`;
+diff --git a/chrome/browser/resources/settings/search_page/search_page.ts b/chrome/browser/resources/settings/search_page/search_page.ts
+--- a/chrome/browser/resources/settings/search_page/search_page.ts
++++ b/chrome/browser/resources/settings/search_page/search_page.ts
+@@ -15,6 +15,7 @@ import './extension_controlled_message.js';
+ import './search_engine_icon.js';
+ import './search_engine_list_dialog.js';
+ import './search_engine_more_engines_dialog.js';
++import '../controls/settings_toggle_button.js';
+ import '../settings_page/settings_section.js';
+ 
+ import {PrefServiceObserverMixinLit} from '/shared/settings/prefs2/pref_service_observer_mixin_lit.js';
+@@ -90,6 +91,7 @@ export class SettingsSearchPageElement extends SettingsSearchPageElementBase {
+       // Whether the version of the picker with the "More options" entry point
+       // is enabled by feature flags.
+       pickerWithMoreEnginesEnabled_: {type: Boolean},
++      isGuest_: {type: Boolean},
+     };
+   }
+ 
+@@ -104,6 +106,7 @@ export class SettingsSearchPageElement extends SettingsSearchPageElementBase {
+       loadTimeData.getBoolean('searchSettingsUpdate');
+   private accessor pickerWithMoreEnginesEnabled_: boolean =
+       loadTimeData.getBoolean('pickerWithMoreEngines');
++  protected accessor isGuest_: boolean = loadTimeData.getBoolean('isGuest');
+   protected accessor searchPageTitle_: string = '';
+   protected accessor confirmationToastLabel_: string = '';
+ 
+diff --git a/chrome/browser/resources/settings/settings_main/settings_main.html.ts b/chrome/browser/resources/settings/settings_main/settings_main.html.ts
+--- a/chrome/browser/resources/settings/settings_main/settings_main.html.ts
++++ b/chrome/browser/resources/settings/settings_main/settings_main.html.ts
+@@ -9,8 +9,8 @@ import type {SettingsMainElement} from './settings_main.js';
+ export function getHtml(this: SettingsMainElement) {
+   return html`<!--_html_template_start_-->
+ <div id="noSearchResults" ?hidden="${!this.showNoResultsFound_}">
+-  <div>$i18n{searchNoResults}</div>
+-  <div>$i18nRaw{searchNoResultsHelp}</div>
++  <div>No matching settings found.</div>
++  <div>Try a different search term or pick a section from the sidebar.</div>
+ </div>
+ ${this.showManagedHeader_() ? html`
+   <managed-footnote></managed-footnote>
+diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.css b/chrome/browser/resources/settings/settings_menu/settings_menu.css
+--- a/chrome/browser/resources/settings/settings_menu/settings_menu.css
++++ b/chrome/browser/resources/settings/settings_menu/settings_menu.css
+@@ -20,7 +20,7 @@
+   --boring-ink: var(--color-dialog-foreground, #242e2d);
+   --boring-muted: var(--color-label-foreground-secondary, #5d6966);
+   --boring-line: var(--color-bubble-border, #d8ddd7);
+-  --boring-accent: var(--color-sys-primary, #176b5b);
++  --boring-accent: var(--color-sys-primary, #4f46e5);
+   --boring-soft: var(--color-sys-primary-container, #e5f1eb);
+ }
+ 
+@@ -29,7 +29,7 @@
+     --boring-ink: var(--color-dialog-foreground, #e8ede7);
+     --boring-muted: var(--color-label-foreground-secondary, #adb9b2);
+     --boring-line: var(--color-bubble-border, #414e47);
+-    --boring-accent: var(--color-sys-primary, #92d4bb);
++    --boring-accent: var(--color-sys-primary, #9b98ff);
+     --boring-soft: var(--color-sys-primary-container, #273f35);
+   }
+ }
+@@ -102,8 +102,8 @@
+ .cr-nav-menu-item {
+   --cr-nav-menu-item-color: var(--boring-ink);
+   --cr-nav-menu-item-color-selected: var(--boring-accent);
+-  --cr-nav-menu-item-background-color-hover: var(--boring-soft);
+-  --cr-nav-menu-item-background-color-selected: var(--boring-soft);
++  --cr-nav-menu-item-background-color-hover: var(--boring-glass-hover);
++  --cr-nav-menu-item-background-color-selected: var(--boring-glass-soft);
+   border-radius: 9px;
+   border-start-start-radius: 9px;
+   border-start-end-radius: 9px;
+@@ -126,6 +126,8 @@
+ }
+ 
+ .cr-nav-menu-item[selected] {
++  box-shadow: inset 0 0 0 1px var(--boring-glass-line),
++              inset 0 1px 0 var(--boring-glass-specular);
+   font-weight: 600;
+ }
+ 
+@@ -140,6 +142,10 @@
+ }
+ 
+ @media (forced-colors: active) {
++  .cr-nav-menu-item[selected] {
++    box-shadow: none;
++  }
++
+   .cr-nav-menu-item:focus-visible {
+     outline-color: Highlight;
+   }
+diff --git a/chrome/browser/resources/settings/settings_page/settings_section.css b/chrome/browser/resources/settings/settings_page/settings_section.css
+--- a/chrome/browser/resources/settings/settings_page/settings_section.css
++++ b/chrome/browser/resources/settings/settings_page/settings_section.css
+@@ -77,12 +77,13 @@
+  * UI_V1_DEMO_CONTRACT.md. */
+ #header .title {
+   color: var(--cr-primary-text-color);
+-  font-size: 32px;
+-  font-weight: 550;
+-  letter-spacing: -0.045em;
+-  line-height: 1.1;
++  font-family: var(--boring-font-display);
++  font-size: 38px;
++  font-weight: 400;
++  letter-spacing: -0.02em;
++  line-height: 1.08;
+   margin-bottom: 12px;
+-  margin-top: 0;
++  margin-top: -3px;
+   outline: none;
+   padding-bottom: 0;
+   padding-top: 0;
+@@ -97,6 +98,7 @@
+ 
+ @container style(--boring-later-part: 1) {
+   #header .title {
++    font-family: inherit;
+     font-size: 1.2rem;
+     font-weight: 600;
+     letter-spacing: -0.02em;
+@@ -111,7 +113,9 @@
+ }
+ 
+ #card {
++  backdrop-filter: var(--cr-card-backdrop-filter, none);
+   background-color: var(--cr-card-background-color);
++  background-image: var(--cr-card-background-image, none);
+   border-radius: var(--cr-card-border-radius);
+   box-shadow: var(--cr-card-shadow);
+   flex: 1;
+diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chrome/browser/resources/settings/settings_ui/settings_ui.css
+--- a/chrome/browser/resources/settings/settings_ui/settings_ui.css
++++ b/chrome/browser/resources/settings/settings_ui/settings_ui.css
+@@ -181,8 +181,20 @@
+   --cr-search-field-outlined-radius: 7px;
+   --cr-search-field-underline-display: none;
+ 
+-  /* A dialog with no width of its own fits a narrow window. */
++  /* A dialog with no width of its own fits a narrow window. Dialogs, menus,
++   * and native select popups stay 100% solid opaque on the active theme. */
++  --cr-dialog-backdrop-filter: none;
++  --cr-dialog-background-color:
++      var(--color-bubble-background, var(--boring-paper));
++  --cr-dialog-background-image: none;
++  --cr-dialog-border-radius: 12px;
++  --cr-dialog-box-shadow:
++      inset 0 0 0 1px var(--color-bubble-border, var(--boring-line)),
++      var(--boring-glass-popover-shadow);
+   --cr-dialog-width: min(512px, 100vw - 32px);
++  --cr-md-select-option-background-color:
++      var(--color-menu-background, var(--boring-paper));
++  --cr-menu-background-color: var(--color-menu-background, var(--boring-paper));
+ 
+   /* Toolbar (address-bar-styled search), via the cr_toolbar*.css
+    * hooks plus the already-var()-driven background/text/icon colors.
+@@ -192,8 +204,8 @@
+    * heading: the sidebar, the space left of the column, and the 48px
+    * the words are in from the column's edge (#main's 28px plus the 20px
+    * every row and heading adds). */
+-  --cr-toolbar-background-color: var(--boring-surface);
+-  --cr-toolbar-border-bottom: 1px solid var(--boring-line);
++  --cr-toolbar-background-color: var(--boring-glass-surface);
++  --cr-toolbar-border-bottom: 1px solid var(--boring-glass-line);
+   --cr-toolbar-foreground-color: var(--boring-ink);
+   --cr-toolbar-header-display: none;
+   --cr-toolbar-logo-display: none;
+@@ -247,7 +259,12 @@
+ }
+ 
+ cr-toolbar {
++  backdrop-filter: var(--boring-glass-backdrop);
++  background-image: var(--boring-glass-sheen);
++  box-shadow: var(--boring-glass-bar-shadow);
+   min-height: 56px;
++  position: relative;
++  z-index: 2;
+   --cr-toolbar-center-basis: var(--settings-main-basis);
+ }
+ 
+@@ -276,7 +293,9 @@ settings-search-dropdown {
+ #container {
+   /* boring: cui-look-3. The pages sit on the page token, the sidebar on
+    * the surface (screen C10), so a card shows. */
+-  background: var(--color-new-tab-page-background, var(--boring-surface));
++  background-attachment: fixed;
++  background-color: var(--color-new-tab-page-background, var(--boring-surface));
++  background-image: var(--boring-glass-mesh);
+   display: flex;
+   flex: 1;
+   overflow: auto;
+@@ -297,8 +316,11 @@ settings-search-dropdown {
+  * semibold (205px to 209px), which moved the whole page. */
+ #left {
+   /* boring: cui-look-3, see #container. */
+-  background: var(--boring-surface);
+-  border-inline-end: 1px solid var(--boring-line);
++  backdrop-filter: var(--boring-glass-backdrop);
++  background-color: var(--boring-glass-surface);
++  background-image: var(--boring-glass-sheen);
++  border-inline-end: 1px solid var(--boring-glass-line);
++  box-shadow: var(--boring-glass-rail-shadow);
+   box-sizing: border-box;
+   flex: none;
+   /* A column, so the menu gets what the heading leaves of the height and
+@@ -320,9 +342,12 @@ settings-search-dropdown {
+  * accessibility tree to avoid announcing "Settings" twice. */
+ #sidebarHeading {
+   color: var(--boring-ink);
+-  font-size: 16px;
+-  font-weight: 700;
+-  margin: 0 12px 24px;
++  font-family: var(--boring-font-display);
++  font-size: 26px;
++  font-weight: 400;
++  letter-spacing: -0.02em;
++  line-height: 1.08;
++  margin: 0 12px 20px;
+ }
+ 
+ /* The entries always have the sidebar's full inside width, 20px from both
+@@ -399,13 +424,15 @@ settings-search-dropdown {
+   }
+ 
+   #left {
+-    border-bottom: 1px solid var(--boring-line);
++    border-bottom: 1px solid var(--boring-glass-line);
+     border-inline-end: none;
+     height: auto;
+     min-width: 0;
+     padding: 10px 8px 0;
+-    position: static;
++    position: sticky;
++    top: 0;
+     width: 100%;
++    z-index: 1;
+   }
+ 
+   #left settings-menu {
+@@ -423,6 +450,8 @@ settings-search-dropdown {
+  * for the Look (boring_color_mixer.cc, cui-pages), not the field colour. */
+ /* stylelint-disable no-duplicate-selectors */
+ :host {
+-  background: var(--color-new-tab-page-background, var(--boring-surface));
++  background-attachment: fixed;
++  background-color: var(--color-new-tab-page-background, var(--boring-surface));
++  background-image: var(--boring-glass-mesh);
+ }
+ /* stylelint-enable no-duplicate-selectors */
+diff --git a/chrome/browser/resources/settings/settings_vars.css b/chrome/browser/resources/settings/settings_vars.css
+--- a/chrome/browser/resources/settings/settings_vars.css
++++ b/chrome/browser/resources/settings/settings_vars.css
+@@ -24,11 +24,64 @@ html {
+   --boring-line: var(--color-bubble-border, #d8ddd7);
+   /* Field and control edges: 3.45:1 on surface, 3.63:1 on paper. */
+   --boring-field: color-mix(in srgb, var(--boring-ink) 52%, var(--boring-surface, #7d8985));
+-  --boring-accent: var(--color-sys-primary, #176b5b);
++  --boring-accent: var(--color-sys-primary, #4f46e5);
+   --boring-accent-on: var(--color-sys-on-primary, #faf9f6);
+   --boring-soft: var(--color-sys-primary-container, #e5f1eb);
+   --boring-warning: #9e3e24;
+   --boring-warning-soft: #fbebe4;
++  /* boring: editorial-font-webui display serif token. */
++  --boring-font-display: 'Boring Display', 'Sitka Display', Georgia, serif;
++  /* boring: cui-glass-webui frosted glass material tokens (light). */
++  --boring-glass-backdrop: var(--boring-glass-blur, blur(28px) saturate(190%));
++  --boring-glass-backdrop-lg:
++      var(--boring-glass-blur-lg, blur(36px) saturate(200%));
++  --boring-glass-bar-shadow:
++      0 1px 0 rgba(16, 24, 40, 0.06),
++      0 6px 20px -6px rgba(16, 24, 40, 0.08);
++  --boring-glass-elevated:
++      var(--color-boring-glass-elevated, rgba(255, 255, 255, 0.66));
++  --boring-glass-hover: var(--color-boring-glass-hover, rgba(31, 30, 28, 0.06));
++  --boring-glass-line:
++      var(--color-boring-glass-line, rgba(255, 255, 255, 0.65));
++  --boring-glass-mesh:
++      radial-gradient(ellipse 68% 56% at 14% 8%,
++          color-mix(in srgb, var(--boring-accent) 20%, transparent) 0%,
++          color-mix(in srgb, var(--boring-accent) 7%, transparent) 46%,
++          transparent 74%),
++      radial-gradient(ellipse 60% 52% at 86% 14%,
++          var(--boring-glass-mesh-a, rgba(125, 182, 248, 0.22)) 0%,
++          color-mix(in srgb,
++              var(--boring-glass-mesh-a, rgba(125, 182, 248, 0.22)) 38%,
++              transparent) 46%,
++          transparent 72%),
++      radial-gradient(ellipse 56% 48% at 52% 46%,
++          var(--boring-glass-mesh-b, rgba(192, 174, 246, 0.20)) 0%,
++          color-mix(in srgb,
++              var(--boring-glass-mesh-b, rgba(192, 174, 246, 0.20)) 44%,
++              transparent) 48%,
++          transparent 74%),
++      radial-gradient(ellipse 68% 48% at 62% 96%,
++          color-mix(in srgb, var(--boring-accent) 17%, transparent) 0%,
++          transparent 66%);
++  --boring-glass-popover-shadow:
++      0 0 0 1px rgba(16, 24, 40, 0.09),
++      0 4px 12px rgba(16, 24, 40, 0.07),
++      0 18px 44px -8px rgba(16, 24, 40, 0.18);
++  --boring-glass-rail-shadow: 0 0 0 1px rgba(16, 24, 40, 0.06);
++  --boring-glass-shadow:
++      0 0 0 1px rgba(16, 24, 40, 0.07),
++      0 2px 6px rgba(16, 24, 40, 0.05),
++      0 14px 36px -8px rgba(16, 24, 40, 0.12);
++  --boring-glass-sheen:
++      linear-gradient(180deg,
++          rgba(255, 255, 255, 0.34) 0%,
++          rgba(255, 255, 255, 0.08) 18%,
++          transparent 48%);
++  --boring-glass-soft: color-mix(in srgb, var(--boring-soft) 72%, transparent);
++  --boring-glass-specular:
++      var(--color-boring-glass-specular, rgba(255, 255, 255, 0.88));
++  --boring-glass-surface:
++      var(--color-boring-glass-surface, rgba(255, 255, 255, 0.55));
+ 
+   /* Some colors use non-MD colors.  These custom colors are specified by
+    * UX design (bettes@). */
+@@ -39,6 +92,11 @@ html {
+   --iron-icon-height: var(--cr-icon-size);
+   --iron-icon-width: var(--cr-icon-size);
+ 
++  --cr-dialog-background-color:
++      var(--color-bubble-background, var(--boring-paper));
++  --cr-md-select-option-background-color:
++      var(--color-menu-background, var(--boring-paper));
++  --cr-menu-background-color: var(--color-menu-background, var(--boring-paper));
+   --cr-radio-group-item-padding: 0;
+ }
+ 
+@@ -53,11 +111,59 @@ html {
+     --boring-line: var(--color-bubble-border, #414e47);
+     /* 5.28:1 on surface, 4.65:1 on paper. */
+     --boring-field: color-mix(in srgb, var(--boring-ink) 52%, var(--boring-surface, #8b9891));
+-    --boring-accent: var(--color-sys-primary, #92d4bb);
++    --boring-accent: var(--color-sys-primary, #9b98ff);
+     --boring-accent-on: var(--color-sys-on-primary, #092b25);
+     --boring-soft: var(--color-sys-primary-container, #273f35);
+     --boring-warning: #ffb69c;
+     --boring-warning-soft: #412f28;
++    /* boring: cui-glass-webui frosted glass material tokens (dark). */
++    --boring-glass-bar-shadow:
++        0 1px 0 rgba(0, 0, 0, 0.34),
++        0 8px 24px -6px rgba(0, 0, 0, 0.44);
++    --boring-glass-elevated:
++        var(--color-boring-glass-elevated, rgba(32, 32, 30, 0.64));
++    --boring-glass-hover:
++        var(--color-boring-glass-hover, rgba(255, 255, 255, 0.09));
++    --boring-glass-line:
++        var(--color-boring-glass-line, rgba(255, 255, 255, 0.20));
++    --boring-glass-mesh:
++        radial-gradient(ellipse 68% 56% at 14% 8%,
++            color-mix(in srgb, var(--boring-accent) 30%, transparent) 0%,
++            color-mix(in srgb, var(--boring-accent) 12%, transparent) 46%,
++            transparent 74%),
++        radial-gradient(ellipse 60% 52% at 86% 14%,
++            var(--boring-glass-mesh-a, rgba(96, 156, 248, 0.26)) 0%,
++            color-mix(in srgb,
++                var(--boring-glass-mesh-a, rgba(96, 156, 248, 0.26)) 38%,
++                transparent) 46%,
++            transparent 72%),
++        radial-gradient(ellipse 56% 48% at 52% 46%,
++            var(--boring-glass-mesh-b, rgba(154, 134, 238, 0.24)) 0%,
++            color-mix(in srgb,
++                var(--boring-glass-mesh-b, rgba(154, 134, 238, 0.24)) 40%,
++                transparent) 48%,
++            transparent 74%),
++        radial-gradient(ellipse 68% 48% at 62% 96%,
++            color-mix(in srgb, var(--boring-accent) 22%, transparent) 0%,
++            transparent 66%);
++    --boring-glass-popover-shadow:
++        0 0 0 1px rgba(0, 0, 0, 0.42),
++        0 6px 16px rgba(0, 0, 0, 0.40),
++        0 20px 48px -8px rgba(0, 0, 0, 0.62);
++    --boring-glass-rail-shadow: 0 0 0 1px rgba(0, 0, 0, 0.30);
++    --boring-glass-shadow:
++        0 0 0 1px rgba(0, 0, 0, 0.34),
++        0 4px 12px rgba(0, 0, 0, 0.34),
++        0 16px 40px -8px rgba(0, 0, 0, 0.50);
++    --boring-glass-sheen:
++        linear-gradient(180deg,
++            rgba(255, 255, 255, 0.11) 0%,
++            rgba(255, 255, 255, 0.03) 20%,
++            transparent 48%);
++    --boring-glass-specular:
++        var(--color-boring-glass-specular, rgba(255, 255, 255, 0.25));
++    --boring-glass-surface:
++        var(--color-boring-glass-surface, rgba(28, 28, 26, 0.52));
+ 
+     --iron-icon-fill-color: var(--google-grey-500);
+     --settings-error-color: var(--boring-warning);
+@@ -84,3 +190,39 @@ html[settings-refresh-2026] {
+     --color-settings-radio-card-selected: Highlight;
+   }
+ }
++
++@media (prefers-reduced-transparency: reduce),
++       (prefers-contrast: more),
++       (forced-colors: active) {
++  html {
++    --boring-glass-backdrop: none;
++    --boring-glass-backdrop-lg: none;
++    --boring-glass-bar-shadow: none;
++    --boring-glass-elevated: var(--boring-paper);
++    --boring-glass-hover: var(--boring-soft);
++    --boring-glass-line: var(--boring-line);
++    --boring-glass-mesh: none;
++    --boring-glass-popover-shadow: 0 0 0 0 transparent;
++    --boring-glass-rail-shadow: none;
++    --boring-glass-shadow: 0 0 0 0 transparent;
++    --boring-glass-sheen: none;
++    --boring-glass-soft: var(--boring-soft);
++    --boring-glass-specular: transparent;
++    --boring-glass-surface: var(--color-toolbar, var(--boring-paper));
++  }
++}
++
++@container style(--boring-glass: 0) {
++  body {
++    --boring-glass-backdrop: none;
++    --boring-glass-backdrop-lg: none;
++    --boring-glass-bar-shadow: none;
++    --boring-glass-hover: var(--boring-soft);
++    --boring-glass-mesh: none;
++    --boring-glass-popover-shadow: 0 0 0 0 transparent;
++    --boring-glass-rail-shadow: none;
++    --boring-glass-shadow: 0 0 0 0 transparent;
++    --boring-glass-sheen: none;
++    --boring-glass-soft: var(--boring-soft);
++  }
++}
+diff --git a/chrome/browser/resources/side_panel/customize_chrome/app.ts b/chrome/browser/resources/side_panel/customize_chrome/app.ts
+--- a/chrome/browser/resources/side_panel/customize_chrome/app.ts
++++ b/chrome/browser/resources/side_panel/customize_chrome/app.ts
+@@ -199,7 +199,12 @@ export class AppElement extends AppElementBase {
+       return;
+     }
+ 
+-    if (section === CustomizeChromeSection.kToolbar) {
++    // boring: Appearance card is hidden by cui-old-colours.patch, so requests
++    // targeting Appearance (including App Menu -> Customize Boring Browser)
++    // open Toolbar directly instead of the near-empty Overview.
++    if (section === CustomizeChromeSection.kToolbar ||
++        (section === CustomizeChromeSection.kAppearance &&
++         this.toolbarCustomizationEnabled_ && this.isAppearanceHidden_())) {
+       this.openToolbarCustomizationPage();
+       chrome.metricsPrivate.recordUserAction(
+           'Actions.CustomizeToolbarSidePanel' +
+@@ -259,13 +264,22 @@ export class AppElement extends AppElementBase {
+     return this.newTabPageType_ === NewTabPageType.kFirstPartyWebUI;
+   }
+ 
++  private isAppearanceHidden_(): boolean {
++    const appearance = this.shadowRoot.querySelector('#appearance');
++    return !appearance || getComputedStyle(appearance).display === 'none';
++  }
++
+   protected async onBackClick_() {
+     switch (this.page_) {
+       case CustomizeChromePage.CATEGORIES:
+       case CustomizeChromePage.TOOLBAR:
+         this.page_ = CustomizeChromePage.OVERVIEW;
+         await this.updateComplete;
+-        this.$.appearanceElement.focusOnThemeButton();
++        if (this.isAppearanceHidden_()) {
++          this.shadowRoot.querySelector<HTMLElement>('#toolbarButton')?.focus();
++        } else {
++          this.$.appearanceElement.focusOnThemeButton();
++        }
+         break;
+       case CustomizeChromePage.THEMES:
+       case CustomizeChromePage.WALLPAPER_SEARCH:
+@@ -300,7 +314,11 @@ export class AppElement extends AppElementBase {
+   protected async onLocalImageUpload_() {
+     this.page_ = CustomizeChromePage.OVERVIEW;
+     await this.updateComplete;
+-    this.$.appearanceElement.focusOnThemeButton();
++    if (this.isAppearanceHidden_()) {
++      this.shadowRoot.querySelector<HTMLElement>('#toolbarButton')?.focus();
++    } else {
++      this.$.appearanceElement.focusOnThemeButton();
++    }
+   }
+ 
+   protected onWallpaperSearchClick_() {
+diff --git a/chrome/browser/ui/webui/cr_components/theme_color_picker/theme_color_picker_handler.cc b/chrome/browser/ui/webui/cr_components/theme_color_picker/theme_color_picker_handler.cc
+--- a/chrome/browser/ui/webui/cr_components/theme_color_picker/theme_color_picker_handler.cc
++++ b/chrome/browser/ui/webui/cr_components/theme_color_picker/theme_color_picker_handler.cc
+@@ -93,8 +93,9 @@ void ThemeColorPickerHandler::RegisterProfilePrefs(
+ }
+ 
+ void ThemeColorPickerHandler::SetDefaultColor() {
+-  theme_service_->SetUserColor(std::nullopt);
+-  theme_service_->UseDeviceTheme(false);
++  // boring: UseDefaultTheme() cleanly resets kUserColor, is_grayscale2,
++  // follows_system_colors, and extensions.theme.id back to Boring's Look.
++  theme_service_->UseDefaultTheme();
+   MaybeIncrementSeedColorChangeCount();
+ }
+ 
+@@ -155,6 +156,15 @@ void ThemeColorPickerHandler::UpdateTheme() {
+ 
+   auto user_color = theme->follow_device_theme ? native_theme->user_color()
+                                                : theme_service_->GetUserColor();
++  // boring: frame-color.patch registers kUserColor's default as kBoringSeed
++  // (#4f46e5). When the active user_color is Boring's default seed and not
++  // grayscale, treat it as std::nullopt (Default) so fresh profiles and Look
++  // clicks highlight the Default swatch instead of the Eyedropper Custom.
++  constexpr SkColor kBoringSeed = SkColorSetRGB(0x4f, 0x46, 0xe5);
++  if (!theme->follow_device_theme && !theme_service_->GetIsGrayscale() &&
++      user_color.has_value() && *user_color == kBoringSeed) {
++    user_color = std::nullopt;
++  }
+   // If a user has a GM2 theme set they are in a limbo state between the 2 theme
+   // types. We need to get the color of their theme with
+   // GetAutogeneratedThemeColor still until they set a GM3 theme, use the old
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -403,10 +403,9 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+   html_source->AddBoolean("isOSSettings", false);
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+-  bool show_privacy_guide =
+-      base::FeatureList::IsEnabled(features::kPrivacyGuideForceAvailable) ||
+-      (!ShouldDisplayManagedUi(profile) && !profile->IsChild());
+-  html_source->AddBoolean("showPrivacyGuide", show_privacy_guide);
++  // boring: Privacy Guide's entry row is removed and closing /privacy/guide
++  // asserts on #privacyGuideLinkRow. Keep Privacy Guide disabled.
++  html_source->AddBoolean("showPrivacyGuide", false);
+ 
+   html_source->AddBoolean("enableHandTrackingContentSetting",
+ #if BUILDFLAG(ENABLE_VR)
+@@ -505,6 +504,11 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+ 
+   webui::SetupWebUIDataSource(html_source, kSettingsResources,
+                               IDR_SETTINGS_SETTINGS_HTML);
++  // boring: editorial-font-webui. Allow the offline data: woff2 font face
++  // emitted by chrome://theme/colors.css without weakening any other CSP.
++  html_source->OverrideContentSecurityPolicy(
++      network::mojom::CSPDirectiveName::FontSrc,
++      "font-src chrome://resources data: 'self';");
+ 
+ #if !BUILDFLAG(OPTIMIZE_WEBUI)
+   html_source->AddResourcePaths(kSettingsSharedResources);
+diff --git a/chrome/browser/ui/webui/theme_colors_source_manager.cc b/chrome/browser/ui/webui/theme_colors_source_manager.cc
+--- a/chrome/browser/ui/webui/theme_colors_source_manager.cc
++++ b/chrome/browser/ui/webui/theme_colors_source_manager.cc
+@@ -20,6 +20,7 @@
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/webui/theme_source.h"
+ #include "chrome/common/chrome_features.h"
++#include "components/prefs/pref_service.h"  // nogncheck
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_utils.h"
+ #include "third_party/blink/public/mojom/loader/local_resource_loader_config.mojom.h"
+@@ -88,8 +89,24 @@ void ThemeColorsSourceManager::PopulateLocalResourceLoaderConfig(
+   CHECK(theme_service);
+   GURL theme_url(kThemeColorsCssUrl);
+ 
++  // boring: cui-glass-webui. Forward boring.appearance.glass and custom-theme
++  // state to ThemeSource::GenerateColorsCss without modifying theme_source.h
++  // or changing the resource map key.
++  bool boring_glass = !theme_service->GetThemeSupplier() &&
++                      !theme_service->UsingPolicyTheme() &&
++                      !theme_service->UsingAutogeneratedTheme();
++  if (const PrefService* prefs = profile_->GetPrefs();
++      prefs && prefs->FindPreference("boring.appearance.glass")) {
++    boring_glass =
++        boring_glass && prefs->GetBoolean("boring.appearance.glass");
++  }
++  GURL generate_url =
++      boring_glass
++          ? theme_url
++          : GURL("chrome://theme/colors.css?sets=ui,chrome&boring_glass=false");
++
+   std::optional<std::string> css_content = ThemeSource::GenerateColorsCss(
+-      color_provider, theme_url, theme_service->GetIsGrayscale(),
++      color_provider, generate_url, theme_service->GetIsGrayscale(),
+       theme_service->GetIsBaseline());
+ 
+   if (!css_content) {
+diff --git a/chrome/browser/ui/webui/theme_source.cc b/chrome/browser/ui/webui/theme_source.cc
+--- a/chrome/browser/ui/webui/theme_source.cc
++++ b/chrome/browser/ui/webui/theme_source.cc
+@@ -24,6 +24,8 @@
+ #include "chrome/browser/themes/theme_properties.h"       // nogncheck
+ #include "chrome/browser/themes/theme_service.h"          // nogncheck
+ #include "chrome/browser/themes/theme_service_factory.h"  // nogncheck
++#include "components/prefs/pref_service.h"             // nogncheck
++#include "ui/native_theme/native_theme.h"                 // nogncheck
+ #endif
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/color/chrome_color_provider_utils.h"
+@@ -44,6 +46,7 @@
+ #include "ui/base/resource/resource_scale_factor.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/base/webui/web_ui_util.h"
++#include "ui/color/color_id.h"
+ #include "ui/color/color_provider.h"
+ #include "ui/color/color_provider_utils.h"
+ #include "ui/gfx/codec/png_codec.h"
+@@ -85,6 +88,654 @@ bool IsNewTabCssPath(const std::string& path) {
+ }
+ #endif
+ 
++// boring: cui-glass-webui. Derive frosted glass tokens from the active
++// ColorProvider without adding ColorIds to chrome_color_id.h.
++bool IsGlassAllowedBySystem() {
++#if !BUILDFLAG(IS_ANDROID)
++  if (const ui::NativeTheme* native_theme =
++          ui::NativeTheme::GetInstanceForNativeUi()) {
++    if (native_theme->prefers_reduced_transparency() ||
++        native_theme->preferred_contrast() ==
++            ui::NativeTheme::PreferredContrast::kMore ||
++        native_theme->forced_colors() !=
++            ui::ColorProviderKey::ForcedColors::kNone) {
++      return false;
++    }
++  }
++#endif
++  return true;
++}
++
++// boring: editorial-font-webui. Offline OFL-1.1 Instrument Serif Regular
++// (27,440 bytes woff2, archived in boring-core/branding/source/).
++constexpr std::string_view kBoringDisplayFontBase64[] = {
++    "d09GMgABAAAAAGswABEAAAABEXwAAGrLAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGoI4G4GA",
++    "cByKXgZgAIgKCDQJnAwRCAqCvmCCkRsBNgIkA4tkC4V0AAQgBYkyB5ERDIEnG5r2GaDbvqsU",
++    "JgSlN6tyDEe/v92C6eZOuVugFCvQ+GxEDBsHMPM3efb/////C5INGQsOO8Y2XapqVlV9vRC5",
++    "e6KOHIksNQVDenoSRhpazpQgz54oI6cmPrsUqnGJuTX64o4mdzS7w0pUk2vKWRykYV226rsM",
++    "U/SDb4tcsoRQFZBdDpkQLQVNcgCfdKOqar/elEuSUQ7xfDjaKHddUwp5wAk/rBzkeTddzLuZ",
++    "xtcbzOrdLBnfcDW7rRzodfJF7TdVuq+QNofbPI96MFc8YsLe9Bml4Wq4dlHMxZT/vk7YTLnz",
++    "bArL59dJmKObwdCok147IQzCHw2TXld5/T/lrR28qngoqnDtVFmSJPBRu4mfFT5dJb27+qJm",
++    "6VGcwhvX0/zqGXAlJKJQSPwD/HZeVQFn6GZ2twqMXQ9RNdapl3+g57L+3Or0iJmZZVZM9tn6",
++    "kj8BIvXz/Nz+3PsWxQZswFCcI51FpFJlUcIkFyzY2IDBZ8yo3EcwamZiIx/9sxAxakbNKowe",
++    "9qXWa3c/N4PBuu+WxspYH6lwn8Xo10WrpcwKDOXCK8gcs1ghB2hu1QbXu8UtgMFYFQtgYyMW",
++    "BQwYA2QgUYKkGBgJKOonYWGDNo//6vtGBFZjvB9l/bf/fgBQVENYPXuomB0WoXBRqJCEClko",
++    "JIXRWFRIQmFRGsuHO34/F9rSSng3M0iVRCnePIc18Pjd76vNT/cVjGh+gIgCEQhRm3Hebrnl",
++    "vSu6K4rm3O+1pQ4VFZACX5lU9lsFyLChOUrYZk1Q8q2vqK8o89RVX2vmkbVnY4wLId0Pgi28",
++    "rL2q31Z9Xm63f57JtjY1e9GIs4spJiImPBp/jZFCTE/IpdlSrFt9173LGPDdh1U/6bDwyNwu",
++    "msTA/14fCjFAJBT1sS4mNx3d9uciBsQg5imLb/jP59z/73VykjRST50aBSrQOhVNHbilLWJX",
++    "HmJPXGaT/336xjPg6dvvd2dNZjGpmtTaI/1E/JVISIlM65yN/6lzoPBAUcsAWeOue0Bvz1ET",
++    "EUS08FKEp03crwD+efi2/8WBy/fJWOx2KRu3FCxa099ccDcpO2BZJSuDYETtjZ2xZRCqSndp",
++    "TfM2p1tHCBsflFD7OSKL+DA47xycXvLAyBSu4XWuT+62ZH1SQaxyYjZ/i4Cf+B8WMVjL+iSC",
++    "WOsUsQpQzK+FtG14fHnz3ePzI6+VmbnJ17d92B/a5odCgg5Th93GbojafXKvirU1++Uvj9Jq",
++    "ZkLul6xRLKWVa388GIlT1Smc4f8vm37bd7u6UDWSfGjZ/xjxExx/OWR5xnuCJuS4zFXvVfH6",
++    "1etq6KoGOhBbsRvkAdrYCKT/6YSrS0gfyREccvhAYw2DHEH+IabVBNkTg+ZPCsu/mhTP/m/X",
++    "k8JiNYvtcnie/qpX38HGVEDm4scBy6LS/++3OiunUv5wcDDb7jEbDKhF4xz473+Js5l/U2fV",
++    "JIEuzBrHwSr+n/RHa7sLXa2jFa9aUQQZCTzC5at5l3Rvow8W017u/53OQdW1QI+rtI2rUPiP",
++    "1lbZ+7vIHOKPSmoTIi2bJavewtJIEfhqX6pft7XkuNDUhsiYUGNE9jvWfCs/1WLHye1hMGai",
++    "KKaj0Wo7jRD9hDDe687Xg3/nJF4q5ERVRDhRdRxHmSjhM8KImarqSQBUdysUY4H1Miw5r/nZ",
++    "b++PTVf1qq4BEnVABAQW/6+X5fKsE32Z1fSoA00CgT33vwbB2MDbQKuw7hAmhK0nxJsfpJcg",
++    "SIgoyEBxkASDIBnEkHxKiFo5RG8CZLIZkFmWQJaphzTaANlkB2SXfZADjkNanINccBNy2z3I",
++    "A88hnVEARUVOgMsoEyqnHChJFQiuqLz4CZVosByFcGIVCKm/BkbBENkI9SyAL8aLuN8wL/fe",
++    "+MjB4NUxsAtYfefjdOlhOEmloDtUjgwBh/lhIEsWKlqGfPhKV8kQg88LRZ0B9Ih73rnWAOn/",
++    "GZ2Q8bKi7hXExgMrQKYj0+Jmw2iwjeNA4QyZCgYcB4QPVQwIYF4CSThyAEnFTl5QfIo1f3D5",
++    "vcOsxd7MHK83NyeLiyNesT9zGARNDEiiEiwaqulivYyb0ldPRtRBIaxtCHt1EkIKAosN/+aN",
++    "R+J/vssQRxBy/TRoBUhElIX7I26xoyit4stabz1HCKH7S7FJFvrbTFGO/kYZOAhb8OVjA5SD",
++    "tb80bzGUjBCUFJfi334WFPbzxPfwsucpQqiBZejJzxJTdqK7sZpCwZ4O3i3o00x4blQTdhmZ",
++    "MkWMy5MMCzEaNdEtpGxRUnLHGmBdmW+X+g+6CsPD27Dl5UzQATwvgo8dfB4dwqKXoXdyqC6t",
++    "shx2dOeqWTA2ir3GPHg7vgE/TVFTF+J8KkJxoD/uT0KzUA9HX8Qt5UwbVYeZODYGHT404oBw",
++    "RQc6pZjSSg1w1EPe9yDgwt/4OYmosWWOo089kivbZ56ZL5YAwKhkls+5/dBZUN1MJV5yYjOZ",
++    "4ygXmMk022CCiNfsXNVwgiZmoFrHSZoMDPuLrlcA/JtWq9tDQFzfPt3TDl7Tk52yG2ZN1cZ7",
++    "JqVBl/xfOX6D3He3nqsl0fpYQz2qDdVajYOs1eZXMNaD4axZcE6HXKQwnNuFS6fq2YHHhZyt",
++    "w0OuhkXeFCMm79sO90dV3ads4nXbFjZ9+DE9FXndPJzYszqxIp32jTr4j0XstVNIhLTBPpol",
++    "qF4NJzHogS0TO9rGQrObenxIW9Auhfr5UX3VaHn23t+QbFrdvDVGJmMtmyoSjmSRw/ZyZt0T",
++    "lTQlmlN5DQAPSgFW3ZWP+2JUV3fusS1pbTydf/DQamYwTHgPojtVaV4qspdWu5TWku5Dc/mm",
++    "Di3T4+LjfdsQndfWae6jutFQe43THRyVs6OrM71/8ie6IeYeU77zZnPMre/Vri4sK0SHjUrO",
++    "XgoIy2NmqynSy8PZ2YPstpF2+72INjQU1Fxt4LPXl52jWfpywDqhPTWFhDYYZu1hk2lIqnDi",
++    "dtc6Or0l1DCVp3XBUXRrI2uG5eo7FLJNRmie74NMozTQjukbM89Xids7pJ53lZHufFQmBL0O",
++    "9EpN1Q3wjkBYhR011yAZ2+bkl6scbNAyxu/pysr3Z6TdqzJqavJuWN6e1at5XI6SRvp81XWp",
++    "ma9ToO5UQ3E23aubMTQWO04F0F3Gfsw87vgFVrc3xRg47n+BEb5r1RB0d4eRs99uKbdv45iN",
++    "UzGw/jPA+m+AyMlQoUGH9S4R6DPeRfKxtvvdL2ys/0NeqT/Uttye3OrGMRsn0sHGgQJHwXVg",
++    "DU4Vz4arwfngInCpo14BA+s/Qr84ysZxaP138Bf3v4Ibh1uyza5gR/bB3e7sXXC0/gqv8xNv",
++    "6bvS/kpPP0C+52M+40v5BuhOz/bxuYT7A4jnnWIAjTBxMhRJJA0PBRRjoI5JTGMBZhrJU6RE",
++    "Xda7wzw8eHz3ejWerMQY+MoSIvOp8KC0FEY38uRY+dc0lG/MmHmEoIQMRcZIXl2VTa9gIbJ1",
++    "MNhwyc8TcAA7TIj4JkmZDE1SqWHCNoI++abWDzQwwUXKKwnfgpeDfvQUTrdohQ40cKq+HD0x",
++    "0+LFpUpoV2r83Yyj3lqtmxjxTRq0Yvy6UChpCkIEprhjUeYa1DIBZYAqalNei0PlBgMDChgH",
++    "wmIrQ7BwQAxqqE4cOHDgwHGXDbs9SkJEnmDbjBJWqt+UIgmWsgvf4AQ8JKamwgAIYuZSBpME",
++    "Bp6WTB3sxi8NsBWq6eBgsrkAlcDEaFYwB0/GmJxnHvNPhbcyW+GAGNSgXt9khK9dKF0V6YQU",
++    "3AnPjPmOIGFPWQLgCWSgL04vUSa3tCGxMlPhgBjUoM7633wDSBQ6DBgwYASGfs75EiQOQTdQ",
++    "aySAFYPqigSrBKoewJRcc2ZMyzM132wt7UvKx3AGnMOb8Ba8De+gd6WWnTTBBlrl4GERl0KX",
++    "6pOxZkyfZ9a8c2tlnhc2xFh2ZDkgz2qwOvUVTccRbKK62oKaToMyGlrl0e+BCpWqGHYW6Ta+",
++    "LMeby9rtbbnD5q577nvgoUcejycXX19malus7UanR7iCCeXvewVWSEWtjIZWOR29CpWqGHYW",
++    "Qhtf5qu+/4/AeJAhwDWJDZGvRZ4zUaG5gu/gTPHISeRTQTLfEmbne2KcVq1yWbPGLS3NkJXn",
++    "UVTkV1YWsG1bUE1bSF+GEjeTuaxZylKSbGlACEZQDCdIZAqVRmcwWZy79+4/KCwqLiktK6+o",
++    "3LxKrdHq9AajucX59f3zewKoatYwDdtwDX+4DqtNtZWdvUPUJpXJFUqVWqPV6Q1jXCLAIjz1",
++    "OJHU7Nwc8he3ezZFatOhx+zIjeAFEGAIFGZJ73vgoUce5w2d0L84HvP0Ogwmi83h8vgCYWJF",
++    "QEJBw8DCwSMgIiGjoKKhY4RV2Ti4NbsWWNnYOTi5CFFV03znlqpBZzBZbA6XxxdAoUicRGl0",
++    "BpPF5nB5fIFwREsEWISnGieSsjK5sFiyE+XkL7bX2ty60uSqnT6owW5Ym+3JQfFs1sAQAASB",
++    "IVAYHIFEoQlEEplCpdEZTBabw+XxBUKRWCKVyRVKM3NLhmbKkv3GGVekWAlJpZCRK6WgpKJW",
++    "RkOr/Dt0WbCYNJcRMONf9VmOpyEWOTZmE57Ntthqm+12aHbBRW0uaXdZhyuuuua6G2665bY7",
++    "bO66576n7J6N52cKBUEkZGEX+XU4hdOscMHjRkwQBIZAYXAEEoUmEElkCpVGZzBZHC6PLxCK",
++    "zMwtraxt3sgbN3cPTy9vH1+/7//nEgRpOp1OX5WnlkhlcoVSpdZodXqD0WS2WG12h9Pl9nh9",
++    "/guRm3TMgMXh94VGdCUyhRovdKL57Iuvvvnuh59++e2PvxyjawkgONHTL1aS5KSglXGqbbeF",
++    "CdjZi3MXLgEAgYBBQMG8BYeAhIKGgYWDR0BEQkZBRUPHCGtm4+B+cI5Oza6Fjp6BkSnmZmFl",
++    "Y+fg5OLmqXfvKmfvWUBQSLgRRMXEm6BZmgt5BUUlZRVVtat8hhBC+Hg0NjE1m/NsgaVkujy+",
++    "AApFYolUJlcoVWqNVqc3jHGJAIvwlONEUlbmWlgs2dnLyV+lBMVIOA4A7Nh4AM5w7sIlACAQ",
++    "MAgoWOAzAhIKGgYWDh4BEQkZBRUNHSOshY2DS0BIRExCSkZOQRlNaOnoGRiZYp4trGzsHJxc",
++    "3Dz17vE30BqUkLCIqJi4RFJ+WiZZMSevoKikrKKqljrb0NTS1plds0f7GBgaZSxPTM0ytxeW",
++    "pP7w9PL28fXzj5ppdAaTxeZweXyBcERLBFiEpxInkrIya2GxV3HGg79pzez05STf0tzaqnWl",
++    "KVVb32A3nJvtKUCrIDAEChMEKho6BuaFrsBQ4Ki/iqYwYvEJ/hWh0khjYWVj5+Dk4v7coz7f",
++    "ytSfaT85BIaHXHnEyRerQGGKCBQrISElI1dKQUlFrYyGVjm9CpWqGGLcE3VMRhpltDHGGme8",
++    "CSb+fpIAAZ/LBWjAJpttsdU22+3Izl3YZbc99tpnv5NtXmvxn1an54ute4lXXnvjrXfe++Dj",
++    "+PR2id4ytem+wM7JnhmOOHPh+klUqt7X6iO+/P4KtZoJO5OIJMf6iaeeee6Fl17dKFhf6wM0",
++    "TFVVxJhWFgprQFKiVYaEgoaBhYNHQERCRkFFQ8cgICQiJiElI6egpKJmZmFlY+fg5OLm4U+2",
++    "5eQVFJWUVVTVUkdDU0tbp91cT9/AcBudXABgFfLVOWWMXaSyW8U7NIdP6oqwEUjIKKho6BiY",
++    "YXftFDgqmlh8AkJpLKxs7BycXNw8MlMNFLhz78Gj1/uGqpdGTZq1zMldj9SJyUijjDbGWOOM",
++    "N8HETJ53pphqmulmmGmW2eaYa575FlhokcWWZNlkZv+qT+O0VVZbY6111hswaIONNmV4Jrvs",
++    "tsde++zPgXnnoEOaHHbEUcfgpqrW+p5mW61t6eimV/QNDI3e85Y9HvM4O+Hskuvk5u7h6eXt",
++    "4+vnH/WORmcwWWwOl8cXCEe0RIBFeOI4kZSV6QuLvU4wFJPnGQ8a7k7ftTxTCe0bDAIJGQUV",
++    "DR0Dc99pzWSKQmOw4WYzNTgACAJDoDA4AolCh1EWh4/QRBKZQqXRGUwWh8vjC4QicRJNZXKF",
++    "UqXWaHV6I2MT08zavItuadU1Ntked/YOjh/pWQ0AAGAFgBUNOMgpnzl34RIAEAgYBBQs8ISA",
++    "hIKGgYWDR0BEQkZBRUPHmMxgGbsccCMIIRExCSkZOQUlFXU0vZaOnoGRKeZkYWVj5+DkkgGq",
++    "aq3vabbV2paObnqdvoGh0TZ+FlBKBUEQBEEQBIEQQgjhCSGEuHTp0iXGGGOMMcYYIYQQQggh",
++    "hBBaAYyAE0mRn5BKo99UlDMytSiN9cu3lMtcU5SvlcpSTAwDA/2Z2n9sGTlgJ3AgkJBRUNHQ",
++    "MTA3p9yzrKAx2HAz4glEMXEJSSlpGVmSEafDLCwOHyGKJDKFSqMzmKxpZ6fVhccXCEUz/p3Q",
++    "FJlcoUy11BqtTm9kbGKaWZx30S2hOOoYk0yrM3MLy6w7G9vsensHRydnF1dAvnj5naKEUKi0",
++    "fd2gz5ksNifuzOMLEtYisUTq5u7h6eXX3/ZfKiAgAAAAgJUww8LGwS2PjV8wSJIkaRUVdd7d",
++    "ex989Mnn7UsJYWZmZgAAsO7Fd/4GeoMWEn6nNhwnj6SK0sjIyskrKCopq6iqpZ6hMVgcfgoH",
++    "eiZVhkKNVjQxNcu8YmFpZW1ja+fKtZvc/u7c++qb73746Zff/vjr3/i/BKRYuZCinXAQeEMq",
++    "Lr9fUeFndoF3X7L+v5Hv/3YPOMNB+kT4Y2Rg7gZu8TRymoJ7Zv3qcrjdWAjqD9btAUvTJjTA",
++    "GmOjQZP9BE57AdsNeQR/C48gnnQ6H4m3xAfobbCRuv+tYe+pPwSHHJDY4YXwrbZ4EXLCIyfm",
++    "CkhjX4KCDAKrEhEX4hXDqyfaTZ7pBeOdZAZ6yA3UWCMyla8M6UTKxhKIxBqxQWxNLA3SFobT",
++    "bAMzWoF3Ghz7XbjOCE1tM/iCZjhi7Aea4czJnyAvkd+Qf5A7Thd9Ldco4iPxufv7PmgQ0V3t",
++    "xMKJMoAPG5z8cBIAfSDWKRgxEopXVaKT0GwHGxQnD2K+WCxWuGt1yj+EzU6JBusg3Z9ht6uP",
++    "pgTQuXzPrAoyRqIb0B5xgdOHkbhcXIO2BXtLGLtNPOg+5gFkL+3Wrwz9Eb0hXnYYNbridPsT",
++    "eh3Ut4KP7FuvomEYFsL/TOIpwKjqhvEwcVVoUJCm1tYPQmGAP55nqOZjVdh4rAXzMZaMyD2G",
++    "roglifYgOjac6gZMhpmwBpbWnK8OowHY+I3txfZiQ3D45DbsW+xn7C024nTS13KeIt4SH4hP",
++    "vyt/BQUNRhAN0u7UMcCZ+VCbl5M7IIJop0DE8NG4u9LIPRNKGWaVcAUos+EIllNqnBoio9WL",
++    "JdCJT5Qxe4gL3Wb6jbAT9sMR1Kw1JkUdkBvBxwZXQmCgwSJaO0rrR5JtkmESxXGUJUZZpsF0",
++    "m+wz1wHNlmtxk6UHaccO98kp36PCtRiIAfZYiAXPWj7u+Qde1r84rxo87u1JnWW6r0f0HRYN",
++    "YaJw4gRjc0XCJYR7nUHiDzYc8Tj7g7MYYugwzLAeGbL/nEOMLV8hT0WUGL9ivL81cFKtljuj",
++    "iQiTLYEsrWJ1P/+FabkGdI02oLHYqEcPtE+3037k+QTkpIKsOehOXZiixennzzjH1Xm+zHJB",
++    "Gw+X3EQ1xh5z+V9POHvqOTcvfELorHwUoDGhsVjQOXGGbtjLbkREU8Q23Obfr/e9Rj2ZQmie",
++    "TEG0KtHWfrYvA97CkJOQy0nIuxvsrbUdk0GEjjjM3veSAB9Fm8EWmpNkQUrzOqUp36NAhS8V",
++    "qURrVKYaeYw32zwlw47kwHiDHe+cW8zxOn07UDOuSQQ2I/hmBjYrepj9kG/OW1UvMhpS+dRm",
++    "vrbYimub5x6229G/vdM+dAcch51oztQMN8Q85vOYLjh6uhgB2tSzLeenDO6+E3w/ooefD/l+",
++    "tQiGcH9Dh4srrvICrngjxBshPsLNedmprLJw8HkWpPb/35DlG/wa+PQKYCz5y+ilcCk/+gFL",
++    "5VK3NPbDl6alZZneT14OXmYtxZ/OWeYvJUsl5NK0nmEYa+wbO4e4E21ji62LFk+mPdrHEsYV",
++    "OO4fe7bnSLCPQ9xhK09ox0gb+8NvrkUr2Hi2dmLGhG1h3ak2gXX+Ym/LeJrLhIX1i+cOuiKd",
++    "LtFperrMEw00FZNPxyromrLuuxj2ca3+fxuV/oQmSNiENhXTGmCdfmQYq0Ws6eJln5y4Olze",
++    "Z1PPjjDTVEyOO1qVNwfNZ2o8xxBKCjcAkpu0numovQ90ZWEv6unApyPVJuFiGCxlb2nzca1Z",
++    "fHOQKkgoy6kYKs6gONIBhAiuEE+8ng635dOguAmmc2MjWrEXi+fwRfNpT9GLhV3gY08//Tet",
++    "Div2Ysns+AB0htbPjK1bgcW6tvdjTQ7qphU7lmJN0hasPxl7M8uNeMIAfCZpVwSDqhecjdlg",
++    "/w319Bx13VxpT6c2ZdpoO2jDzaavhqw7qjFYa1W1e44U0grSYmhBs7UiwmLVQ1PdeHp+LJKb",
++    "bo9tohV7sXiOZv3NDq7RhHLcelTvu3HSXqivtJ2vdNNa7OnsYsXHvrWVrAE6dKBQdXB6KKSl",
++    "iIdgfz9twlosqS+GEaM1B/nYsqlYsdJxqalfrKNcuZ6b99BNB/QbfHj68Fx1uE3J4Ycfo8qo",
++    "1TQNCUYzGh26cWMOJMZ3OZB4HeyQjv/vBUrDJ5GAu4XqrbG5ntityZoPb9XuZhR44Ln3vnHg",
++    "3P72lXVI/28ifoHc76iqqkFed6rUaZHP548VSHSvalUlCjwjnGgSSSeD3PjfCu9bqzYg2QON",
++    "wedHNbkXeN04iFjp+yjzQh20wAacfcIkIXGKdTv0A/kNFsDS8xYJ7SILt3TG5Mh9dSRIY/G/",
++    "RPCMXrZX4830erwt3uHVbpwV15zgwoOCE1RosGBChxHO1c6zzQ3ItMF8yklgBNI3xNYreluU",
++    "DRnqvQeK9zqq9xy0+gMoO1QLeuJZsOBb8gfcvcUCxk24B7XD/UGKjTiHaQH3q0cjGPGIxfCX",
++    "2RHQwIoI4sB+5+ljyUtSYvXGyUNGpm5K3dS6aXXT62bUzXSz/kZmYFRK6IWXXnntjbfeee+D",
++    "jz7p9NkXX33z3Q8//fLbH385dAGFMCIQCZERBXCRAsIQB8QiM6+JA+fqB0Eap6X1BX+GJ26Z",
++    "vXnOvreQDbAVVcANyAP5BnsRG3B9U8Le6kSKgtjwK4Bgxvx7arX84AJLLk6CJDA6ACHuRKga",
++    "McToWEKaiqGc42TiOG/UxoNhSeTEG/YEFEXpS0qBkRhvkhR7nBmYZlnC5cYx88qrmBDELlvR",
++    "geQNWN0mBE5wJVAbfBxQ+Dqraplfijj/UHV849ZjUgxbXkZyqVMxzdprLMC2RAPCUo3R56ot",
++    "EGSgAbZ4wR4IU792g70gEFDNpbBow/DQfwWpzS1O2Go8eRQC15xvudsISGU8+YvAfYFrwP8H",
++    "8VcZWggvuxKj/3+BxQ+KBJ4DaHM6gBO1YgPQYasIyEtafNvbHSQi8xFkoIksd/z+9dzroCOO",
++    "R0XcIhMkSZE+Q6l5yqwkRWVNrH26D8M4N/cXiaARLMJ1IV2bwdfwz7Ij7CYUCH2EAcJgYbRw",
++    "Z+bj49o1womCRVtnky12O6jJMadiIPeiEydPXWJJWRtaTrLU6bs0/GEYZ+f2AmILwSBcF+K1",
++    "yXwN75RtIV/oJV99oPkjY+lrfc7fa+Pmy82Pvu/9zZvgxz8CXVLKh96BR3+VKwrl0YfUS0oE",
++    "RAk8JgpAO5AraDV2EQ11ImsdXe16D3rU637kGN6IGFHDMdIB42ojdxQPGSmY4y5usqE3/jPQ",
++    "McVmTVRWxaWWXEi6JOXWI1VRyYoupsJGlJ9vdogTNi4PQt789RIsRJgBBkowxDAZcuQroqKm",
++    "o1ddRPISKyq4FkaTTDbDHEsts1wjS2uOvNMuB5z8/0a1OOOCS2657b4HnhZWZuEF6h4/b9ml",
++    "V9mg2CguTyMbWlr+TYuD4hOiwsiYKBhYXPTA1013/fXWR188cVIkSjJIcnnSyRSTkKow1Hlj",
++    "1BllgtHGm2iaReaab4G1VlpltZn2OeygQ45rSuyYq9p1uOKhZo/RjEUwoRuHYwpX0zmbys0s",
++    "7mYTWMzLQj0t4WkeH2Z+6vn6V4AGgdYLskE/K4isE2qzcFtF2i7CNlF2iLZbrL1i7BFvvzRH",
++    "pTpisBMy/SfbaVlaDfe/PGflsipwUanrSlymdJPcNQo3aNhUeqRKDbtaz/3jGZKRxM4p1Jax",
++    "quoanamaZMlTpkmbOmmSyipNpdw9Ze7QusvgSTElZygpU0Zg17ohT7xR/BM4fpYD3It2OvY3",
++    "y/Gx/3LCP2hLSSdxZMCXM7Kdf6F0+TOysszUfZqhnNyReT63yIBUU9l33pMuSEMZ9gRh0oYA",
++    "Y/msIYN48Q0FoDsUZq4v6IBuIiWtbGagdb2bZNyeg7qRcZA78rN5z7q6mJTxzl3P9O1tsxc2",
++    "7+Ktj2jvTtN5MSEt44H13tT11xDvIwQ9jK/yPvJqf3xFHTrw7y159rNPpVGOpiNK29FTcNv8",
++    "FZ/s68q5cnn2NzO/mqwfe+r3hoqu3DFlLZBXroJeSEJ/98IM5c/iDaksTXqM19Wjq4qq4WT2",
++    "3DxkTp1T0mEkPRuYH33Orkj/yGE+c8g0OuWZKKVZl42Ib1rxyF5OeilqDUVgBHLPHShzPVI2",
++    "pSUizvv35a/NG0q2lglFssqlYgTr6ney43dKiXzootj2kVecKLGPf6SohV4nzzZiWnd506KY",
++    "N9C8jKQ7SDQ5ZmsogwqXemIuRpbeiqmANK+WycoZUYUpt/WoAija18bpGZcyrixRMzdkpeHJ",
++    "D6aiV8aEI130qwZp6avIrzOIIER7OHJPGJVEgc7SJoWcIXv53mBaK0zBk/4h/bFYSYNcawDK",
++    "2iEb1mauQ+uIdG+vR+/E26LnQXZU1rXNu5Kuhg4MPiBq52di5Rk2NQV/A4fc4SvklF/EInPi",
++    "jEtVEgWdTChXOodNxe67C1+2Y+X10B7R2pF5Qze+bMQvWweCzmuC+8gGKrm443PdhhCF0hmm",
++    "T5K5VvslOAYRcwIKPuvVdv3JXcufyrPL0fZSU//F76YQUy7kurfRzgkdUJQMjsrFfXutRNs2",
++    "JEjqfiOlqzeaBwsVtr0d6TLFiDZTWo3IFenUv3BBJuWqqKrxyJiaKKoxEPwrlh+a7eVFJU88",
++    "kM8F5HcxFHAJKOjiKOQS0YpLQmGXjCIuC4q6lPZNCPQzUsq/bEdBIJ4jRe7tWyNLvO636tkl",
++    "G+73OyyGBY4wcR1RHF9glGZaOnExq1SCWqPWqQ0qSaWoNJWhUNbmgHa1ony/RH+OAX994E68",
++    "AfVcuA4qgPlgvi1VRQCT7J6MS16WpJ77pO4MRyX1PF5tfdvBVozFdhXT7Cg+MQN52TZ5TK+t",
++    "AC+VbtvGAtrOtrhJiVCDDs1L3l8iYHkry7WSZs28Q6pAi4nqYdLQyekHqYZws21Yn9dIqEru",
++    "4AYqkzlHkCgpESmbPpU/d+2UzIj7LuMONu3rKc1eW7R9myB5P31rkPuZzAlXXbZTalw6KDkD",
++    "2lJHLa0QAqsNlEwxo+BVPhlsnsdDrlfU3ZLZlSXTLNutEiWBHZZxco7cqnrKdGpBmoIzdUKR",
++    "uXPKJpgd6SnLZcSPZEHhTJmM87ITqhwXK0ulgDNN6HRBTFQ9OSIier5knBElzyRwORNuWhYd",
++    "IcZna6ANA4PSJGYoLO3y/pKORXXKNwbmiD0Y6A4TTVSQ5Y8THceAVryjFzpUMvhoUPKg4FPb",
++    "ojowa6BrntJtvdt7SgToKj1VNxn1rXdv0oQgAChf5vYxrrtNi2gt1EKaWUrU7H/BTbe+/cGy",
++    "nLFv8BBsBrfeI7AVJTbh8DqLpT6vDyUGForR2CJvaPoz0MOZ+qjqjW8GCloEWWadOkFVe1zn",
++    "j/J6/oSYBDA2B+ewa7ay7HyoNHlTEU3bqRmAsJ1Anpq89JohVH/Y9Xu2vNlTdPuualK1vSZ7",
++    "Wz5DJcxcZc37ZmnWuKP9PZF3WxAwLokCKHOO1SxHlHefBXrQEkVg6grNPtc4wbyot5hGLZYl",
++    "ktU4wbro4QaHEsCZrSa7CYK9Jod5CeSoyWmC4Kz1LuKQxZUWED+IrKTHp9EKQRcMJIqSvqoS",
++    "QjWG6gg1GGrSVIuhNk11GHcuqnQp5/W9b3ZZ7c2n1gssHsfUO+EuhOogInfU+nF8iEhyLMFD",
++    "EMvANgYOwcQFQsyDmg+T4BgoRWgSmcQmiSFSQ2SGyEeisCgtKovaMI1hWsNX3SXhW7tR+yGl",
++    "5Z53dW9H8c6bqV9bOhQ21ueX1P9QYwQEzfEA6OGA8RfQADjpF8AZjwF2rIEtbwJnvwcYnuNm",
++    "tkxArYT3Ofg4AoTEnGIjvwqIJqftPBbQvp7SRLLq0yG7V5FLfZ/PYFCnbCghchl2rgbRPtHR",
++    "B0o57eiuQQ92AkoLtKpJyWUAHWiraNxAyLxPQ5phpNPUCUg2vKB5dsK3klGQHnXGKtnHDyxy",
++    "tGmAMliIwIoIhM9w24z5FYBQWKAw56RmMRAhCDpRCayHlYgFNpiNWnVzsVWhQ8wwIkcleiwa",
++    "smNc2GRHqK4xCJ9f5szn6+pdLhzghYfLADgRfX37qzGD3qcwq3L8aRoNItFiViwaTkLwANqM",
++    "TkCnZPsQKR/TwDiAI7w4s0kbDXH4FAoXQggmgjCkCEJrTTziqqKihEImMF5umhv3UDCJC2cw",
++    "lAxGChyfhSOIGrAC4TkBpCwKESBdBBFFzRiOthhEoWAYQqW+iQ8c7GDxxqzDakisQW5JOKRl",
++    "q9Z0isA4mvT2cC6Lwi4z7oNUIDnmYN9AIGp7NMv3cSkjd2B43moU8rRL/bslQ5du/W4zv5+J",
++    "9Aa7VVMiqqtU+MnFhGQ5VN/MIRWSAUFNQwkofnBWVlU0c1mIGlKTQZ9AlIsJiR7Qagz6BASv",
++    "aK2itDMgjzdVIKRYqKwAp0164cdhMg5VlVChPS7e9qX8HStqkapGtO2gwpMVQ6eVDigr1pno",
++    "0Q1NOAIKlzqVbclu+6xgxJNTPB1jwownvgKAvLSAKn9GwZQrjQljG2+9yjdAlCzTd8ed2aAQ",
++    "PQqduiAamP+uLn0EAEwYdT5yd94Sqo62tkwQfrsXbSg51Oe7KnTvNgs9FoPCmGX59vIjtWle",
++    "rPWhTBO8yGrnpF64w1WgpM88nr+sKayxOixQL4U7NpMH7jlzWTFgGw1D9fa0dLWdMXCZGEL6",
++    "nCXDjr/Mw3ub3t8fu7hCiGH9PCxy2W2CkALlHNkeVmSomxHhfbetabzXb1wUp2uj/bjDZjSZ",
++    "u8sEd1pPdx8DnYS8o+c7PrNJQ3KjTr2hJ76la6ksJky2BTmYrx4D6qakO6uZ9Lq2+Ui/VM6q",
++    "K/oUFsL6xmjXvkfnja1AWZ81CHngVYg0EtPQg8snRDFjZ5mhFiNnSErr2vL2n4n/RIXc8pdf",
++    "JvTT2GwfZjl15BIUcPssJC8s7Ca92/hntRL+A2AG10kvpHH3TMlGL3Gq/PiMBtV+LEJad2w2",
++    "J5HQHKPn3hkJDK8b1NFJWRwzsmdycC+VO1ciy5W6aHXXlrXiXBWSemiPKlD0M+m6FqEDZ4PL",
++    "wo2jJTbzc30U6bPyTZSh0U6MClWUM2Iv9z2lbFpaQyR6dVsWDc+yViB7kUT+yIy4vRTRROJd",
++    "Eu7Y/J7psFjaYCX86MrXUuo3YueS43dRJDy5a6uEGWrnRtD6dpSIlgNwj/pwX51mWWgQEUEd",
++    "OYBaUmM1yoBjUDk5+O8UIJnEzv7mvTq3UbsVQX4JNWbrbMvvv+K032PGpRADtplh6As7m+z6",
++    "qSwEFMP0DVBgL8/gadccs4ShEaq3xS635jn3nafJ8O9cch7RBq90UfCV3G27x9EOT9es3uPU",
++    "Py1xucHISBTZ/H63ZuUMHRx+nXaQaQ9jIHVk7C/MiYaWPQcsLLuRPORlDUm545vRivPAVpXo",
++    "89jRSFYcTKSklVn0YSTouii2q0HiQutwdAkX2XaKC5vR6K5+VuSWdbbXGhe6srHZRGjZ4esW",
++    "tpc51xWGVDTa25uuYsa/EbFpIho58ozXbuBwuyyPTBQnjQstuRm40eI6Slyz29M2hLFVTwio",
++    "4JKYi/7RMYqFE0OW9adyWbOgcMMbGn5PQWVFgl14xPvQ4tAlnaMct00+iod/3HmcSiNj1O0i",
++    "FMa1lZGYAEFifqPI1/Zhbhsy6D+8l3CK46dKDQhKZK8BOwMAej3qO2ReapxoCSR44YRVP+7o",
++    "ZHBJ5APnTisYxmZMFElsXkMnBmVamg+ki899Mp1V4R8FOBv+2XPYSa6wXSuM9aS1V+NqqC3m",
++    "Vp9XUFSlsQgATjHAOcnOeZNNqd0CZRRMr/MCpd4TFzrrpi7JfTB/Lvmzzmj1zKLzFmBztmVa",
++    "BjAFzZCxiowH17CCO/Ph9S58oyNNrC33vDdbJxmYgal32bPm+mDKydK2fdnwAVXFuiodOJlv",
++    "X85Df6SHHk2elNxe8+9oI3XPwrmrQdImvuALX3q2GwOGAyu5KeymNjbK8U8mF2bxlU45EAes",
++    "U7mjb3nKYLmECods7JyEFmBXzlBlAy1717ePFWpYnO9ed2WTc4XCnOj8NgfGEQI0lSoE2nyn",
++    "gOnl5ZTAXHmQLYPnGzZmdOY3TTZlyLA4qPR6WfVfjPO0AfX7Nn6yim2Q4UdOn8XgNiFGJFqy",
++    "cXmvLozaLcnSyIQ67I1PmwDkkjPXxHORcI4YSIaEn0DJTy3Ogh4t2FVJOeQ2Ja/pHGn01Kan",
++    "cCofoZhEoEQhiTkhXUZNepdJNtvDY3WGRR35SBof14dwJjmXXZcrBdLcADUFtR/+dM4U6tsb",
++    "nZ+gzGeRqMu9qvAU6r+GFIw4hL2wbA9dj3qtkJFW/tdUTXvxKkO5P+U3bqGECv4w3D2vCYzP",
++    "bPqOWDBW5PUpM+0uNu4tfSGXcjo08K5tw8PjM9MbgebUrJGl9uEnlLdlbvL82A6mJ5oxEnIL",
++    "J7UmNc+4dEKC7Dk9J5XShzBYlG9eHVWfltASd67AccaLpRxHtZISPXepchM3+vbNVfnRt1nB",
++    "ZXAoK1/tgyV7nljLYamZMF9lVkWZvsRHPFYzING+0KYm5zfIFrEQMWqHmL4pO6StolMHLhCz",
++    "mfHCSNQ8klh3RcDtiY2+K6UogSZxTXo1sU7JHeEcyIVFFcm38fBYqg+MkzNFcb1atRkkQM4q",
++    "VHUdLxqH0nh1UwkoZ43NONogu0xCQ5JLXMbR6molLOR6/IjTEVEDW2x843buauQ/rBF+lpNz",
++    "GaRYmdcDhUDaVC8MS2vxJPIk709KcVI0ePabuMeoJcZ9FDdz2/pmrk4iZe7e5X3opJTMdut1",
++    "Q4rzASqGZkpB/C/LgMCjn4wMv1xzmwRnICYNzQimyK7ONV3tw9TknAgrYv3CJssSIiR+VI71",
++    "KZiD85p7lSy854lLP1gX8BnrYvrwfz8Ui+kUuy/Dly4lNweHjK5PjK7jmO8+3qH5x8RwKeVB",
++    "pbv0jNve6yHP80AwGFsDoKFXt8NU4WYCyNaUHlKQtSJY7sgVtYe9HZ871UIiyLIxjy4FeB+K",
++    "LAYeZvWGNB73Ub7fPGTVGTUGXJOlMZmMofB0BiAT8y2kF4YXAsl0yZUvU/oiI9AcNAUxufco",
++    "uYW8L8+X23fy8wv/uJiUxnujIyn+fa1K/DeC1v8Y6Qj6i/kk/JNKo41SnX/aoXpLWLd3wjYs",
++    "iHI8Js9toRZwNkydrkkyAchU1UV8GMjynHoaYRN5gMPw4sa5yHxfuxZfWFcCal6yLLo2U4sb",
++    "dzUl0VZkb61BfEsNSsyYROOdZEqbv7LOcEjy6GF6HGfikPaCTExghnvxPnVcIdaH81OzTl0P",
++    "GI1x5lu6PNV0KT97dM3y6isQAzKdxmbNd5qOkPgyNjTMHQMjNQ4euiYe5QM528w55gw4En9v",
++    "dNOLhO2wS3G4XkapWCn80y+UpKP1FzbDVkgsGuayXS84Sp88x6e4YVgj+OaGCZb/LtufqDGm",
++    "XUaklcI79/2RxsCaM1raoaFEEL5BW1kvsWohsMy1Yn1DF3WgxTvqJ68p1n7HHw0dahCgQTy9",
++    "UTzNcEVSHK2aFfHJ9UIpiMUJNO6Cw6WWROWAtcxHzre8Ty3niBPBcPUSB/LRWXiMoh7PmITG",
++    "t5jcmM1ecoFdaDtpq7zoap3WI5YQWjFCr+qc06WQW5mGFOMEhifdjeqaMMzlE5rOhFO9I70Q",
++    "kMNYzAUUEu4jLiNRFRibyKpEqEJilGJdCHFIDfx8xnftXAmvzELYINQl9luVyW0V7p2xOGIb",
++    "dR0XfHge6Hryn3WuzSZNJdhukfsplQ3nuSgXyONOgNtYTpyfWJMt6BPTDcqfiUWXFz/VKX7a",
++    "6qnsqjuXt887i4P5EYvnlqqjEMZcjgcRXund6d8zChsPS2UBQCS/E7j32FUay881B2SQATnf",
++    "wIlXZbMtouItrn6tOD/g95uUQFGD7gcFjj9+PPUkRSQi+oKvWxmTJ97UEfekdP7wJVbnwLKu",
++    "p+RDFuPm287o2qANBQa0nd8JB8oTtKxYppqaxmaQ2XoPmPi0y3rMocot+VTcMiBIU8gXfWdX",
++    "0qfpwbRyCuZlmlcMrpgf3j/Lhr/zKFm/8wN/+8UiKDwVfwlV3pDUeyY8fkZUfiXKe7Fj90hx",
++    "RCKSU1WP4QmkOQI1At8z0tcv579vUOirfTQ7jU2arDN3lPNvWHHbhZS3jFz1GMsXj3bykWaH",
++    "tMv7tLCm37s65KRhqFJAer6QP6rfwy09ZNvq1e10uwbVL7xDAeC9abrSqIualBBFWo9KVocQ",
++    "n+S8yhkrVisFDh4T/cCm0RFnRsz5GfI0i1lZy1eVaXLld+YSSJuOQDgbj7OYtM8GdcT22A5i",
++    "qRNX9SHPo7OSqSH6EZH/VgTi6hDB0X8jEmJh3S09ePM/BTMOiNuq6ZeYFSExfYxq6wCAxQDQ",
++    "8u6jpSAmNZCaGEqBoBvPw1IbV7VyukjkLs7aGY2E4PkNBkT5DIPhoDjqcIpWFUXWR9THdn1/",
++    "5jEGYYxCtOC8NJhsg3lm4P5HZSgFBm88H7WFE7/pkb3mJAhTZrOY4ZtxChKVD9ntqcnSb7lv",
++    "MEynXNebemKQ8owyeCK1p6qLpcWwd8Icrc6lQ50HlQiGg7uYrHIKDJ6stl8hmBjWjSR1hF7o",
++    "qHoTAsL4jKXiovAZGBYG9hqq+RhJL3HFXs3vh+MlXZZM6Var4r0cP1RpZ6bXOM0JJWX65MhV",
++    "CS5/aqrda0yQHuF+IO+w5lbl5fnLXanaX52pXCCjZWzylkkttk2txU7Z6Ky9WMgKKgIrlzKy",
++    "GsWukuFNreqVGVlyVR0tZ6f6xCAldBA7O8uC6QAAkKCFiO1eq4vZE4tTNjY1W9a3FeYmFZVs",
++    "HxwI7Cz0pkPSINXMB0uYDEEABCUjBNZPs2fdjtmh0qA0mqkvJp99jWKfZaFYYhtsmTyDzVK+",
++    "4/5MSOAbbNoCoT6jIohyAIj/GlGJ47ZvB0GE0sUHcieMTdoyqcW+aWpxluT9rLPQHXkO4Z+j",
++    "TS/7Xbu9YqdXtkT7kLhqrT4Ow5R9FAQcfOafSFDgw9/NGjWrQKan2mi7SrzDsLMY9q7NtG3k",
++    "NcZ9WAJRQjQoKRo3rO1cNn/y0uelVI0yzB26QT0onx9cT+fzTixdduevfvBHgP1zj96JqYhk",
++    "1NOoNz/4EqWbpT9g39Cq6VkfZltjEAZ96dkYNDTKWxWCsCEMho/HPp+zsHVnT/ehynnorsk7",
++    "YRjbjcHQieCaxm6qocdtqbdiVyUeK4/pDBphdwwrZEofYgsRCT5kS/DKM/x+0xS3yzMlXaVa",
++    "EvsvYBievM5CWzx/sgkkLeMsrwnrCadL4OT5J5y/l24KDB8/sUwJ0w2kx9WUZp8e0zz9LRMM",
++    "m/NnIGKquNM9JtEzSUeAUb//VcbN4e3EinGcLvEwgG/FMsUdQEiUkmZPcpSRuNJN3chZ9lOY",
++    "qCPsDC8QQvtBxxdm5FXTrggBAIi/wy1lUz00/FrbcVfI64Vo+R1g99WoZG/+/eXKnp71YRkK",
++    "aPKMqdX8hdnZ/K7UmjyDRuM3pNV4JZx7YVq13/iPO2f7jh0529wu37bHWt92FXC/hwIzmqmd",
++    "3KHuL14yKPZgv6JOAsDagPiZHZr+sUtllD/sl5bPS2zKokz9+yESWdNcvm3LQ2n+ISkbn/73",
++    "IyxyeAAqEF9gSKmJ7coab9paX+mMlvI5ueJAkPKlq3THtd/rR3T5Gdt3DGdsmxVCC7tuLtJp",
++    "i8xJ2sJCjcmDYW+J93uc4fbz5V1msFszxvr8mUWuFKkqa+MfXuhcyghhxDAngxVjCrXJGmLE",
++    "fm7GOPD69a/Fvw2GXXeibeyU/pyxKzX+WvWKYqB/B5VoVuWPK/OB9vMR+Zz5/OjnU24C4VPf",
++    "PbW+hP4xDSeAQtZEZsvmrV/LsPfwPwpv55KM/zaax6r0voS0zJqllUDVe+caYtzGhyzg9PIp",
++    "twDq/nezHM5ib4bP706QfmOwAMA+gBH+2d7q8TBpDQOFtV2xn5bqTLYUc/I4mzY93l5lzKgN",
++    "+KLnROXVAyHLqSiYMp7wql1KhUSvMGQ5DRnJjlaLUZs3Rm0GgHwg5jinejy8hIGisduXKPl0",
++    "30adOXOWJe7H1Y8sDq1CYuGL/Z7v2Ozaq4XvyDCOrzAke/K0jr5rNpN/XmqKKtstsk1dq2+K",
++    "s6GjRAA7RBe50yCXJQqh4MAeJh6+9xzvCe/cWQrOBPbsAI2gKzpUTD+EBYiX/LOx8Ew4ABqQ",
++    "6Nepis0jOWCw7gkx4rXnpaRe1noPJhKJhvd02xAJB8dWNguBe/bia4CrjE9P1heFzs/JTwmQ",
++    "POnSvUOn/OO6ZKlv9q8g6wuQ1MbxJoT3MAsSZONIpC5iNLg48PlgSLuz7TsmyFRu2GxZLhtq",
++    "PDc4InxQdcLqjP10k2DGZnf77ssDwlg5FYaCB46jvaLOTUGXm6k8xATDJl2+/wXPgSCstb9y",
++    "0qpWTpta3XeMGJpGgp6//X3vSvUvGeKS2YzlE07w30IQdScNgkL4ISfml90ywsaCi135oV+F",
++    "QhBtJVxLzp5zftSVssfe8OZ23tbmXfwQ2E63i4aAb3XBNybVvsBBRQ+a9fNccs8/M5f26Suo",
++    "oR3AzHzTPJOciCS2vb7QovT3rk/30HsjM2hqaA7gv3lG10r6SkqxL0p4C8qpNaIRuvWZEqbg",
++    "1ANMSviBC7zH2Oelg5ecEFXel59ZRsVflk4D5PlKRYK3NGX3KXSs5l4E5+MFOQg1KooLlL3j",
++    "VU/WyQnUL8dRhJqus/DYezPAp/Wt1LURe45I0unuMzZvorN4KiBb/nHiSfbOizV7KppjOUcZ",
++    "rIaUeo3491d9IERACThdOo3bIp2RlbsjcZxGZ41J50nii8L9MZsB6tKcK/9kFJUxVy0nw6rE",
++    "UHfyU9rwddsgBA1+VX7ubwDG/wROT/tMr3YlSxvT8/TzAu5+o2N+a5250cBn6f5VzU/5ElC6",
++    "TLJmb4FuTqEjUd27nBI8g4LAyjur91IZO6Jq8xsTG5WCH/BMOYgIIKfY6zXvAZSOZFGTJ18/",
++    "d6zbhO058yelnbbjWh/Ppb9PsLXZBWnn4N7JCN/p3vtwR8TJS/7P5r8AxRodnRPr4htyzgBx",
++    "3jRVk9UmH5duipN/k1fDZNc1LSuM2gCFLep931Kat1g94PfJZ2Taodrzt/VadXVjvaYmDuBv",
++    "2Va0J7tbwZfDmmocOvvGr+X5hVR5DNBkpimnZOWopuXYtX5x6PDHG9+eb1vEZrMQCNr5QhgW",
++    "H120VSEt5dH5OAPs+YHOaEoNIMgYCoZRxiDIEuKq1ZEF9GuB/fe/DutJza473sJkBW0NmXuQ",
++    "vid1dLI75cDZ+XF5GrUk3a6QswtvqbogNusig6qnoAdWwuwiWXPt1AirVCPOtCnktHVXQq4O",
++    "M8d48lypWkNmiUKyUSjLslvl2QKBPNtql2VxPxEekwpVFg0r5qfRR98J5ZnySASGBq/bThAp",
++    "oTIXCO5e5F/JiytLcRLHbX51PYxsw/BmNmkNsTzhIxFCnLBuQA0KGsb/Fnbi0zKmOmSnTaM5",
++    "b8rEEuIKi3WZIA6zWEfGl2TL5K751wgf5XmPQ8DbFyNiFoeByG5iV3AniGcvP3r854Y3sYR5",
++    "lMk6zGQOs1hHAH18e+P0csmdeWF61ofrQu/MGFsBiMM3QqTpU+a4WvQVqWt4zvbK0dcpVtfm",
++    "OW829gp6d4Od8Pke88eW7U+PnTa0OBdeYoGQkEEVtAfvuFYlzEv2EsdtVeMbIgBAfRYjORWt",
++    "5mT58ey5sTSfbrC93Kwl8gug+vT24wL5V0AVvrd24aUY7sjnkue1XYdi5NnOEj7zVF2vkERH",
++    "k6xr/pOGITdSpADbfIwGIXc0eHpa2yW+Khgojd2p/nKD473JHdwu4omUTM/6cOJFQO9zxE3L",
++    "yIhry3XqfJkzrm1f1dNyHdLxL38pH//Ly/5uLZrJ89IkExzTe1M3R1olQDiaGZtDk06wz5xb",
++    "r57zuQSgxzUk9dd+oBxf96DyNjSk99d94KH9gKlchrJ5nkRldt9G4dK3lDrj94vdVcTNKNH6",
++    "iMvpAYPhxDXoRWLC90wb0vdFJvVixW5zdAOL3kGM2BLLbsIe5XhbKpuJEO3fVbpT3yPJ+tPP",
++    "AgEHHbYRYh9wq679AC8RL4ShUJUxV20hwaqEUE/yN8QJ2/U9eHe332TZj3UpK49InabYP9h0",
++    "CQN/Of8oRvuH4VZ/78w/HRPDd/s6AZbpzwVIyAQqCqfhrlABt0QqPRKvi3PJk3KcNkbghy4o",
++    "uJmChAeYdMskbgQ9UrBkHF3n11pyvWYpEHWQsFwfGzn7qXYP65R2WexAfeM2CZ8lVKQ6s8QM",
++    "Rn16thGZ/e1jkJfkGIzKzl0c/jcXrS88aP+j3VFtrtbi9tr6AMFx41QE4eII0BU25ZcaCMYn",
++    "YJgVv0i49Y90G/MendieyoURSojXaLcBQwDn9hNRCW3HteBgGKWXUihtanFMzNuLvpE/8gXa",
++    "Hw0E33496Nr8amBDgeMT3wkANC3YX3flxpPcsqDNGASfeDNpZ4GfJ8fkPmxmw3z7EJs3PdaX",
++    "nS/S188dMEkOAqh9+hfzSzY87Wy+DJXZQ1gUad3lw5U9CWk8TkMmI/ecN0ZR98QVdgyxZ6XJ",
++    "jysK0uyarzEIOvn85p30jxIHDJYZRWeWYaL2vcG7dwuXxqcvmltadnDLq17KxtLL7zhlfiKU",
++    "aJ44m2BpgmPep/Mqj+8bPfq1JvdfjvyNTS+i449zS0E4+s3azMovm4p1/q4dH1colKGyfNob",
++    "KumLpdcIJ9/+mzGagpLGGp9sdzdCcu2zV9ISEFWzFhkw0PwZ/bw+faZndLshE1aZX7/o4eE7",
++    "icfpi6XNb/5+HnJiWfCBMABAciIiPrWd34il+wF1emPVy9iqi/nrPN3JYUnE+TRrl+yLZWKv",
++    "ON4+J48zYgOw253eUx3tYBDL6x8+CWizbp+5FqPgzImhQFgScfzV3M4RqG6O27OdsfeUIvPR",
++    "MH4ns4iCICdL+gJkFq+hSdkpTOxmVnVHNmZWKmbF2+3Cuy0VQfIzhrQcp4G2FsT8Sztyz50N",
++    "tL9P46hWZNdytm7XOxourQrQv0CX0nbcIKq1n2tJkdeQaHQ5epi5H4MovWL2G9vr3SxmJ8Ez",
++    "q46i9MrJJbnehMS08pkzWzxCbUp6HI8uJggz6RCXs3mrPL5bZYGNigS2Vi2X24thqxS85BIE",
++    "WTcUFP0X6BbTwqK+VBrjWO5guUSZVag0iLYMgd3nzpFWGmX+EMjPmqPXUBpfdHnItv0skTeH",
++    "tCjXkAz3GNOMOGMsuEuyoua8aIg8+a55I3E2uwpsPXenf7c93//etTTwN8VoSr0eeh+YyP+I",
++    "wfivdQ0PeghFnrLx+Dm+O9FU+DyXgiC4fnYEvUEXttMlXjQu+k+ZCiVT7EJVzr4GqVUj8sfH",
++    "i3MtGqnM4lGuJPI/oUX5A+vz89YPaL8BTIWVcVvHj4/b8uhlMo2p1GxBo2YrTrwqzbR9xw7T",
++    "tjTYFt2uYoC50GrrK8JPlT/T4xj81oMjBHMR8coaWhG8t4RiGhreMG1vxkTbJmeqzqrRZNkg",
++    "TxxCoYdZE71ZPKlzjD8jXtOU357oz2oLDEONYnx01qdP0D94XAuB+G9iqDqcvq/UHZnkaig8",
++    "0SLd/W560WO3fb/EzhcBXLGhNRrFqM3Z6SbdWXVOe2CCTmwhUdVOvaQkWRNbmORIl3iGZHxr",
++    "b7aN0Dsx7CKdSs4wvrowEGHQ2l9taaasx7DT4HJH9VLgKYYpEYSHIEoM63yV50e+bj4Q2V3O",
++    "otAo1O+ObOXyTkvznOVFtY3AM1U8XYmspf68GgCUrK8VyGZEGdWvepoNVLnUDWmZloYqg+0K",
++    "oPPa5TN8fvWqvHkthe97F4VBGwqjGts5dcyavG/kcekm+TibVdXkTYP0mpr6RlW1ruH2+b7V",
++    "ePbolBx8FH+3hvF/cWQYAky/vUIOa+8Aprx4pV+V6qx44wftbQkVGp0mPUcWp3JLZS5VfFrA",
++    "6wfzPKrkCpNRW1igk289f6FYnKc16Rz6+F/00SBbNJTscKfohZ47U8+fL0mdIWY5Z6qKwnsX",
++    "hYGbvFHVi2ltrMn536ni0pPkVckpqlpvWpw+0y6fnjs74/TsOfZfzkj1+vrKUk2FrjKqAWD+",
++    "zGb9zGT8y2L/G5G5emjqwkOXJ0bir1Pe0hhDBOdUTIKmCgLBKbsRnBQ2HZwBNIZl45y5TOZc",
++    "DjUsC2gEZ4RNJ7l6BI2wf3r4Yzo28z8G8xcm+2diNG8uAqxFFoNLgi7vjCB4kHVRgo+TWoIz",
++    "VzNrN4KH7gy5QJ32P3/RGTgKjYOZngLC1JDpQJH937VMZ5bHliT3bqteORUM7cVRLpVTT4Sz",
++    "HpU/ZjH+a/2XNIp3oqyt1UO1QOgMeXn00P7gi9RpL2U6rZGj0DoJD90PmIDj309c4AoB/4GQ",
++    "/5Af/Y4v/Cfm8Xq6gYJffC4iV9nv1ZvO3lrbvvbs3ccp9blAboPt2d2zq7vX3z53i1+aZs8j",
++    "y55d4lAM9OIpKJee9SZX63Oy2MlNN9Z2rz03eZIbpHr7nNbV7etvne0z455+Eln6/KKzmb28",
++    "QXOLh8+MbqdaRZs+MssHvuDrPuUx1uoNXTeovpcHuti2A4pAfl3ABpE5wf66A2SXtggIQTE2",
++    "CI4NgSAMgv7YGTFBTZebPZ7dxM8hETaSbNIMX1qTpCs7O+Qm96mlNhIIkAty0zPvzJwpWf0K",
++    "yIBa3bj0+tMzZOl+TAqSdVnT6cS/l89d/KkbECC/jioAXZ8unotM62j61K5qaVHZP21yvD8/",
++    "g7ucYYiXuUAJcPcyNFey2cx74hMMQbCnfe/Ry39OKrpT+bv+yUmvpgikZWk5p2LU0sxr+2t0",
++    "cE2Umkp7m/yGRvuAmvhusYyPmiuZmEuSif5TEmgjh5vojqUeT/yEYCSFk9sCNR8PDPzzMRcl",
++    "Bkp++Go+quwiATKGZDTeMXQ5QOpi1VzMP/PUyd8jVPT/4ymihMkqIei//E+QiLG+qg+87kVj",
++    "PImd5TWzkpzueoupLVsXNVbr/lsgeXwak0MYlQxXe0piQMcfl5Tn1PF5txPJZLEPodgTf6L7",
++    "FbEmq7DO1Ng4q9Q3q8C5oqZz5uK2ql/QWbMuOBMP76G0zea7Ga5IeTQrWO7jlCpYS+quAIYs",
++    "jdQXl+mbaZVuabzK9UhkYqtbEidfdo+rT8tzCfc1zL3k6kncYikbnqkTHoch7IvH8ebJbfy9",
++    "a/XD1u6kknWvdn559lFRS1+vcn+yZsEYJXzjYb8cCfvK+xgZKoqd9baEu1rgjOUM9PR999HW",
++    "N6rq1FRTYWpoB4YNYxiSFNBoC5PM2qIinTn06YDOEAyLvJdjbDZLaW9T1cp25vS/l4PBzRQU",
++    "CDAJy4Zobl4kO2rzlCnGYm2Cyf3g+coEkUNo8FvTT1oaPv47F1UdyeJ+VfPy51oBJalRIJZ5",
++    "qCM0xliBSJ4ePGJch2UvSqqtTVqUnR2y5O6UHU6VJXLOiB9bop/hdFq2bCen+xPijKnmIpOm",
++    "JsWcUFlsMvJkxiVgSB0dhe11v3dxBYOxheZkUfEgj7fp9zo7jNJD6oBlhvQJmv80XJ0umtiB",
++    "W4+ujSIo3ej0XbZWVygEfwJBYPuzZw2IH+1/tmsnCKG9qVnmOHHj4Q2bClsb3s1NwMFzeQvC",
++    "0NFN3/B4UiWPr2TNjZ3o6gsnk3y6iePAII2NHyznKMLCwNAABJAXEs3EchIAhQbAsDAFp3yI",
++    "isFBStlEnY9EDrdkvNF8g7MQ4G9oTE9PWBgp3IEqNQ9DQkMMj+WwPYwURh54SgVCwIKO3pNd",
++    "Ra9Mb0cBGP4ulBdiI8vaSKRxnFRyCC8UeBuu88XfcjW3j4usYpFVIhFZrCKp7HehRSIRWv/4",
++    "NC7VGqdOtcRp0izquDRr0nNGBHwhvINNAFCidJplTd6Jhb12vAIYz1PqC7+tN5TqghKOvj1A",
++    "8dyDfkBgJUkZbWUAUNlcqaxPPyL0s6v8T4mtLXa3tT0ZluIoHOMMK5XbtST4cbFhVIvY9T2d",
++    "r3tCbHN6XqUN/rtvivaCIrHM4Q0NVkhGXoXIxtzXdKmtzdRIiKPiwMlkNiPU8XM/08CApbPU",
++    "bYw9+uyOabyXhYnZC4F5w+DHqdCWEIJNXkb78RHc4e/ScAs/O/V8j1dtVGYucZnng0VjPgS0",
++    "MXyZJTmBJ/F9wRNwLDHL5J/ejGFVmUGn8eYrEr3Fj+kV17r0qlKVMsarcDHmf3/rN1W2EQKq",
++    "J/j8TCH3AcGqelBBUCfjXFaSwWaWK9c2td8vKObGcNlkrqQzKkY0pfexIevuwGVJ93ruhK2z",
++    "jhdNY939J4pi8pbW9HUd9EtMieaBu08bpRYE90PQsd3Mpt3HIQi3dXxXIO06Fot3Vu74ommu",
++    "mKoTKxcu7O9f2V9bu3L8+Jv8S5HcZTeu6M+U72zFdMnaMPDFTYvxd6eee/zJ8+x5rc4zZ+MX",
++    "nvtlqpz0s7ltYQjUVzm/btkHIWFtuZ29S/zVWhJ2nvEkxykltugrsZzAB2YIVfc+E4nt3Jcx",
++    "76VMcO6eG0kFP9bX9k1+nHgznA6cSvwzx4baGR3bWStni+ZGZ2u1kZgjEjXHfJWZpWXibHzO",
++    "hgMGCP40hbUnRuQYM0Zkj7mB/fwcxlXncLKf8OKtutjTxVz/5f4V4flum4h349Hbq09Pbrgb",
++    "gnhqsWNmcwlxmcm8RBCHzvGHt/td9M2POLwcEiR9l491EkXiaShrRfeEfxqKafnpYcUN//A7",
++    "YgULpcUj6EkWbWzWha6uVn1ZnwWnxqKsfVZ3+PIRgT8UGIKHDoIenP44QPen75tRt2ryjCGM",
++    "jg393npVXdG9riLWiOt754x9C4pL6F5R9PXJvWRLyHbtiEVhxdAfSuUfQwoYjd2R7dJu1ahH",
++    "VcpRtXpEqRp54PM5P/Zexj8aWySJlx8h2H+T4Oxv7xZ9DhFHcO9rrjEG9cUnuWchCMUc/vSq",
++    "SCamcc7HaKXppw+0LTx0OZ+BP0t+TmMMcSbZuKWeMwcV0EX+ne3wcjJ5ag5XMlMs+ZUFH4Ep",
++    "ffXP6Wwfm3l4QweE+Y1dd6NuiqLgSaqV+xVOMbeQymbs+DDw2ZPXyhCxr0AItBXJhbsaeDVP",
++    "r8JqVHoJvpcJW9byEHcVngJ+tkxcGwsahLK9nHZZJeGNLekfAV8XpLYnN4WAcwrwFNJDREOH",
++    "POqMoFHpJdy9lMnLhCxruUVFeiq9LaMgSFzq7OMrOTkker2wIdhP7TUrn5m288qp9pJp8FIc",
++    "L5vpRe3Uh0njFT/IkCJ0RT1MKZy4VPjAlxnjulvnQONUOjQwI1wlxqpAtE77DSXUpfBKEV4i",
++    "yctIfKkip5XYFh/KqOdgWUUURamlltPTbVpUYVV9xEWbflx328z/Crt0wfLgQ0VCVLfIq4m9",
++    "0iAvkedlDL5UxbJWbvQS8wOxQkLV6JNaOd9GKE2Za2lBUmvrSZ+j3KRXn6RXZNJreKrOB9Ks",
++    "istAavzBaM9dfoRH/T+o/sgrkfwXssNK7X9WJoT6NftTdiKZ5heajPwEqP4J/XEm0jsAHGaU",
++    "PFVkwItzwr4VUP2KVyL5G6Q3BGR7Ae1fWcW6lqH+F8qvDya9iVYg/yCgfAEgeSkgHTCRfQAg",
++    "NP7ZyuIhd9O+BLvTtxdlFD/XJtPd77Rl9X/Uzgnm6M3Bi1vC/852eeSXgOoAdA8H02zXAeTH",
++    "QvlXSOYesmNQegTaTab5jVqQ/wGqTzDdf3UG+a+h+jD0/2C6tdOFantrieKF4tR4KTsDqHcB",
++    "yrmHZCcgOx2lpyi1O1ZdrIXxUnG+cHu+us4zBUv54jbxdnaPhIHMDD34kR/lUf4Jkv8x2RE9",
++    "RX4MVH9h0lvrBXLg1V7llV7iZV7rK3yZNHnnyvWdvjN1zvH9HfFXaAVU3+aVSH4O6ZUAGWhp",
++    "f7aL+tUYzULDf1ag/IZg0ptVos5tnXaPGhJ3AsIc73FG1zogCWX5dpnzq7QZLY4dC/7/Ti9P",
++    "VFSfFJD5W0rlMfcBQMmnEXYNKC1YSsB2L9m8anNCigw5pShRoaYMDVr0PjNU8R677J/Lvpyr",
++    "S/3Fx3zwxZrXP4+X/UJP9Wm+cLnS4fxhiy9UgMWTjkIvrgGwdz5NBH13NQ3iTqfjnJM5RCZp",
++    "kuVjq6eTryPaZUcWTXAcQdOwgTfc6GO/yYhbOh3PesWiyem4E81ODYRM0ibW6JAMf107Lf0/",
++    "0TTgq7zyQk82EcBfrngmz443+P7dkh6/QNSgfxg8/x54PO/h/j8ZUm5TT9X0P5Ujs89ZwWFJ",
++    "JXRcRoZCtQC+ZKCxmEk0la3DlYapgR8vAZi+3pIaQ4jNQKYSmjFs8oogwQB91Iwx9pyeh9xL",
++    "05zTTqrFTAEmTmoghFvaOYtZrUyzaFZ7wfmPEM3eJpwlzxGPRxrwaZs77BBtTq84p9YQLEDc",
++    "pKYFDZF2HrC0HfCI1IxXRKA0wKMqYZwlML7GjGEAhToL9rbho5UKreTNHRZGxiQJ2BNKVedl",
++    "i1B590i7AH7eZ/+D9gHSlvBHcICvraBBvw7iCDqZSFnYUjqJidMy5QriTuUrayeaRCNaJrmK",
++    "0dJnZ/4qVcYghWrtMCkDjaWVEy28Pdd3GQbsAXRZSYhnXmJ8sRoWjTwCKCgr4AMjGjD+6rUj",
++    "+TrzMNd3eNhnJ1tYSysFWBAJ5UDngtaV8JWNdNjtrZh830qIrao1xo3Rds/xynFrjzCTVSfY",
++    "2BgRUM6pNUXtNbFNNK3JbDG1tngYCi6QSxx1KolDxaHCULZDhfgJfEJmZRdFTmFt9wTvKxZw",
++    "+Iz3UCnoUnRtwtGF+9FCpVJ+g/b1hPqyPJH69ZUYD4TIakRbDe5V/cZDsVOadLRipbVjPaq9",
++    "vuOFKAioihtHysMGjK0x4I68Er2KyIZtN6GNvgDEC6ySqZydfFiOssEnrH/cJW6ox3H/1Z1F",
++    "kEGRKC2ABEG4IVKvkHhxoPgBsO93MzRoz6t0PrpegSK5RAS4hd8gn10ywyWTBLJjXipAKtSW",
++    "UwlGI/+iIY/ckF+cP1n//2Pw09GOj6F3t75yQ+AzzH4jUv1WSPIFmZt8o0dG5VbyziiPFTNe",
++    "IPd3ZOLKokn4xwV0e3W0nI76vdbrvsiMxb5rIXqFl01+cXRLhiC6ln6SBHdcSlh4sVBISLXt",
++    "6W1+a2s5FqONQQKr8zSQlwVf+q/gKKPnWkSe+UCRFd8lSClkkGl2EZD5wzid4V3uIbn5/KEg",
++    "pHg0KuLCQhSAv/FcZFuCinRxJcIumO3vssJuy5NPrEIqFfq2LvNd7JGPrFNDHLHVUdt6zgx4",
++    "Dr+t+3fnT+DUQHcgDsx281iLnNPAszGYYJwNpB+EkRsAAVWZLbWs/tEsz81NQqGHFF+JnF4D",
++    "40rE6d5OHjLTmLcYkCDmAu16bxemD1SrTENbK5EwyVf0YbboOgO9rnqnB7+WSOszSRaffVU1",
++    "1DqWpgwifDeDTw23aeYF7U46zbZKqI3BEQ6XLVxPJC6NEifx444JCtR+8zgJJf32lb+5At3f",
++    "XT3ePJ4c7k667ddz7KSIA2xqHZd4Talwn5ZuEwKtVSij6ooT//qHvTw3/YSY+LcVNgMSbjhA",
++    "Aaj1wOHLMmrrMbTIPlPAa6gVSCBRVYqGGfo2y9UX6TSrwsbgGEdTQ0pJyOxLKEHNYhRNG8gS",
++    "rghBFW2sJWxFBmkK8i/sRkbgR278IWY/QsyWF6lWxj4OQBMNrlJip4xcBhAQvveTOnNTr2x/",
++    "fxegN31xTZJ8ROCg+X+ackGkxKQOOr+SqxXBFyNdHu7canawV0CyZUk0+yS2KHKnDHqlMWVW",
++    "rZhhFm2Z4CR5A67x1c+/x4AUCjiJmzwrcMPd8vKaj+J6XClXZeqaQguH5+H0GIKAXxHO8ZWS",
++    "EWFXzJ6X+WUWUnZ72NuaUxsbatjBoKwW+LkdPo4E/wW5/ZJavmAeZUM3Rla22iIW2nkYY9PF",
++    "dMH2j1jV/0Dvh7uOacK1rqc0Gb9m+8/GB5ODodlpnfs8pCz0bWJqU8MII4VoWzAIuuGeCtx+",
++    "HlAh11Q0tDHYwDpq1RUqCUU+jnAI4Hab7Q5FK2VIzfr6uX1WRQRXlFAc/SsSzOUhR6HB/lt2",
++    "LS4iuwWpXOzO/hQZQbSJzW72jgUBeHAlM5ljEv8h3bjlA6VvgqZjc6+/V6uW0rUeJPTQmx7F",
++    "+etIPBjOSgpK844mCT1O2UwXgkap4/yrqKL97FXWwL+BcYl0knWJT5wOzCqKeZkdTW1oorlQ",
++    "3V/1XME/+7li1BJB+gV3GPtJdvWQiRaTwVsZJbOERb7cMrloqKGKSAR6yJFrvByUXLszkI4C",
++    "CrXw5P/tm1IbDCQuBYBsfPnhtN5v5DeO3iTRaMEN/F9YkYE26MfQU5l/X56d7k467XUSeejd",
++    "59lUXSDGYIG5TiDwbXHYy2I+HuQ28yxwwQXOj6QcRcE8O+GajXvshmC1n/zpNImjMPBsYKIn",
++    "/mWaJiHml5CohVQoY8MzOt3+Yna8FIErOfkOpYFrEVNvkYLHPGoa25mBqIrWA+Usf4Bka5z3",
++    "06AiPmVfRWtfvXI0L5cglTrr59A3VSFSHoeOZeooovhYYoYvV8D4Q1IpIW3sVK9YIr3ORXrc",
++    "mCa7OohoIT+nZOLaovOL2zDGjYoWMZ10WpAmB9ODgdkad8bb5eqAcsbB7HqfqBmGonGBAKOZ",
++    "YcroQ5AomZuZjVC0OdpDZHH4ICENU46tRW1naTW20nOwGdvAhvfR7FRl5bYJba4iksws0aLP",
++    "BgWZX6lJaot2c9UVczP9p5IPkehR5tLSevpbLojfQwiirfuGFI30ScR5mZS57WGEEezsRb9G",
++    "bdRotfksd9jKFfdj8xiqSFWliq7l6JCiI2k0XNRsb7gcLVuNY5vHvq2UzF1bx4oBBopMr0w4",
++    "IyLm0S1NT0NWEIW9a6usaOg7FtJ7YQUrFZxjtinnxzxPwhqd3jOZh3z5UtqErJd7+e2jX5Kx",
++    "uf0NgVO+NhTErFhJqD2nldaEd1rRO4OGAuZyYcxizk8Wl8vLvZ3hfDTvNPe1LouGkiKeEo73",
++    "MLhuOF9BjPHejVrfpNyXijFGYbYmh4JMcY28cGtZIWW2yErtiKbDpqFSIktY4l55guOyiH9D",
++    "YMZl9Y9leW76OEDqqimKVAZbHPTy2PQQ9EsKxBtDuLYwrbrLu4zs3kKFxpH7E7YD4AJ5aihN",
++    "n+ephF7EVcQhBPj3nCAh3O1vga8UgY3e+qMI6fU8P5ZNX5t3xcN865vN1TlBuMsWiTeu4+sL",
++    "06f0LOlk4NnEyO6s4npT7DkewNLr2DU91XFaGg4dHEdcipN+xLCfatl+7UYpfbeVJ4j7pjNb",
++    "S02U4i/sDNSxVIYfObzVjkeLhkERhT66EkAMDtdZSV4tkyPWS7zZWZGXz5f7A7Narsswqngd",
++    "jzk1Ywc4lzoEmbPE06rDIB2aB0cJ0dfHNQBsrRYNyBZDa16X5zgHQ4c8w8xubc+4TQC89Bjj",
++    "1LLWcpacjqIeN/aJ/yjDzkMAPmDjrU2RU9toQWuepYvk0GS26pWMQxIdsSgiHIc8aOjtC3i5",
++    "M8OSLykVSSG63XYfYiWah7mWvuI6qr5S0StULjY1pHp1fl/fh66emknmCYsC10JWd3AKqXAr",
++    "gDAguBBhebI7qNKRPRu5F1WrQuq0jh+1QTqZJb4LtlGRMdYNQEKLLC5qyhg14qVNhSwLWfQa",
++    "SBSZ+dyrGvMM7+N7ygMPm5TFFur3XyVzBYUBBMhfKqt3D0nA1sEihhzerW29Yn4CKqW/dyGz",
++    "W/mNWrS281apjSyNAlMvT65u6zVcODbhgaRC+7HydMsYhJR1KmXKF8cWWCDU89AeRaZHGoMZ",
++    "m6v54KfGhp4Uo+R6ntLQdwhCJRm4SP67DUZA4NH0Ce4cKYFbbAuZ7kFiD78YLtEL09nyd4vU",
++    "tVEN4WoFa0834aRJIOec1PcuKrawVduyHH0oFpu+SdbNsOm43ZhGJXAr5pinmZIkCMzwvZed",
++    "DoJYtNtal6Z0LXCAJfd+28SN5pN66jx7SCRI4E6lcqFULIraii663VJXXnkyIb5GAxRlKplU",
++    "6g1a/uDX+jZShRcuyUs0OOYndXvEzj4TJw78BOWF8zjwHIK09vqi6oAhTWIsquq+/WDFA9EY",
++    "rbZMrydpm6n5yDlPiLyG72IR9swXZrg4QSq05veuLbu0JrzK8sg/TV3tcVWXE9VJat7SK6Oa",
++    "F2nwaNXB1RRUKipavUc1sWXJkNVuIVm4VA+pNM/arM9fy1ff1aXM60L8/Mn+tHmqSica0DS3",
++    "eWq3cYy5jYeWb9k8a7V0qWLVKsCAVTlbjQKqNa0WTYuImj9364M+aG+nPx/MO+3Xc1tqxq81",
++    "E+aQYpFjrSd4lVZqfStOV4mOKF6RKLcVTy1vK9JxenWr7m5DQMv93emwn3hm6hoehz6oo75O",
++    "K65G0KJVx0jQkhbeYCFdmJWN0aTWcBLJ1CZLF+cLuHx1fndxd7jc2xmYzfrYiVTeFLXhDGcI",
++    "nZ9mztlzy6fEjqRU6M+C9xHIvKimzNNV5F2rsMj33gF98tE7X7z3xc3l6dHetNtaxqaqV3EO",
++    "qXgbbw3/iVPOQiZLV3mqRFH64L2n9Nkn7331wVd31+cns93pqNdZp7I4OvhdvBPYa2kJI3Qc",
++    "BrJf6B1c5JJ7uyyOyuZSbzzcXVc3hFLFR/iwNbRfOWoKvwMZhRTRLFnyXpGhWau0lcg4Ja3Y",
++    "xywHGs9uR96ixLZq4Gib8cDs1I+u5htdYI5O89+ujqmjWbrnFsnWWv2tNbL9x/BrFqXLejum",
++    "qWh3WyE9renDHym4+fXWDOtt8qveqm19s9kkDSIed5Vw4o07jJ77b56dblcu+mzb59Pbs9uD",
++    "hdltvW6/b59sZWROI6O8S4gaji16ZtJrEpObbp55xQv8PqNA8jOGTMgSlXEgN7H/BN+dhNPQ",
++    "t/BF8yzJniOgG0HsHgpOznBwgqSwsY5n367Pg2MSD48TBEZ8P2/9wqaCCzRNKyR0xTM13ASP",
++    "r2UGrvOi2kDl/l1Xgn1FSqRH0yfkkA3qcf4PlEdthkSyQ2DJEO4LX+PeSiyhcrEvcAlmBShw",
++    "TStvgyu6Az0m0afjJTuPL89hRcN+wEVFA3WIdJgUjIQgy5Y6hjIdzHTKW4PddWZLZU+OY0tZ",
++    "AUrXEwf5bkzn3E2rBwxtwCoou17EZdd6Ofzw7coyxLShOhRmWAMVLfaW77a2MIgjvi8PEEML",
++    "7oc3pcxPUqrj37gPlgADj59mI9jQ/ynRpznIZ6QW+VQexfRVXVmzBDkAI4QNUEtmuJv6cwNz",
++    "v30E4NEFAb+EYnPY9HnUr4iX+ZmhwgPP3p71LNSDXpwcvY7XzwCfx4juqPmsGqCljLAENvpM",
++    "NWUJ7BnBskl+jbs/D2qVKRFdYWl3sl2kL11BymertV5pZBNTRxLJMaEhp9MLgoLOZdJcQSLq",
++    "0hbbvB9bmbKIAqO8y8Zzvz/Jp3JljXjaFQII9+LvAA5OBBCepIFZEYDFXOEtXWfiNoNNfFuj",
++    "/vNZYuJQ5iWBPaaj1OOViccL/qmH4xGWi51pucio64Bb3KIjCPaWdpqKcZ4EjXiUfCQzDIsk",
++    "u0RRuHUmh5WNcRgvj83kDxxxOTT9NQ9N9QqvzdXqBqjd2L6Pb1CmcnHo2rpUMsutxcrEvfs+",
++    "erRneiBThD4FyQ6NU5dzCKMiy9x3rlfCpX2R+IyMunJ/SndaokNGHtWZdEYCn5DIgcpmVImA",
++    "XxT5r/WnrSlEoci1fD4pyzQimVbiEVe6qjNIr/F/qONKfu3oShBCXBAQ4kokIeKezFTzGHA3",
++    "HnVtIhGIL9DVYxUVND7uEOleZqwBLJMgx6PhOLxsEW0fWyVhjeq36gQu1jFLG5fu9cDACQAC",
++    "kJGSmEGpdZKYRx2d0v+Svopo1TaMJV7skIlIqgya57FRuwSMty915Llc8hg2C0s/MpB1sSGY",
++    "BltfySXkrtnHNnb9mfw6mtrghPPDT99R+vAcG3VMI6YNsDjbikMLH2vHVJruKaN6aaWDlHt6",
++    "x7UOKDjYmYKW8+npzqnZbZzO/z6F4NQm0jrBxCrBiCa4wjsVMzvYTihBWdT5Gejs7vxuOe93",
++    "MyVBNMX09vEyBAcnvrelQD975fAAv8hqlIb4IrsDzXHb5I8qKdepK4rVhscqFdpG5sjaCmOM",
++    "40R+s98tYOlcyOqVfWO26u0BQgjaSkDOqJU209V8rahBqIIaT6dcxyW4D9Nxr/N6zmP1W/oo",
++    "GnZKt/SFGntBkKoCD+QJlw41lILaa1rVk4DaupW2q8bdhCZooYf7yyJvv3n/3sN7r71czKyz",
++    "E/5I31Umvp+UeX04ZKr984cBt6/ttqvzleyKLKqPnRfrE6k5re6ZIEz32SLrEjC8wfEm4tWD",
++    "4of3FUCV7yvfXV+dnizn0zF9l8prIpuFbJD0dv/lhakywyTSsJSwYjH5PKYqwQJ/CvIU+aku",
++    "NJi+8yVP3O3bv/Qa8VUEt65UhoW5zmajU9q3A78yAcnn5kJs3DaOjaxuyEKmN8ebAXB7jezf",
++    "JNayFBw3iDth/OX/FbEfkyAv9oLu7uFVMHgcyidUNCExgBlx1TzTcafVVFnCYmQb3UAk+95H",
++    "FGkZWBezRj57Mjjt9AIhH2pB+zTGfGWen7/mQs92282XY51NzjinnoPWzHS+xaV7+OC1k67C",
++    "+45L0QNZoiZWgaZ7vkFYO3fr1al6x41mo8rSPJMP0vIZbq5ePj862H82MOvEPlqTxaauKQft",
++    "I/u34iE1kzVtJR+05nZr0I4E4y0iMy4ZEfs7hWQLOj5c7O/tjIet+jg0dVUWeRQUeAyt4xVe",
++    "8uKGrI6Z5f1BzHQIBB8U+n8dn/eD0sIQQrDrJZSb/vYp+E4G6gbS4RAvKoTRHe5xj2RQSoZ/",
++    "eOhHILNGw4EIhY0N3/ZeQlcplm4s/aRMf3S3cNFP+isQ9Gagx6RkrzCuSSLjA5eGWpTaIk+W",
++    "ZE190tZJiggDnMAAiL1mE5MEbrQzFq0QGqE0ZtcdaJdAn25APi+f7ksdPp1/7A0qpeVfIXhT",
++    "hLLFKkqeTIVj583Xkfm8zV/qdcUowZB6nZefjWExX531KTJastJ3cEyiRQqHtfqzfpl4rtsA",
++    "31dyXy2oHcdU41Kw99rWXUWdXCw7c7DhazkeXR4gZyfLFwcvnu2OFuNFr3Pu81j9TA9rhWek",
++    "u7GUABhoWgRxkbldEhGD0+ZDvbSHcgeONEnh//uQ/qiRtExVM5tbSV1KRB1woBO0t07iv6UP",
++    "SmE1q+SyBPa29hUO2GnEsA0BFB+RlTZOJmiFmOkyXKz5yNcchZHvXCNrktSGDS56zB/hqUko",
++    "fPEaMPL9FWU1gzNIM+kiCN4Q7d8hgcIUTsjqVn796nbFLbKGL4yGju3xOLvBPeZ7EAICx79o",
++    "OXfNif07wSFeAn548M9bwI+u/jvG8+b3cl88ALbAAIH/z8Yus5gFepgIGX8K6eGjmKHzGw/S",
++    "gvFd7AFuT4m+wtBwP6edQf1fcUAQreDjSn5avZ19BJ7NI5+EQGWegFv20UdCwlogRO73DHU0",
++    "Yg8vzp8yEXpT0Q1cQhOCgYuvtBV6B4eatV/BwNd48Llja89szMMmH7weOzO+4A6cL5VF+NKk",
++    "fJc7hFwej2IXCFrKa0gg8Beumge+Yx6nlmJ7b+K8gOYhjmcX8G9IYaypaeYiorf22VV0Gqfc",
++    "PbT45upJw9DyQB0tclkI2r5EDTykmbeyw1ifnNkxglJxrDlQazgvtMzan/4Qpwhg4Etuxfwm",
++    "5sxkRvRqyqxaQmZ8QQXOl8oM/OwthKPOR9sHLnW7TPgIm44y2jiNW+67nu6zx/3JLyGoiU+t",
++    "RF3m5ydyZrwmU/UBRhMjZn7r4i7t4lWfbrYDnPbrIt0RPHuGiLyTSFVqcbwWJqQDrRvcCakz",
++    "Dq8QoH3AHMaReoPcHNJ0rNZonMTSqwJKJaqKzSn/6LE2E5ZszsgpI+cvI2uEODIoiiHslTEa",
++    "7JXBYyYaO+GQgN90vVcqEYJjHlOHpPvDYKlvMD9Kr9AGbWAwwDgo1kFObbFzxbTLgMkmWDgB",
++    "YCTgonBpuJR4MbhEbZcKXMQHWyl016qKklGtEydNkOgXXY7hNFsNqBD6HoBADzcFxQwkmIjY",
++    "AuDpR1lAQMAeuxHQCh3Ap4BfhQidY3gtvlxFSPVtFUlwplVkdelXUQQ2uorGeZBVdH4ThZjL",
++    "x7KKJWBaVjnlM5a+gC1y7X0FEcBR62cpqtUYo5aOVrk6QqGClQglJJ6gLDGEgTFP1DKpghtS",
++    "WJ5wTkJDKAdvNb2giiQxNVY+s9pLUSGRrFJYzTA8WpAgWrpowkQp8ML1VqsSpKIkdek6+jNq",
++    "71jv4ljug2nzYpUUaoUIFLxPxMiSXVias+WP3Dn0R552ZErl+WzESKeJBkJ9LrQlpqEwjFUX",
++    "rpPC4COT2ICA8KNG6S+CerhSbzG0NMmRapXuWyJYoIG6KUNFkVbDNDDF+PBiRXKkyVVN3RWs",
++    "+oilM+UnxlKoPJi68VH7hsC81euMUaOMJmZiyE2MEWj0GRibSHQyy9AO4OLauVEtUG2p8gCN",
++    "fBEUuB9JlORxlQjuhFY1oaLSodao612WV1hG49llFRpECzOyoV/WJuEDWQtZNWkhEYWR5jor",
++    "Y0qVrDGqx3EEa0aTDPfKDNEZV0TMSGV2pEadWGBgIR64hph2dXNkS5eRkRArM7pkrM7Cxm9q",
++    "zgT4P3Y9HDjV+TAi4CylXZEQGVR2W8xfgL+66E9RoJdXURENRMqiwzkXYsDFmIgFvfXxIyfE",
++    "hr5RoF+4Npe0++VyLtH0FxhdUIyImJ4IFhIrdhyaugnV4Qqta3UvyhJ77BXmnXARcYsuRmQ8",
++    "dr/zji8qQUIDXM/fDeVuFpAkaTIDRSdPkTKVGLHeFOh4QeLSeF6IVLpC06tQSV94CQyqrJMm",
++    "nSOA+xZpkNdFFQyD1TRALWMD/VN0ZkMM9bPYUgwrXoZb6ow0qgSmEksqWWYpskqVXVrpDfJU",
++    "juENbkhDjW6YXGOMM97YMsq03gT75HlPbERZZZcjv+Ge+VOuOQrKS6zQxEaYbIpJ5VdQYUWK",
++    "FFdcSZKkSki8TeZYctJKvUiRMlXqytKkrTxd+iqqrCpD1dX0T7UZq8vUyEY1ujGNbVzjm9DE",
++    "JjW5KU1tWtOb0cxmNdtqa3DxuHHngc9TN915IZrDBUcPAjuQWPjY4LRZnFC4SujD5nG23wHJ",
++    "mFhkSsVLdMb/DjqkyWHbbNfsFDIGX3SzzTTPXPNNIzcdtflmqMf2wUdHCHnrSSEJjbUFLWxR",
++    "i1vS0pZl7t/qW15Dja1oZassdE+KBR667bG77rvD5oFHv3RA5QATZLGjf5neZDUbeOA6rOaq",
++    "roNmsSHcCDhHJ6JNDoHr0CYPXIhoK2gptmJNrHU+d0u9uI3Wks6fw9mu/A+bM70+651Wo1fM",
++    "RTAEHkdIh7Iac0ij4+rjwT7sLUetTLTBp9IZ2xYsQ2wiGKLz1OrztSGChSO/Rq3J84Dv+TPp",
++    "MoHccyhW6coWu1ZWVN0r+aHKauZWvwGzRTenu5Y2f8HR+v+UzbULG6Hj31pajpSrASTVdhbd",
++    "fW/RPcm44t6qBWD/Z7UYiFCNu4UfYa+GItbEz+eICppV0H+d4G2W80FGN5hOUF2XyUiQH5KA",
++    "JVjawCGdOuBQT3jjjjVd0XUHNYIvkEA4oYDIA4c0GteMxViMhdidVk+XpO60+t19dz+qP/SP",
++    "n53YonBQ+0JkIMhgniFX49RNjXzXLICfRkQ4qEhzpfaVqjZBJgHptdnPiXRLhAD/3s6l4Nw2",
++    "BPm4b0SRudQCm1wZKqFbqKtE+0I2qzrmRjuyFVA1qda/JtpksGnLRppYA6ujAcxzVIEMWcew",
++    "FnXTrlzk3EUWrr+TrDemGdBlH/MvRoCs0/Xr+t2sDf4HeZOgvgKN2vL9EP6HrOvZvyEOWdrm",
++    "dP5gJaxB+l9rnRdsgj9pw6FWut7cP24r+tGwSOxiNGvBf2kL/f7YMNhNNiIxPVKWCQz7Cedu",
++    "F+5DaOHNiX7uwhne7APqFd7igYL6XPW8lUVDjH4pj7Il7QrvIRIhTIfobpj33YAAV/rkhxZf",
++    "P+5N/F/4LVK7RK1HaND3gys96v7m8qzXMdpkaKWkWbV9EN/PdYBNQew+74Jd72/agjdX6f+F",
++    "rN4CqbcAAAA=",
++};
++
++void AppendBoringDisplayFontFace(std::string& css_string) {
++  css_string.append(
++      "@font-face{font-family:'Boring Display';font-style:normal;"
++      "font-weight:400;font-display:swap;"
++      "src:url(data:font/woff2;base64,");
++  for (std::string_view chunk : kBoringDisplayFontBase64) {
++    css_string.append(chunk);
++  }
++  css_string.append(") format('woff2');}");
++}
++
++void AppendBoringGlassCss(const ui::ColorProvider& color_provider,
++                          bool boring_glass,
++                          bool is_grayscale,
++                          std::string& css_string) {
++  const SkColor toolbar = color_provider.GetColor(kColorToolbar);
++  const SkColor paper = color_provider.GetColor(ui::kColorDialogBackground);
++  const SkColor line = color_provider.GetColor(kColorToolbarSeparator);
++  const SkColor ink = color_provider.GetColor(kColorToolbarText);
++  const SkColor primary = color_provider.GetColor(ui::kColorSysPrimary);
++  const bool dark = color_utils::IsDark(toolbar);
++
++  auto append_color = [&](std::string_view name, SkColor color) {
++    css_string.append(name);
++    css_string.push_back(':');
++    ui::FastAppendCssHexColor(color, css_string);
++    css_string.push_back(';');
++  };
++
++  auto wrap_hue = [](double h) {
++    while (h < 0.0) {
++      h += 1.0;
++    }
++    while (h >= 1.0) {
++      h -= 1.0;
++    }
++    return h;
++  };
++
++  const SkColor primary_rgb = SkColorSetA(primary, SK_AlphaOPAQUE);
++  constexpr SkColor kBoringIndigoLight = SkColorSetRGB(0x4f, 0x46, 0xe5);
++  constexpr SkColor kBoringIndigoDark = SkColorSetRGB(0x9b, 0x98, 0xff);
++  color_utils::HSL primary_hsl;
++  color_utils::SkColorToHSL(primary_rgb, &primary_hsl);
++
++  SkColor mesh_a;
++  SkColor mesh_b;
++  if (is_grayscale || primary_hsl.s < 0.12) {
++    mesh_a = dark ? SkColorSetARGB(0x33, 0x8E, 0x96, 0xA4)
++                  : SkColorSetARGB(0x2E, 0xB8, 0xBE, 0xC6);
++    mesh_b = dark ? SkColorSetARGB(0x2E, 0xA2, 0xA6, 0xB0)
++                  : SkColorSetARGB(0x29, 0xC8, 0xCA, 0xCE);
++  } else if (primary_rgb == kBoringIndigoLight ||
++             primary_rgb == kBoringIndigoDark) {
++    mesh_a = dark ? SkColorSetARGB(0x42, 0x60, 0x9C, 0xF8)
++                  : SkColorSetARGB(0x38, 0x7D, 0xB6, 0xF8);
++    mesh_b = dark ? SkColorSetARGB(0x3D, 0x9A, 0x86, 0xEE)
++                  : SkColorSetARGB(0x33, 0xC0, 0xAE, 0xF6);
++  } else {
++    const color_utils::HSL hsl_a{
++        wrap_hue(primary_hsl.h - 18.0 / 360.0),
++        std::clamp(primary_hsl.s * (dark ? 0.82 : 0.85), 0.45,
++                   dark ? 0.78 : 0.80),
++        dark ? 0.62 : 0.72};
++    const color_utils::HSL hsl_b{
++        wrap_hue(primary_hsl.h + 22.0 / 360.0),
++        std::clamp(primary_hsl.s * (dark ? 0.76 : 0.78), 0.42,
++                   dark ? 0.72 : 0.74),
++        dark ? 0.66 : 0.78};
++    mesh_a = color_utils::HSLToSkColor(hsl_a, dark ? 0x42 : 0x38);
++    mesh_b = color_utils::HSLToSkColor(hsl_b, dark ? 0x3D : 0x33);
++  }
++
++  css_string.append(
++      "--boring-font-display:'Boring Display','Sitka Display',Georgia,serif;");
++  append_color("--boring-glass-mesh-a", mesh_a);
++  append_color("--boring-glass-mesh-b", mesh_b);
++
++  if (boring_glass) {
++    css_string.append(
++        "--boring-glass:1;"
++        "--boring-glass-blur:blur(28px) saturate(190%);"
++        "--boring-glass-blur-lg:blur(36px) saturate(200%);"
++        "--boring-glass-blur-sm:blur(18px) saturate(175%);");
++    append_color("--color-boring-glass-surface",
++                 SkColorSetA(toolbar, dark ? 0x85 : 0x8C));
++    append_color("--color-boring-glass-elevated",
++                 SkColorSetA(paper, dark ? 0xA3 : 0xA8));
++    append_color("--color-boring-glass-hover",
++                 SkColorSetA(dark ? SK_ColorWHITE : ink, dark ? 0x18 : 0x10));
++    append_color("--color-boring-glass-specular",
++                 SkColorSetA(SK_ColorWHITE, dark ? 0x40 : 0xE0));
++    append_color("--color-boring-glass-line",
++                 SkColorSetA(SK_ColorWHITE, dark ? 0x33 : 0xA6));
++  } else {
++    css_string.append(
++        "--boring-glass:0;"
++        "--boring-glass-blur:none;"
++        "--boring-glass-blur-lg:none;"
++        "--boring-glass-blur-sm:none;");
++    append_color("--color-boring-glass-surface", toolbar);
++    append_color("--color-boring-glass-elevated", paper);
++    append_color("--color-boring-glass-hover",
++                 SkColorSetA(dark ? SK_ColorWHITE : ink, dark ? 0x16 : 0x0F));
++    append_color("--color-boring-glass-specular", SK_ColorTRANSPARENT);
++    append_color("--color-boring-glass-line", line);
++  }
++}
++
++std::optional<std::string> GenerateColorsCssInternal(
++    const ui::ColorProvider& color_provider,
++    const GURL& url,
++    bool is_grayscale,
++    bool is_baseline,
++    bool boring_glass);
++
+ }  // namespace
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+@@ -301,6 +952,24 @@ std::optional<std::string> ThemeSource::GenerateColorsCss(
+     const GURL& url,
+     bool is_grayscale,
+     bool is_baseline) {
++  bool boring_glass = IsGlassAllowedBySystem();
++  std::string glass_param;
++  if (net::GetValueForKeyInQuery(url, "boring_glass", &glass_param) &&
++      base::EqualsCaseInsensitiveASCII(glass_param, "false")) {
++    boring_glass = false;
++  }
++  return GenerateColorsCssInternal(color_provider, url, is_grayscale,
++                                   is_baseline, boring_glass);
++}
++
++namespace {
++
++std::optional<std::string> GenerateColorsCssInternal(
++    const ui::ColorProvider& color_provider,
++    const GURL& url,
++    bool is_grayscale,
++    bool is_baseline,
++    bool boring_glass) {
+   auto get_bool_param = [&](std::string_view key) {
+     std::string value;
+     return net::GetValueForKeyInQuery(url, key, &value) &&
+@@ -367,7 +1036,7 @@ std::optional<std::string> ThemeSource::GenerateColorsCss(
+ 
+     // Generate the CSS. Pre-calculate selector and theme info.
+     std::string css_string;
+-    css_string.reserve(75000);
++    css_string.reserve(115000);
+ 
+     if (shadow_host) {
+       css_string.append(":host{");
+@@ -381,6 +1050,8 @@ std::optional<std::string> ThemeSource::GenerateColorsCss(
+       css_string.append("--user-color-source:baseline-default;");
+     }
+ 
++    AppendBoringGlassCss(color_provider, boring_glass, is_grayscale, css_string);
++
+     for (const auto& def : definitions) {
+       if (!std::ranges::contains(color_id_sets, def.name)) {
+         continue;
+@@ -410,6 +1081,9 @@ std::optional<std::string> ThemeSource::GenerateColorsCss(
+     }
+ 
+     css_string.push_back('}');
++    if (!shadow_host) {
++      AppendBoringDisplayFontFace(css_string);
++    }
+     return css_string;
+   }
+ 
+@@ -481,8 +1155,9 @@ std::optional<std::string> ThemeSource::GenerateColorsCss(
+   // Reserve memory to reduce reallocations. 75KB is a reasonable heuristic for
+   // a full theme dump, minimizing string resizing during the loop.
+   std::string css_string;
+-  css_string.reserve(75000);
++  css_string.reserve(115000);
+   css_string.append(css_header);
++  AppendBoringGlassCss(color_provider, boring_glass, is_grayscale, css_string);
+ 
+   for (const auto& def : definitions) {
+     if (!std::ranges::contains(color_id_sets, def.name)) {
+@@ -506,9 +1181,14 @@ std::optional<std::string> ThemeSource::GenerateColorsCss(
+   }
+ 
+   css_string.push_back('}');
++  if (!shadow_host) {
++    AppendBoringDisplayFontFace(css_string);
++  }
+   return css_string;
+ }
+ 
++}  // namespace
++
+ void ThemeSource::SendColorsCss(
+     const GURL& url,
+     const content::WebContents::Getter& wc_getter,
+@@ -523,17 +1203,28 @@ void ThemeSource::SendColorsCss(
+ 
+   bool is_grayscale = false;
+   bool is_baseline = true;
++  bool boring_glass = IsGlassAllowedBySystem();
+ #if !BUILDFLAG(IS_ANDROID)
+   if (Profile* profile = GetProfileForRequest(wc_getter)) {
+     const auto* theme_service =
+         ThemeServiceFactory::GetForProfile(profile->GetOriginalProfile());
+     is_grayscale = theme_service->GetIsGrayscale();
+     is_baseline = theme_service->GetIsBaseline();
++    if (theme_service->GetThemeSupplier() ||
++        theme_service->UsingPolicyTheme() ||
++        theme_service->UsingAutogeneratedTheme()) {
++      boring_glass = false;
++    }
++    if (const PrefService* prefs = profile->GetPrefs();
++        prefs && prefs->FindPreference("boring.appearance.glass")) {
++      boring_glass =
++          boring_glass && prefs->GetBoolean("boring.appearance.glass");
++    }
+   }
+ #endif
+ 
+-  std::optional<std::string> css_content =
+-      GenerateColorsCss(color_provider, url, is_grayscale, is_baseline);
++  std::optional<std::string> css_content = GenerateColorsCssInternal(
++      color_provider, url, is_grayscale, is_baseline, boring_glass);
+ 
+   if (!css_content) {
+     std::move(callback).Run(nullptr);
+diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_dropdown.css b/ui/webui/resources/cr_components/searchbox/searchbox_dropdown.css
+--- a/ui/webui/resources/cr_components/searchbox/searchbox_dropdown.css
++++ b/ui/webui/resources/cr_components/searchbox/searchbox_dropdown.css
+@@ -32,6 +32,22 @@
+   }
+ }
+ 
++/* boring: cui-glass-webui. Let the native compositor blur behind the
++ * omnibox popup show through when translucent surfaces are on. */
++@container style(--boring-glass: 1) {
++  :host-context(omnibox-popup-app) #content {
++    background-color: transparent;
++  }
++}
++
++@media (prefers-reduced-transparency: reduce),
++       (prefers-contrast: more),
++       (forced-colors: active) {
++  :host-context(omnibox-popup-app) #content {
++    background-color: var(--color-searchbox-results-background);
++  }
++}
++
+ .matches {
+   display: contents;
+ }
+diff --git a/ui/webui/resources/cr_elements/cr_dialog/cr_dialog.css b/ui/webui/resources/cr_elements/cr_dialog/cr_dialog.css
+--- a/ui/webui/resources/cr_elements/cr_dialog/cr_dialog.css
++++ b/ui/webui/resources/cr_elements/cr_dialog/cr_dialog.css
+@@ -12,12 +12,16 @@
+  * #css_wrapper_metadata_end */
+ 
+ dialog {
+-  background-color: var(--cr-dialog-background-color, white);
++  backdrop-filter: var(--cr-dialog-backdrop-filter, none);
++  background-color: var(--cr-dialog-background-color,
++      var(--color-bubble-background, white));
++  background-image: var(--cr-dialog-background-image, none);
+   border: 0;
+   border-radius: var(--cr-dialog-border-radius, 8px);
+   bottom: 50%;
+-  box-shadow: 0 0 16px rgba(0, 0, 0, 0.12),
+-              0 16px 16px rgba(0, 0, 0, 0.24);
++  box-shadow: var(--cr-dialog-box-shadow,
++      0 0 16px rgba(0, 0, 0, 0.12),
++      0 16px 16px rgba(0, 0, 0, 0.24));
+   color: inherit;
+   line-height: 20px;
+   max-height: initial;
+@@ -32,11 +36,12 @@ dialog {
+ @media (prefers-color-scheme: dark) {
+   dialog {
+     background-color: var(--cr-dialog-background-color,
+-        var(--google-grey-900));
++        var(--color-bubble-background, var(--google-grey-900)));
+     /* Note: the colors in linear-gradient() are intentionally the same to
+      * add a 4% white layer on top of the fully opaque background-color. */
+-    background-image: linear-gradient(rgba(255, 255, 255, .04),
+-                                      rgba(255, 255, 255, .04));
++    background-image: var(--cr-dialog-background-image,
++        linear-gradient(rgba(255, 255, 255, .04),
++                        rgba(255, 255, 255, .04)));
+   }
+ }
+ 
+diff --git a/ui/webui/resources/cr_elements/md_select_lit.css b/ui/webui/resources/cr_elements/md_select_lit.css
+--- a/ui/webui/resources/cr_elements/md_select_lit.css
++++ b/ui/webui/resources/cr_elements/md_select_lit.css
+@@ -11,7 +11,9 @@
+ .md-select {
+   --md-arrow-width: 7px;
+   --md-select-bg-color: var(--cr-md-select-background-color, transparent);
+-  --md-select-option-bg-color: white;
++  --md-select-option-bg-color: var(
++      --cr-md-select-option-background-color,
++      var(--color-menu-background, white));
+   --md-select-side-padding: 10px;
+   --md-select-text-color: inherit;
+ 
+@@ -44,19 +46,23 @@
+ 
+ @media (prefers-color-scheme: dark) {
+   .md-select {
+-    --md-select-option-bg-color: var(--google-grey-900-white-4-percent);
++    --md-select-option-bg-color: var(
++        --cr-md-select-option-background-color,
++        var(--color-menu-background, var(--google-grey-900-white-4-percent)));
+     background-image: url(chrome://resources/images/dark/arrow_down.svg);
+   }
+ }
+ 
+ .md-select:hover {
+-  background-color: var(--color-comboxbox-ink-drop-hovered,
+-      var(--cr-hover-on-subtle-background-color));
++  background-color: var(--color-combobox-ink-drop-hovered,
++      var(--color-comboxbox-ink-drop-hovered,
++          var(--cr-hover-on-subtle-background-color)));
+ }
+ 
+ /* Makes sure anything within the dropdown menu has a background. */
+ .md-select :-webkit-any(option, optgroup) {
+   background-color: var(--md-select-option-bg-color);
++  color: var(--cr-primary-text-color, inherit);
+ }
+ 
+ .md-select[disabled] {

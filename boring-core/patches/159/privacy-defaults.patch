@@ -1,0 +1,262 @@
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index e26b000..b51f659 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -354,6 +354,7 @@
+ #include "components/supervised_user/core/common/features.h"
+ #include "components/sync_tab_context/http_rpc_constants.h"
+ #include "components/translate/core/common/translate_switches.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "components/user_prefs/user_prefs.h"
+ #include "components/variations/variations_associated_data.h"
+ #include "components/variations/variations_switches.h"
+@@ -3178,6 +3179,19 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
+       for (auto& part : extra_parts_) {
+         part->AppendExtraRendererCommandLineSwitches(command_line, *process);
+       }
++      // boring: fingerprint noise for this profile's pages, unless it
++      // was turned off on the Protection page.
++      const PrefService* boring_prefs =
++          Profile::FromBrowserContext(process->GetBrowserContext())
++              ->GetPrefs();
++      if (boring_prefs &&
++          boring_prefs->GetBoolean(boring::prefs::kFingerprintNoise)) {
++        command_line->AppendSwitch(switches::kFingerprintingClientRectsNoise);
++        command_line->AppendSwitch(
++            switches::kFingerprintingCanvasMeasureTextNoise);
++        command_line->AppendSwitch(
++            switches::kFingerprintingCanvasImageDataNoise);
++      }
+     }
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+diff --git a/chrome/browser/net/default_dns_over_https_config_source.cc b/chrome/browser/net/default_dns_over_https_config_source.cc
+index 9be2f1b..739bb0b 100644
+--- a/chrome/browser/net/default_dns_over_https_config_source.cc
++++ b/chrome/browser/net/default_dns_over_https_config_source.cc
+@@ -26,10 +26,22 @@ DefaultDnsOverHttpsConfigSource::DefaultDnsOverHttpsConfigSource(
+   // Changing prefs or defaults after registering change callbacks could
+   // result in reentrancy and mess up registration between this code and
+   // NetworkService creation.
++  // boring: secure DNS through Quad9 (https://quad9.net), a Swiss
++  // non-profit resolver that refuses to resolve known malware and
++  // phishing domains. This is the browser's malicious site protection:
++  // no blocklist is shipped or downloaded, the resolver simply does not
++  // answer for those names. Secure mode, not automatic, so a network
++  // cannot quietly fall back to a resolver that does not filter, and so
++  // Settings shows the provider actually in use. Settings, Privacy and
++  // security, Security, "Use secure DNS" changes or turns it off, and
++  // Chromium still turns it off by itself on managed machines.
+   if (set_up_pref_defaults) {
+     local_state->SetDefaultPrefValue(prefs::kDnsOverHttpsMode,
+                                      base::Value(SecureDnsConfig::ModeToString(
+-                                         net::SecureDnsMode::kOff)));
++                                         net::SecureDnsMode::kSecure)));
++    local_state->SetDefaultPrefValue(
++        prefs::kDnsOverHttpsTemplates,
++        base::Value("https://dns.quad9.net/dns-query"));
+   }
+ }
+ 
+diff --git a/chrome/browser/resources/password_manager/site_favicon.html b/chrome/browser/resources/password_manager/site_favicon.html
+index 4ab0822..a2c3d7e 100644
+--- a/chrome/browser/resources/password_manager/site_favicon.html
++++ b/chrome/browser/resources/password_manager/site_favicon.html
+@@ -1,7 +1,9 @@
+ <div id="favicon" style="background-image: ${this.getBackgroundImage_()}"
+     ?hidden="${this.showDownloadedIcon_}">
+ </div>
++<!-- boring: no auto-src, so nothing is downloaded. Opening this page asked every
++     site with a saved password for its picture. The one from a visit is used if
++     the browser has it, else the globe. -->
+ <img is="cr-auto-img" id="downloadedFavicon"
+     ?hidden="${!this.showDownloadedIcon_}"
+-    @load="${this.onLoad_}" @error="${this.onLoadError_}"
+-    auto-src="${this.url}">
++    @load="${this.onLoad_}" @error="${this.onLoadError_}">
+diff --git a/chrome/browser/resources/password_manager/site_favicon.ts b/chrome/browser/resources/password_manager/site_favicon.ts
+index 6902da3..d0488ad 100644
+--- a/chrome/browser/resources/password_manager/site_favicon.ts
++++ b/chrome/browser/resources/password_manager/site_favicon.ts
+@@ -78,6 +78,12 @@ export class SiteFaviconElement extends CrLitElement {
+   }
+ 
+   protected getBackgroundImage_() {
++    // boring: nothing is downloaded (site_favicon.html), so this is the picture
++    // from a visit. Found by the address the password is for: the name in the
++    // list leaves out "www.", and that finds nothing.
++    if (this.url) {
++      return getFaviconForPageURL(new URL(this.url).origin + '/', false);
++    }
+     if (this.domain) {
+       const url = ensureUrlHasScheme(this.domain);
+       return getFaviconForPageURL(url || '', false);
+diff --git a/chrome/browser/resources/settings/search_page/search_engine_icon.ts b/chrome/browser/resources/settings/search_page/search_engine_icon.ts
+index 300dc49..213b7dc 100644
+--- a/chrome/browser/resources/settings/search_page/search_engine_icon.ts
++++ b/chrome/browser/resources/settings/search_page/search_engine_icon.ts
+@@ -58,17 +58,10 @@ export class SettingsSearchEngineIconElement extends CrLitElement {
+   }
+ 
+   protected getIconUrl_(): string {
+-    const iconURL = this.engine?.iconURL;
+-    if (!iconURL) {
+-      return '';
+-    }
+-    try {
+-      const url = new URL(iconURL);
+-      return url.protocol === 'https:' || url.protocol === 'http:' ? iconURL :
+-                                                                     '';
+-    } catch (e) {
+-      return '';
+-    }
++    // boring: never downloaded. Opening this page asked every search engine in
++    // the list for its picture, also the ones nobody chose. The picture from a
++    // visit is used if the browser has one, else the globe.
++    return '';
+   }
+ 
+   private onEngineChanged_(
+diff --git a/chrome/browser/resources/settings/site_favicon.ts b/chrome/browser/resources/settings/site_favicon.ts
+index 863185a..3702874 100644
+--- a/chrome/browser/resources/settings/site_favicon.ts
++++ b/chrome/browser/resources/settings/site_favicon.ts
+@@ -52,7 +52,9 @@ export class SiteFaviconElement extends CrLitElement {
+       backgroundImage = 'url(' + this.iconPath + ')';
+     } else if (this.faviconUrl) {
+       const url = this.ensureUrlHasScheme_(this.faviconUrl);
+-      backgroundImage = getFavicon(url);
++      const site = this.getSite_(url);
++      backgroundImage =
++          site ? getFaviconForPageURL(site, false) : getFavicon(url);
+     } else if (this.url) {
+       let url = this.removePatternWildcard_(this.url);
+       url = this.ensureUrlHasScheme_(url);
+@@ -61,6 +63,24 @@ export class SiteFaviconElement extends CrLitElement {
+     return backgroundImage;
+   }
+ 
++  /**
++   * boring: a search engine's picture is not downloaded (search_engine_icon.ts),
++   * so it is the one from a visit. Most engines show another one there than the
++   * address their settings name, so it is looked up by the engine's site.
++   * @return The site, or an empty string when it has to be the picture's own
++   *     address: the browser's own pages have no site.
++   */
++  private getSite_(faviconUrl: string): string {
++    if (!this.url || !/^https?:/.test(faviconUrl)) {
++      return '';
++    }
++    try {
++      return new URL(this.url).origin + '/';
++    } catch (e) {
++      return '';
++    }
++  }
++
+   /**
+    * Removes the wildcard prefix from a pattern string.
+    * @param pattern The pattern to remove the wildcard from.
+diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
+index 42a5109..5477c35 100644
+--- a/chrome/browser/ui/browser_ui_prefs.cc
++++ b/chrome/browser/ui/browser_ui_prefs.cc
+@@ -224,11 +224,16 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+                                 false);
+ #endif
+ 
++  // boring: "Always use secure connections" is on from the start, in
++  // its balanced setting: pages load over HTTPS when the site offers it,
++  // and a warning appears before a public site is loaded without it.
++  // Settings, Privacy and security, Security still turns it off or to
++  // strict.
+   registry->RegisterBooleanPref(
+-      prefs::kHttpsOnlyModeEnabled, false,
++      prefs::kHttpsOnlyModeEnabled, true,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   registry->RegisterBooleanPref(
+-      prefs::kHttpsFirstBalancedMode, false,
++      prefs::kHttpsFirstBalancedMode, true,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   registry->RegisterBooleanPref(prefs::kHttpsFirstModeBundleToastQueued, false);
+   registry->RegisterBooleanPref(
+diff --git a/chrome/browser/ui/views/autofill/popup/password_favicon_loader.cc b/chrome/browser/ui/views/autofill/popup/password_favicon_loader.cc
+index 3046696..543d992 100644
+--- a/chrome/browser/ui/views/autofill/popup/password_favicon_loader.cc
++++ b/chrome/browser/ui/views/autofill/popup/password_favicon_loader.cc
+@@ -21,39 +21,6 @@ namespace autofill {
+ namespace {
+ 
+ constexpr int kFaviconCacheSize = 50;
+-constexpr std::string_view kFaviconFilename = "favicon.ico";
+-constexpr char kImageFetcherClientName[] = "AutofillPasswordFavicon";
+-
+-constexpr net::NetworkTrafficAnnotationTag kFaviconTrafficAnnotation =
+-    net::DefineNetworkTrafficAnnotation("autofill_password_favicon_fetch", R"(
+-          semantics {
+-            sender: "Favicon"
+-            description:
+-              "Sends a request to a Google server to retrieve a favicon bitmap "
+-              "for the domain associated with their credentials."
+-            trigger:
+-              "On the Autofill popup, favicons are loaded for manually "
+-              "triggered password suggestions."
+-            data: "Page URL and desired icon size."
+-            destination: GOOGLE_OWNED_SERVICE
+-            internal {
+-              contacts {
+-                owners: "//components/autofill/OWNERS"
+-              }
+-            }
+-            user_data {
+-              type: SENSITIVE_URL
+-            }
+-            last_reviewed: "2024-06-13"
+-          }
+-          policy {
+-            cookies_allowed: NO
+-            setting: "This feature cannot be disabled by settings."
+-            policy_exception_justification: "Not implemented."
+-          }
+-          comments: "No policy is necessary as the request cannot be turned "
+-            " off via settings."
+-          )");
+ 
+ }  // namespace
+ 
+@@ -81,30 +48,11 @@ void PasswordFaviconLoaderImpl::Load(
+     return;
+   }
+ 
+-  if (!favicon_details.can_be_requested_from_google) {
+-    GURL::Replacements domain_url_replacements;
+-    domain_url_replacements.SetPathStr(kFaviconFilename);
+-    image_fetcher::ImageFetcherParams params(kFaviconTrafficAnnotation,
+-                                             kImageFetcherClientName);
+-    params.set_block_local_requests(true);
+-    image_fetcher_->FetchImage(
+-        favicon_details.domain_url.ReplaceComponents(domain_url_replacements),
+-        base::BindOnce(
+-            &PasswordFaviconLoaderImpl::OnFaviconResponseFromImageFetcher,
+-            weak_ptr_factory_.GetWeakPtr(), favicon_details.domain_url,
+-            std::move(on_success), std::move(on_fail)),
+-        std::move(params));
+-    return;
+-  }
+-
+-  favicon_service_->GetLargeIconFromCacheFallbackToGoogleServer(
+-      favicon_details.domain_url,
+-      /*min_source_size=*/
+-      favicon::LargeIconService::StandardIconSize::k16x16,
+-      /*size_to_resize_to=*/
+-      favicon::LargeIconService::StandardIconSize::k32x32,
+-      favicon::LargeIconService::NoBigEnoughIconBehavior::kReturnBitmap,
+-      /*should_trim_page_url_path=*/false, kFaviconTrafficAnnotation,
++  // boring: the picture from a visit if the browser has one, else the globe.
++  // Chromium asked each site in the list for its picture (or a server for all
++  // of them), so opening the list told every site you have a password for.
++  favicon_service_->GetIconRawBitmapOrFallbackStyleForPageUrl(
++      favicon_details.domain_url, /*desired_size_in_pixel=*/32,
+       base::BindOnce(&PasswordFaviconLoaderImpl::OnFaviconResponse,
+                      weak_ptr_factory_.GetWeakPtr(), favicon_details.domain_url,
+                      std::move(on_success), std::move(on_fail)),

@@ -621,12 +621,17 @@ def handles(b):
     return b._req("GET", f"/session/{b.sid}/window/handles")["value"]
 
 
-def seed_profile(profile, vertical, bookmarks=True):
+def seed_profile(profile, vertical, bookmarks=True, glass=False):
     """A profile with side tabs on, written before the browser starts.
-    `bookmarks` False hides the bookmarks bar (it is on by default)."""
+    `bookmarks` False hides the bookmarks bar (it is on by default).
+    `glass` defaults to False so PrintWindow opaque-pixel checks read exact
+    surface colours without Desktop Acrylic translucency."""
     default = Path(profile) / "Default"
     default.mkdir(parents=True, exist_ok=True)
-    prefs = {"vertical_tabs": {"enabled": bool(vertical)}}
+    prefs = {
+        "vertical_tabs": {"enabled": bool(vertical)},
+        "boring": {"appearance": {"glass": bool(glass)}},
+    }
     if not bookmarks:
         prefs["bookmark_bar"] = {"show_on_all_tabs": False}
     (default / "Preferences").write_text(json.dumps(prefs), encoding="utf-8")

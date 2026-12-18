@@ -42,7 +42,7 @@ class HeadlessDefaultAndCliTest(unittest.TestCase):
         args = smoke_all.parse_args([])
         self.assertFalse(args.include_headful)
         self.assertFalse(args.native_only)
-        self.assertEqual(smoke_all.effective_jobs(args), 6)
+        self.assertEqual(smoke_all.effective_jobs(args), 8)
 
         env = smoke_all.build_child_env(
             Path("E:/tmp/fake-out"),
@@ -200,6 +200,9 @@ class HeadlessDefaultAndCliTest(unittest.TestCase):
             ("fast2", "smoke_about.py"),
             ("colours", "smoke_colours.py"),
             ("layout", "smoke_settings_layout.py"),
+            ("phone", "smoke_phone_banner.py"),
+            ("lists", "smoke_lists.py"),
+            ("cookies", "smoke_cookies.py"),
             ("folder", "smoke_folder_copy.py"),
             ("guards", "smoke_scam_guards.py"),
         ]
@@ -208,9 +211,12 @@ class HeadlessDefaultAndCliTest(unittest.TestCase):
         self.assertEqual(
             cold,
             [
-                "smoke_settings_layout.py",
+                "smoke_phone_banner.py",
                 "smoke_colours.py",
+                "smoke_settings_layout.py",
+                "smoke_lists.py",
                 "smoke_folder_copy.py",
+                "smoke_cookies.py",
                 "smoke_scam_guards.py",
                 "smoke_adblock.py",
                 "smoke_scam.py",
@@ -224,14 +230,14 @@ class HeadlessDefaultAndCliTest(unittest.TestCase):
             "checks": {
                 "headless": {
                     "smoke_about.py": {"seconds": 120.0},
-                    "smoke_scam.py": {"seconds": 55.0},
+                    "smoke_scam.py": {"seconds": 80.0},
                 }
             },
         }
         durations = smoke_all.extract_prior_durations(prior_state, "headless")
         warm = [s for _, s in smoke_all.schedule_lpt(items, durations)]
         self.assertEqual(warm[0], "smoke_about.py")
-        self.assertEqual(warm[1], "smoke_settings_layout.py")
+        self.assertEqual(warm[1], "smoke_phone_banner.py")
         self.assertEqual(warm[4], "smoke_scam.py")
 
 

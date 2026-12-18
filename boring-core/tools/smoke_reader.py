@@ -26,7 +26,7 @@ def reader_url(url, title):
     """Build the same reader URL the browser builds for a page.
 
     The host is a random id, an underscore, then the sha256 of the page
-    address. See components/dom_distiller/core/url_utils.cc.
+    address. See components/web_distiller/core/url_utils.cc.
     """
     digest = hashlib.sha256(url.encode()).hexdigest()
     host = str(uuid.uuid4()) + "_" + digest

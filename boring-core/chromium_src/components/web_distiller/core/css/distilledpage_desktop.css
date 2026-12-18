@@ -337,12 +337,44 @@ select#font-family-selection:focus {
  * TOKENS rows in boring_color_mixer.cc), as on the new tab page. The page is
  * the article's site to the browser, so it cannot read the window's own. */
 :root {
+  --boring-display: 'Boring Display', 'Sitka Display', Georgia, serif;
   --boring-serif: Georgia, 'Times New Roman', serif;
   --boring-sans: system-ui, 'Segoe UI', Roboto, sans-serif;
   --boring-accent: #4f46e5;
   --boring-paper: #fff;
   --boring-muted: #5d5a54;
   --boring-edge: #8a867d;
+  --boring-glass-toggle: rgba(255, 255, 255, 0.56);
+  --boring-glass-dialog: rgba(255, 255, 255, 0.66);
+  --boring-glass-blur-sm: blur(18px) saturate(175%);
+  --boring-glass-blur-lg: blur(32px) saturate(195%);
+  --boring-glass-specular: rgba(255, 255, 255, 0.90);
+  --boring-glass-sheen: linear-gradient(180deg,
+      rgba(255, 255, 255, 0.36) 0%,
+      rgba(255, 255, 255, 0.08) 20%,
+      transparent 52%);
+  --boring-glass-border: rgba(255, 255, 255, 0.68);
+  --boring-glass-toggle-shadow: 0 0 0 1px rgba(16, 24, 40, 0.10),
+                                0 2px 8px -2px rgba(16, 24, 40, 0.08);
+  --boring-glass-shadow: 0 0 0 1px rgba(16, 24, 40, 0.10),
+                         0 4px 12px rgba(16, 24, 40, 0.07),
+                         0 16px 40px -6px rgba(16, 24, 40, 0.18);
+}
+
+:root:has(body.sepia) {
+  --boring-glass-toggle: rgba(248, 242, 226, 0.60);
+  --boring-glass-dialog: rgba(248, 242, 226, 0.68);
+  --boring-glass-specular: rgba(255, 252, 244, 0.85);
+  --boring-glass-sheen: linear-gradient(180deg,
+      rgba(255, 252, 244, 0.32) 0%,
+      rgba(255, 252, 244, 0.08) 20%,
+      transparent 52%);
+  --boring-glass-border: rgba(255, 250, 238, 0.62);
+  --boring-glass-toggle-shadow: 0 0 0 1px rgba(67, 52, 34, 0.14),
+                                0 2px 8px -2px rgba(67, 52, 34, 0.10);
+  --boring-glass-shadow: 0 0 0 1px rgba(67, 52, 34, 0.14),
+                         0 4px 12px rgba(67, 52, 34, 0.09),
+                         0 16px 40px -6px rgba(67, 52, 34, 0.20);
 }
 
 /* On the root, so the window's scroll bar is dark too. */
@@ -351,6 +383,19 @@ select#font-family-selection:focus {
   --boring-paper: #20201e;
   --boring-muted: #a9a79f;
   --boring-edge: #77756d;
+  --boring-glass-toggle: rgba(32, 32, 30, 0.54);
+  --boring-glass-dialog: rgba(32, 32, 30, 0.64);
+  --boring-glass-specular: rgba(255, 255, 255, 0.26);
+  --boring-glass-sheen: linear-gradient(180deg,
+      rgba(255, 255, 255, 0.12) 0%,
+      rgba(255, 255, 255, 0.03) 20%,
+      transparent 52%);
+  --boring-glass-border: rgba(255, 255, 255, 0.20);
+  --boring-glass-toggle-shadow: 0 0 0 1px rgba(0, 0, 0, 0.32),
+                                0 2px 8px -2px rgba(0, 0, 0, 0.38);
+  --boring-glass-shadow: 0 0 0 1px rgba(0, 0, 0, 0.42),
+                         0 6px 16px rgba(0, 0, 0, 0.40),
+                         0 18px 44px -6px rgba(0, 0, 0, 0.62);
   color-scheme: dark;
 }
 
@@ -376,11 +421,12 @@ body.monospace { font-family: ui-monospace, Consolas, monospace; }
 
 /* Title */
 #main-content h1 {
-  font-size: 1.9em;
-  font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: -0.01em;
-  margin: 0.4em 0 0.2em;
+  font-family: var(--boring-display);
+  font-size: 2.35em;
+  font-weight: 400;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  margin: 0.35em 0 0.2em;
 }
 
 #main-content #article-header {
@@ -462,8 +508,13 @@ body.sepia #content a { color: #7a5c1e; }
 }
 
 #settings-container button#settings-toggle {
-  border: 1px solid rgba(128, 128, 128, 0.35);
+  backdrop-filter: var(--boring-glass-blur-sm);
+  background-color: var(--boring-glass-toggle);
+  background-image: var(--boring-glass-sheen);
+  border: 1px solid var(--boring-glass-border);
   border-radius: 8px;
+  box-shadow: inset 0 1px 0 var(--boring-glass-specular),
+              var(--boring-glass-toggle-shadow);
   cursor: pointer;
   padding: 3px 10px;
 }
@@ -486,13 +537,21 @@ body.sepia #content a { color: #7a5c1e; }
 
 /* The article title's size is for the article. */
 #main-content #settings-header h1 {
+  font-family: var(--boring-sans);
   font-size: 15px;
+  font-weight: 700;
+  letter-spacing: normal;
   line-height: inherit;
   margin: 0;
 }
 
 #settings-dialog {
-  background-color: var(--boring-paper);
+  backdrop-filter: var(--boring-glass-blur-lg);
+  background-color: var(--boring-glass-dialog);
+  background-image: var(--boring-glass-sheen);
+  box-shadow: inset 0 1px 0 var(--boring-glass-specular),
+              inset 0 0 0 1px var(--boring-glass-border),
+              var(--boring-glass-shadow);
   color: #1f1e1c;
 }
 
@@ -632,4 +691,23 @@ body :focus-visible {
 @media (prefers-reduced-motion: reduce) {
   body { transition: none; }
   #main-content article { animation: boring-reader-fade 150ms ease-out both; }
+}
+
+@media (prefers-reduced-transparency: reduce),
+       (prefers-contrast: more),
+       (forced-colors: active) {
+  :root,
+  :root:has(body.sepia),
+  :root:has(body.dark) {
+    --boring-glass-toggle: transparent;
+    --boring-glass-dialog: var(--boring-paper);
+    --boring-glass-blur-sm: none;
+    --boring-glass-blur-lg: none;
+    --boring-glass-specular: transparent;
+    --boring-glass-sheen: none;
+    --boring-glass-border: var(--boring-edge);
+    --boring-glass-toggle-shadow: 0 0 0 0 transparent;
+    --boring-glass-shadow: 0 1px 3px 0 rgba(60, 64, 67, 0.3),
+                           0 4px 8px 3px rgba(60, 64, 67, 0.15);
+  }
 }

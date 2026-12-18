@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Check the new tab page as drawn (ledger item 8, screens C01 and C02).
+"""Check the new tab page (hero brand, offline wallpapers, search bar,
+floating bottom glass dock with pinned site badges, Recent toggle popover,
+Protection shield link, Customize popover, and account chips).
 
-The page has no search box. It shows the Pinned sites (one, two or three
-share the width of the column, more stand four to a row on the same columns,
-and Edit moves none of them) with Edit and Done, "Pick up
-where you left off" (the three
-newest web pages from history, none in Incognito, a page title with
-markup in it shown as plain text, a long title cut on a character, and the
-host beside every title even below 560 px), the Protection line with its Details
-link, and a row on top for the account chips, which wrap and never shrink. A fresh
-profile starts with the Reading and Wikipedia pinned sites; a person can
-add and remove sites, with removed defaults staying removed, and only web
-addresses become sites, never script or local files. The colours are the
-TOKENS rows of the compiled design, and the font is the system's (no
-Inter, no web font).
+The page is 100% offline with zero external requests. It shows the top-right
+account chips (which wrap and never shrink), the Quartz prism + Boring Browser
+wordmark, a centered pill search bar backed by the browser's real default
+search engine plus an AI summaries chip, and a sleek floating bottom frosted
+glass dock containing compact 38x38 pinned site badges + Add shortcut button,
+a Recent toggle pill opening a solid opaque "Pick up where you left off"
+popover (the three newest web pages from history, none in Incognito, titles as
+plain text, long titles cut on a character, and the host beside every title
+even below 560 px), a Protection status shield linking to
+chrome://boring-protection, and a Customize button opening a solid opaque
+wallpaper popover.
 
 Light and dark photographs of the real window (PrintWindow, never the
 screen) are written to artifacts/ui-implemented. With --captures (or
@@ -42,11 +42,11 @@ from smoke_search_menu import TEST_SWITCH
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "artifacts/ui-implemented"
 NEWTAB_CC = Path(__file__).resolve().parents[1] / "components/boring/newtab/newtab_ui.cc"
+WALLPAPERS_H = Path(__file__).resolve().parents[1] / "components/boring/newtab/newtab_wallpapers.h"
 
 # TOKENS rows of Window.dc.html, as the page computes them.
 LIGHT_PAGE = "rgb(248, 247, 244)"
 DARK_PAGE = "rgb(21, 21, 20)"
-LIGHT_EDGE = "rgb(138, 134, 125)"
 
 # A title with markup in it must show as the characters, never as markup.
 MARKUP_TITLE = "<b>Four</b> <img src=x onerror=alert(1)>"
@@ -104,48 +104,82 @@ ICON_LOADS = r"""
   })).catch(e => asImage('fetch failed: ' + e));
 """
 
-# What the page shows, read in one go.
+# Each embedded offline wallpaper must serve with image/webp and decode cleanly.
+# Fetch rejects chrome:// URLs per spec, so inspect headers via XMLHttpRequest
+# and decode each image directly from its chrome:// path (obeying img-src 'self').
+WALLPAPERS_LOAD = r"""
+  const done = arguments[arguments.length - 1];
+  const paths = [
+    'wallpapers/twilight-forest.webp',
+    'wallpapers/glacier-dusk.webp',
+    'wallpapers/alpine-dawn.webp',
+  ];
+  Promise.all(paths.map(path =>
+    new Promise(resolve => {
+      const x = new XMLHttpRequest();
+      x.open('GET', path);
+      x.responseType = 'blob';
+      x.onload = () => {
+        const type = x.getResponseHeader('content-type') || '';
+        const size = x.response ? x.response.size : 0;
+        if (x.status !== 200 || !type.includes('image/webp') || size < 10000) {
+          resolve(path + ': bad status/type/size (' + x.status + ', ' + type + ', ' + size + ')');
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          resolve(img.naturalWidth === 1440 && img.naturalHeight === 810
+            ? 'ok'
+            : path + ': unexpected size ' + img.naturalWidth + 'x' + img.naturalHeight);
+        };
+        img.onerror = () => resolve(path + ': decode failed');
+        img.src = path;
+      };
+      x.onerror = () => resolve(path + ': XHR failed');
+      x.send();
+    })
+  )).then(res => done(res.every(x => x === 'ok') ? 'ok' : res.join('; ')))
+    .catch(e => done('check failed: ' + e));
+"""
+
+# What the page shows for Recent (dock toggle button + solid popover).
 RECENT = r"""
   var rows = [...document.querySelectorAll('#recent-list a.recent-row')];
+  var btn = document.getElementById('recent-btn');
+  var panel = document.getElementById('recent-panel');
   return {
-    shown: !document.getElementById('recent').hidden,
+    btnShown: !!btn && !btn.hidden,
+    panelOpen: !!panel && !panel.hidden,
+    countText: document.getElementById('recent-count').textContent,
     rows: rows.map(a => ({
       title: a.querySelector('.title').textContent,
       site: a.querySelector('.site').textContent,
       when: a.querySelector('.when').textContent,
       href: a.href,
     })),
-    markup: document.querySelectorAll('#recent-list b, #recent-list i, #recent-list img').length,
+    markup: document.querySelectorAll('#recent-list .title b, #recent-list .title i, #recent-list .title img').length,
   };
 """
 
-# Each row of tiles as [tiles, left edge and right edge against the column's],
-# the left edges by column, and how high the rows are together. Then the same
-# tiles while editing.
-ROWS = r"""
-  var home = document.querySelector('.home').getBoundingClientRect();
-  var round = v => Math.round(v * 10) / 10;
-  var places = () => [...document.querySelectorAll('#shortcuts li:not(.add-cell)')]
-      .map(li => [round(li.offsetLeft), li.offsetTop, li.offsetWidth]);
-  var rows = {};
-  for (var li of document.querySelectorAll('#shortcuts li')) {
-    var r = li.getBoundingClientRect();
-    if (r.width) (rows[li.offsetTop] = rows[li.offsetTop] || []).push(r);
-  }
-  var list = Object.keys(rows).map(Number).sort((a, b) => a - b).map(t => rows[t]);
-  var got = {
-    height: document.getElementById('shortcuts').offsetHeight,
-    rows: list.map(r => [r.length, round(r[0].left - home.left),
-                         round(r[r.length - 1].right - home.right)]),
-    off: Math.max(...list.flatMap(r => r.map((x, i) => Math.abs(x.left - list[0][i].left)))),
+# Verify the floating bottom dock: pinned site badges stay inside #ntp-dock,
+# never overlap, and the dock stays centered with no sideways overflow.
+STRIP = r"""
+  var dock = document.getElementById('ntp-dock').getBoundingClientRect();
+  var vw = document.documentElement.clientWidth;
+  var items = [...document.querySelectorAll('#shortcuts li')]
+      .filter(li => li.getClientRects().length);
+  var boxes = items.map(li => li.getBoundingClientRect());
+  var over = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5
+      && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+  var dockCentered = Math.abs((dock.left + dock.right) / 2 - vw / 2) <= 2.5;
+  return {
+    count: items.length,
+    hasAdd: !!document.getElementById('add-open'),
+    outside: boxes.filter(b => b.left < dock.left - 0.5 || b.right > dock.right + 0.5).length,
+    overlaps: boxes.filter((a, i) => boxes.slice(i + 1).some(b => over(a, b))).length,
+    centered: dockCentered,
+    sideways: document.documentElement.scrollWidth > vw,
   };
-  var before = places();
-  setEditing(true);
-  got.moved = JSON.stringify(places()) !== JSON.stringify(before);
-  var add = document.querySelector('.add-cell');
-  got.add = add ? add.getBoundingClientRect().left - home.left : null;
-  setEditing(false);
-  return got;
 """
 
 # The account chips: what is cut, what runs over, and the page's own width.
@@ -180,23 +214,16 @@ ICON_OFF = r"""
   });
 """
 
-# The least room between a remove cross (its 1 px ring too) and any tile that is
-# not its own, ring too: they are apart sideways or above each other.
-CROSS_ROOM = r"""
-  var tiles = [...document.querySelectorAll('#shortcuts li')].filter(e => e.getClientRects().length);
-  var least = 99;
-  for (var li of tiles) {
-    var x = li.querySelector('.remove');
-    if (!x) continue;
-    var c = x.getBoundingClientRect();
-    for (var other of tiles) {
-      if (other === li) continue;
-      var t = other.firstElementChild.getBoundingClientRect();
-      least = Math.min(least, Math.max(t.left - c.right, c.left - t.right,
-                                       t.top - c.bottom, c.top - t.bottom) - 2);
-    }
-  }
-  return least;
+# True when an element has a fully opaque background and no backdrop blur.
+SOLID_OPAQUE = r"""
+  var el = document.querySelector(arguments[0]);
+  if (!el) return false;
+  var cs = getComputedStyle(el);
+  var bg = cs.backgroundColor || '';
+  var m = bg.match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\s*\)$/);
+  if (!m) return false;
+  var alpha = m[4] === undefined ? 1 : parseFloat(m[4]);
+  return alpha >= 0.999 && (cs.backdropFilter === 'none' || !cs.backdropFilter);
 """
 
 VISIBLE = (
@@ -206,10 +233,9 @@ VISIBLE = (
 
 
 def add(b, title, url):
-    """The Add a site form, opened the way a person opens it: Edit first."""
+    """Open the Add shortcut dialog via the inline Add shortcut tile and submit."""
     b.run(
-        "if(!document.getElementById('pinned').classList.contains('editing'))"
-        "document.getElementById('edit').click();"
+        "if(document.getElementById('add-form').hidden)"
         "document.getElementById('add-open').click();"
         "document.getElementById('add-title').value=arguments[0];"
         "document.getElementById('add-url').value=arguments[1];"
@@ -236,6 +262,11 @@ def static_checks(checks):
     checks["the page names no web font"] = not re.search(
         r"@import|@font-face|googleapis|gstatic|Inter,", text
     )
+    checks["embedded wallpaper header exists with no em dashes"] = (
+        WALLPAPERS_H.exists()
+        and "\u2014" not in text
+        and "\u2014" not in WALLPAPERS_H.read_text(encoding="utf-8")
+    )
 
 
 def shape_checks(b, checks):
@@ -248,102 +279,99 @@ def shape_checks(b, checks):
     if icon != "ok":
         print("  icon:", icon)
 
-    # The system font: no Inter, and no font asked for.
+    wps = b.run_async(WALLPAPERS_LOAD)
+    checks["offline WebP wallpapers serve as image/webp at 1440x810"] = wps == "ok"
+    if wps != "ok":
+        print("  wallpapers:", wps)
+
+    # The system font plus the single embedded offline display face: no Inter,
+    # and no network font request.
     checks["the computed font is not Inter"] = b.run(
         r"return ![document.body, ...document.querySelectorAll('h2,button,a,input')]"
         r".some(e => /\binter\b/i.test(getComputedStyle(e).fontFamily))"
     )
     checks["the page asks for no font"] = b.run(
-        r"return document.fonts.size===0 && !performance.getEntriesByType('resource')"
+        "return document.fonts.size<=1"
+        " && [...document.fonts].every(f => f.family.replace(/['\"]/g, '')==='Boring Display')"
+        " && !performance.getEntriesByType('resource')"
         r".some(r => /\.(woff2?|ttf|otf)(\?|$)|fonts\.g/i.test(r.name))"
     )
 
-    # Nothing from the old page, and no search box.
-    checks["no search box"] = b.run(
-        "return !document.querySelector('input[type=search], #search, #engine, "
-        "form[role=search], .search')"
+    # Hero wordmark, search bar, AI summaries pill, and action cards.
+    checks["hero wordmark renders brand.svg and Boring Browser"] = b.run(
+        "var img=document.querySelector('.brand-head img.brand-mark');"
+        "var w=document.querySelector('.brand-head .brand-wordmark');"
+        "return !!img && img.getAttribute('src')==='brand.svg' && img.complete && img.naturalWidth>0"
+        " && !!w && w.textContent.trim()==='Boring Browser'"
     )
-    checks["no engine button, no Colours button"] = b.run(
+    checks["search bar shows default engine placeholder and AI Mode pill without stealing focus"] = wait_for(
+        b,
+        "(() => {"
+        " var inp=document.getElementById('ntp-search');"
+        " var ai=document.getElementById('ask-ai');"
+        " return !!inp && /^Search .+ or type a URL$/.test(inp.placeholder)"
+        "  && document.activeElement !== inp"
+        "  && !!ai && ai.tagName==='BUTTON' && ai.textContent.trim()==='AI Mode';"
+        "})()",
+    )
+    # Zero duplicate action cards under search bar; floating bottom dock present.
+    checks["zero duplicate action cards under search bar"] = b.run(
+        "return !document.getElementById('actions')"
+        " && !document.getElementById('action-ai')"
+        " && !document.getElementById('action-protection')"
+        " && !!document.getElementById('ntp-dock')"
+    )
+    checks["no old engine button, no Colours button, no Just a Browser"] = b.run(
         "return !document.getElementById('engine') && !document.getElementById('colours')"
-    )
-    checks["no heading and no brand mark above the grid"] = b.run(
-        "return !document.querySelector('h1') && !document.querySelector('img.home-brand')"
         " && !document.documentElement.outerHTML.includes('Just a Browser')"
     )
-    checks["only the hidden add form has fields"] = b.run(
-        "var f=[...document.querySelectorAll('input,textarea,select')];"
-        "return f.length===2 && f.every(i=>i.closest('#add-form'))"
-        " && getComputedStyle(document.getElementById('add-form')).display==='none'"
-    )
 
-    # The row for the account chips (Accounts): a fresh profile has no
-    # accounts, so it holds Add account alone (smoke_accounts.py has more).
-    checks["account row is there, 56 px high, Add account only"] = b.run(
+    # Account chips only appear once the user has configured accounts; a fresh
+    # profile keeps the sky unobstructed (toolbar Accounts button adds the first).
+    checks["account row stays clean on a fresh profile with zero accounts"] = b.run(
         "var a=document.getElementById('accounts');"
-        "return !!a && a.childElementCount===1"
-        " && a.textContent.trim()==='Add account'"
+        "return !!a && a.childElementCount===0"
         " && Math.round(a.getBoundingClientRect().height)===56"
     )
 
-    # Pinned sites.
-    checks["Pinned sites heading and an Edit button"] = b.run(
-        "var h=document.getElementById('pinned-label');var e=document.getElementById('edit');"
-        "return h.textContent==='Pinned sites' && e.textContent==='Edit'"
-        " && e.getAttribute('aria-pressed')==='false'"
+    # Pinned sites dock badges + inline Add shortcut button.
+    checks["Pinned sites heading is present"] = b.run(
+        "var h=document.getElementById('pinned-label');"
+        "return !!h && h.textContent==='Pinned sites'"
     )
     checks["starts with Reading and Wikipedia"] = wait_for(
         b,
         "[...document.querySelectorAll('#shortcuts a')].map(a=>a.href)"
         ".join(' ')==='chrome://settings/reading https://www.wikipedia.org/'",
     )
-    checks["tiles sit in one row, 52 px high"] = b.run(
-        "var t=[...document.querySelectorAll('#shortcuts a.shortcut')];"
-        # Layout boxes, not getBoundingClientRect: the tiles' arrival motion
-        # moves each one by a pixel or so for a moment after load.
-        "return t.length===2 && t[0].offsetTop===t[1].offsetTop"
-        " && t.every(x=>x.offsetHeight===52)"
+    checks["slim 28px dock icons with visible names underneath sit in one row"] = b.run(
+        f"var v={VISIBLE};"
+        "var items=[...document.querySelectorAll('#shortcuts li')];"
+        "var marks=[...document.querySelectorAll('#shortcuts .shortcut-mark')];"
+        "var names=[...document.querySelectorAll('#shortcuts .name')];"
+        "return items.length===3 && v(document.getElementById('add-open'))"
+        " && items.every(li => li.offsetTop===items[0].offsetTop && li.offsetWidth===82)"
+        " && marks.every(m => m.offsetWidth===28 && m.offsetHeight===28)"
+        " && names.length===3 && names.every((n, i) => v(n)"
+        "    && n.getBoundingClientRect().top >= marks[i].getBoundingClientRect().bottom)"
     )
-    checks["tiles have the list's outline, Add a site the edge colour"] = b.run(
-        "var s=e=>getComputedStyle(document.querySelector(e)).boxShadow;"
-        "return s('#shortcuts a.shortcut')===s('#recent-list')"
-        f" && s('#add-open').includes('{LIGHT_EDGE}')"
+    off = b.run(ICON_OFF, [["#add-open .shortcut-mark"]])
+    print("  Add shortcut plus icon, off the middle and size:", off)
+    checks["Add shortcut plus is a 14 px centered line icon"] = all(
+        o and abs(o[0]) <= 0.5 and abs(o[1]) <= 0.5 and o[2] == 14 for o in off
+    )
+    checks["focusing search input shows zero stray inner rectangle outline"] = b.run(
+        "var inp=document.getElementById('ntp-search');"
+        "inp.focus();"
+        "var ok=getComputedStyle(inp).outlineStyle==='none';"
+        "inp.blur();"
+        "return ok;"
     )
     checks["page colour is the light TOKENS page"] = b.run(
         f"return getComputedStyle(document.body).backgroundColor==='{LIGHT_PAGE}'"
     )
-    checks["tiles and the list under them draw their outline on the same pixel"] = b.run(
-        "var s=e=>getComputedStyle(document.querySelector(e)).boxShadow;"
-        "return !s('#shortcuts a.shortcut').includes('inset')"
-        " && !s('#recent-list').includes('inset')"
-    )
     checks["editor is closed on load"] = b.run(
         "return getComputedStyle(document.getElementById('add-form')).display==='none'"
-    )
-    checks["remove buttons and Add a site are hidden until Edit"] = b.run(
-        f"var v={VISIBLE};"
-        "var r=[...document.querySelectorAll('#shortcuts .remove')];"
-        "return r.length===2 && !r.some(v) && !v(document.getElementById('add-open'))"
-    )
-    b.run("document.getElementById('edit').click()")
-    checks["Edit shows remove buttons and Add a site, and says Done"] = b.run(
-        f"var v={VISIBLE};"
-        "var e=document.getElementById('edit');"
-        "var r=[...document.querySelectorAll('#shortcuts .remove')];"
-        "return e.textContent==='Done' && e.getAttribute('aria-pressed')==='true'"
-        " && r.length===2 && r.every(v) && v(document.getElementById('add-open'))"
-    )
-    off = b.run(ICON_OFF, [["#shortcuts .remove", "#add-open .shortcut-mark"]])
-    print("  remove cross and plus, off the middle and size:", off)
-    checks["the remove cross and the plus are 14 px line icons in the middle of their box"] = all(
-        o and abs(o[0]) <= 0.5 and abs(o[1]) <= 0.5 and o[2] == 14 for o in off
-    )
-    b.run("document.getElementById('edit').click()")
-    checks["Done hides them again"] = b.run(
-        f"var v={VISIBLE};"
-        "var e=document.getElementById('edit');"
-        "return e.textContent==='Edit' && e.getAttribute('aria-pressed')==='false'"
-        " && !v(document.getElementById('add-open'))"
-        " && ![...document.querySelectorAll('#shortcuts .remove')].some(v)"
     )
     checks["tiles arrive with calm motion"] = b.run(
         "var ul=document.getElementById('shortcuts');"
@@ -355,26 +383,71 @@ def shape_checks(b, checks):
         "matchMedia('(prefers-reduced-motion: reduce)').matches)"
     )
 
-    # Nothing visited yet: nothing to pick up.
-    checks["no history, no Pick up section"] = b.run(
-        "return document.getElementById('recent').hidden"
+    # Default wallpaper preset and Customize popover (solid opaque).
+    checks["default wallpaper is twilight-forest with dark backdrop tone"] = b.run(
+        "return document.body.dataset.wallpaper==='twilight-forest'"
+        " && document.body.dataset.backdropTone==='dark'"
+    )
+    b.run("document.getElementById('customize-btn').click()")
+    checks["Customize popover opens and is 100% solid opaque"] = wait_for(
+        b, "!document.getElementById('customize-panel').hidden"
+    ) and b.run(SOLID_OPAQUE, ["#customize-panel"])
+    checks["Customize popover has 4 presets, photo upload, and appearance link"] = b.run(
+        "var opts=[...document.querySelectorAll('#wp-grid .wp-option')].map(x=>x.dataset.wp);"
+        "var link=document.getElementById('appearance-link');"
+        "return opts.join(',')==='twilight-forest,glacier-dusk,alpine-dawn,studio-frost'"
+        " && !!document.getElementById('wp-upload-btn')"
+        " && !!link && link.href==='chrome://settings/appearance'"
+    )
+    b.run("document.querySelector('#wp-grid [data-wp=\"alpine-dawn\"]').click()")
+    checks["selecting Alpine Dawn switches backdrop tone to light and persists"] = b.run(
+        "return document.body.dataset.wallpaper==='alpine-dawn'"
+        " && document.body.dataset.backdropTone==='light'"
+        " && localStorage.getItem('boring.newtab.wallpaper')==='alpine-dawn'"
+    )
+    b.run("document.querySelector('#wp-grid [data-wp=\"studio-frost\"]').click()")
+    checks["selecting Studio Frost switches backdrop tone to theme and hides image"] = b.run(
+        "return document.body.dataset.wallpaper==='studio-frost'"
+        " && document.body.dataset.backdropTone==='theme'"
+        " && getComputedStyle(document.getElementById('wallpaper')).display==='none'"
+    )
+    b.run("document.querySelector('#wp-grid [data-wp=\"twilight-forest\"]').click()")
+    b.run("document.getElementById('customize-close').click()")
+    checks["Customize popover closes cleanly"] = wait_for(
+        b, "document.getElementById('customize-panel').hidden"
+    )
+
+    # Nothing visited yet: Recent dock button and popover both hidden.
+    checks["no history, no Recent dock pill"] = b.run(
+        "return document.getElementById('recent-btn').hidden"
+        " && document.getElementById('recent-panel').hidden"
         " && document.getElementById('recent-list').children.length===0"
     )
 
-    # The Protection line and its link.
-    checks["Protection line reports real state"] = wait_for(
+    # Protection state loads cleanly; dock hides redundant Protected pill while
+    # healthy and only surfaces a Needs attention alert link if a service fails.
+    checks["Protection state resolves without duplicating toolbar Protected pill"] = wait_for(
         b,
-        "!document.getElementById('protection').hidden && "
-        "/^Protection (is on|needs attention)\\. Details$/.test("
-        "document.getElementById('protection-text').textContent)",
+        "document.documentElement.dataset.protectionState==='ready'"
+        " && document.getElementById('protection').hidden",
         15000,
     )
-    checks["its Details link opens the Protection page"] = b.run(
-        "var a=document.querySelector('#protection-text a');"
-        "return !!a && a.textContent==='Details' && a.href==='chrome://settings/protection'"
+    checks["Protection dock alert surfaces only on failure and links to Protection page"] = b.run(
+        "window.loadProtection({scam: 'failed', ads: 'ready'});"
+        "var a=document.getElementById('protection');"
+        "var ok=!!a && !a.hidden && a.tagName==='A'"
+        " && a.href==='chrome://boring-protection/'"
+        " && document.getElementById('protection-text').textContent==='Needs attention';"
+        "window.loadProtection({scam: 'ready', ads: 'ready'});"
+        "return ok && a.hidden;"
     )
 
-    # Sites: only web addresses, added, kept, removed, and defaults stay removed.
+    # Sites: solid opaque dialog, only web addresses, added, edited, kept,
+    # removed, and defaults stay removed.
+    b.run("document.getElementById('add-open').click()")
+    checks["Add shortcut dialog is 100% solid opaque"] = wait_for(
+        b, "!document.getElementById('add-form').hidden"
+    ) and b.run(SOLID_OPAQUE, ["#add-form"])
     add(b, "Script", "javascript:alert(1)")
     checks["script address is refused"] = wait_for(
         b,
@@ -392,6 +465,19 @@ def shape_checks(b, checks):
         "a=>a.href==='https://example.com/') && "
         "getComputedStyle(document.getElementById('add-form')).display==='none'",
     )
+    # Edit the newly added shortcut in place.
+    b.run(
+        "var edits=document.querySelectorAll('#shortcuts .edit-tile');"
+        "edits[edits.length-1].click();"
+        "document.getElementById('add-title').value='Example Edited';"
+        "document.getElementById('add-form').requestSubmit();"
+    )
+    checks["shortcut can be edited in place"] = wait_for(
+        b,
+        "[...document.querySelectorAll('#shortcuts a .name')].some("
+        "n=>n.textContent==='Example Edited') && "
+        "getComputedStyle(document.getElementById('add-form')).display==='none'",
+    )
     b.get("chrome://newtab")
     checks["site survives a reload"] = wait_for(
         b, "document.querySelectorAll('#shortcuts a').length===3"
@@ -402,7 +488,7 @@ def shape_checks(b, checks):
     checks["sites can be removed"] = wait_for(
         b, "document.querySelectorAll('#shortcuts a').length===0"
     )
-    checks["Add a site shows by itself when nothing is pinned"] = b.run(
+    checks["Add shortcut shows by itself when nothing is pinned"] = b.run(
         f"var v={VISIBLE};return v(document.getElementById('add-open'))"
     )
     b.get("chrome://newtab")
@@ -412,39 +498,44 @@ def shape_checks(b, checks):
         "document.querySelectorAll('#shortcuts a').length===0",
     ) and not wait_for(b, "document.querySelectorAll('#shortcuts a').length>0", 1500)
 
+    # Search bar direct URL navigation (offline chrome:// target).
+    b.run(
+        "var inp=document.getElementById('ntp-search');"
+        "inp.value='chrome://settings/appearance';"
+        "document.getElementById('ntp-search-form').requestSubmit();"
+    )
+    checks["search bar navigates directly to typed chrome:// URL"] = wait_for(
+        b, "location.href.startsWith('chrome://settings/appearance')"
+    )
+
 
 def alignment_checks(b, checks):
-    """Every number of pinned sites starts with the heading and, up to a full
-    row, ends with it, the rest stands on the first row's columns, and any
-    number of account chips fits. The page is handed the lists: what it keeps
-    is checked above."""
+    """Every number of pinned sites (0..8) centers cleanly inside the column
+    with no overlap or horizontal scrollbar, and any number of account chips
+    fits."""
     b.get("chrome://newtab")
     wait_for(b, "document.querySelectorAll('#shortcuts li').length>0")
-    for label, width, per in (("", 1360, 4), (", two to a row below 560 px", 520, 2)):
+    for label, width in (("", 1360), (" at 520 px", 520)):
         resize(b, width, 900)
         wrong = {}
         for n in range(9):
             sites = [{"title": f"Site {i}", "url": f"https://site{i}.example/"} for i in range(n)]
             b.run("window.loadShortcuts(arguments[0], false, false)", [sites])
-            got = b.run(ROWS)
-            want = [per] * (n // per) + ([n % per] if n % per else []) or [1]
+            got = b.run(STRIP)
+            want_add = n < 8
+            want_count = n + (1 if want_add else 0)
             if (
-                [r[0] for r in got["rows"]] != want
-                or any(abs(r[1]) > 0.5 for r in got["rows"])
-                or abs(got["rows"][0][2]) > 0.5
-                or got["off"] > 0.5
-                or got["moved"]
-                or got["height"] != 62 * len(want) - 10
+                got["count"] != want_count
+                or got["hasAdd"] != want_add
+                or got["outside"]
+                or got["overlaps"]
+                or not got["centered"]
+                or got["sideways"]
             ):
                 wrong[n] = got
-        checks[f"0 to 8 sites: the first row is the column's width, the rest on its columns, Edit moves none{label}"] = not wrong
+        checks[f"0 to 8 sites: centered strip, no overlap, no horizontal scroll{label}"] = not wrong
         if wrong:
-            print("  rows:", json.dumps(wrong)[:600])
-        b.run("document.getElementById('edit').click()")
-        room = b.run(CROSS_ROOM)
-        print(f"  room round the remove crosses{label}:", room)
-        checks[f"in Edit every remove cross is 2 px or more from the other tiles{label}"] = 2 <= room < 99
-        b.run("document.getElementById('edit').click()")
+            print("  strip:", json.dumps(wrong)[:600])
     names = ("Personal", "Private mail", "Work", "Family", "Old mail", "Choir")
     for n, width in ((5, 760), (5, 520), (12, 1360), (12, 520)):
         resize(b, width, 900)
@@ -505,9 +596,14 @@ def recent_checks(profile, pages, checks):
         got = read_recent(b, 3)
         rows = got["rows"]
         urls = [pages.url(TEST_SITE, p) for p in ("/four", "/three", "/two")]
-        checks["Pick up where you left off lists the 3 newest pages"] = bool(
-            got["shown"] and len(rows) == 3
+        checks["Recent dock pill shows count 3 and popover starts closed"] = bool(
+            got["btnShown"] and not got["panelOpen"] and got["countText"] == "3"
         )
+        b.run("document.getElementById('recent-btn').click()")
+        checks["Recent popover opens cleanly and is 100% solid opaque"] = wait_for(
+            b, "!document.getElementById('recent-panel').hidden"
+        ) and b.run(SOLID_OPAQUE, ["#recent-panel"])
+        checks["Pick up where you left off lists the 3 newest pages"] = len(rows) == 3
         checks["newest first, the oldest left out"] = [r["href"] for r in rows] == urls
         checks["a row shows title, site and when"] = bool(
             len(rows) == 3
@@ -518,13 +614,26 @@ def recent_checks(profile, pages, checks):
         checks["a title with markup shows as plain text"] = bool(
             rows and rows[0]["title"] == MARKUP_TITLE and got["markup"] == 0
         )
+        checks["visited site auto-populates into the dock"] = wait_for(
+            b,
+            "[...document.querySelectorAll('#shortcuts li[data-auto=\"1\"] a')]"
+            ".some(a => a.href.includes('" + TEST_SITE + "'))",
+        )
+        checks["Reading shortcut renders its built-in SVG icon"] = b.run(
+            "var a=[...document.querySelectorAll('#shortcuts a')]"
+            ".find(x=>x.href==='chrome://settings/reading');"
+            "return !!a && !!a.querySelector('.shortcut-mark svg.site-svg')"
+        )
         checks["the heading says Pick up where you left off"] = b.run(
             "return document.getElementById('recent-label').textContent"
             "==='Pick up where you left off'"
         )
         print("  recent:", json.dumps(rows)[:400])
-        # With three rows the whole page, protection line included, fits a
-        # 1404x631 window with no scrollbar.
+        b.run("document.getElementById('recent-close').click()")
+        checks["Recent popover closes cleanly"] = wait_for(
+            b, "document.getElementById('recent-panel').hidden"
+        )
+        # Hero + floating bottom dock fit 1404x631 with zero scrollbar.
         b._req(
             "POST",
             f"/session/{b.sid}/window/rect",
@@ -535,20 +644,22 @@ def recent_checks(profile, pages, checks):
             "window.innerHeight<600 && document.documentElement.scrollHeight"
             "<=document.documentElement.clientHeight",
         )
-        checks["Protection line is visible at 631 px window height"] = wait_for(
+        checks["Floating bottom dock is fully visible at 631 px"] = wait_for(
             b,
-            "document.getElementById('protection').getBoundingClientRect().height>0"
-            " && document.getElementById('protection').getBoundingClientRect().bottom"
+            "document.getElementById('ntp-dock').getBoundingClientRect().height>0"
+            " && document.getElementById('ntp-dock').getBoundingClientRect().bottom"
             "<=window.innerHeight",
         )
-        # Below 560 px the host still shows beside the title (ledger 38):
-        # a page's own title never stands alone inside a trusted page.
+        # Below 560 px the host still shows beside the title inside the Recent
+        # popover (ledger 38): a page's own title never stands alone.
         b._req(
             "POST",
             f"/session/{b.sid}/window/rect",
             {"x": -32000, "y": -32000, "width": 520, "height": 800},
         )
         wait_for(b, "window.innerWidth<560")
+        b.run("document.getElementById('recent-btn').click()")
+        wait_for(b, "!document.getElementById('recent-panel').hidden")
         narrow = b.run(
             "var rows=[...document.querySelectorAll('#recent-list a.recent-row')];"
             "return {width: window.innerWidth, ok: rows.length===3 && rows.every(a => {"
@@ -562,6 +673,18 @@ def recent_checks(profile, pages, checks):
         checks["below 560 px every row still shows its host beside the title"] = bool(
             narrow["width"] < 560 and narrow["ok"]
         )
+        b.run("document.getElementById('recent-close').click()")
+        # Verify the search bar submits a local HTTP URL directly via C++.
+        local_url = pages.url(TEST_SITE, "/one")
+        b.run(
+            "var inp=document.getElementById('ntp-search');"
+            "inp.value=arguments[0];"
+            "document.getElementById('ntp-search-form').requestSubmit();",
+            [local_url],
+        )
+        checks["search bar navigates directly to typed HTTP URL"] = wait_for(
+            b, f"location.href==={json.dumps(local_url)}"
+        )
     # The same profile as a private window: none of its past.
     with Browser(
         user_data_dir=profile,
@@ -569,11 +692,15 @@ def recent_checks(profile, pages, checks):
         keep_switches=["enable-automation"],
     ) as b:
         b.get("chrome://boring-newtab")
-        wait_for(b, "!document.getElementById('protection').hidden", 15000)
+        wait_for(
+            b,
+            "document.documentElement.dataset.protectionState==='ready'",
+            15000,
+        )
         time.sleep(1.5)
         got = b.run(RECENT)
-        checks["Incognito shows no Pick up section"] = bool(
-            not got["shown"] and not got["rows"]
+        checks["Incognito shows no Recent pill or Pick up popover"] = bool(
+            not got["btnShown"] and not got["panelOpen"] and not got["rows"]
         )
 
 
@@ -609,7 +736,7 @@ def look_checks(checks):
     from smoke_colours import seed_profile
 
     for label, look, accent, extra, values in LOOKS:
-        want = dict(zip(LOOK_NAMES, values))
+        want = dict(zip(LOOK_NAMES, values, strict=True))
         with tempfile.TemporaryDirectory(prefix="newtab-look-", dir=os.environ.get("TMP") or None) as prof:
             seed_profile(prof, look, accent)
             with Browser(user_data_dir=prof, args=[TEST_SWITCH, *extra]) as b:
@@ -637,7 +764,7 @@ def ink_pixels(w, bgra, box, threshold=60):
     if not px:
         return 0
     bg = Counter(px).most_common(1)[0][0]
-    return sum(1 for p in px if sum(abs(a - c) for a, c in zip(p, bg)) > threshold)
+    return sum(1 for p in px if sum(abs(a - c) for a, c in zip(p, bg, strict=True)) > threshold)
 
 
 def placeholder_ink(hwnd):
@@ -698,7 +825,11 @@ def capture(profile, checks, captures=None):
             headful=True,
         ) as b:
             b.get("chrome://newtab")
-            wait_for(b, "!document.getElementById('protection').hidden", 15000)
+            wait_for(
+                b,
+                "document.documentElement.dataset.protectionState==='ready'",
+                15000,
+            )
             wait_for(b, "document.querySelectorAll('#recent-list a').length>0", 5000)
             checks[f"{name}: page colour is the TOKENS page colour"] = b.run(
                 f"return getComputedStyle(document.body).backgroundColor==='{paper}'"

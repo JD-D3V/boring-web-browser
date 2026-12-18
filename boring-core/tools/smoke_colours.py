@@ -66,7 +66,7 @@ import time
 from pathlib import Path
 
 import page_checks
-from drive import CHROME, Browser, headful_allowed
+from drive import CHROME, Browser, headful_allowed, require_headful
 
 PREF = "boring.appearance.look"
 ROOT = Path(__file__).resolve().parents[2]
@@ -229,8 +229,10 @@ def set_pref(b, value, pref=PREF):
 
 
 def check_live(checks):
-    with tempfile.TemporaryDirectory(prefix="colours-live-", dir=os.environ.get("TMP"), ignore_cleanup_errors=True) as prof:
-        with Browser(user_data_dir=prof, args=["--window-size=1200,700"]) as b:
+    with (
+        tempfile.TemporaryDirectory(prefix="colours-live-", dir=os.environ.get("TMP"), ignore_cleanup_errors=True) as prof,
+        Browser(user_data_dir=prof, args=["--window-size=1200,700"]) as b,
+    ):
             _, before = resolve(b)
             ok, value = set_pref(b, "slate")
             if not ok or value != "slate":
@@ -310,8 +312,10 @@ def check_accent(look, dark, value, checks):
 
 
 def check_accent_live(checks):
-    with tempfile.TemporaryDirectory(prefix="colours-accent-live-", dir=os.environ.get("TMP"), ignore_cleanup_errors=True) as prof:
-        with Browser(user_data_dir=prof, args=["--window-size=1200,700"]) as b:
+    with (
+        tempfile.TemporaryDirectory(prefix="colours-accent-live-", dir=os.environ.get("TMP"), ignore_cleanup_errors=True) as prof,
+        Browser(user_data_dir=prof, args=["--window-size=1200,700"]) as b,
+    ):
             ok, value = set_pref(b, "#0f766e", ACCENT_PREF)
             if not ok or value != "#0f766e":
                 checks["live: Settings can write the accent"] = (
@@ -548,30 +552,43 @@ def capture(look, dark, captures=None):
     print("saved", OUT / f"{name}.png", "and", both or "no capture beside the design")
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-live", action="store_true")
+    parser.add_argument(
+        "--headful-only",
+        action="store_true",
+        help="run only headful side-panel checks and captures (skip headless subtests)",
+    )
     page_checks.add_captures_option(parser)
-    opts = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    opts = parse_args(argv)
+    if opts.headful_only:
+        require_headful()
     OUT.mkdir(parents=True, exist_ok=True)
     checks = {}
-    for look in ("soft_white", "slate", "dusk"):
-        for dark in (False, True):
-            check_look(look, dark, checks)
-    for look in ("soft_white", "slate", "dusk"):
-        for dark in (False, True):
-            for value in ACCENTS:
-                check_accent(look, dark, value, checks)
-    check_dusk_always_dark(checks)
+    if not opts.headful_only:
+        for look in ("soft_white", "slate", "dusk"):
+            for dark in (False, True):
+                check_look(look, dark, checks)
+        for look in ("soft_white", "slate", "dusk"):
+            for dark in (False, True):
+                for value in ACCENTS:
+                    check_accent(look, dark, value, checks)
+        check_dusk_always_dark(checks)
+        # boring: cui-old-colours
+        for name in OLD_STATES:
+            check_old_state(name, checks)
     # boring: cui-old-colours
-    for name in OLD_STATES:
-        check_old_state(name, checks)
     if headful_allowed():
         check_side_panel(checks)
     else:
         print("[cui-old-colours] side panel: not checked (set BORING_ALLOW_HEADFUL=1)")
     # boring: end cui-old-colours
-    if not opts.no_live:
+    if not opts.no_live and not opts.headful_only:
         check_live(checks)
         check_accent_live(checks)
     if headful_allowed():

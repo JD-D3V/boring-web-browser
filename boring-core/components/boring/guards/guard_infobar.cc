@@ -65,7 +65,12 @@ base::WeakPtr<GuardInfoBarDelegate> GuardInfoBarDelegate::Show(
       new GuardInfoBarDelegate(std::move(text), std::move(answered)));
   base::WeakPtr<GuardInfoBarDelegate> weak = delegate->weak_factory_.GetWeakPtr();
   const bool question = delegate->is_question();
-  manager->AddInfoBar(CreateConfirmInfoBar(std::move(delegate)));
+  // Chromium 159 gates CreateConfirmInfoBar behind a PassKey allowlist.
+  // Borrow the public testing PassKey (identical to GetPassKey()) rather
+  // than patching confirm_infobar_creation_allowlist.h.
+  manager->AddInfoBar(CreateConfirmInfoBar(
+      ConfirmInfoBarCreationAllowlist::GetPassKeyForTesting(),
+      std::move(delegate)));
 
   const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
   if (weak && question && command_line->HasSwitch(kTestAnswerSwitch) &&

@@ -1,0 +1,19 @@
+diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -266,6 +266,7 @@
+ #include "components/autofill/core/common/autofill_features.h"
+ #include "components/blocked_content/popup_blocker_tab_helper.h"
+ #include "components/blocked_content/popup_opener_tab_helper.h"
++#include "components/boring/folder_copy/folder_copy.h"
+ #include "components/boring/lists/list_updater.h"
+ #include "components/boring/scam/phone/phone_scam_tab_helper.h"
+ #include "components/boring/scam/takeover/takeover_tab_helper.h"
+@@ -412,6 +413,7 @@ std::optional<int64_t> GetPageContentAnnotationsTabId(
+ // and again when a slept tab is given new contents.
+ void AttachBoringTabHelpers(content::WebContents* web_contents,
+                             Profile* profile) {
++  boring::folder_copy::FolderCopy::Start(profile);
+   boring::SerpTabHelper::CreateForWebContents(web_contents);
+   // Opening a tab is a quiet moment to see whether the blocking lists
+   // have been replaced. Not in incognito: this has nothing to do with

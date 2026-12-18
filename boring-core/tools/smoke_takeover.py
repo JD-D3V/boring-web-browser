@@ -29,15 +29,17 @@ drops the keyboard lock). A real window that goes fullscreen covers the
 monitor nearest to its position for the few seconds the scam page holds it.
 """
 
+import argparse
+import contextlib
 import functools
 import http.server
 import sys
 import threading
-from urllib.parse import parse_qs, urlsplit
 import time
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from drive import Browser, free_port, headful_allowed
+from drive import Browser, free_port, headful_allowed, require_headful
 
 DATA = Path(__file__).resolve().parent / "testdata"
 GET_ME_OUT = "chrome://boring-takeover/"
@@ -295,10 +297,8 @@ def check_leave_trap(t, b, base, checks):
     )
     if went:
         wait(lambda: b.run("return !!document.getElementById('close')"))
-        try:
+        with contextlib.suppress(RuntimeError):
             b.run("document.getElementById('close').click(); return 1")
-        except RuntimeError:
-            pass
         wait(lambda: len(t.handles()) == before - 1, timeout=10)
         b._req("POST", f"/session/{b.sid}/window", {"handle": t.handles()[-1]})
 
@@ -330,7 +330,23 @@ def diagnose(t, b):
             print("DIAG", label, "failed:", str(e)[:200])
 
 
-def main():
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(
+        description='Check "Stop screen takeovers" in the built browser.'
+    )
+    ap.add_argument(
+        "--headful-only",
+        action="store_true",
+        help="run only the real-window fullscreen, pointer-lock, and keyboard-lock checks "
+        "(skip headless-covered subtests)",
+    )
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    opts = parse_args(argv)
+    if opts.headful_only:
+        require_headful()
     checks = {}
     srv = serve()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
@@ -340,7 +356,7 @@ def main():
     # dedicated test session (BORING_ALLOW_HEADFUL=1) the same checks run in
     # a real window, muted so the looping alarm is not heard, and the
     # pointer lock and keyboard lock checks headless skips can run.
-    real = headful_allowed()
+    real = True if opts.headful_only else headful_allowed()
     if real:
         print("INFO real window: the scam page will take it fullscreen, muted")
         b = Browser(
@@ -352,17 +368,18 @@ def main():
         b = Browser(args=["--headless=new", "--window-position=-32000,-32000"])
     try:
         t = Tab(b)
-        del REPORTS[:]
-        checks["Esc leaves fullscreen, keyboard locked"] = esc_leaves(
-            t, b, base, "lock"
-        )
-        # The page is still open and no longer fullscreen.
-        checks["keyboard lock: the page's request in fullscreen was accepted"] = [
-            v for _, v in reports("kl")
-        ] == ["ok"]
-        check_dialog_loop(t, b, base, checks)
+        if not opts.headful_only:
+            del REPORTS[:]
+            checks["Esc leaves fullscreen, keyboard locked"] = esc_leaves(
+                t, b, base, "lock"
+            )
+            # The page is still open and no longer fullscreen.
+            checks["keyboard lock: the page's request in fullscreen was accepted"] = [
+                v for _, v in reports("kl")
+            ] == ["ok"]
+            check_dialog_loop(t, b, base, checks)
 
-        check_leave_trap(t, b, base, checks)
+            check_leave_trap(t, b, base, checks)
 
         # The full scam page.
         del REPORTS[:]
@@ -407,57 +424,58 @@ def main():
             )
             checks["fullscreen is gone"] = not fullscreen(b)
             check_after_trip(t, b, dialogs, checks, real)
-            checks["Get me out names the host the page was on"] = b.run(
-                "var e = document.getElementById('site');"
-                " return !e.hidden && e.textContent.startsWith('The page was on ')"
-            )
-            # Words typed into the address are not shown, only a host name.
-            b.get(GET_ME_OUT + "?site=Call%20Microsoft%20on%20800")
-            wait(lambda: b.run("return !!document.getElementById('close')"))
-            checks["free text in ?site= is not shown"] = b.run(
-                "return document.getElementById('site').hidden"
-                " && !document.body.innerText.includes('Call Microsoft')"
-            )
-            # A name that reads as a phone number is not shown either.
-            b.get(GET_ME_OUT + "?site=call-microsoft-1-800-555-0100")
-            wait(lambda: b.run("return !!document.getElementById('close')"))
-            checks["phone-number-like ?site= is not shown"] = b.run(
-                "return document.getElementById('site').hidden"
-            )
-            # Leaving: the person can go on to any other page from here.
-            b.get(f"{base}/takeover_video.html")
-            checks["leave: the tab can be left for another page"] = wait(
-                lambda: b.run("return window.ready")
-            )
-            b.get(GET_ME_OUT + "?site=example.com")
-            wait(lambda: b.run("return !!document.getElementById('close')"))
-            try:
-                b.run("document.getElementById('close').click(); return 1")
-            except RuntimeError:
-                pass  # the tab can be gone before the driver gets its answer
-            checks["one click closes the tab"] = wait(
-                lambda: len(t.handles()) == before - 1, timeout=10
-            )
-            if not checks["one click closes the tab"]:
-                diagnose(t, b)
-            b._req("POST", f"/session/{b.sid}/window", {"handle": t.handles()[-1]})
+            if not opts.headful_only:
+                checks["Get me out names the host the page was on"] = b.run(
+                    "var e = document.getElementById('site');"
+                    " return !e.hidden && e.textContent.startsWith('The page was on ')"
+                )
+                # Words typed into the address are not shown, only a host name.
+                b.get(GET_ME_OUT + "?site=Call%20Microsoft%20on%20800")
+                wait(lambda: b.run("return !!document.getElementById('close')"))
+                checks["free text in ?site= is not shown"] = b.run(
+                    "return document.getElementById('site').hidden"
+                    " && !document.body.innerText.includes('Call Microsoft')"
+                )
+                # A name that reads as a phone number is not shown either.
+                b.get(GET_ME_OUT + "?site=call-microsoft-1-800-555-0100")
+                wait(lambda: b.run("return !!document.getElementById('close')"))
+                checks["phone-number-like ?site= is not shown"] = b.run(
+                    "return document.getElementById('site').hidden"
+                )
+                # Leaving: the person can go on to any other page from here.
+                b.get(f"{base}/takeover_video.html")
+                checks["leave: the tab can be left for another page"] = wait(
+                    lambda: b.run("return window.ready")
+                )
+                b.get(GET_ME_OUT + "?site=example.com")
+                wait(lambda: b.run("return !!document.getElementById('close')"))
+                with contextlib.suppress(RuntimeError):
+                    # the tab can be gone before the driver gets its answer
+                    b.run("document.getElementById('close').click(); return 1")
+                checks["one click closes the tab"] = wait(
+                    lambda: len(t.handles()) == before - 1, timeout=10
+                )
+                if not checks["one click closes the tab"]:
+                    diagnose(t, b)
+                b._req("POST", f"/session/{b.sid}/window", {"handle": t.handles()[-1]})
 
-        # A normal video must not trip.
-        t.open_tab()
-        b.get(f"{base}/takeover_video.html")
-        checks["video page ready"] = wait(lambda: b.run("return window.ready"))
-        x, y = b.run(
-            "var r = document.getElementById('fs').getBoundingClientRect();"
-            "return [r.x + r.width / 2, r.y + r.height / 2]"
-        )
-        t.click(x, y)
-        checks["video goes fullscreen"] = wait(lambda: fullscreen(b))
-        time.sleep(4)
-        checks["video stays fullscreen"] = fullscreen(b)
-        checks["video keeps playing"] = b.run(
-            "var v = document.getElementById('v'); return !v.paused"
-        )
-        checks["video page not replaced"] = b.current_url().startswith(base)
+        if not opts.headful_only:
+            # A normal video must not trip.
+            t.open_tab()
+            b.get(f"{base}/takeover_video.html")
+            checks["video page ready"] = wait(lambda: b.run("return window.ready"))
+            x, y = b.run(
+                "var r = document.getElementById('fs').getBoundingClientRect();"
+                "return [r.x + r.width / 2, r.y + r.height / 2]"
+            )
+            t.click(x, y)
+            checks["video goes fullscreen"] = wait(lambda: fullscreen(b))
+            time.sleep(4)
+            checks["video stays fullscreen"] = fullscreen(b)
+            checks["video keeps playing"] = b.run(
+                "var v = document.getElementById('v'); return !v.paused"
+            )
+            checks["video page not replaced"] = b.current_url().startswith(base)
     finally:
         b.quit()
         srv.shutdown()
@@ -467,8 +485,8 @@ def main():
         label = "SKIP " if passed is None else ("PASS " if passed else "FAIL ")
         print(label + name)
     print("smoke_takeover:", "PASS" if ok else "FAIL")
-    sys.exit(0 if ok else 1)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

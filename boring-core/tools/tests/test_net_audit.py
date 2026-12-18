@@ -109,7 +109,8 @@ class DwellAndParallelAuditTest(unittest.TestCase):
 
     def test_cli_jobs_default_and_serial_override(self):
         args = net_audit.parse_args(["--all"])
-        self.assertEqual(args.jobs, 4)
+        self.assertEqual(net_audit.DEFAULT_JOBS, 8)
+        self.assertEqual(args.jobs, 8)
         self.assertFalse(args.serial)
 
         args_serial = net_audit.parse_args(["--all", "--serial"])
@@ -215,7 +216,7 @@ class PicturesTest(unittest.TestCase):
         text = patch("privacy-defaults.patch").read_text(encoding="utf-8")
         gone = [ln for ln in text.splitlines() if ln.startswith("-")]
         added = [ln for ln in text.splitlines() if ln.startswith("+")]
-        for part in ('auto-src="[[url]]"', "image_fetcher_->FetchImage("):
+        for part in ('auto-src="${this.url}"', "image_fetcher_->FetchImage("):
             self.assertTrue(any(part in ln for ln in gone), part)
             self.assertFalse(any(part in ln for ln in added), part)
 

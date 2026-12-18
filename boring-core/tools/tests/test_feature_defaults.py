@@ -37,13 +37,19 @@ def names(text, array):
 
 def gate_features(source, function):
     """Names of the features `function` asks, as the feature list knows them.
-    A function that does more than ask features and join them with || raises,
-    so someone reads it before this says it is covered."""
+    A function that does more than narrow with an early `return false` guard
+    and join feature checks with || raises, so someone reads it before this
+    says it is covered."""
     body = re.search(rf"^bool {function}\(\) \{{\n(.*?)^\}}", source, re.S | re.M)
     if not body:
         raise ValueError(f"no {function}()")
+    # Pure narrowing guards (`if (!Pred()) { return false; }`) can only keep
+    # the gate off, never turn it on.
+    body_text = re.sub(
+        r"if\s*\(\s*!\w+\(\)\s*\)\s*\{\s*return\s+false;\s*\}", "", body.group(1)
+    )
     asked = re.compile(r"base::FeatureList::IsEnabled\(\s*(?:\w+::)*(k\w+)\s*\)")
-    rest = re.sub(r"\s+|\|\||;|\breturn\b", "", asked.sub("", body.group(1)))
+    rest = re.sub(r"\s+|\|\||;|\breturn\b", "", asked.sub("", body_text))
     if rest:
         raise ValueError(f"{function}() also does: {rest}")
     found = []
@@ -133,15 +139,23 @@ class FeatureDefaultsTest(unittest.TestCase):
             'BASE_FEATURE(kTwo,\n             "Second",\n'
             "             base::FEATURE_DISABLED_BY_DEFAULT);\n"
             "bool IsOn() {\n"
+            "  if (!IsSupported()) {\n"
+            "    return false;\n"
+            "  }\n"
             "  return base::FeatureList::IsEnabled(kOne) ||\n"
             "         base::FeatureList::IsEnabled(ns::kTwo);\n}\n"
+            "bool IsForced() {\n"
+            "  if (IsSpecial()) {\n"
+            "    return true;\n"
+            "  }\n"
+            "  return base::FeatureList::IsEnabled(kOne);\n}\n"
             "bool IsMore() {\n"
             "  return base::FeatureList::IsEnabled(kOne) || IsOther();\n}\n"
             "bool IsElsewhere() {\n"
             "  return base::FeatureList::IsEnabled(kThree);\n}\n"
         )
         self.assertEqual(gate_features(source, "IsOn"), ["One", "Second"])
-        for function in ("IsMore", "IsElsewhere", "IsGone"):
+        for function in ("IsForced", "IsMore", "IsElsewhere", "IsGone"):
             with self.subTest(function), self.assertRaises(ValueError):
                 gate_features(source, function)
 
@@ -304,25 +318,47 @@ class FeatureDefaultsTest(unittest.TestCase):
         self.assertIsNone(blink_entry(source, "Three"))
 
     @unittest.skipUnless(ABOUT_FLAGS.exists(), "no source tree (BORING_SRC)")
-    def test_always_off_flags_stay_plain_feature_value_type(self):
-        # F3: for a FEATURE_WITH_PARAMS_VALUE_TYPE entry chrome://flags
-        # registers its override before the command line is read, and the
-        # first override wins, so our disable would be ignored. The always-off
-        # features must stay plain FEATURE_VALUE_TYPE entries (or have none);
-        # a port that gives one params fails here.
+    def test_always_off_flags_cannot_bypass_via_params_entry(self):
+        # F3: for a FEATURE_WITH_PARAMS_VALUE_TYPE entry (such as
+        # ContextualTasks in 159), chrome://flags registers its trial override
+        # in SetUpFieldTrials() before the command line is read, and the first
+        # override wins. BoringDisableAlwaysOff(feature_list.get()) must run
+        # before RegisterAllFeatureVariationParameters so those entries cannot
+        # turn an always-off feature back on.
         flags = ABOUT_FLAGS.read_text(encoding="utf-8")
         entries = re.findall(r"\b(FEATURE_\w*TYPE)\(\s*([\w:]+)", flags)
         self.assertTrue(entries, "about_flags.cc has no FEATURE_*TYPE entries")
         always = names(self.text, "kBoringAlwaysOffFeatures")
         found = 0
+        has_params = False
         for macro, feature in entries:
             constant = feature.rsplit("::", 1)[-1]
             for name in always:
                 if constant == "k" + name:
                     found += 1
                     with self.subTest(feature=name):
-                        self.assertEqual(macro, "FEATURE_VALUE_TYPE")
+                        self.assertIn(
+                            macro,
+                            ("FEATURE_VALUE_TYPE", "FEATURE_WITH_PARAMS_VALUE_TYPE"),
+                        )
+                    if macro == "FEATURE_WITH_PARAMS_VALUE_TYPE":
+                        has_params = True
         self.assertGreater(found, 0, "no about_flags entry found for any name")
+        if has_params:
+            raw = PATCH.read_text(encoding="utf-8")
+            self.assertIn("BoringDisableAlwaysOff(feature_list.get());", self.text)
+            self.assertIn("feature_list->InitFromCommandLine(", self.text)
+            self.assertLess(
+                raw.index("BoringDisableAlwaysOff(feature_list.get());"),
+                raw.index("flags_ui::PrefServiceFlagsStorage flags_storage("),
+            )
+            creator = (
+                TREE / "chrome" / "browser" / "metrics" / "chrome_feature_list_creator.cc"
+            ).read_text(encoding="utf-8")
+            self.assertLess(
+                creator.index("BoringDisableAlwaysOff(feature_list.get());"),
+                creator.index("RegisterAllFeatureVariationParameters("),
+            )
 
     def test_runs_before_the_feature_list_is_built(self):
         self.assertIn(

@@ -119,6 +119,20 @@ class Seed(unittest.TestCase):
         self.assertIn('"Use an address that starts with https://"', handler)
         self.assertIn("That does not look like a web address.", handler)
 
+    def test_full_limit_has_clickable_settings_link(self):
+        button = read(
+            "chromium_src",
+            "chrome",
+            "browser",
+            "ui",
+            "views",
+            "toolbar",
+            "boring_accounts_button.cc",
+        )
+        self.assertIn('kAccountsSettingsUrl[] = "chrome://settings/accounts";', button)
+        self.assertIn('std::make_unique<views::Link>(u"Manage in Settings")', button)
+        self.assertIn("OpenInNewTab(GURL(kAccountsSettingsUrl))", button)
+
 
 class Wiring(unittest.TestCase):
     def test_in_smoke_all_and_the_window_pass(self):

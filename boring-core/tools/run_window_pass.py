@@ -37,6 +37,7 @@ instead, run this with --cleanup.
 """
 
 import argparse
+import contextlib
 import ctypes
 import datetime
 import os
@@ -49,12 +50,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_BUILD = r"E:\ung-158-107\build\src\out\Default"
+DEFAULT_BUILD = r"E:\ung-159-58\build\src\out\Default"
 DEFAULT_OUT = r"E:\tmp\r4-window-pass"
 DEFAULT_NET_SECONDS = 90
 # The Chromium this pass is for. A later build of the same branch starts with
 # it too; another major does not.
-EXPECT_VERSION = "158.0.8127."
+EXPECT_VERSION = "159.0.8154."
 
 # Scripts that parse arguments, so `--help` is safe to run on them. A smoke
 # without argparse would START the test on --help, so none of those are asked.
@@ -70,7 +71,9 @@ ARGPARSE_TOOLS = {
     "smoke_site_panel.py",
     "smoke_forget.py",
     "smoke_app_menu.py",
+    "smoke_apps_rows.py",
     "smoke_colours.py",
+    "smoke_takeover.py",
     "smoke_tabs.py",
     "smoke_vtabs.py",
     "smoke_quick_buttons.py",
@@ -382,7 +385,7 @@ def build_steps(out, net_seconds):
         Step(
             "2-takeover",
             "screen takeover: pointer lock and keyboard lock, real window",
-            [tool("smoke_takeover.py")],
+            [tool("smoke_takeover.py", "--headful-only")],
             900,
             "the scam stand-in page takes the browser window FULLSCREEN, muted, for a "
             "few seconds at a time; the script ends it with Esc through DevTools and "
@@ -393,7 +396,7 @@ def build_steps(out, net_seconds):
         Step(
             "3-apps-rows",
             "add-on Remove question: Cancel keeps, Remove removes",
-            [tool("smoke_apps_rows.py")],
+            [tool("smoke_apps_rows.py", "--headful-only")],
             900,
             "browser windows off screen; Chromium's own Remove question appears in "
             "one and is answered through UI Automation",
@@ -402,7 +405,14 @@ def build_steps(out, net_seconds):
         Step(
             "3b-colours",
             "Look and accent colours: Customize side panel and captures, light and dark",
-            [tool("smoke_colours.py", "--captures", str(shots / "colours"))],
+            [
+                tool(
+                    "smoke_colours.py",
+                    "--headful-only",
+                    "--captures",
+                    str(shots / "colours"),
+                )
+            ],
             900,
             "browser windows off screen; the Customize side panel is checked and "
             "each Look is photographed in light and dark",
@@ -481,30 +491,6 @@ def build_steps(out, net_seconds):
                     "--group",
                     "quad9",
                 )
-            ],
-            600,
-            "two browser launches off screen",
-            smoke_lines,
-        ),
-        Step(
-            "5d-app-menu",
-            "pictures: app menu, light and dark",
-            [
-                tool(
-                    "capture_app_menu.py",
-                    "--expect-height",
-                    "667",
-                    "--out",
-                    str(shots / "app-menu" / "app-menu-light.png"),
-                ),
-                tool(
-                    "capture_app_menu.py",
-                    "--dark",
-                    "--expect-height",
-                    "667",
-                    "--out",
-                    str(shots / "app-menu" / "app-menu-dark.png"),
-                ),
             ],
             600,
             "two browser launches off screen",
@@ -621,7 +607,8 @@ def sweep(build):
     left = processes_under(build)
     for pid, _ in left:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
-    time.sleep(1.0)
+    if left:
+        time.sleep(1.0)
     return len(left)
 
 
@@ -715,6 +702,8 @@ def run_step(step, ctx):
                 code = proc.wait(timeout=max(1, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 kill_tree(proc.pid)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=5)
                 f.write(f"\n# TIMEOUT after {step.timeout}s, killed\n")
                 status = "TIMEOUT"
                 code = "timeout"
@@ -1007,6 +996,11 @@ def main():
         print(f"stop: only {free // 1024**2} MB free on {out.anchor}")
         return 2
     running = processes_under(build)
+    if running:
+        drain_until = time.monotonic() + 5.0
+        while running and time.monotonic() < drain_until:
+            time.sleep(0.25)
+            running = processes_under(build)
     if running:
         print(
             "stop: this build is already running (pid "

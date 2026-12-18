@@ -8,8 +8,9 @@ out must follow the accent:
   * selected text (the address bar's selection and Chromium's own pages)
     is filled with the accent, with the same text colour a filled accent
     button uses, so it does not stay indigo under another accent;
-  * the side tab strip's buttons (new tab, tab search) are filled with the
-    palette's wash of the accent, not a tone of the seed colour.
+  * the new tab button's background (active and inactive) is a soft
+    translucent wash of the palette's ink (`0x0F`/`0x0A` light, `0x16`/`0x10`
+    dark), not a tone of the seed colour.
 
 The colours are read back as resolved CSS variables from
 chrome://theme/colors.css, which comes from the same colour provider the
@@ -33,13 +34,15 @@ from drive import Browser
 
 OUT = Path(__file__).resolve().parents[2] / "artifacts/ui-implemented"
 
-# scheme, dark -> (accent, wash of the accent, window), as in the mixer.
+# scheme, dark -> (accent, ink, window), as in boring_color_mixer.cc.
 PALETTE = {
-    ("cool", False): ((0x4F, 0x46, 0xE5), (0xE6, 0xE5, 0xFB), (0xDC, 0xDE, 0xE8)),
-    ("cool", True): ((0x9D, 0x9A, 0xFF), (0x2A, 0x29, 0x50), (0x07, 0x08, 0x0B)),
-    # Dusk (always dark): its own accent, and its tint is the neutral sel.
-    ("dusk", True): ((0x9B, 0x98, 0xFF), (0x28, 0x2B, 0x3C), (0x0F, 0x10, 0x17)),
+    ("cool", False): ((0x4F, 0x46, 0xE5), (0x23, 0x24, 0x2E), (0xDC, 0xDE, 0xE8)),
+    ("cool", True): ((0x9D, 0x9A, 0xFF), (0xDC, 0xDD, 0xE6), (0x07, 0x08, 0x0B)),
+    # Dusk (always dark): its own accent and ink.
+    ("dusk", True): ((0x9B, 0x98, 0xFF), (0xE6, 0xE7, 0xF0), (0x0F, 0x10, 0x17)),
 }
+# New tab button background ink-wash alphas (boring_color_mixer.cc).
+NTB_ALPHA = {False: (0x0F, 0x0A), True: (0x16, 0x10)}
 
 NAMES = [
     "--color-sys-state-text-highlight",
@@ -75,6 +78,16 @@ def wait_for(b, condition, timeout_ms=5000):
 
 def rgb(triple):
     return "rgb({}, {}, {})".format(*triple)
+
+
+def matches_rgba(value, triple, alpha_byte, tol=0.005):
+    """True when CSS `rgba(r, g, b, a)` matches `triple` and `alpha_byte / 255`."""
+    m = re.fullmatch(r"rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([0-9.]+)\s*\)", value or "")
+    if not m:
+        return False
+    r, g, b = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    alpha = float(m.group(4))
+    return (r, g, b) == triple and abs(alpha - alpha_byte / 255.0) <= tol
 
 
 def resolved_colours(scheme, dark, profile):
@@ -124,7 +137,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     checks = {}
     with tempfile.TemporaryDirectory(prefix="polish-", dir=OUT) as base:
-        for (scheme, dark), (accent, wash, window) in PALETTE.items():
+        for (scheme, dark), (accent, ink, window) in PALETTE.items():
             tag = f"{scheme} {'dark' if dark else 'light'}"
             have, got = resolved_colours(scheme, dark, f"{base}/{scheme}-{dark}")
             checks[f"{tag}: the colour provider has the ids"] = all(
@@ -137,8 +150,10 @@ def main():
             checks[f"{tag}: text on the selection is the on-accent colour"] = (
                 got[NAMES[1]] == rgb(on_accent) and got[NAMES[3]] == rgb(on_accent)
             )
-            checks[f"{tag}: side strip buttons are a wash of the accent"] = (
-                got[NAMES[4]] == rgb(wash) and got[NAMES[5]] == rgb(wash)
+            active_alpha, inactive_alpha = NTB_ALPHA[dark]
+            checks[f"{tag}: new tab button uses translucent ink wash"] = (
+                matches_rgba(got[NAMES[4]], ink, active_alpha)
+                and matches_rgba(got[NAMES[5]], ink, inactive_alpha)
             )
             if (scheme, dark) == ("cool", False):
                 print("  cool light resolved:", json.dumps(got))

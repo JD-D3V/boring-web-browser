@@ -70,10 +70,14 @@ class ReleaseGateTest(unittest.TestCase):
         plans = release_gate.build_stage_plans(
             self.tree, self.out, self.logs_dir, jobs=10, net_seconds=90
         )
-        # Headless explicitly unsets BORING_ALLOW_HEADFUL.
+        # Headless explicitly unsets BORING_ALLOW_HEADFUL and uses --jobs 8.
         headless_spec = plans["headless"].commands[0]
         self.assertIn("BORING_ALLOW_HEADFUL", headless_spec.env_overrides)
         self.assertIsNone(headless_spec.env_overrides["BORING_ALLOW_HEADFUL"])
+        self.assertIn("--jobs", headless_spec.argv)
+        self.assertEqual(
+            headless_spec.argv[headless_spec.argv.index("--jobs") + 1], "8"
+        )
         env = release_gate.apply_env_overrides(
             {"BORING_ALLOW_HEADFUL": "1"}, headless_spec.env_overrides
         )
@@ -84,10 +88,12 @@ class ReleaseGateTest(unittest.TestCase):
         self.assertIn("--skip", window_spec.argv)
         self.assertIn("4-net-audit", window_spec.argv)
 
-        # Net runs net_audit.py --all --seconds 90.
+        # Net runs net_audit.py --all --seconds 90 --jobs 8.
         net_spec = plans["net"].commands[0]
         self.assertIn("--all", net_spec.argv)
         self.assertIn("90", net_spec.argv)
+        self.assertIn("--jobs", net_spec.argv)
+        self.assertEqual(net_spec.argv[net_spec.argv.index("--jobs") + 1], "8")
 
     def test_dry_run_prints_plan_without_executing_or_writing_state(self):
         calls: list[str] = []
@@ -222,6 +228,147 @@ class ReleaseGateTest(unittest.TestCase):
             self.assertNotIn("pytest", ran)
             self.assertIn("smoke_all (headless)", ran)
             self.assertIn("net_audit", ran)
+
+    def test_look_does_not_auto_trigger_legacy_capture_without_flag(self):
+        fake_repo = self.root / "fake-repo"
+        look107 = fake_repo / ".workflow" / "scratch" / "r4" / "build" / "look107"
+        look107.mkdir(parents=True)
+        (look107 / "measure_native.py").write_text("# fake\n", encoding="utf-8")
+        (look107 / "pages_look.py").write_text("# fake\n", encoding="utf-8")
+
+        with (
+            mock.patch.object(release_gate, "REPO", fake_repo),
+            mock.patch.object(release_gate, "HERE", fake_repo / "tools"),
+        ):
+            self.assertIsNone(release_gate.find_look_dir())
+            self.assertEqual(release_gate.find_look_dir(with_capture=True), look107)
+            self.assertEqual(release_gate.find_look_dir(str(look107)), look107)
+
+        plans_default = release_gate.build_stage_plans(
+            self.tree, self.out, self.logs_dir, look_dir=None
+        )
+        self.assertEqual(
+            [c.label for c in plans_default["look"].commands], ["icon_identity"]
+        )
+
+        plans_capture = release_gate.build_stage_plans(
+            self.tree, self.out, self.logs_dir, look_dir=look107
+        )
+        labels = [c.label for c in plans_capture["look"].commands]
+        self.assertIn("icon_identity", labels)
+        self.assertIn("measure_native", labels)
+
+    def test_execution_waves_layout_and_headful_look_isolation(self):
+        plans_default = release_gate.build_stage_plans(
+            self.tree, self.out, self.logs_dir, look_dir=None
+        )
+        waves = release_gate.build_execution_waves(
+            list(release_gate.STAGES), plans_default
+        )
+        self.assertEqual(
+            [(w.name, w.lanes) for w in waves],
+            [
+                ("Wave A", [["unit", "look"], ["headless"]]),
+                ("Wave B", [["window"]]),
+                ("Wave C", [["net"], ["package"]]),
+            ],
+        )
+
+        # Single stage runs in a single serial lane.
+        single = release_gate.build_execution_waves(["unit"], plans_default)
+        self.assertEqual([(w.name, w.lanes) for w in single], [("Wave A", [["unit"]])])
+
+        # --serial flattens every stage into its own wave.
+        serial_waves = release_gate.build_execution_waves(
+            list(release_gate.STAGES), plans_default, serial=True
+        )
+        self.assertEqual(
+            [w.lanes for w in serial_waves], [[ [s] ] for s in release_gate.STAGES]
+        )
+
+        # When look includes headful capture, it moves out of Wave A into its own serial wave.
+        look_dir = self.root / "look107"
+        look_dir.mkdir()
+        (look_dir / "measure_native.py").write_text("# fake\n", encoding="utf-8")
+        plans_capture = release_gate.build_stage_plans(
+            self.tree, self.out, self.logs_dir, look_dir=look_dir
+        )
+        waves_cap = release_gate.build_execution_waves(
+            list(release_gate.STAGES), plans_capture
+        )
+        self.assertEqual(
+            [(w.name, w.lanes) for w in waves_cap],
+            [
+                ("Wave A", [["unit"], ["headless"]]),
+                ("Wave B", [["window"]]),
+                ("Wave B (look capture)", [["look"]]),
+                ("Wave C", [["net"], ["package"]]),
+            ],
+        )
+
+    def test_parallel_waves_overlap_wave_a_and_wave_c_and_keep_window_exclusive(self):
+        import threading
+        import time
+
+        # Seed dummy artifacts so package stage completes check_package.
+        (self.tree / "build" / "boring_windows_x64.zip").write_bytes(b"zip")
+        (self.tree / "build" / "boring_installer_x64.exe").write_bytes(b"exe")
+
+        lock = threading.Lock()
+        active_labels: set[str] = set()
+        concurrent_pairs: set[frozenset[str]] = set()
+        window_saw_peers = False
+
+        def fake_runner(spec, _log):
+            nonlocal window_saw_peers
+            with lock:
+                for other in active_labels:
+                    concurrent_pairs.add(frozenset((spec.label, other)))
+                if "run_window_pass" in spec.label and active_labels:
+                    window_saw_peers = True
+                active_labels.add(spec.label)
+            time.sleep(0.06)
+            with lock:
+                if "run_window_pass" in spec.label and len(active_labels) > 1:
+                    window_saw_peers = True
+                active_labels.discard(spec.label)
+            return 0
+
+        with (
+            mock.patch.object(
+                release_gate, "compute_git_tree_hash", return_value="tree-waves"
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            rc = release_gate.main(
+                [
+                    "--tree",
+                    str(self.tree),
+                    "--out-dir",
+                    r"out\Default",
+                    "--stage",
+                    "all",
+                    "--logs-dir",
+                    str(self.logs_dir),
+                ],
+                runner=fake_runner,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertFalse(window_saw_peers)
+        # Wave A overlapped unit/look with headless.
+        self.assertTrue(
+            any("smoke_all (headless)" in pair for pair in concurrent_pairs),
+            concurrent_pairs,
+        )
+        # Wave C overlapped net with package.
+        self.assertTrue(
+            any("net_audit" in pair for pair in concurrent_pairs),
+            concurrent_pairs,
+        )
+        saved = json.loads(self.state_file.read_text(encoding="utf-8"))
+        for stage in release_gate.STAGES:
+            self.assertEqual(saved["stages"][stage]["status"], "pass")
 
 
 if __name__ == "__main__":

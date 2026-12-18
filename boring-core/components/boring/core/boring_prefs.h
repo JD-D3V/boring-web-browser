@@ -159,6 +159,25 @@ inline constexpr char kLookDusk[] = "dusk";
 inline constexpr char kAppearanceAccent[] = "boring.appearance.accent";
 inline constexpr char kAccentDefault[] = "#4f46e5";
 
+// Translucent surfaces in Settings, Appearance: Win11 Mica Alt window frame
+// and frosted panels and bubbles. On by default; turns off automatically when
+// Windows transparency effects are off, high contrast is on, or a custom theme
+// is active. Non-syncable.
+inline constexpr char kAppearanceGlass[] = "boring.appearance.glass";
+
+// Frosted glass gradient top bar preset in Settings, Appearance: "none"
+// (default), "iridescent", "quartz", "sunset", or "custom". Any other value is
+// treated as "none". Non-syncable.
+inline constexpr char kAppearanceGradient[] = "boring.appearance.gradient";
+inline constexpr char kAppearanceGradientDefault[] = "none";
+
+// Comma-separated 2 or 3 "#rrggbb" hex color stops for the "custom" top bar
+// gradient preset. Non-syncable.
+inline constexpr char kAppearanceGradientColors[] =
+    "boring.appearance.gradient_colors";
+inline constexpr char kAppearanceGradientColorsDefault[] =
+    "#38bdf8,#f472b6,#fbbf24";
+
 }  // namespace prefs
 
 void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);

@@ -75,6 +75,7 @@ import argparse
 import contextlib
 import ctypes
 import json
+import math
 import os
 import shutil
 import sys
@@ -276,10 +277,11 @@ def find(report, wanted):
 
 
 # Colours of the photographs (Window.dc.html TOKENS): the bar, the ok green
-# of the shield's tick, and the faint ink of a disabled arrow (ink3).
+# of the shield's tick, and the disabled arrow (p.ink at 60% light / 65% dark
+# composited over the toolbar so arrows stay legible over Desktop Acrylic).
 BAR_RGB = {"light": (255, 255, 255), "dark": (28, 28, 26)}
 OK_RGB = {"light": (26, 127, 85), "dark": (76, 195, 138)}
-FAINT_RGB = {"light": (170, 166, 157), "dark": (99, 97, 91)}
+FAINT_RGB = {"light": (121, 120, 119), "dark": (163, 163, 159)}
 TOOLBAR_HEIGHT = 50
 BOOKMARKS_HEIGHT = 32
 
@@ -301,7 +303,9 @@ def measure(path, theme):
         im = im.convert("RGB")
         w, h = im.size
         bar = BAR_RGB[theme]
-        top = next(y for y in range(h) if im.getpixel((3, y)) == bar)
+        top = next((y for y in range(h) if im.getpixel((3, y)) == bar), None)
+        if top is None:
+            return {"toolbar": -1, "bars": -1, "arrow": (0, 0, 0), "before": None, "after": None}
         line = next((y for y in range(top, h) if im.getpixel((3, y)) != bar), h)
         # The address bar's rows (with its focus ring when focused): the
         # first non-bar row, down to the last within 42 of it; bookmarks
@@ -422,18 +426,32 @@ def field_text(under):
 
 
 def check_glow(checks, picture, box):
-    """The light round the focused field is 3 wide outside its 9 DIP corners
-    too: there is light where a corner of 12 has it and one of 21 (a pill of
-    the field's height) has none. `box` is the field's, in the picture."""
-    _, rows, _ = picture
+    """The light round the focused field is 3 DIP wide outside its full capsule
+    pill (radius = height / 2, InstallPillHighlightPathGenerator): there is
+    glow over the field and at all four 45-degree arcs of its pill ends, and
+    none at the outer bounding-box corners where a 9 DIP corner would have it.
+    `box` is the field's, in the picture."""
+    _, rows, scale = picture
     left, top, right, bottom = (round(v) for v in box)
-    middle = rows[top - 2][(left + right) // 2]
-    ground = rows[top - 8][(left + right) // 2]
-    corners = [rows[y][x] for y in (top + 4, bottom - 5) for x in (left - 1, right)]
+    r = (bottom - top) / 2
+    cx_l, cx_r, cy = left + r, right - r, (top + bottom) / 2
+    d = (r + 1.5 * scale) / math.sqrt(2)
+    middle = rows[top - max(1, round(1.5 * scale))][(left + right) // 2]
+    ground = rows[top - max(4, round(5 * scale))][(left + right) // 2]
+    arcs = [
+        rows[round(cy - d - 0.5)][round(cx_l - d - 0.5)],
+        rows[round(cy - d - 0.5)][round(cx_r + d - 0.5)],
+        rows[round(cy + d - 0.5)][round(cx_l - d - 0.5)],
+        rows[round(cy + d - 0.5)][round(cx_r + d - 0.5)],
+    ]
+    dy_out = round(4 * scale)
+    outside = [rows[y][x] for y in (top + dy_out, bottom - dy_out - 1) for x in (left - 1, right)]
     checks(
-        "the glow round the address field has the field's corners",
-        distance(middle, ground) > 12 and all(distance(c, middle) <= 24 and distance(c, ground) > 8 for c in corners),
-        f"beside the field {corners}, over it {middle}, the bar {ground}",
+        "the glow round the address field follows its pill corners",
+        distance(middle, ground) > 12
+        and all(distance(c, middle) <= 24 and distance(c, ground) > 8 for c in arcs)
+        and all(distance(c, ground) <= 8 for c in outside),
+        f"pill arcs {arcs}, outside corners {outside}, over it {middle}, the bar {ground}",
     )
 
 
@@ -475,7 +493,13 @@ def check_whole_pixels(checks, label, picture, star=True):
         if box:
             x0, y0, x1, y1 = (round(v) for v in box)
             ground = rows[y0 + 1][x0 + 1]
-            ink = [y for y in range(y0, y1) if any(distance(rows[y][x], ground) > 60 for x in range(x0, x1))]
+            # Inset 2 px so the square bounds' outer corners do not pick up the
+            # rounded address bar pill border around the circular 28 DIP button.
+            ink = [
+                y
+                for y in range(y0 + 2, y1 - 2)
+                if any(distance(rows[y][x], ground) > 60 for x in range(x0 + 2, x1 - 2))
+            ]
         middle = (ink[0] + ink[-1] + 1) / 2 if ink else None
         want = (field[1] + field[3]) / 2
         checks(f"{label}: the star is in the field's middle", bool(ink) and abs(middle - want) <= 0.75, f"{middle} of {want}, {box}")
@@ -558,6 +582,18 @@ def window_band(title, timeout=15):
 # boring: end fix-3b
 
 
+def opaque_prefs(prefs=None):
+    """Return a copy of `prefs` with Desktop Acrylic glass turned off so
+    PrintWindow opaque-pixel geometry checks read exact surface colours."""
+    out = dict(prefs) if prefs else {}
+    boring = dict(out.get("boring") or {})
+    appearance = dict(boring.get("appearance") or {})
+    appearance.setdefault("glass", False)
+    boring["appearance"] = appearance
+    out["boring"] = boring
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=r"E:\tmp\cui-toolbar\shots", help="folder for the photographs")
@@ -609,8 +645,7 @@ def main():
     def new_profile(name, prefs=None, bookmarks=None):
         where = work / name
         (where / "Default").mkdir(parents=True)
-        if prefs:
-            (where / "Default" / "Preferences").write_text(json.dumps(prefs), encoding="utf-8")
+        (where / "Default" / "Preferences").write_text(json.dumps(opaque_prefs(prefs)), encoding="utf-8")
         if bookmarks:
             (where / "Default" / "Bookmarks").write_text(json.dumps(bookmarks), encoding="utf-8")
         return where
@@ -728,9 +763,14 @@ def main():
         )
 
     def check_strip(theme):
+        required = ("toggle_icon", "shelf_line", "plus", "line_to_tab", "close", "lines")
+        deadline = time.monotonic() + 5.0
         facts = strip_checks.strip_facts(*read_window(f"strip-{theme}"))
+        while time.monotonic() < deadline and not all(facts[k] for k in required):
+            time.sleep(0.25)
+            facts = strip_checks.strip_facts(*read_window(f"strip-{theme}"))
         print(f"{theme} tab strip:", facts)
-        for key in ("toggle_icon", "shelf_line", "plus", "line_to_tab", "close", "lines"):
+        for key in required:
             checks(f"{theme}: tab strip: {key} was found", bool(facts[key]), str(facts))
         for what, holds in strip_checks.strip_ok(facts).items():
             checks(f"{theme}: tab strip: {what}", holds, str(facts))

@@ -58,6 +58,18 @@ class StateTests(unittest.TestCase):
         s = smoke_sidetabs.side_tabs_state([smoke_sidetabs.TOGGLE, "Weather"])
         self.assertFalse(s["open_heading"])
 
+    def test_seed_profile_disables_glass_by_default(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "profile"
+            smoke_sidetabs.seed_profile(profile, True, bookmarks=False)
+            prefs = json.loads((profile / "Default" / "Preferences").read_text(encoding="utf-8"))
+        self.assertEqual(prefs["vertical_tabs"], {"enabled": True})
+        self.assertEqual(prefs["bookmark_bar"], {"show_on_all_tabs": False})
+        self.assertIs(prefs["boring"]["appearance"]["glass"], False)
+
 
 class HeadingPlaceTests(unittest.TestCase):
     """cui-look-4: "Open tabs" between the groups and the loose tabs."""
@@ -239,9 +251,15 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(smoke_sidetabs.sheet_expected(), "cui-sheet.patch" in series())
 
     def test_own_patch_last_and_one_file(self):
-        if "cui-sheet.patch" not in series():
+        names = series()
+        if "cui-sheet.patch" not in names:
             self.skipTest("cui-sheet.patch taken out of the series")
-        self.assertEqual(series()[-1], "cui-sheet.patch")
+        # Only the glass round's patches may come after it.
+        self.assertTrue(
+            set(names[names.index("cui-sheet.patch") + 1 :])
+            <= {"cui-glass-native.patch", "cui-glass-webui.patch"},
+            names[names.index("cui-sheet.patch") + 1 :],
+        )
         text = self.SHEET.read_text()
         files = re.findall(r"^\+\+\+ b/(\S+)", text, re.M)
         self.assertEqual(
@@ -481,8 +499,9 @@ class PlaceSumsTests(unittest.TestCase):
         self.assertIn("kTabLeadingPadding = 11;", self.ALIGN)
         groups = patch_file("tab-groups.patch").read_text(encoding="utf-8")
         self.assertIn(
-            "group_line_bounds.set_x(TabGroupView::kTabLeadingPadding -", groups
+            "group_line_bounds.set_x(base_child_x - kGroupLineWidth);", groups
         )
+        self.assertIn("TabGroupView::kTabLeadingPadding", groups)
         self.assertIn("MeetsGroupLine(delegate_->GetView())", groups)
 
     def test_shelf_button_is_the_one_over_the_tabs(self):
@@ -538,6 +557,8 @@ class PatchTests(unittest.TestCase):
                 "cui-look-5.patch",
                 "ui-polish.patch",
                 "cui-sheet.patch",
+                "cui-glass-native.patch",
+                "cui-glass-webui.patch",
             },
             names[at + 1 :],
         )

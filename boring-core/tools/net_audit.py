@@ -64,7 +64,7 @@ CHROME = Path(DRIVE_CHROME)
 CONTROL_MAX_SECONDS = 20
 CONTROL_POLL_INTERVAL = 0.5
 PAGES_POST_NAV_SECONDS = 30
-DEFAULT_JOBS = 4
+DEFAULT_JOBS = 8
 _PRINT_LOCK = threading.Lock()
 
 OUT = Path(__file__).resolve().parents[2] / "artifacts/release-readiness/network"

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -27,6 +28,7 @@
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/boring/boring_glass.h"
 #include "chrome/browser/ui/views/side_panel/boring_shelf/boring_shelf_coordinator.h"
 #include "chrome/browser/ui/views/side_panel/boring_shelf/shelf_row.h"
 #include "chrome/common/pref_names.h"
@@ -44,6 +46,7 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
+#include "ui/color/color_provider.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect.h"
@@ -201,7 +204,49 @@ bool BoringShelfView::IsRegular() const {
 
 void BoringShelfView::AddedToWidget() {
   views::ScrollView::AddedToWidget();
+  if (views::Widget* widget = GetWidget()) {
+    paint_as_active_subscription_ = widget->RegisterPaintAsActiveChangedCallback(
+        base::BindRepeating(&BoringShelfView::SchedulePaint,
+                            base::Unretained(this)));
+  }
+  UpdateShelfBackground();
   ScheduleRebuild();
+}
+
+void BoringShelfView::OnThemeChanged() {
+  views::ScrollView::OnThemeChanged();
+  UpdateShelfBackground();
+}
+
+void BoringShelfView::OnPaintBackground(gfx::Canvas* canvas) {
+  const views::Widget* widget = GetWidget();
+  if (boring_ui::HasWidgetGlassGradient(widget)) {
+    const bool active_window = widget ? widget->ShouldPaintAsActive() : true;
+    if (boring_ui::PaintGlassGradient(canvas, this, GetLocalBounds(),
+                                      GetColorProvider(),
+                                      /*is_toolbar_or_active_tab=*/false,
+                                      active_window)) {
+      return;
+    }
+  }
+  if (boring_ui::ShouldUseBoringGlass(widget)) {
+    if (const ui::ColorProvider* colors = GetColorProvider()) {
+      canvas->FillRect(GetLocalBounds(), boring_ui::GlassShelfColor(colors));
+    }
+    return;
+  }
+  views::ScrollView::OnPaintBackground(canvas);
+}
+
+void BoringShelfView::UpdateShelfBackground() {
+  const views::Widget* widget = GetWidget();
+  if (boring_ui::ShouldUseBoringGlass(widget) ||
+      boring_ui::HasWidgetGlassGradient(widget)) {
+    SetBackgroundColor(std::nullopt);
+  } else {
+    SetBackgroundColor(kColorBoringShelfBackground);
+  }
+  SchedulePaint();
 }
 
 void BoringShelfView::VisibilityChanged(views::View* starting_from,

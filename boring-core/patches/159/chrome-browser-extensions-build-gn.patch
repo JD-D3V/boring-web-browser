@@ -1,0 +1,11 @@
+diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -580,6 +580,7 @@ source_set("extensions") {
+     "//chrome/common/extensions/api:extensions_features",
+     "//components/bookmarks/browser",
+     "//components/bookmarks/managed",
++    "//components/boring/webstore",
+     "//components/content_settings/core/browser",
+     "//components/content_settings/core/browser:cookie_settings",
+     "//components/contextual_search:prefs",

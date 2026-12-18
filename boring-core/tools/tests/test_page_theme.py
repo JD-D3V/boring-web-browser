@@ -11,13 +11,29 @@ Usage:
 """
 
 import re
+import sys
 import unittest
 from pathlib import Path
 
 from newest_set import NEWEST
 
+TOOLS = Path(__file__).resolve().parents[1]
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
+import page_checks  # noqa: E402
+
 CORE = Path(__file__).resolve().parents[2]
-PAGE = CORE / "components" / "boring" / "newtab" / "newtab_ui.cc"
+BORING = CORE / "components" / "boring"
+PAGE = BORING / "newtab" / "newtab_ui.cc"
+GLASS_PAGES = (
+    BORING / "newtab" / "newtab_ui.cc",
+    BORING / "welcome" / "welcome_ui.cc",
+    BORING / "protection" / "protection_ui.cc",
+    BORING / "ai" / "ai_ui.cc",
+)
+LIVE_COLOR_PAGES = GLASS_PAGES + (BORING / "scam" / "takeover" / "takeover_ui.cc",)
+PAGE_CONTEXT_JS = BORING / "assistance" / "page_context.js"
 MIXER = (
     CORE
     / "chromium_src"
@@ -103,6 +119,76 @@ class PageThemeTest(unittest.TestCase):
             self.assertIn("-    const enableThemedColors =", text, sub)
             self.assertIn("+    this.addThemedColors_();", text, sub)
             self.assertNotIn("+    if (enableThemedColors)", text, sub)
+
+    def test_newtab_accent_chips_have_no_hardcoded_indigo_or_green(self):
+        css = page_css()
+        for stale in (
+            "#4338ca",
+            "#c9c7ff",
+            "rgba(79, 70, 229",
+            "rgba(155, 152, 255",
+            "rgba(26, 127, 85",
+            "rgba(76, 195, 138",
+        ):
+            self.assertNotIn(stale, css)
+        self.assertIn("color: var(--color-link-foreground, var(--accent));", css)
+        self.assertIn("color-mix(in srgb, var(--accent) 12%, transparent)", css)
+        self.assertIn("color-mix(in srgb, var(--bad) 34%, transparent)", css)
+
+    def test_all_glass_pages_wire_dynamic_mesh_variables(self):
+        for path in GLASS_PAGES:
+            text = path.read_text(encoding="utf-8")
+            self.assertGreaterEqual(
+                text.count("var(--boring-glass-mesh-a,"), 4, path.name
+            )
+            self.assertGreaterEqual(
+                text.count("var(--boring-glass-mesh-b,"), 4, path.name
+            )
+            self.assertNotIn("\u2014", text, path.name)
+
+    def test_boring_pages_use_ntp_surface_and_drop_release2_green(self):
+        for path in GLASS_PAGES[1:]:
+            text = path.read_text(encoding="utf-8")
+            self.assertIn(
+                "--surface: var(--color-new-tab-page-background,", text, path.name
+            )
+            self.assertNotIn("--color-location-bar-background", text, path.name)
+            for stale in ("#176b5b", "#92d4bb"):
+                self.assertNotIn(stale, text, path.name)
+        js = PAGE_CONTEXT_JS.read_text(encoding="utf-8")
+        self.assertNotIn("#176b5b", js)
+        self.assertIn("#4f46e5", js)
+
+    def test_protection_page_links_back_to_protection_settings(self):
+        text = (BORING / "protection" / "protection_ui.cc").read_text(encoding="utf-8")
+        self.assertIn(
+            '<header class="page-head">',
+            text,
+        )
+        self.assertIn(
+            'href="chrome://settings/protection">Open Protection settings</a>',
+            text,
+        )
+
+    def test_all_boring_webui_pages_auto_refresh_theme_colors(self):
+        for path in LIVE_COLOR_PAGES:
+            text = path.read_text(encoding="utf-8")
+            self.assertIn(
+                '#include "content/public/browser/web_contents_observer.h"',
+                text,
+                path.name,
+            )
+            self.assertIn("public content::WebContentsObserver", text, path.name)
+            self.assertIn("void OnColorProviderChanged() override", text, path.name)
+            self.assertIn(
+                'CallJavascriptFunction("refreshThemeColors")', text, path.name
+            )
+            self.assertIn("function refreshThemeColors()", text, path.name)
+            self.assertNotIn("\u2014", text, path.name)
+            js = page_checks.raw_string(text, "kScript")
+            self.assertIsNotNone(js, path.name)
+            if page_checks.have_node():
+                self.assertIsNone(page_checks.js_syntax_error(js), path.name)
 
 
 if __name__ == "__main__":

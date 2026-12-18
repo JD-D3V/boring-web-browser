@@ -23,7 +23,7 @@ from newest_set import patch as patch_file  # noqa: E402
 
 OVERLAY = CORE / "chromium_src"
 ACCOUNTS = OVERLAY / "chrome/browser/ui/views/toolbar/boring_accounts_button.cc"
-READER = OVERLAY / "components/dom_distiller/core/css/distilledpage_desktop.css"
+READER = OVERLAY / "components/web_distiller/core/css/distilledpage_desktop.css"
 
 
 def added(name, path):

@@ -29,6 +29,7 @@ Usage:
 """
 
 import argparse
+import base64
 import hashlib
 import os
 import re
@@ -220,6 +221,55 @@ def write_minibranch(source_tree: Path) -> None:
     if out.exists() or not lastchange.exists():
         return
     run([sys.executable, str(lastchange), "--minibranch-out", str(out)])
+
+
+HUNSPELL_REPO = "https://chromium.googlesource.com/chromium/deps/hunspell_dictionaries.git"
+
+
+def _hunspell_rev(deps_text: str) -> str:
+    """Reads the git revision pinned for src/third_party/hunspell_dictionaries."""
+    match = re.search(
+        r"'src/third_party/hunspell_dictionaries'\s*:\s*[^,\n]+'@'\s*\+\s*'([0-9a-f]{40})'",
+        deps_text,
+    )
+    if not match:
+        raise RuntimeError("DEPS has no src/third_party/hunspell_dictionaries pin")
+    return match.group(1)
+
+
+def _hunspell_en_us_bdic(spellcheck_common_text: str) -> str:
+    """Reads the en-US .bdic filename from spellcheck_common.cc."""
+    match = re.search(r'\{"en-US",\s*"(-[^"]+)"\}', spellcheck_common_text)
+    if not match:
+        raise RuntimeError("spellcheck_common.cc has no en-US dictionary version")
+    return f"en-US{match.group(1)}.bdic"
+
+
+def fetch_hunspell_en_us(source_tree: Path) -> None:
+    """Ensure en-US .bdic and README_en_US.txt exist in third_party/hunspell_dictionaries.
+
+    Chromium's -lite.tar.xz tarball strips dictionary binaries and per-locale
+    READMEs from third_party/hunspell_dictionaries/, leaving only COPYING/LICENSE.
+    When absent, fetch the exact DEPS-pinned files from chromium.googlesource.com.
+    """
+    dst = source_tree / "third_party" / "hunspell_dictionaries"
+    sc_path = source_tree / "components" / "spellcheck" / "common" / "spellcheck_common.cc"
+    deps_path = source_tree / "DEPS"
+    if not (sc_path.is_file() and deps_path.is_file()):
+        return
+    bdic = _hunspell_en_us_bdic(sc_path.read_text(encoding="utf-8"))
+    needed = [name for name in ("README_en_US.txt", bdic) if not (dst / name).is_file()]
+    if not needed:
+        return
+    rev = _hunspell_rev(deps_path.read_text(encoding="utf-8"))
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in needed:
+        url = f"{HUNSPELL_REPO}/+/{rev}/{name}?format=TEXT"
+        print("fetching hunspell file:", url, flush=True)
+        with urllib.request.urlopen(url, timeout=60) as response:
+            data = base64.b64decode(response.read())
+        (dst / name).write_bytes(data)
+        print("wrote", dst / name, f"({len(data)} bytes)")
 
 
 # clone.py writes the output folder into .gclient with str(path), which
@@ -428,6 +478,7 @@ def prepare(
         assemble_rust_toolchain(source_tree)
         add_rustc_dev(source_tree)
         write_minibranch(source_tree)
+        fetch_hunspell_en_us(source_tree)
         return
 
     if pruned.exists():
@@ -494,6 +545,7 @@ def prepare(
     assemble_rust_toolchain(source_tree)
     add_rustc_dev(source_tree)
     write_minibranch(source_tree)
+    fetch_hunspell_en_us(source_tree)
 
     version = (source_tree / "chrome" / "VERSION").read_text(encoding=ENCODING)
     print("\nstaged source is ready at", source_tree)

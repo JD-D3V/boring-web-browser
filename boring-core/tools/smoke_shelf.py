@@ -40,7 +40,6 @@ Usage: python boring-core/tools/smoke_shelf.py [--out DIR] [--captures DIR]
 
 import argparse
 import json
-import os
 import sys
 import tempfile
 import threading
@@ -186,13 +185,16 @@ def shoot(out, dark, folder, checks):
         print("saved", both)
 
 
-def seed_profile(profile, downloads):
-    """A profile whose downloads go under E:\\tmp, not to the real folder."""
+def seed_profile(profile, downloads, glass=False):
+    """A profile whose downloads go under E:\\tmp, not to the real folder.
+    `glass` defaults to False so PrintWindow opaque-pixel checks read exact
+    surface colours without Desktop Acrylic translucency."""
     default = Path(profile) / "Default"
     default.mkdir(parents=True, exist_ok=True)
     prefs = {
         "download": {"default_directory": str(downloads), "prompt_for_download": False},
         "savefile": {"default_directory": str(downloads)},
+        "boring": {"appearance": {"glass": bool(glass)}},
     }
     (default / "Preferences").write_text(json.dumps(prefs), encoding="utf-8")
 
@@ -332,9 +334,14 @@ def b_handles(b):
 
 
 def run_variant(name, extra_args, port, checks, want_toggle, want_saved):
-    with tempfile.TemporaryDirectory(prefix="shelf-", dir=r"E:\tmp") as tmp:
-        with Browser(headful=True, user_data_dir=str(Path(tmp) / "profile"),
-                     args=[SWITCH, "--window-size=1280,800", *extra_args]) as b:
+    with (
+        tempfile.TemporaryDirectory(prefix="shelf-", dir=r"E:\tmp") as tmp,
+        Browser(
+            headful=True,
+            user_data_dir=str(Path(tmp) / "profile"),
+            args=[SWITCH, "--window-size=1280,800", *extra_args],
+        ) as b,
+    ):
             DRIVER_PID[0] = b.proc.pid  # chromedriver starts Chrome
             time.sleep(8)
             names = names_of(DRIVER_PID[0])

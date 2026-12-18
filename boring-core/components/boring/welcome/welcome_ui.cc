@@ -18,6 +18,7 @@
 #include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "content/public/browser/web_ui_message_handler.h"
@@ -36,28 +37,94 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 <link rel="stylesheet" href="chrome://theme/colors.css?sets=ui,chrome">
 <style>
   :root { color-scheme: light dark;
-    --surface: var(--color-location-bar-background, light-dark(#faf9f6, #1c2422));
-    --paper: var(--color-dialog-background, light-dark(#ffffff, #252e2b));
-    --ink: var(--color-dialog-foreground, light-dark(#242e2d, #e8ede7));
-    --muted: var(--color-label-foreground-secondary, light-dark(#5d6966, #adb9b2));
-    --line: var(--color-bubble-border, light-dark(#d8ddd7, #414e47));
-    --accent: var(--color-sys-primary, light-dark(#176b5b, #92d4bb));
-    --on-accent: var(--color-sys-on-primary, light-dark(#faf9f6, #092b25));
-    --soft: var(--color-sys-primary-container, light-dark(#e5f1eb, #273f35));
+    --surface: var(--color-new-tab-page-background, light-dark(#f8f7f4, #151514));
+    --paper: var(--color-dialog-background, light-dark(#ffffff, #20201e));
+    --ink: var(--color-dialog-foreground, light-dark(#1f1e1c, #ecebe7));
+    --muted: var(--color-label-foreground-secondary, light-dark(#5d5a54, #a9a79f));
+    --line: var(--color-bubble-border, light-dark(#e2dfd9, #2d2d2a));
+    --accent: var(--color-sys-primary, light-dark(#4f46e5, #9b98ff));
+    --on-accent: var(--color-sys-on-primary, light-dark(#ffffff, #111110));
+    --soft: var(--color-sys-primary-container, light-dark(#f0eeea, #292927));
+    --link: var(--color-link-foreground, light-dark(#3b33c9, #b4b2ff));
+    --glass-mesh:
+      radial-gradient(ellipse 68% 56% at 14% 8%,
+        color-mix(in srgb, var(--accent) 20%, transparent) 0%,
+        color-mix(in srgb, var(--accent) 7%, transparent) 46%,
+        transparent 74%),
+      radial-gradient(ellipse 60% 52% at 86% 14%,
+        var(--boring-glass-mesh-a, rgba(125, 182, 248, 0.22)) 0%,
+        color-mix(in srgb, var(--boring-glass-mesh-a, rgba(125, 182, 248, 0.22)) 38%, transparent) 46%,
+        transparent 72%),
+      radial-gradient(ellipse 56% 48% at 52% 46%,
+        var(--boring-glass-mesh-b, rgba(192, 174, 246, 0.20)) 0%,
+        color-mix(in srgb, var(--boring-glass-mesh-b, rgba(192, 174, 246, 0.20)) 42%, transparent) 48%,
+        transparent 74%),
+      radial-gradient(ellipse 68% 48% at 62% 96%,
+        color-mix(in srgb, var(--accent) 17%, transparent) 0%,
+        transparent 66%);
+    --glass-surface: var(--color-boring-glass-surface,
+        light-dark(rgba(255, 255, 255, 0.55), rgba(28, 28, 26, 0.52)));
+    --glass-specular: var(--color-boring-glass-specular,
+        light-dark(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.25)));
+    --glass-line: var(--color-boring-glass-line,
+        light-dark(rgba(255, 255, 255, 0.65), rgba(255, 255, 255, 0.20)));
+    --glass-blur: var(--boring-glass-blur, blur(28px) saturate(190%));
+    --glass-sheen: linear-gradient(180deg,
+        light-dark(rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.11)) 0%,
+        light-dark(rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.03)) 18%,
+        transparent 48%);
+    --glass-ring: light-dark(rgba(16, 24, 40, 0.07), rgba(0, 0, 0, 0.34));
+    --glass-shadow-a: light-dark(rgba(16, 24, 40, 0.05), rgba(0, 0, 0, 0.34));
+    --glass-shadow-b: light-dark(rgba(16, 24, 40, 0.12), rgba(0, 0, 0, 0.50));
+    --glass-shadow: 0 0 0 1px var(--glass-ring),
+        0 2px 6px var(--glass-shadow-a),
+        0 14px 36px -8px var(--glass-shadow-b);
+    --glass-control: color-mix(in srgb, var(--paper) 68%, transparent);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --link: color-mix(in srgb,
+          var(--color-link-foreground, #b4b2ff) 86%, #ffffff);
+      --glass-mesh:
+        radial-gradient(ellipse 68% 56% at 14% 8%,
+          color-mix(in srgb, var(--accent) 30%, transparent) 0%,
+          color-mix(in srgb, var(--accent) 12%, transparent) 46%,
+          transparent 74%),
+        radial-gradient(ellipse 60% 52% at 86% 14%,
+          var(--boring-glass-mesh-a, rgba(96, 156, 248, 0.26)) 0%,
+          color-mix(in srgb, var(--boring-glass-mesh-a, rgba(96, 156, 248, 0.26)) 38%, transparent) 46%,
+          transparent 72%),
+        radial-gradient(ellipse 56% 48% at 52% 46%,
+          var(--boring-glass-mesh-b, rgba(154, 134, 238, 0.24)) 0%,
+          color-mix(in srgb, var(--boring-glass-mesh-b, rgba(154, 134, 238, 0.24)) 38%, transparent) 48%,
+          transparent 74%),
+        radial-gradient(ellipse 68% 48% at 62% 96%,
+          color-mix(in srgb, var(--accent) 22%, transparent) 0%,
+          transparent 66%);
+    }
   }
   * { box-sizing: border-box; }
   /* A switch that is turned on shortens the page. The scroll bar's room is
      kept on both sides, so the column never moves. */
   html { scrollbar-gutter: stable both-edges; }
   body { font: 14px/1.6 "Segoe UI", system-ui, sans-serif; margin: 0;
-         background: var(--surface); color: var(--ink);
-         padding: 4em 1.5em; display: flex; justify-content: center; }
+         min-height: 100vh;
+         background-color: var(--surface); background-image: var(--glass-mesh);
+         background-attachment: fixed; color: var(--ink);
+         padding: 4em 1.5em; display: flex; justify-content: center;
+         align-items: flex-start; }
   .page { width: 40em; max-width: 100%; }
   .brand { display: block; width: 44px; height: 44px; margin: 0 auto 24px; }
-  h1 { font-size: 2.3em; letter-spacing: -0.045em; font-weight: 550;
-       line-height: 1.1; margin: 0 0 1em; text-align: center; }
-  .panel { background: var(--paper); border: 1px solid var(--line);
-           border-radius: 12px; padding: 1.3em 1.5em; margin: 0 0 1.2em; }
+  h1 { font-family: var(--boring-font-display, 'Boring Display',
+         'Sitka Display', Georgia, serif);
+       font-size: 2.85em; letter-spacing: -0.02em; font-weight: 400;
+       line-height: 1.08; margin: 0 0 0.78em; text-align: center; }
+  .panel { background-color: var(--glass-surface);
+           background-image: var(--glass-sheen);
+           backdrop-filter: var(--glass-blur);
+           border: 1px solid var(--glass-line);
+           border-radius: 12px; padding: 1.3em 1.5em; margin: 0 0 1.2em;
+           box-shadow: inset 0 1px 0 var(--glass-specular), var(--glass-shadow); }
   .row { display: flex; align-items: center; justify-content: space-between;
          gap: 1em; }
   /* The button keeps its width and its label stays on one line, however
@@ -69,12 +136,12 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                           font-size: 13px; border: none; cursor: pointer;
                           font-family: inherit; }
   .primary { background: var(--accent); color: var(--on-accent); }
-  .secondary { border: 1px solid var(--line); background: var(--paper);
+  .secondary { border: 1px solid var(--line); background: var(--glass-control);
                color: var(--ink); }
   .why { margin: 0.2em 0 0; font-size: 13px; color: var(--muted); }
-  .done { color: var(--accent); font-weight: 600; font-size: 13px;
+  .done { color: var(--link); font-weight: 600; font-size: 13px;
           margin: 0; }
-  a { color: var(--accent); font-weight: 600; font-size: 13px;
+  a { color: var(--link); font-weight: 600; font-size: 13px;
       text-underline-offset: 3px; }
   .links { display: grid; gap: 0.7em; }
   .links button { justify-self: start; }
@@ -95,6 +162,23 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   @media (prefers-reduced-motion: reduce) {
     .primary, .secondary, .text-button { transition: none; }
     .primary:active, .secondary:active, .text-button:active { transform: none; }
+  }
+  @media (prefers-reduced-transparency: reduce),
+         (prefers-contrast: more),
+         (forced-colors: active) {
+    :root {
+      --glass-mesh: none; --glass-sheen: none; --glass-blur: none;
+      --glass-surface: var(--paper); --glass-specular: transparent;
+      --glass-line: var(--line); --glass-control: var(--paper);
+      --glass-shadow: 0 0 0 0 transparent;
+    }
+  }
+  @container style(--boring-glass: 0) {
+    body {
+      --glass-mesh: none; --glass-sheen: none; --glass-blur: none;
+      --glass-control: var(--paper);
+      --glass-shadow: 0 0 0 0 transparent;
+    }
   }
   @media (forced-colors: active) {
     button, .panel { border: 1px solid ButtonText; }
@@ -190,13 +274,46 @@ window.loadWelcome = function(state) {
   el('import-chromium').classList.toggle('hidden', !state.chromium);
   el('import-other').classList.toggle('hidden', state.chromium);
 };
+var colorSeq = 0;
+function refreshThemeColors() {
+  var seq = ++colorSeq;
+  var old = document.querySelector(
+      'link[rel="stylesheet"][href^="chrome://theme/colors.css"]');
+  if (!old || !old.parentNode) return;
+  var next = document.createElement('link');
+  next.rel = 'stylesheet';
+  next.href = 'chrome://theme/colors.css?sets=ui,chrome&v=' + seq;
+  next.onload = function() {
+    if (seq !== colorSeq) { next.remove(); return; }
+    var links = document.querySelectorAll(
+        'link[rel="stylesheet"][href^="chrome://theme/colors.css"]');
+    for (var i = 0; i < links.length; i++) {
+      if (links[i] !== next) links[i].remove();
+    }
+  };
+  next.onerror = function() { next.remove(); };
+  old.parentNode.insertBefore(next, old.nextSibling);
+}
+window.refreshThemeColors = refreshThemeColors;
+
 chrome.send('getWelcome');
 )SCRIPT";
 
-class WelcomeMessageHandler : public content::WebUIMessageHandler {
+class WelcomeMessageHandler : public content::WebUIMessageHandler,
+                              public content::WebContentsObserver {
  public:
   WelcomeMessageHandler() = default;
   ~WelcomeMessageHandler() override = default;
+
+  void OnJavascriptAllowed() override {
+    Observe(web_ui()->GetWebContents());
+  }
+
+  void OnColorProviderChanged() override {
+    if (IsJavascriptAllowed()) {
+      CallJavascriptFunction("refreshThemeColors");
+    }
+  }
 
   void RegisterMessages() override {
     web_ui()->RegisterMessageCallback(
@@ -250,6 +367,7 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler {
   }
 
   void OnJavascriptDisallowed() override {
+    Observe(nullptr);
     weak_factory_.InvalidateWeakPtrs();
     detecting_ = false;
   }

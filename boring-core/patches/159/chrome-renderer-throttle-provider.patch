@@ -1,0 +1,138 @@
+diff --git a/chrome/renderer/url_loader_throttle_provider_impl.cc b/chrome/renderer/url_loader_throttle_provider_impl.cc
+index 3b9484c..0eced1b 100644
+--- a/chrome/renderer/url_loader_throttle_provider_impl.cc
++++ b/chrome/renderer/url_loader_throttle_provider_impl.cc
+@@ -16,6 +16,7 @@
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/common/google_url_loader_throttle.h"
+ #include "chrome/common/request_header_integrity/buildflags.h"
++#include "components/boring/adblock/renderer/adblock_renderer_throttle.h"
+ #include "chrome/renderer/chrome_content_renderer_client.h"
+ #include "chrome/renderer/chrome_render_frame_observer.h"
+ #include "chrome/renderer/chrome_render_thread_observer.h"
+@@ -108,6 +109,8 @@ URLLoaderThrottleProviderImpl::Create(
+     blink::URLLoaderThrottleProviderType type,
+     ChromeContentRendererClient* chrome_content_renderer_client,
+     blink::ThreadSafeBrowserInterfaceBrokerProxy* broker) {
++  mojo::PendingRemote<boring::mojom::AdblockChecker> pending_boring_adblock;
++  broker->GetInterface(pending_boring_adblock.InitWithNewPipeAndPassReceiver());
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+   mojo::PendingRemote<safe_browsing::mojom::ExtensionWebRequestReporter>
+       pending_extension_web_request_reporter;
+@@ -116,7 +119,7 @@ URLLoaderThrottleProviderImpl::Create(
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+ 
+   return std::make_unique<URLLoaderThrottleProviderImpl>(
+-      type, chrome_content_renderer_client,
++      type, chrome_content_renderer_client, std::move(pending_boring_adblock),
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+       std::move(pending_extension_web_request_reporter),
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+@@ -130,6 +133,7 @@ URLLoaderThrottleProviderImpl::Create(
+ URLLoaderThrottleProviderImpl::URLLoaderThrottleProviderImpl(
+     blink::URLLoaderThrottleProviderType type,
+     ChromeContentRendererClient* chrome_content_renderer_client,
++    mojo::PendingRemote<boring::mojom::AdblockChecker> pending_boring_adblock,
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+     mojo::PendingRemote<safe_browsing::mojom::ExtensionWebRequestReporter>
+         pending_extension_web_request_reporter,
+@@ -138,6 +142,7 @@ URLLoaderThrottleProviderImpl::URLLoaderThrottleProviderImpl(
+     base::PassKey<URLLoaderThrottleProviderImpl>)
+     : type_(type),
+       chrome_content_renderer_client_(chrome_content_renderer_client),
++      pending_boring_adblock_(std::move(pending_boring_adblock)),
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+       pending_extension_web_request_reporter_(
+           std::move(pending_extension_web_request_reporter)),
+@@ -155,6 +160,7 @@ URLLoaderThrottleProviderImpl::Clone() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   return std::make_unique<URLLoaderThrottleProviderImpl>(
+       type_, chrome_content_renderer_client_,
++      CloneBoringAdblockPendingRemote(),
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+       CloneExtensionWebRequestReporterPendingRemote(),
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+@@ -209,6 +215,23 @@ URLLoaderThrottleProviderImpl::CreateThrottles(
+     }
+   }
+ 
++  if (!is_frame_resource) {
++    mojo::PendingRemote<boring::mojom::AdblockChecker> checker =
++        CloneBoringAdblockPendingRemote();
++    if (checker.is_valid()) {
++      // Only a frame provider runs on the main thread, where the frame
++      // can be looked up; workers fall back to the request's first party.
++      GURL top_frame_url;
++      if (type_ == blink::URLLoaderThrottleProviderType::kFrame &&
++          local_frame_token.has_value()) {
++        top_frame_url =
++            boring::AdblockRendererThrottle::TopFrameUrlFor(*local_frame_token);
++      }
++      throttles.emplace_back(std::make_unique<boring::AdblockRendererThrottle>(
++          std::move(checker), top_frame_url));
++    }
++  }
++
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   if (!extension_throttle_manager_) {
+     extension_throttle_manager_ = CreateExtensionThrottleManager();
+@@ -306,6 +329,19 @@ void URLLoaderThrottleProviderImpl::SetOnline(bool is_online) {
+ #endif
+ }
+ 
++mojo::PendingRemote<boring::mojom::AdblockChecker>
++URLLoaderThrottleProviderImpl::CloneBoringAdblockPendingRemote() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  mojo::PendingRemote<boring::mojom::AdblockChecker> new_pending;
++  if (pending_boring_adblock_) {
++    boring_adblock_.Bind(std::move(pending_boring_adblock_));
++  }
++  if (boring_adblock_) {
++    boring_adblock_->Clone(new_pending.InitWithNewPipeAndPassReceiver());
++  }
++  return new_pending;
++}
++
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+ mojo::PendingRemote<safe_browsing::mojom::ExtensionWebRequestReporter>
+ URLLoaderThrottleProviderImpl::CloneExtensionWebRequestReporterPendingRemote() {
+diff --git a/chrome/renderer/url_loader_throttle_provider_impl.h b/chrome/renderer/url_loader_throttle_provider_impl.h
+index 45e89c8..a389eaf 100644
+--- a/chrome/renderer/url_loader_throttle_provider_impl.h
++++ b/chrome/renderer/url_loader_throttle_provider_impl.h
+@@ -11,6 +11,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/sequence_checker.h"
+ #include "base/types/pass_key.h"
++#include "components/boring/adblock/mojom/adblock.mojom.h"
+ #include "components/safe_browsing/content/common/safe_browsing.mojom.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+@@ -41,6 +42,8 @@ class URLLoaderThrottleProviderImpl : public blink::URLLoaderThrottleProvider {
+   URLLoaderThrottleProviderImpl(
+       blink::URLLoaderThrottleProviderType type,
+       ChromeContentRendererClient* chrome_content_renderer_client,
++      mojo::PendingRemote<boring::mojom::AdblockChecker>
++          pending_boring_adblock,
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+       mojo::PendingRemote<safe_browsing::mojom::ExtensionWebRequestReporter>
+           pending_extension_web_request_reporter,
+@@ -61,6 +64,8 @@ class URLLoaderThrottleProviderImpl : public blink::URLLoaderThrottleProvider {
+   void SetOnline(bool is_online) override;
+ 
+  private:
++  mojo::PendingRemote<boring::mojom::AdblockChecker>
++  CloneBoringAdblockPendingRemote();
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+   mojo::PendingRemote<safe_browsing::mojom::ExtensionWebRequestReporter>
+   CloneExtensionWebRequestReporterPendingRemote();
+@@ -69,6 +74,9 @@ class URLLoaderThrottleProviderImpl : public blink::URLLoaderThrottleProvider {
+   blink::URLLoaderThrottleProviderType type_;
+   const raw_ptr<ChromeContentRendererClient> chrome_content_renderer_client_;
+ 
++  mojo::PendingRemote<boring::mojom::AdblockChecker> pending_boring_adblock_;
++  mojo::Remote<boring::mojom::AdblockChecker> boring_adblock_;
++
+ // TODO(crbug.com/513231260): Convert to ENABLE_EXTENSIONS_CORE when safe
+ // browsing supports extensions on desktop Android.
+ #if BUILDFLAG(ENABLE_EXTENSIONS)

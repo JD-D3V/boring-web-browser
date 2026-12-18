@@ -222,7 +222,33 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
  #include "chrome/browser/ui/views/chrome_layout_provider.h"
  #include "chrome/browser/ui/views/frame/app_menu_button.h"
  #include "chrome/browser/ui/views/frame/browser_view.h"
-@@ -1021,6 +1022,8 @@ AppMenu::AppMenu(BrowserWindowInterface* browser,
+@@ -295,18 +296,20 @@
+ 
+     gfx::Rect bounds_rect = bounds;
+     ui::NativeTheme::MenuItemExtraParams menu_item;
+-    if (type_ == ButtonType::kRoundedButton) {
+-      // Consistent with a hover corner radius (kInkDropSmallCornerRadius).
+-      constexpr int kBackgroundCornerRadius = 2;
+-      menu_item.corner_radius = kBackgroundCornerRadius;
+-    } else if (shape_ == ButtonShape::kCircular) {
++    if (shape_ == ButtonShape::kCircular) {
+       constexpr int kCircularButtonSize = 28;
+       bounds_rect.ClampToCenteredSize(
+           gfx::Size(kCircularButtonSize, kCircularButtonSize));
+       menu_item.corner_radius = kCircularButtonSize / 2;
++    } else {
++      // boring: smooth full-pill in-menu buttons (zoom/edit controls) instead
++      // of sharp rectangles.
++      bounds_rect.Inset(gfx::Insets::VH(2, 2));
++      menu_item.corner_radius = bounds_rect.height() / 2;
+     }
+     const auto* const color_provider = view->GetColorProvider();
+     cc::PaintFlags flags;
++    flags.setAntiAlias(true);
+     flags.setColor(
+         color_provider->GetColor(state == views::Button::STATE_NORMAL
+                                      ? ui::kColorMenuButtonBackground
+@@ -1021,6 +1024,8 @@ AppMenu::AppMenu(BrowserWindowInterface* browser,
    // boring: one width for every colour scheme, so the menu does not shrink
    // to its widest row.
    root_->GetSubmenu()->set_minimum_preferred_width(360);

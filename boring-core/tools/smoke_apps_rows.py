@@ -23,6 +23,8 @@ An inert add-on with Bitwarden's public key exercises password manager
 grouping and the built-in save password preference without running Bitwarden.
 """
 
+import argparse
+import contextlib
 import json
 import os
 import re
@@ -31,7 +33,7 @@ import sys
 import tempfile
 import time
 
-from drive import Browser, headful_allowed
+from drive import Browser, headful_allowed, require_headful
 
 URL = "chrome://boring-protection"
 TMP = os.environ.get("TMP", r"E:\tmp")
@@ -107,10 +109,8 @@ def remove_by_itself(b, row):
         b.get(f"chrome-extension://{extension_id}/bye.html")
         time.sleep(2)
     finally:
-        try:
-            b._req("DELETE", window)
-        except RuntimeError:
-            pass  # the tab went with the add-on
+        with contextlib.suppress(RuntimeError):
+            b._req("DELETE", window)  # the tab went with the add-on
         b._req("POST", window, {"handle": protection})
 
 
@@ -214,8 +214,7 @@ def check_live_host_access(b, host_row):
             b._req("POST", window, {"handle": protection})
             if not wait_for(
                 b,
-                "return document.getElementById(%s).innerText.includes('apps-target.localhost') === %s"
-                % (json.dumps(host_row["id"]), "true" if grant else "false"),
+                f"return document.getElementById({json.dumps(host_row['id'])}).innerText.includes('apps-target.localhost') === {'true' if grant else 'false'}",
                 8,
             ):
                 return "site access text did not update in the open Protection page"
@@ -294,7 +293,7 @@ def native_remove_answers(work, failures):
             return
 
         # Cancel: nothing is taken away.
-        b.run("document.querySelector('#%s .app-remove').click(); return 1" % keep_row["id"])
+        b.run(f"document.querySelector('#{keep_row['id']} .app-remove').click(); return 1")
         dialog, names = find_dialog(b, frame, 20)
         print("remove question (Cancel):", names)
         if not dialog:
@@ -325,7 +324,7 @@ def native_remove_answers(work, failures):
         if not gone_row:
             failures.append("remove (real window): the row to remove is missing")
             return
-        b.run("document.querySelector('#%s .app-remove').click(); return 1" % gone_row["id"])
+        b.run(f"document.querySelector('#{gone_row['id']} .app-remove').click(); return 1")
         dialog, names = find_dialog(b, frame, 20)
         print("remove question (Remove):", names)
         if not dialog:
@@ -336,7 +335,7 @@ def native_remove_answers(work, failures):
             return
         print("pressed Remove through", press(dialog, "Remove"))
         if not wait_for(
-            b, "return !document.getElementById(%s)" % json.dumps(gone_row["id"]), 20
+            b, f"return !document.getElementById({json.dumps(gone_row['id'])})", 20
         ):
             failures.append("remove (real window): the row did not go after Remove")
         states = extension_states(b)
@@ -352,214 +351,234 @@ def native_remove_answers(work, failures):
             failures.append(f"remove (real window): after Remove and a reload the rows are wrong: {apps['rows']!r}")
 
 
-def main():
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(
+        description='Check "Apps you added" on the Protection page.'
+    )
+    ap.add_argument(
+        "--headful-only",
+        action="store_true",
+        help="run only the native Remove dialog checks in a real window "
+        "(skip headless-covered subtests)",
+    )
+    return ap.parse_args(argv)
+
+
+def _run_headless_checks(work, failures):
+    extensions = test_extensions(work)
+
+    # 1. Fresh profile, no add-ons.
+    with Browser(user_data_dir=os.path.join(work, "empty")) as b:
+        b.get(URL)
+        if not wait_for(b, "return !!document.getElementById('ai-assistant-row')"):
+            failures.append("the Apps you added part never appeared")
+        apps = read_apps(b)
+        if not apps["empty"] or "No apps added." not in apps["empty"]:
+            failures.append(f"empty state missing: {apps['empty']!r}")
+        if apps["empty"] and "web store" not in apps["empty"]:
+            failures.append("empty state does not say how to add one")
+        if apps["rows"]:
+            failures.append("rows with no add-ons: " + repr(apps["rows"]))
+        if apps["exportUrl"] != "chrome://password-manager/settings":
+            failures.append("built-in password manager is missing its export link")
+        if not b.run("return document.getElementById('stop-saving-passwords-row')?.hidden"):
+            failures.append("the save prompt switch should be hidden without a password add-on")
+        ai = apps["ai"]
+        if not ai or "Off" not in ai["text"] or ai["on"] or not ai["disabled"]:
+            failures.append(f"AI row should read Off, switch off and unusable: {ai!r}")
+        if ai and "Set up" not in ai["text"]:
+            failures.append("AI row has no Set up link")
+        for word in ("Any add-on can reach the internet", "AI"):
+            if word not in apps["text"]:
+                failures.append(f"part is missing {word!r}")
+        if "\u2014" in apps["text"]:
+            failures.append("an em dash on the page")
+        print("empty profile:", apps["empty"], "|", (ai or {}).get("text", "").replace("\n", " / "))
+
+    # 2 and 3. Add-on switches matched against chrome://extensions.
+    profile = os.path.join(work, "with")
+    os.makedirs(os.path.join(profile, "Default"))
+    with open(os.path.join(profile, "Default", "Preferences"), "w", encoding="utf-8") as f:
+        json.dump({"credentials_enable_service": True}, f)
+    with Browser(
+        user_data_dir=profile, args=["--load-extension=" + ",".join(extensions)]
+    ) as b:
+        b.get(URL)
+        if not wait_for(
+            b, "return document.querySelectorAll('#connections-apps .setting-row[id^=app-]').length === 4"
+        ):
+            failures.append("add-on rows did not appear")
+        apps = read_apps(b)
+        print("rows:", [r["text"].replace("\n", " / ") for r in apps["rows"]])
+        if apps["empty"]:
+            failures.append("empty state showed with add-ons loaded")
+        if "Other add-ons" not in apps["heads"]:
+            failures.append(f"no Other add-ons heading: {apps['heads']}")
+        host_row = row_for(apps, HOST_NAME)
+        native_row = row_for(apps, NATIVE_NAME)
+        if not host_row or "apps-target.localhost" not in host_row["text"]:
+            failures.append(f"host row missing its Chromium permission text: {host_row!r}")
+        if not native_row or "cooperating native applications" not in native_row["text"]:
+            failures.append(f"native row missing its Chromium permission text: {native_row!r}")
+        plain_row = row_for(apps, PLAIN_NAME)
+        if not plain_row:
+            failures.append("an add-on without host permissions did not get a row")
+        if len(apps["rows"]) != 4:
+            failures.append(f"expected 4 add-on rows, got {len(apps['rows'])}")
+        for r in (host_row, native_row, plain_row):
+            if r and (not r["on"] or r["disabled"] or r["group"] != "Other add-ons"):
+                failures.append(f"row should be on, usable, under Other add-ons: {r!r}")
+            if r and not r["canRemove"]:
+                failures.append(f"add-on has no Remove button: {r!r}")
+        if "Web Store" in " ".join(r["text"] for r in apps["rows"]):
+            failures.append("the bundled store is listed as an app")
+
+        password_row = row_for(apps, PASSWORD_NAME)
+        if not password_row or password_row["group"] != "Password managers":
+            failures.append(f"password manager did not get grouped: {password_row!r}")
+        if b.run("return !document.getElementById('stop-saving-passwords-row')?.hidden "
+                 "&& !!document.getElementById('stop-saving-passwords')"):
+            if b.run("return document.getElementById('stop-saving-passwords').checked"):
+                failures.append("the save prompt switch did not read the seeded preference")
+            b.run("document.getElementById('stop-saving-passwords').click(); return 1")
+            b.get("chrome://settings")
+            if not wait_for(b, "return !!chrome.settingsPrivate?.getPref"):
+                failures.append("could not read the built-in save password preference")
+            elif b.run_async(SAVE_PREF) is not False:
+                failures.append("the browser's built-in save prompt is still on")
+            b.get(URL)
+            if not wait_for(
+                b, "return document.getElementById('stop-saving-passwords').checked"
+            ):
+                failures.append("turning off the built-in save prompt did not persist")
+        else:
+            failures.append("an enabled password manager did not expose the save prompt switch")
+
+        if host_row:
+            live_error = check_live_host_access(b, host_row)
+            if live_error:
+                failures.append(live_error)
+            switch = "#" + host_row["id"].replace("-row", "")
+            b.run(f"document.querySelector('{switch}').click(); return 1")
+            if not wait_for(b, f"return !document.querySelector('{switch}').checked"):
+                failures.append("host switch did not read off after a click")
+            states = extension_states(b)
+            print("after off:", states)
+            if states.get(HOST_NAME) != "DISABLED":
+                failures.append(f"switch off did not disable the add-on: {states}")
+            if states.get(NATIVE_NAME) != "ENABLED":
+                failures.append(f"the other add-on changed: {states}")
+            b.get(URL)
+            wait_for(b, APPS_READY)
+            again = row_for(read_apps(b), HOST_NAME)
+            if not again or again["on"] or again["disabled"]:
+                failures.append(f"disabled add-on row after reload: {again!r}")
+            b.run(f"document.querySelector('{switch}').click(); return 1")
+            if not wait_for(b, f"return document.querySelector('{switch}').checked"):
+                failures.append("host switch did not read on after a second click")
+            states = extension_states(b)
+            print("after on:", states)
+            if states.get(HOST_NAME) != "ENABLED":
+                failures.append(f"switch on did not enable the add-on: {states}")
+
+        # 4. The AI row follows chrome://boring-ai.
+        b.get("chrome://boring-ai")
+        wait_for(b, "return !!document.getElementById('p-ollama')")
+        b.run(
+            "document.getElementById('p-ollama').click();"
+            "document.getElementById('model').value = 'llama3.2';"
+            "document.getElementById('save').click(); return 1"
+        )
+        time.sleep(1.5)
+        b.get(URL)
+        ok = wait_for(
+            b, "var r = document.getElementById('ai-assistant-row');"
+            "return !!r && r.innerText.indexOf('Ollama on this computer') >= 0"
+        )
+        ai = read_apps(b)["ai"]
+        print("AI row after Ollama:", (ai or {}).get("text", "").replace("\n", " / "))
+        if not ok or not ai or not ai["on"] or ai["disabled"] or "Change" not in ai["text"]:
+            failures.append(f"AI row should read Ollama on this computer, on: {ai!r}")
+        b.run("const input = document.getElementById('ai-assistant');"
+              "input.focus(); input.click(); return 1")
+        ok = wait_for(
+            b, "var r = document.getElementById('ai-assistant-row');"
+            "return r.innerText.indexOf('Off') >= 0"
+            " && !document.getElementById('ai-assistant').checked"
+        )
+        if not ok:
+            failures.append("the AI switch did not set the assistant back to Off")
+        elif not b.run(
+            "return document.activeElement === "
+            "document.querySelector('#ai-assistant-row a')"
+        ):
+            failures.append("turning AI off lost keyboard focus instead of moving it to Set up")
+        b.get("chrome://boring-ai")
+        wait_for(b, "return !!document.getElementById('p-off')")
+        if not b.run("return document.getElementById('p-off').checked"):
+            failures.append("chrome://boring-ai does not show Off after the switch")
+
+    # 5. The Remove button (A3). It asks through Chromium's own
+    # uninstall dialog, a native window that WebDriver cannot see and
+    # that cannot be answered without input to a real window, so the
+    # Cancel and Remove answers are not driven here. What is checked:
+    # pressing Remove alone takes nothing away (as when the dialog is
+    # cancelled), and a row goes at once when its add-on is removed
+    # (the add-on removes itself, which asks nothing).
+    keep, gone = write_removal_addons(work)
+    with Browser(
+        user_data_dir=os.path.join(work, "removal"),
+        args=["--load-extension=" + keep + "," + gone],
+    ) as b:
+        b.get(URL)
+        if not wait_for(
+            b, "return document.querySelectorAll('#connections-apps .setting-row[id^=app-]').length === 2"
+        ):
+            failures.append("remove: the two add-on rows did not appear")
+        else:
+            apps = read_apps(b)
+            keep_row = row_for(apps, KEEP_NAME)
+            gone_row = row_for(apps, GONE_NAME)
+            if not keep_row or not gone_row or not keep_row["canRemove"]:
+                failures.append(f"remove: rows or Remove buttons missing: {apps['rows']!r}")
+            else:
+                b.run(
+                    f"document.querySelector('#{keep_row['id']} .app-remove').click(); return 1"
+                )
+                time.sleep(3)
+                if not row_for(read_apps(b), KEEP_NAME):
+                    failures.append("remove: the row went away on Remove, before any answer")
+                remove_by_itself(b, gone_row)
+                if not wait_for(
+                    b,
+                    f"return !document.getElementById({json.dumps(gone_row['id'])})",
+                    8,
+                ):
+                    failures.append("remove: the row of a removed add-on did not go from the open page")
+                if not row_for(read_apps(b), KEEP_NAME):
+                    failures.append("remove: another add-on's row went with it")
+                states = extension_states(b)
+                print("after remove:", states)
+                if states.get(KEEP_NAME) != "ENABLED":
+                    failures.append(f"remove: pressing Remove alone changed the add-on: {states}")
+                if GONE_NAME in states:
+                    failures.append(f"remove: the removed add-on is still installed: {states}")
+                b.get(URL)
+                wait_for(b, "return !!document.getElementById('ai-assistant-row')")
+                apps = read_apps(b)
+                if row_for(apps, GONE_NAME) or not row_for(apps, KEEP_NAME):
+                    failures.append(f"remove: after reloading the page the rows are wrong: {apps['rows']!r}")
+
+
+def main(argv=None):
+    opts = parse_args(argv)
+    if opts.headful_only:
+        require_headful()
     failures = []
     work = tempfile.mkdtemp(prefix="apps-rows-", dir=TMP)
     try:
-        extensions = test_extensions(work)
-
-        # 1. Fresh profile, no add-ons.
-        with Browser(user_data_dir=os.path.join(work, "empty")) as b:
-            b.get(URL)
-            if not wait_for(b, "return !!document.getElementById('ai-assistant-row')"):
-                failures.append("the Apps you added part never appeared")
-            apps = read_apps(b)
-            if not apps["empty"] or "No apps added." not in apps["empty"]:
-                failures.append(f"empty state missing: {apps['empty']!r}")
-            if apps["empty"] and "web store" not in apps["empty"]:
-                failures.append("empty state does not say how to add one")
-            if apps["rows"]:
-                failures.append("rows with no add-ons: " + repr(apps["rows"]))
-            if apps["exportUrl"] != "chrome://password-manager/settings":
-                failures.append("built-in password manager is missing its export link")
-            if not b.run("return document.getElementById('stop-saving-passwords-row')?.hidden"):
-                failures.append("the save prompt switch should be hidden without a password add-on")
-            ai = apps["ai"]
-            if not ai or "Off" not in ai["text"] or ai["on"] or not ai["disabled"]:
-                failures.append(f"AI row should read Off, switch off and unusable: {ai!r}")
-            if ai and "Set up" not in ai["text"]:
-                failures.append("AI row has no Set up link")
-            for word in ("Any add-on can reach the internet", "AI"):
-                if word not in apps["text"]:
-                    failures.append(f"part is missing {word!r}")
-            if "\u2014" in apps["text"]:
-                failures.append("an em dash on the page")
-            print("empty profile:", apps["empty"], "|", (ai or {}).get("text", "").replace("\n", " / "))
-
-        # 2 and 3. Add-on switches matched against chrome://extensions.
-        profile = os.path.join(work, "with")
-        os.makedirs(os.path.join(profile, "Default"))
-        with open(os.path.join(profile, "Default", "Preferences"), "w", encoding="utf-8") as f:
-            json.dump({"credentials_enable_service": True}, f)
-        with Browser(
-            user_data_dir=profile, args=["--load-extension=" + ",".join(extensions)]
-        ) as b:
-            b.get(URL)
-            if not wait_for(
-                b, "return document.querySelectorAll('#connections-apps .setting-row[id^=app-]').length === 4"
-            ):
-                failures.append("add-on rows did not appear")
-            apps = read_apps(b)
-            print("rows:", [r["text"].replace("\n", " / ") for r in apps["rows"]])
-            if apps["empty"]:
-                failures.append("empty state showed with add-ons loaded")
-            if "Other add-ons" not in apps["heads"]:
-                failures.append(f"no Other add-ons heading: {apps['heads']}")
-            host_row = row_for(apps, HOST_NAME)
-            native_row = row_for(apps, NATIVE_NAME)
-            if not host_row or "apps-target.localhost" not in host_row["text"]:
-                failures.append(f"host row missing its Chromium permission text: {host_row!r}")
-            if not native_row or "cooperating native applications" not in native_row["text"]:
-                failures.append(f"native row missing its Chromium permission text: {native_row!r}")
-            plain_row = row_for(apps, PLAIN_NAME)
-            if not plain_row:
-                failures.append("an add-on without host permissions did not get a row")
-            if len(apps["rows"]) != 4:
-                failures.append(f"expected 4 add-on rows, got {len(apps['rows'])}")
-            for r in (host_row, native_row, plain_row):
-                if r and (not r["on"] or r["disabled"] or r["group"] != "Other add-ons"):
-                    failures.append(f"row should be on, usable, under Other add-ons: {r!r}")
-                if r and not r["canRemove"]:
-                    failures.append(f"add-on has no Remove button: {r!r}")
-            if "Web Store" in " ".join(r["text"] for r in apps["rows"]):
-                failures.append("the bundled store is listed as an app")
-
-            password_row = row_for(apps, PASSWORD_NAME)
-            if not password_row or password_row["group"] != "Password managers":
-                failures.append(f"password manager did not get grouped: {password_row!r}")
-            if b.run("return !document.getElementById('stop-saving-passwords-row')?.hidden "
-                     "&& !!document.getElementById('stop-saving-passwords')"):
-                if b.run("return document.getElementById('stop-saving-passwords').checked"):
-                    failures.append("the save prompt switch did not read the seeded preference")
-                b.run("document.getElementById('stop-saving-passwords').click(); return 1")
-                b.get("chrome://settings")
-                if not wait_for(b, "return !!chrome.settingsPrivate?.getPref"):
-                    failures.append("could not read the built-in save password preference")
-                elif b.run_async(SAVE_PREF) is not False:
-                    failures.append("the browser's built-in save prompt is still on")
-                b.get(URL)
-                if not wait_for(
-                    b, "return document.getElementById('stop-saving-passwords').checked"
-                ):
-                    failures.append("turning off the built-in save prompt did not persist")
-            else:
-                failures.append("an enabled password manager did not expose the save prompt switch")
-
-            if host_row:
-                live_error = check_live_host_access(b, host_row)
-                if live_error:
-                    failures.append(live_error)
-                switch = "#" + host_row["id"].replace("-row", "")
-                b.run(f"document.querySelector('{switch}').click(); return 1")
-                if not wait_for(b, f"return !document.querySelector('{switch}').checked"):
-                    failures.append("host switch did not read off after a click")
-                states = extension_states(b)
-                print("after off:", states)
-                if states.get(HOST_NAME) != "DISABLED":
-                    failures.append(f"switch off did not disable the add-on: {states}")
-                if states.get(NATIVE_NAME) != "ENABLED":
-                    failures.append(f"the other add-on changed: {states}")
-                b.get(URL)
-                wait_for(b, APPS_READY)
-                again = row_for(read_apps(b), HOST_NAME)
-                if not again or again["on"] or again["disabled"]:
-                    failures.append(f"disabled add-on row after reload: {again!r}")
-                b.run(f"document.querySelector('{switch}').click(); return 1")
-                if not wait_for(b, f"return document.querySelector('{switch}').checked"):
-                    failures.append("host switch did not read on after a second click")
-                states = extension_states(b)
-                print("after on:", states)
-                if states.get(HOST_NAME) != "ENABLED":
-                    failures.append(f"switch on did not enable the add-on: {states}")
-
-            # 4. The AI row follows chrome://boring-ai.
-            b.get("chrome://boring-ai")
-            wait_for(b, "return !!document.getElementById('p-ollama')")
-            b.run(
-                "document.getElementById('p-ollama').click();"
-                "document.getElementById('model').value = 'llama3.2';"
-                "document.getElementById('save').click(); return 1"
-            )
-            time.sleep(1.5)
-            b.get(URL)
-            ok = wait_for(
-                b, "var r = document.getElementById('ai-assistant-row');"
-                "return !!r && r.innerText.indexOf('Ollama on this computer') >= 0"
-            )
-            ai = read_apps(b)["ai"]
-            print("AI row after Ollama:", (ai or {}).get("text", "").replace("\n", " / "))
-            if not ok or not ai or not ai["on"] or ai["disabled"] or "Change" not in ai["text"]:
-                failures.append(f"AI row should read Ollama on this computer, on: {ai!r}")
-            b.run("const input = document.getElementById('ai-assistant');"
-                  "input.focus(); input.click(); return 1")
-            ok = wait_for(
-                b, "var r = document.getElementById('ai-assistant-row');"
-                "return r.innerText.indexOf('Off') >= 0"
-                " && !document.getElementById('ai-assistant').checked"
-            )
-            if not ok:
-                failures.append("the AI switch did not set the assistant back to Off")
-            elif not b.run(
-                "return document.activeElement === "
-                "document.querySelector('#ai-assistant-row a')"
-            ):
-                failures.append("turning AI off lost keyboard focus instead of moving it to Set up")
-            b.get("chrome://boring-ai")
-            wait_for(b, "return !!document.getElementById('p-off')")
-            if not b.run("return document.getElementById('p-off').checked"):
-                failures.append("chrome://boring-ai does not show Off after the switch")
-
-        # 5. The Remove button (A3). It asks through Chromium's own
-        # uninstall dialog, a native window that WebDriver cannot see and
-        # that cannot be answered without input to a real window, so the
-        # Cancel and Remove answers are not driven here. What is checked:
-        # pressing Remove alone takes nothing away (as when the dialog is
-        # cancelled), and a row goes at once when its add-on is removed
-        # (the add-on removes itself, which asks nothing).
-        keep, gone = write_removal_addons(work)
-        with Browser(
-            user_data_dir=os.path.join(work, "removal"),
-            args=["--load-extension=" + keep + "," + gone],
-        ) as b:
-            b.get(URL)
-            if not wait_for(
-                b, "return document.querySelectorAll('#connections-apps .setting-row[id^=app-]').length === 2"
-            ):
-                failures.append("remove: the two add-on rows did not appear")
-            else:
-                apps = read_apps(b)
-                keep_row = row_for(apps, KEEP_NAME)
-                gone_row = row_for(apps, GONE_NAME)
-                if not keep_row or not gone_row or not keep_row["canRemove"]:
-                    failures.append(f"remove: rows or Remove buttons missing: {apps['rows']!r}")
-                else:
-                    b.run(
-                        "document.querySelector('#%s .app-remove').click(); return 1"
-                        % keep_row["id"]
-                    )
-                    time.sleep(3)
-                    if not row_for(read_apps(b), KEEP_NAME):
-                        failures.append("remove: the row went away on Remove, before any answer")
-                    remove_by_itself(b, gone_row)
-                    if not wait_for(
-                        b,
-                        "return !document.getElementById(%s)" % json.dumps(gone_row["id"]),
-                        8,
-                    ):
-                        failures.append("remove: the row of a removed add-on did not go from the open page")
-                    if not row_for(read_apps(b), KEEP_NAME):
-                        failures.append("remove: another add-on's row went with it")
-                    states = extension_states(b)
-                    print("after remove:", states)
-                    if states.get(KEEP_NAME) != "ENABLED":
-                        failures.append(f"remove: pressing Remove alone changed the add-on: {states}")
-                    if GONE_NAME in states:
-                        failures.append(f"remove: the removed add-on is still installed: {states}")
-                    b.get(URL)
-                    wait_for(b, "return !!document.getElementById('ai-assistant-row')")
-                    apps = read_apps(b)
-                    if row_for(apps, GONE_NAME) or not row_for(apps, KEEP_NAME):
-                        failures.append(f"remove: after reloading the page the rows are wrong: {apps['rows']!r}")
+        if not opts.headful_only:
+            _run_headless_checks(work, failures)
 
         # 6. The Cancel and Remove answers, in a real window only.
         if headful_allowed():
@@ -574,7 +593,10 @@ def main():
         for f in failures:
             print("FAIL:", f)
         return 1
-    print("ok: apps you added rows, switches and AI row")
+    if opts.headful_only:
+        print("ok: apps you added native remove answers")
+    else:
+        print("ok: apps you added rows, switches and AI row")
     return 0
 
 

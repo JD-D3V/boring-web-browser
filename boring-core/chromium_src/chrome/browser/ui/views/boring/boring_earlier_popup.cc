@@ -15,6 +15,7 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/views/boring/boring_popup.h"
 #include "chrome/browser/ui/views/side_panel/boring_shelf/shelf_data.h"
 #include "chrome/browser/ui/views/side_panel/boring_shelf/shelf_row.h"
 #include "components/url_formatter/elide_url.h"
@@ -93,8 +94,9 @@ std::unique_ptr<views::LabelButton> MakeTextButton(
   // 8 beside the words, as drawn (screen C08), so in the side tabs list
   // they start where the headings and the rows' icons do.
   button->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(0, 8)));
-  // The ring has the corners of the rows' above them.
-  views::InstallRoundRectHighlightPathGenerator(button.get(), gfx::Insets(), 7);
+  // Full-pill hover and focus ring matching our rounded pop-up buttons.
+  views::InstallRoundRectHighlightPathGenerator(button.get(), gfx::Insets(),
+                                                16);
   return button;
 }
 
@@ -134,12 +136,15 @@ BoringEarlierPopup::BoringEarlierPopup(views::View* anchor,
   delegate_->SetShowTitle(false);
   delegate_->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   delegate_->SetEnableArrowKeyTraversal(true);
-  delegate_->set_margins(gfx::Insets(kMargin));
+  delegate_->set_margins(gfx::Insets());
+  delegate_->set_corner_radius(boring_ui::kPopupCornerRadius);
   delegate_->set_fixed_width(kWidth);
 
   auto contents = std::make_unique<views::View>();
+  contents->SetBackground(boring_ui::CreateSatinPopupBackground(
+      anchor ? anchor->GetWidget() : nullptr, ui::kColorBubbleBackground));
   contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
-      views::BoxLayout::Orientation::kVertical));
+      views::BoxLayout::Orientation::kVertical, gfx::Insets(kMargin)));
   contents_ = contents.get();
   delegate_->SetContentsView(std::move(contents));
   if (service_) {

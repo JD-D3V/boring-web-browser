@@ -41,7 +41,7 @@ BUSY_EXIT = 75
 POLL_SECONDS = 5.0
 
 
-DEFAULT_TREE = Path(r"E:\ung-158-107")
+DEFAULT_TREE = Path(r"E:\ung-159-58")
 
 
 def _tree_from_upstream_version() -> Path | None:

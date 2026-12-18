@@ -186,6 +186,18 @@ class MenuStyleTest(unittest.TestCase):
             src, r"mixer\[ui::kColorMenuItemBackgroundSelected\]\s*=\s*\{p\.tint\}"
         )
 
+    def test_rounded_menu_and_bubble_shells_are_16_dip(self):
+        polish = patch_file("ui-polish.patch").read_text(encoding="utf-8")
+        self.assertIn("+  corner_radius = 16;", polish)
+        self.assertIn("+  auxiliary_corner_radius = 16;", polish)
+        self.assertIn("+  touchable_corner_radius = 16;", polish)
+        self.assertIn("views::ShapeContextTokens::kDialogRadius", polish)
+        self.assertIn("+    return 16;", polish)
+        self.assertIn(
+            "+    return size.IsEmpty() ? 16 : LayoutProvider::GetCornerRadiusMetric(token, size);",
+            polish,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

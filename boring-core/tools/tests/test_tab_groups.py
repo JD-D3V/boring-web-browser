@@ -256,6 +256,15 @@ class Pictures(unittest.TestCase):
         for _, _, design in sm.SCENES:
             self.assertEqual(len(design), 2)
 
+    def test_seed_profile_disables_glass_by_default(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "profile"
+            sm.seed_profile(profile)
+            prefs = json.loads((profile / "Default" / "Preferences").read_text(encoding="utf-8"))
+        self.assertIs(prefs["boring"]["appearance"]["glass"], False)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,14 +8,7 @@
 const themeClasses = ['light', 'dark', 'sepia'];
 const fontFamilyClasses = ['sans-serif', 'serif', 'monospace', 'Lexend'];
 
-// LINT.ThenChange(//components/dom_distiller/core/viewer.cc:JSThemesAndFonts)
-
-// On iOS, |distillerOnIos| was set to true before this script.
-// eslint-disable-next-line no-var
-var distillerOnIos;
-if (typeof distillerOnIos === 'undefined') {
-  distillerOnIos = false;
-}
+// LINT.ThenChange(//components/web_distiller/core/viewer.cc:JSThemesAndFonts)
 
 // The style guide recommends preferring $() to getElementById(). Chrome's
 // standard implementation of $() is imported from chrome://resources, which the
@@ -48,10 +41,10 @@ function postProcessElement(element) {
   // Wrap tables to make them scrollable.
   tryStep(wrapTables);
 
-  // Readability will leave iframes around, but they need the proper structure
+  // The distiller leaves iframes in place, and they need the proper structure
   // and classes to be styled correctly.
   tryStep(addClassesToYoutubeIFrames);
-  // DomDistiller will leave placeholders, which need to be replaced with
+  // WebDistiller will leave placeholders, which need to be replaced with
   // actual iframes.
   tryStep(fillYouTubePlaceholders);
   tryStep(sanitizeLinks);
@@ -67,8 +60,8 @@ function addToPage(html) {
   postProcessElement(div);
 }
 
-function showLoadingIndicator(isLastPage) {
-  $('loading-indicator').className = isLastPage ? 'hidden' : 'visible';
+function hideLoadingIndicator() {
+  $('loading-indicator').className = 'hidden';
 }
 
 // Sets the title.
@@ -169,10 +162,10 @@ function scrollToParagraphByHash(hash, charCount, progress) {
 }
 
 /**
- * Initializes the Dom Distiller viewer UI components based on the platform.
+ * Initializes the Web Distiller viewer UI components based on the platform.
  * This function should be called after the DOM is loaded.
  */
-function initializeDomDistillerViewer() {
+function initializeWebDistillerViewer() {
   // boring: the reading time line under the title.
   boringStartReadTime();
   // boring: before the dialog's own listener opens the box.
