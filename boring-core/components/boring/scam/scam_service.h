@@ -6,13 +6,16 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
 #include "base/synchronization/lock.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/thread_annotations.h"
 #include "base/time/time.h"
+#include "components/boring/adblock/startup_cache.h"
 
 class GURL;
 
@@ -30,23 +33,29 @@ namespace boring {
 // out from under a check in progress.
 class ScamBlocklist : public base::RefCountedThreadSafe<ScamBlocklist> {
  public:
-  explicit ScamBlocklist(void* handle);
+  explicit ScamBlocklist(ScamHostIndex index);
 
   ScamBlocklist(const ScamBlocklist&) = delete;
   ScamBlocklist& operator=(const ScamBlocklist&) = delete;
 
-  void* handle() const { return handle_; }
+  size_t size() const { return index_.size(); }
+  bool ContainsHostOrParent(std::string_view normalized_host,
+                            std::string_view registrable_domain) const {
+    return index_.ContainsHostOrParent(normalized_host, registrable_domain);
+  }
 
  private:
   friend class base::RefCountedThreadSafe<ScamBlocklist>;
   ~ScamBlocklist();
 
-  void* const handle_;
+  ScamHostIndex index_;
 };
 
 // Browser process owner of the scam and phishing blocklist. The list is
 // plain hosts, one per line, shipped next to the browser and refreshed
-// by tools/get_scamlist.py. Matching happens in the shared Rust core.
+// by tools/get_scamlist.py. Parsed into a flat sorted binary cache beside
+// the downloaded lists so warm startups load without re-parsing text or
+// waiting on the adblock DLL.
 class ScamService {
  public:
   // Where the blocklist got to. A failure is worth telling someone
@@ -104,12 +113,16 @@ class ScamService {
   ScamService();
   ~ScamService() = default;
 
+  void PostLoad();
   void LoadOnBackgroundThread();
 
   // The list in use right now, or null when there is none.
   scoped_refptr<ScamBlocklist> current() const;
 
+  const scoped_refptr<base::SequencedTaskRunner> load_runner_;
+
   std::atomic<bool> load_started_{false};
+  LoadCoalescer load_coalescer_;
   // When the file was last looked at, so we do not stat it per request.
   std::atomic<int64_t> last_checked_us_{0};
 

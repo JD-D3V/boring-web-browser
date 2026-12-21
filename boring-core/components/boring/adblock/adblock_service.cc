@@ -12,9 +12,12 @@
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/files/memory_mapped_file.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
@@ -23,12 +26,14 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/supports_user_data.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "components/boring/adblock/adblock_ffi.h"
 #include "components/boring/adblock/custom_rules.h"
+#include "components/boring/adblock/startup_cache.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/lists/list_paths.h"
 #include "components/prefs/pref_service.h"
@@ -53,11 +58,9 @@ const char kProfileListsKey[] = "boring_adblock_profile_lists";
 // The Aggressive blocking level, prefs::kBoringBlockingLevel.
 constexpr int kAggressiveLevel = 1;
 
-// Engine cache. Bump the format when the file layout changes or when
-// engines start being built differently from the same lists, so no
-// cache written the old way is ever loaded.
-constexpr int kEngineCacheFormat = 1;
-constexpr char kEngineCacheMagic[] = "boring-engine-cache";
+// Engine cache. Format v2 writes a fast stat fingerprint on line 1 (checked
+// without reading or hashing the raw list files) and the full content SHA-256
+// header on line 2 (checked as a fallback when file timestamps or paths shift).
 constexpr base::FilePath::CharType kEngineCacheDir[] =
     FILE_PATH_LITERAL("engine-cache");
 // The main engine serializes to about 8.5 MB. This is what we refuse
@@ -70,8 +73,14 @@ constexpr char kCacheReportSwitch[] = "boring-adblock-cache-report";
 
 // Keeps one ProfileLists per profile. Holds only the copy, for the same
 // reason as BlockingOffSites: user data can outlive the PrefService.
+// Also caches the UI-thread pref snapshot so repeated calls on every
+// navigation skip lock acquisitions when nothing changed.
 struct ProfileListsHolder : public base::SupportsUserData::Data {
   scoped_refptr<ProfileLists> lists = base::MakeRefCounted<ProfileLists>();
+  bool initialized = false;
+  bool last_cookie_notices = false;
+  bool last_aggressive = false;
+  std::vector<std::string> last_regional;
 };
 
 // A regional list id becomes part of a file name, and it comes from a
@@ -120,44 +129,37 @@ base::FilePath EngineCachePath(std::string_view cache_name) {
       .AppendASCII(base::StrCat({cache_name, ".dat"}));
 }
 
-// The first line a cache file must start with to be used for these
-// lists. It is a hash of the format, the crate that wrote the file, and
-// the trust and SHA-256 of every list in order. The rest of the file is
-// checked by the engine's own checksum when it loads.
-std::string EngineCacheHeader(const std::vector<std::string>& texts,
-                              const std::vector<bool>& trusted) {
-  std::string key = base::StrCat(
-      {kEngineCacheMagic, " format=", base::NumberToString(kEngineCacheFormat),
-       " adblock=", GetBoringLibrary()->adblock_crate_version(), "\n"});
+std::string EngineStatHeader(const std::vector<ListStatInput>& entries) {
+  const std::string descriptor = BuildEngineStatDescriptor(
+      kEngineCacheFormatVersion, GetBoringLibrary()->adblock_crate_version(),
+      entries);
+  return FormatEngineCacheLine(
+      kEngineCacheStatMagic,
+      base::HexEncodeLower(crypto::SHA256HashString(descriptor)));
+}
+
+std::string EngineContentHeader(const std::vector<std::string>& texts,
+                                const std::vector<bool>& trusted) {
+  std::vector<ListContentInput> entries;
+  entries.reserve(texts.size());
   for (size_t i = 0; i < texts.size(); ++i) {
-    base::StrAppend(
-        &key, {trusted[i] ? "trusted " : "standard ",
-               base::HexEncodeLower(crypto::SHA256HashString(texts[i])), "\n"});
+    entries.push_back(
+        {base::HexEncodeLower(crypto::SHA256HashString(texts[i])), trusted[i]});
   }
-  return base::StrCat({kEngineCacheMagic, " ",
-                       base::HexEncodeLower(crypto::SHA256HashString(key)),
-                       "\n"});
+  const std::string descriptor = BuildEngineContentDescriptor(
+      kEngineCacheFormatVersion, GetBoringLibrary()->adblock_crate_version(),
+      entries);
+  return FormatEngineCacheLine(
+      kEngineCacheContentMagic,
+      base::HexEncodeLower(crypto::SHA256HashString(descriptor)));
 }
 
-// Loads the engine cached at `path`, or returns null when there is none
-// for exactly these lists or it does not load, in which case the caller
-// builds from the lists.
-void* LoadCachedEngine(const base::FilePath& path, const std::string& header) {
-  std::string data;
-  if (path.empty() ||
-      !base::ReadFileToStringWithMaxSize(path, &data, kMaxEngineCacheBytes) ||
-      !data.starts_with(header)) {
-    return nullptr;
-  }
-  return GetBoringLibrary()->adblock_deserialize(
-      reinterpret_cast<const unsigned char*>(data.data()) + header.size(),
-      data.size() - header.size());
-}
-
-// Writes `engine` to the cache at `path`. A failure only costs the next
-// start some time, so it is not reported.
+// Writes `engine` to the cache at `path` with the two-line v2 header.
+// Streams directly to a temp file without an extra ~8.5 MB heap copy.
+// A failure only costs the next start some time, so it is not reported.
 void SaveCachedEngine(const base::FilePath& path,
-                      const std::string& header,
+                      const std::string& stat_header,
+                      const std::string& content_header,
                       void* engine) {
   const BoringLibrary* lib = GetBoringLibrary();
   if (path.empty() || !base::CreateDirectory(path.DirName())) {
@@ -168,13 +170,26 @@ void SaveCachedEngine(const base::FilePath& path,
   if (!bytes) {
     return;
   }
-  std::string data = header;
-  data.append(reinterpret_cast<const char*>(bytes), len);
-  lib->adblock_bytes_free(bytes, len);
   // Into place in one step, so a browser starting meanwhile never reads
   // half a file.
   const base::FilePath part = path.AddExtensionASCII(".part");
-  if (!base::WriteFile(part, data) || !base::ReplaceFile(part, path, nullptr)) {
+  bool wrote = false;
+  {
+    base::File file(part,
+                    base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_WRITE);
+    if (file.IsValid()) {
+      // SAFETY: `bytes` points to `len` readable bytes returned by
+      // adblock_serialize until adblock_bytes_free is called below.
+      const base::span<const uint8_t> payload =
+          UNSAFE_BUFFERS(base::span<const uint8_t>(bytes, len));
+      wrote = file.WriteAtCurrentPosAndCheck(base::as_byte_span(stat_header)) &&
+              file.WriteAtCurrentPosAndCheck(
+                  base::as_byte_span(content_header)) &&
+              file.WriteAtCurrentPosAndCheck(payload);
+    }
+  }
+  lib->adblock_bytes_free(bytes, len);
+  if (!wrote || !base::ReplaceFile(part, path, nullptr)) {
     base::DeleteFile(part);
   }
 }
@@ -262,21 +277,35 @@ scoped_refptr<ProfileLists> ProfileLists::ForContext(
         prefs->GetInteger(prefs::kBoringBlockingLevel) == kAggressiveLevel;
   }
   AdblockService* service = AdblockService::GetInstance();
-  service->WantLists(lists);
-  holder->lists->Set(std::move(lists));
+  if (!holder->initialized ||
+      lists.cookie_notices != holder->last_cookie_notices ||
+      lists.aggressive != holder->last_aggressive ||
+      lists.regional != holder->last_regional) {
+    holder->initialized = true;
+    holder->last_cookie_notices = lists.cookie_notices;
+    holder->last_aggressive = lists.aggressive;
+    holder->last_regional = lists.regional;
+    service->WantLists(lists);
+    holder->lists->Set(std::move(lists));
+  }
   // Read on every navigation like the rest, so an edit on the Protection
   // page or a rule added by the element picker applies from the next
   // page load without anyone having to say so.
   if (prefs) {
-    if (!context->IsOffTheRecord()) {
+    const bool has_user_lists = !prefs->GetList(prefs::kBoringUserLists).empty();
+    if (has_user_lists && !context->IsOffTheRecord()) {
       MaybeRefreshUserLists(context);
     }
     const std::string& custom = prefs->GetString(prefs::kBoringCustomRules);
     // Lists the person added by address ride in the same engine, so the
     // key says which copies it was built from as well as the rules.
-    UserListFiles user = GetUserListFiles(prefs, context->GetPath());
+    UserListFiles user;
+    if (has_user_lists) {
+      user = GetUserListFiles(prefs, context->GetPath());
+    }
     const std::string key =
-        user.key.empty() ? custom : base::StrCat({custom, "\n!user-lists\n", user.key});
+        user.key.empty() ? custom
+                         : base::StrCat({custom, "\n!user-lists\n", user.key});
     if (holder->lists->NoteCustomRules(key)) {
       service->BuildCustomRules(holder->lists, key, custom,
                                 std::move(user.paths));
@@ -302,6 +331,12 @@ void ProfileLists::Set(EnabledLists lists) {
 
 bool ProfileLists::NoteCustomRules(const std::string& text) {
   base::AutoLock lock(lock_);
+  if (!custom_noted_ && text.empty()) {
+    // Default empty rules on startup need no background build task.
+    custom_noted_ = true;
+    custom_text_.clear();
+    return false;
+  }
   if (custom_noted_ && text == custom_text_) {
     return false;
   }
@@ -344,6 +379,9 @@ bool AdblockService::IsDisabled() {
 }
 
 void AdblockService::PostLoad() {
+  if (!load_coalescer_.RequestLoad()) {
+    return;
+  }
   load_runner_->PostTask(FROM_HERE,
                          base::BindOnce(&AdblockService::LoadOnBackgroundThread,
                                         base::Unretained(this)));
@@ -373,6 +411,10 @@ void AdblockService::EnsureLoading() {
 }
 
 void AdblockService::LoadOnBackgroundThread() {
+  // Clear queued bit before inspecting wanted-list state so any concurrent
+  // WantLists() call after this point schedules a follow-up pass.
+  load_coalescer_.BeginRun();
+
   if (!GetBoringLibrary()) {
     LOG(ERROR) << "boring adblock: the engine did not load, ad and tracker "
                   "blocking is OFF";
@@ -421,11 +463,16 @@ void AdblockService::LoadResources() {
   resources_mtime_us_ = mtime_us;
 
   const BoringLibrary* lib = GetBoringLibrary();
-  std::string json;
   void* parsed = nullptr;
-  if (base::ReadFileToString(path, &json) && !json.empty()) {
-    parsed = lib->resources_new(
-        reinterpret_cast<const unsigned char*>(json.data()), json.size());
+  base::MemoryMappedFile mapped;
+  if (mapped.Initialize(path) && mapped.IsValid() && !mapped.bytes().empty()) {
+    parsed = lib->resources_new(mapped.bytes().data(), mapped.bytes().size());
+  } else {
+    std::string json;
+    if (base::ReadFileToString(path, &json) && !json.empty()) {
+      parsed = lib->resources_new(
+          reinterpret_cast<const unsigned char*>(json.data()), json.size());
+    }
   }
   if (!parsed) {
     // Blocking does not need them. Keep whatever was loaded before.
@@ -465,31 +512,87 @@ void AdblockService::LoadResources() {
 }
 
 scoped_refptr<AdblockEngine> AdblockService::Build(
-    const std::vector<std::pair<base::FilePath, bool>>& lists,
+    const std::vector<ListSpec>& specs,
     Sources* sources,
     std::string_view cache_name) {
   const BoringLibrary* lib = GetBoringLibrary();
   sources->clear();
-  // Read everything first: the entries below point into these strings.
-  std::vector<std::string> texts;
-  std::vector<bool> trusted;
-  for (const auto& [path, is_trusted] : lists) {
-    const int64_t mtime_us = WrittenAtUs(path);
-    std::string text;
-    if (mtime_us == 0 || !base::ReadFileToString(path, &text) || text.empty()) {
-      continue;
-    }
-    (*sources)[path] = mtime_us;
-    texts.push_back(std::move(text));
-    trusted.push_back(is_trusted);
-  }
-  if (texts.empty()) {
+  if (specs.empty()) {
     return nullptr;
   }
+
+  std::vector<ListStatInput> stat_entries;
+  stat_entries.reserve(specs.size());
+  for (const ListSpec& spec : specs) {
+    (*sources)[spec.path] = spec.mtime_us;
+    stat_entries.push_back(
+        {spec.path.AsUTF8Unsafe(), spec.size, spec.mtime_us, spec.trusted});
+  }
+
   const base::FilePath cache_path = EngineCachePath(cache_name);
-  const std::string cache_header = EngineCacheHeader(texts, trusted);
-  void* handle = LoadCachedEngine(cache_path, cache_header);
-  const bool from_cache = handle != nullptr;
+  const std::string stat_header = EngineStatHeader(stat_entries);
+
+  void* handle = nullptr;
+  bool from_cache = false;
+  std::vector<std::string> texts;
+  std::vector<bool> trusted;
+  std::string content_header;
+
+  // Scope the memory mapping so the file handle is always closed before
+  // SaveCachedEngine replaces cache_path on Windows.
+  {
+    base::MemoryMappedFile mapped;
+    ParsedEngineCache parsed;
+    if (!cache_path.empty() && mapped.Initialize(cache_path) &&
+        mapped.IsValid() && mapped.length() <= kMaxEngineCacheBytes) {
+      parsed = ParseEngineCacheHeaders(base::as_string_view(mapped.bytes()));
+    }
+
+    bool tried_deserialize = false;
+    // Fast path: stat metadata matches exactly, so deserialize straight from
+    // the memory-mapped cache without reading or hashing the raw list files.
+    if (parsed.valid && parsed.stat_line == stat_header) {
+      tried_deserialize = true;
+      const base::span<const uint8_t> payload =
+          mapped.bytes().subspan(parsed.payload_offset, parsed.payload_size);
+      handle = lib->adblock_deserialize(payload.data(), payload.size());
+      from_cache = handle != nullptr;
+    }
+
+    if (!handle) {
+      // Stat miss or corrupt cache: read the list texts to compute the
+      // content hash and either reuse the cache (when only timestamps/paths
+      // shifted) or rebuild from text.
+      sources->clear();
+      stat_entries.clear();
+      texts.reserve(specs.size());
+      trusted.reserve(specs.size());
+      for (const ListSpec& spec : specs) {
+        std::string text;
+        if (!base::ReadFileToString(spec.path, &text) || text.empty()) {
+          continue;
+        }
+        (*sources)[spec.path] = spec.mtime_us;
+        stat_entries.push_back(
+            {spec.path.AsUTF8Unsafe(), static_cast<int64_t>(text.size()),
+             spec.mtime_us, spec.trusted});
+        texts.push_back(std::move(text));
+        trusted.push_back(spec.trusted);
+      }
+      if (texts.empty()) {
+        return nullptr;
+      }
+      content_header = EngineContentHeader(texts, trusted);
+      if (parsed.valid && !tried_deserialize &&
+          parsed.content_line == content_header) {
+        const base::span<const uint8_t> payload =
+            mapped.bytes().subspan(parsed.payload_offset, parsed.payload_size);
+        handle = lib->adblock_deserialize(payload.data(), payload.size());
+        from_cache = handle != nullptr;
+      }
+    }
+  }
+
   if (!handle) {
     std::vector<BoringAdblockList> entries(texts.size());
     for (size_t i = 0; i < texts.size(); ++i) {
@@ -501,7 +604,8 @@ scoped_refptr<AdblockEngine> AdblockService::Build(
     if (!handle) {
       return nullptr;
     }
-    SaveCachedEngine(cache_path, cache_header, handle);
+    SaveCachedEngine(cache_path, EngineStatHeader(stat_entries), content_header,
+                     handle);
   }
   VLOG(1) << "boring adblock: " << cache_name << " engine "
           << (from_cache ? "loaded from its cache" : "built from the lists");
@@ -522,10 +626,20 @@ void AdblockService::LoadMain() {
       {GetListPath(ListKind::kUbo), true},
   };
   Sources now;
+  std::vector<ListSpec> specs;
+  specs.reserve(lists.size());
   for (const auto& [path, trusted] : lists) {
-    if (const int64_t mtime_us = WrittenAtUs(path)) {
-      now[path] = mtime_us;
+    base::File::Info info;
+    if (path.empty() || !base::GetFileInfo(path, &info) || info.size <= 0) {
+      continue;
     }
+    const int64_t mtime_us =
+        info.last_modified.ToDeltaSinceWindowsEpoch().InMicroseconds();
+    if (mtime_us == 0) {
+      continue;
+    }
+    now[path] = mtime_us;
+    specs.push_back({path, info.size, mtime_us, trusted});
   }
 
   auto fail = [this](const std::string& why) {
@@ -552,7 +666,7 @@ void AdblockService::LoadMain() {
   }
 
   Sources read;
-  scoped_refptr<AdblockEngine> built = Build(lists, &read, "main");
+  scoped_refptr<AdblockEngine> built = Build(specs, &read, "main");
   if (!built) {
     LOG(ERROR) << "boring adblock: engine failed to build, ad and tracker "
                   "blocking is OFF";
@@ -578,7 +692,12 @@ void AdblockService::LoadMain() {
 
 void AdblockService::LoadCookies() {
   const base::FilePath path = GetListPath(ListKind::kCookies);
-  const int64_t mtime_us = WrittenAtUs(path);
+  base::File::Info info;
+  if (path.empty() || !base::GetFileInfo(path, &info) || info.size <= 0) {
+    return;
+  }
+  const int64_t mtime_us =
+      info.last_modified.ToDeltaSinceWindowsEpoch().InMicroseconds();
   {
     base::AutoLock lock(lock_);
     if (mtime_us == 0 || (cookies_ && cookies_sources_[path] == mtime_us)) {
@@ -586,7 +705,8 @@ void AdblockService::LoadCookies() {
     }
   }
   Sources read;
-  scoped_refptr<AdblockEngine> built = Build({{path, false}}, &read, "cookies");
+  scoped_refptr<AdblockEngine> built =
+      Build({{path, info.size, mtime_us, false}}, &read, "cookies");
   if (!built) {
     LOG(WARNING) << "boring adblock: cookie notice list did not build";
     return;
@@ -601,7 +721,12 @@ void AdblockService::LoadRegional(const std::string& id) {
     return;
   }
   const base::FilePath path = GetRegionalListPath(id);
-  const int64_t mtime_us = WrittenAtUs(path);
+  base::File::Info info;
+  if (path.empty() || !base::GetFileInfo(path, &info) || info.size <= 0) {
+    return;
+  }
+  const int64_t mtime_us =
+      info.last_modified.ToDeltaSinceWindowsEpoch().InMicroseconds();
   {
     base::AutoLock lock(lock_);
     if (mtime_us == 0 ||
@@ -611,7 +736,8 @@ void AdblockService::LoadRegional(const std::string& id) {
   }
   Sources read;
   scoped_refptr<AdblockEngine> built =
-      Build({{path, false}}, &read, base::StrCat({"regional-", id}));
+      Build({{path, info.size, mtime_us, false}}, &read,
+            base::StrCat({"regional-", id}));
   if (!built) {
     LOG(WARNING) << "boring adblock: regional list " << id << " did not build";
     return;
@@ -629,10 +755,20 @@ void AdblockService::LoadAggressive() {
       {GetListPath(ListKind::kAggressiveFanboy), false},
   };
   Sources now;
+  std::vector<ListSpec> specs;
+  specs.reserve(lists.size());
   for (const auto& [path, trusted] : lists) {
-    if (const int64_t mtime_us = WrittenAtUs(path)) {
-      now[path] = mtime_us;
+    base::File::Info info;
+    if (path.empty() || !base::GetFileInfo(path, &info) || info.size <= 0) {
+      continue;
     }
+    const int64_t mtime_us =
+        info.last_modified.ToDeltaSinceWindowsEpoch().InMicroseconds();
+    if (mtime_us == 0) {
+      continue;
+    }
+    now[path] = mtime_us;
+    specs.push_back({path, info.size, mtime_us, trusted});
   }
   {
     base::AutoLock lock(lock_);
@@ -641,7 +777,7 @@ void AdblockService::LoadAggressive() {
     }
   }
   Sources read;
-  scoped_refptr<AdblockEngine> built = Build(lists, &read, "aggressive");
+  scoped_refptr<AdblockEngine> built = Build(specs, &read, "aggressive");
   if (!built) {
     LOG(WARNING) << "boring adblock: the Aggressive lists did not build";
     return;
@@ -656,6 +792,12 @@ void AdblockService::BuildCustomRules(scoped_refptr<ProfileLists> lists,
                                       std::string text,
                                       std::vector<base::FilePath> files) {
   if (IsDisabled()) {
+    return;
+  }
+  if (files.empty() &&
+      base::TrimWhitespaceASCII(text, base::TRIM_ALL).empty()) {
+    // Clearing custom rules needs no background thread hop or engine load.
+    lists->SetCustomEngine(key, nullptr);
     return;
   }
   load_runner_->PostTask(
@@ -818,12 +960,15 @@ AdblockService::Decision AdblockService::Check(const GURL& url,
   if (!url.SchemeIsHTTPOrHTTPS() && !url.SchemeIsWSOrWSS()) {
     return decision;
   }
-  const BoringLibrary* lib = GetBoringLibrary();
-  if (!lib) {
-    return decision;
-  }
+  // Check whether the engine is ready before touching GetBoringLibrary(), so
+  // navigation and renderer threads never block on DLL verification while the
+  // background startup load is still initializing.
   const std::vector<scoped_refptr<AdblockEngine>> engines = EnginesFor(lists);
   if (engines.empty()) {
+    return decision;
+  }
+  const BoringLibrary* lib = GetBoringLibrary();
+  if (!lib) {
     return decision;
   }
 
@@ -873,12 +1018,12 @@ mojom::UrlCosmeticResourcesPtr AdblockService::GetCosmeticResources(
   if (!url.SchemeIsHTTPOrHTTPS()) {
     return nullptr;
   }
-  const BoringLibrary* lib = GetBoringLibrary();
-  if (!lib) {
-    return nullptr;
-  }
   const std::vector<scoped_refptr<AdblockEngine>> engines = EnginesFor(lists);
   if (engines.empty()) {
+    return nullptr;
+  }
+  const BoringLibrary* lib = GetBoringLibrary();
+  if (!lib) {
     return nullptr;
   }
 
@@ -931,12 +1076,15 @@ std::vector<std::string> AdblockService::GetHiddenClassIdSelectors(
     const std::vector<std::string>& exceptions,
     const EnabledLists& lists) {
   std::vector<std::string> selectors;
-  const BoringLibrary* lib = GetBoringLibrary();
-  if (!lib || (classes.empty() && ids.empty())) {
+  if (classes.empty() && ids.empty()) {
     return selectors;
   }
   const std::vector<scoped_refptr<AdblockEngine>> engines = EnginesFor(lists);
   if (engines.empty()) {
+    return selectors;
+  }
+  const BoringLibrary* lib = GetBoringLibrary();
+  if (!lib) {
     return selectors;
   }
 

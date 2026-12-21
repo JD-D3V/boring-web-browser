@@ -27,6 +27,11 @@ const char kUserDataKey[] = "boring_blocking_off_sites";
 struct Holder : public base::SupportsUserData::Data {
   scoped_refptr<BlockingOffSites> sites =
       base::MakeRefCounted<BlockingOffSites>();
+  // UI-thread snapshot of the last synced pref list so repeated navigations
+  // with an unchanged (most commonly empty) list avoid heap allocations and
+  // lock contention on the UI thread.
+  bool initialized = false;
+  base::flat_set<std::string> last_sites;
 };
 
 }  // namespace
@@ -44,15 +49,29 @@ scoped_refptr<BlockingOffSites> BlockingOffSites::ForContext(
   // reload included, so the copy is current before the page's own
   // requests are checked, and a change from the shield or the
   // Protection page is picked up by the reload that follows it.
+  const PrefService* prefs = user_prefs::UserPrefs::Get(context);
+  if (!prefs || prefs->GetList(prefs::kBlockingOffSites).empty()) {
+    if (!holder->initialized || !holder->last_sites.empty()) {
+      holder->initialized = true;
+      holder->last_sites.clear();
+      holder->sites->Set({});
+    }
+    return holder->sites;
+  }
   std::vector<std::string> sites;
-  if (const PrefService* prefs = user_prefs::UserPrefs::Get(context)) {
-    for (const base::Value& site : prefs->GetList(prefs::kBlockingOffSites)) {
-      if (site.is_string()) {
-        sites.push_back(site.GetString());
-      }
+  const base::ListValue& list = prefs->GetList(prefs::kBlockingOffSites);
+  sites.reserve(list.size());
+  for (const base::Value& site : list) {
+    if (site.is_string()) {
+      sites.push_back(site.GetString());
     }
   }
-  holder->sites->Set(base::flat_set<std::string>(std::move(sites)));
+  base::flat_set<std::string> next(std::move(sites));
+  if (!holder->initialized || next != holder->last_sites) {
+    holder->initialized = true;
+    holder->last_sites = next;
+    holder->sites->Set(std::move(next));
+  }
   return holder->sites;
 }
 

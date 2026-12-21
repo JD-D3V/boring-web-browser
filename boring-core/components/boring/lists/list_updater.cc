@@ -18,9 +18,11 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
+#include "base/location.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -120,6 +122,16 @@ constexpr TrustedKey kTrustedKeys[] = {
      "wcYfBFfFgX0C9u8OcB14zTJfuCfGjVK6aDo7VlKvDB4U8LSunvQ=="},
 };
 
+// Delay before the first background list freshness check on startup so
+// disk stats, sources.json parsing, and list hashing never contend with
+// first window or first page paint. Bypassed by --boring-check-lists-now.
+constexpr base::TimeDelta kStartupCheckDelay = base::Seconds(15);
+
+// Minimum interval between in-memory disk checks within one browser session.
+// Real updates are at most daily, so avoiding re-statting on every new tab
+// keeps tab creation and warm session restore off disk.
+constexpr base::TimeDelta kInMemoryRecheckInterval = base::Hours(1);
+
 // The manifest is a few hundred bytes, its signature under two, and
 // the lists a few megabytes. These are what we refuse to read, not
 // what we expect.
@@ -206,18 +218,27 @@ std::vector<uint8_t> TrustedKeyNamed(std::string_view id) {
   return {};
 }
 
+// True when some built-in key passes validation. Cached once since
+// kTrustedKeys is compiled in, avoiding Base64 + SHA-256 on every new tab.
+bool HasBuiltInKey() {
+  static const bool has_key = [] {
+    for (const TrustedKey& key : kTrustedKeys) {
+      const std::optional<std::vector<uint8_t>> spki =
+          base::Base64Decode(key.spki_base64);
+      if (spki && !spki->empty() && KeyIdFor(*spki) == key.id) {
+        return true;
+      }
+    }
+    return false;
+  }();
+  return has_key;
+}
+
 // True when some manifest could pass the signature check at all. With
 // only the placeholder built in, none can, so asking for one is a
 // request that is certain to be thrown away.
 bool HasUsableKey() {
-  for (const TrustedKey& key : kTrustedKeys) {
-    const std::optional<std::vector<uint8_t>> spki =
-        base::Base64Decode(key.spki_base64);
-    if (spki && !spki->empty() && KeyIdFor(*spki) == key.id) {
-      return true;
-    }
-  }
-  return !TestKey().empty();
+  return HasBuiltInKey() || !TestKey().empty();
 }
 
 // True when this manifest really was written by someone holding a key
@@ -374,9 +395,43 @@ void ListUpdater::MaybeCheck(
     const PrefService* prefs,
     scoped_refptr<network::SharedURLLoaderFactory> factory) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (running_ || !factory || !IsEnabled(prefs) || !GetFeedUrl().is_valid()) {
+  if (running_ || check_scheduled_ || !factory || !IsEnabled(prefs) ||
+      !GetFeedUrl().is_valid()) {
     return;
   }
+  const bool check_now =
+      base::CommandLine::ForCurrentProcess()->HasSwitch(kCheckNowSwitch);
+  if (!check_now && !last_disk_check_.is_null() &&
+      (base::TimeTicks::Now() - last_disk_check_) < kInMemoryRecheckInterval) {
+    return;
+  }
+  if (!check_now && !startup_deferred_ &&
+      base::SequencedTaskRunner::HasCurrentDefault()) {
+    startup_deferred_ = true;
+    check_scheduled_ = true;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&ListUpdater::StartScheduledCheck,
+                       weak_factory_.GetWeakPtr(), std::move(factory)),
+        kStartupCheckDelay);
+    return;
+  }
+  StartCheck(std::move(factory));
+}
+
+void ListUpdater::StartScheduledCheck(
+    scoped_refptr<network::SharedURLLoaderFactory> factory) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  check_scheduled_ = false;
+  if (running_ || !factory) {
+    return;
+  }
+  StartCheck(std::move(factory));
+}
+
+void ListUpdater::StartCheck(
+    scoped_refptr<network::SharedURLLoaderFactory> factory) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   running_ = true;
   asked_ = false;
   all_saved_ = true;
@@ -384,7 +439,9 @@ void ListUpdater::MaybeCheck(
   outcome_.clear();
   factory_ = std::move(factory);
   base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
       base::BindOnce(&ListUpdater::LookAtWhatWeHave),
       base::BindOnce(&ListUpdater::OnLookedAtDisk, weak_factory_.GetWeakPtr()));
 }
@@ -458,6 +515,7 @@ ListUpdater::Local ListUpdater::LookAtWhatWeHave() {
 }
 
 void ListUpdater::OnLookedAtDisk(Local local) {
+  last_disk_check_ = base::TimeTicks::Now();
   if (!local.worth_asking) {
     Finish();
     return;

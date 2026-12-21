@@ -22,6 +22,7 @@
 #include "net/base/network_anonymization_key.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/base/schemeful_site.h"
+#include "net/base/url_util.h"
 #include "net/dns/public/host_resolver_results.h"
 #include "net/dns/public/resolve_error_info.h"
 #include "services/network/public/cpp/resolve_host_client_base.h"
@@ -163,7 +164,7 @@ void CnameUncloaker::GetAliases(int render_process_id,
                                 const GURL& top_frame_url,
                                 AliasesCallback callback) {
   if (!url.SchemeIsHTTPOrHTTPS() || url.HostIsIPAddress() ||
-      url.host().empty()) {
+      url.host().empty() || net::IsLocalhost(url)) {
     std::move(callback).Run({});
     return;
   }

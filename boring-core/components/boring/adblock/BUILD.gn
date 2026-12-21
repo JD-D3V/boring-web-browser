@@ -62,6 +62,8 @@ static_library("browser") {
     "custom_rules.h",
     "element_picker.cc",
     "element_picker.h",
+    "startup_cache.cc",
+    "startup_cache.h",
   ]
   deps = [
     ":buildflags",

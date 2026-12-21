@@ -21,6 +21,7 @@
 #include "base/thread_annotations.h"
 #include "base/time/time.h"
 #include "components/boring/adblock/mojom/adblock.mojom.h"
+#include "components/boring/adblock/startup_cache.h"
 #include "services/network/public/mojom/fetch_api.mojom-shared.h"
 
 class GURL;
@@ -236,6 +237,15 @@ class AdblockService {
   // refresh can tell whether it needs rebuilding.
   using Sources = std::map<base::FilePath, int64_t>;
 
+  // Metadata collected in a single stat pass per list file before loading
+  // or validating the on-disk engine cache.
+  struct ListSpec {
+    base::FilePath path;
+    int64_t size = 0;
+    int64_t mtime_us = 0;
+    bool trusted = false;
+  };
+
   AdblockService();
   ~AdblockService();
 
@@ -251,14 +261,13 @@ class AdblockService {
                                      std::string text,
                                      std::vector<base::FilePath> files);
 
-  // Builds one engine from the lists given, or returns null. Reads the
-  // files and records what it read in `sources`. Loads the engine from
-  // the cache file `cache_name` when it was built from the same lists,
-  // and writes it there when it had to be built. load_runner_ only.
-  scoped_refptr<AdblockEngine> Build(
-      const std::vector<std::pair<base::FilePath, bool>>& lists,
-      Sources* sources,
-      std::string_view cache_name);
+  // Builds one engine from the already-stat'd lists given, or returns null.
+  // Checks the v2 stat-keyed cache before reading any filter list text;
+  // falls back to content-hash verification and full list parsing on a
+  // miss. Records what it used in `sources`. load_runner_ only.
+  scoped_refptr<AdblockEngine> Build(const std::vector<ListSpec>& specs,
+                                     Sources* sources,
+                                     std::string_view cache_name);
 
   // The engines to ask for `lists`, main first. Empty when the main one
   // is not ready. Asks for any optional engine not built yet.
@@ -270,6 +279,7 @@ class AdblockService {
   const scoped_refptr<base::SequencedTaskRunner> load_runner_;
 
   std::atomic<bool> load_started_{false};
+  LoadCoalescer load_coalescer_;
   // When the files were last looked at, so we do not stat them per
   // request.
   std::atomic<int64_t> last_checked_us_{0};

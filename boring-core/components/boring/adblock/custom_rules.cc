@@ -457,12 +457,16 @@ void RemoveUserList(content::BrowserContext* context, std::string_view url) {
 
 void MaybeRefreshUserLists(content::BrowserContext* context) {
   PrefService* prefs = user_prefs::UserPrefs::Get(context);
-  if (!prefs || !prefs->GetBoolean(prefs::kListUpdates)) {
+  if (!prefs) {
+    return;
+  }
+  const base::ListValue& list = prefs->GetList(prefs::kBoringUserLists);
+  if (list.empty() || !prefs->GetBoolean(prefs::kListUpdates)) {
     return;
   }
   const base::Time now = base::Time::Now();
   std::vector<std::string> due;
-  for (const base::Value& item : prefs->GetList(prefs::kBoringUserLists)) {
+  for (const base::Value& item : list) {
     const base::DictValue* entry = item.GetIfDict();
     const std::string* url = entry ? entry->FindString("url") : nullptr;
     if (!url || UserListFetcher::IsPending(context, *url)) {

@@ -138,7 +138,13 @@ std::wstring ExpectedSigner() {
   if (!base::PathService::Get(base::FILE_EXE, &self)) {
     return std::wstring();
   }
-  return HasTrustedSignature(self) ? SignerName(self) : std::wstring();
+  // Check for an embedded PKCS#7 signer before running WinVerifyTrust so
+  // unsigned developer builds avoid initializing trust providers and hashing
+  // the browser executable on startup, while signed builds still require a
+  // trusted Authenticode chain.
+  const std::wstring signer = SignerName(self);
+  return (!signer.empty() && HasTrustedSignature(self)) ? signer
+                                                        : std::wstring();
 }
 
 // True when the engine may be loaded.
@@ -157,10 +163,12 @@ bool EngineMayBeLoaded(const base::FilePath& engine) {
     }
     return true;  // Developer build, no certificate anywhere.
   }
-  if (!HasTrustedSignature(engine)) {
+  // Verify the publisher name first to reject unsigned or foreign DLLs
+  // cheaply, then require a trusted Authenticode signature chain.
+  if (!SameSigner(expected, SignerName(engine))) {
     return false;
   }
-  return SameSigner(expected, SignerName(engine));
+  return HasTrustedSignature(engine);
 }
 
 #endif  // BUILDFLAG(IS_WIN)

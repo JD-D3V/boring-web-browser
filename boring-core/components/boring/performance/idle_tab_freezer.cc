@@ -11,6 +11,8 @@
 #include "components/boring/performance/tab_activity.h"
 #include "components/performance_manager/public/freezing/freezing.h"
 #include "components/performance_manager/public/performance_manager.h"
+#include "content/public/browser/browser_task_traits.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents.h"
 
 namespace boring::performance {
@@ -48,21 +50,46 @@ IdleTabFreezer::IdleTabFreezer() = default;
 IdleTabFreezer::~IdleTabFreezer() = default;
 
 void IdleTabFreezer::OnPassedToGraph(Graph* graph) {
+  // FreezingPolicy waits minutes after a tab goes hidden, so voting during
+  // browser startup does nothing useful while eagerly pulling in
+  // DownloadManager and PageLiveStateDecorator on restored background tabs.
+  if (content::BrowserThread::IsThreadInitialized(content::BrowserThread::UI)) {
+    content::GetUIThreadTaskRunner({base::TaskPriority::BEST_EFFORT})
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(&IdleTabFreezer::StartAfterStartup,
+                                  weak_factory_.GetWeakPtr()));
+  } else {
+    StartAfterStartup();
+  }
+}
+
+void IdleTabFreezer::StartAfterStartup() {
+  if (started_) {
+    return;
+  }
+  Graph* graph = GetOwningGraph();
+  if (!graph) {
+    return;
+  }
+  started_ = true;
   graph->AddPageNodeObserver(this);
   for (const PageNode* page : graph->GetAllPageNodes()) {
     OnPageNodeAdded(page);
     Update(page);
   }
-  recheck_timer_.Start(FROM_HERE, kRecheckInterval, this,
-                       &IdleTabFreezer::UpdateAll);
+  UpdateRecheckTimer();
 }
 
 void IdleTabFreezer::OnTakenFromGraph(Graph* graph) {
+  weak_factory_.InvalidateWeakPtrs();
   recheck_timer_.Stop();
   // Every page is gone by now (the graph removes its nodes first), so
   // these votes point at nothing and let go without asking anything.
   votes_.clear();
-  graph->RemovePageNodeObserver(this);
+  if (started_) {
+    graph->RemovePageNodeObserver(this);
+    started_ = false;
+  }
 }
 
 void IdleTabFreezer::OnPageNodeAdded(const PageNode* page) {
@@ -73,24 +100,26 @@ void IdleTabFreezer::OnBeforePageNodeRemoved(const PageNode* page) {
   PageLiveStateDecorator::Data::GetOrCreateForPageNode(page)->RemoveObserver(
       this);
   auto it = votes_.find(page);
-  if (it == votes_.end()) {
-    return;
+  if (it != votes_.end()) {
+    // Withdrawing a vote now would have the freezing policy unfreeze a
+    // page whose tab is already being torn down. Let it go once the page
+    // is gone instead, when withdrawing does nothing.
+    base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(
+        FROM_HERE, std::move(it->second));
+    votes_.erase(it);
   }
-  // Withdrawing a vote now would have the freezing policy unfreeze a
-  // page whose tab is already being torn down. Let it go once the page
-  // is gone instead, when withdrawing does nothing.
-  base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(
-      FROM_HERE, std::move(it->second));
-  votes_.erase(it);
+  UpdateRecheckTimer(/*excluding=*/page);
 }
 
 void IdleTabFreezer::OnTypeChanged(const PageNode* page,
                                    PageType previous_type) {
   Update(page);
+  UpdateRecheckTimer();
 }
 
 void IdleTabFreezer::OnIsVisibleChanged(const PageNode* page) {
   Update(page);
+  UpdateRecheckTimer();
 }
 
 void IdleTabFreezer::OnHadFormInteractionChanged(const PageNode* page) {
@@ -125,10 +154,31 @@ void IdleTabFreezer::Update(const PageNode* page) {
   }
 }
 
+void IdleTabFreezer::UpdateRecheckTimer(const PageNode* excluding) {
+  Graph* graph = GetOwningGraph();
+  bool has_hidden_tab = false;
+  if (graph) {
+    for (const PageNode* page : graph->GetAllPageNodes()) {
+      if (page != excluding && page->GetType() == PageType::kTab &&
+          !page->IsVisible()) {
+        has_hidden_tab = true;
+        break;
+      }
+    }
+  }
+  if (has_hidden_tab && !recheck_timer_.IsRunning()) {
+    recheck_timer_.Start(FROM_HERE, kRecheckInterval, this,
+                         &IdleTabFreezer::UpdateAll);
+  } else if (!has_hidden_tab && recheck_timer_.IsRunning()) {
+    recheck_timer_.Stop();
+  }
+}
+
 void IdleTabFreezer::UpdateAll() {
   for (const PageNode* page : GetOwningGraph()->GetAllPageNodes()) {
     Update(page);
   }
+  UpdateRecheckTimer();
 }
 
 }  // namespace boring::performance

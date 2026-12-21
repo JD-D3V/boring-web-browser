@@ -172,6 +172,9 @@ class ListUpdater {
                           std::string outcome,
                           base::flat_map<std::string, int> held_version);
 
+  void StartScheduledCheck(
+      scoped_refptr<network::SharedURLLoaderFactory> factory);
+  void StartCheck(scoped_refptr<network::SharedURLLoaderFactory> factory);
   void OnLookedAtDisk(Local local);
   void OnManifest(std::optional<std::string> body);
   void OnManifestSignature(std::optional<std::string> body);
@@ -197,6 +200,9 @@ class ListUpdater {
   std::string manifest_;
   size_t next_ = 0;
   bool running_ = false;
+  bool check_scheduled_ = false;
+  bool startup_deferred_ = false;
+  base::TimeTicks last_disk_check_;
   // True once this check has actually gone to the network. Only then is
   // it worth writing down that a check happened.
   bool asked_ = false;

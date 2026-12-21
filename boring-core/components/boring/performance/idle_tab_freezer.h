@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/timer/timer.h"
 #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
 #include "components/performance_manager/public/graph/graph.h"
@@ -66,17 +67,28 @@ class IdleTabFreezer : public performance_manager::GraphOwned,
   void OnIsPinnedTabChanged(const performance_manager::PageNode* page) override;
 
  private:
+  // Deferred until Chromium counts startup complete so restored background
+  // tabs do not eagerly instantiate DownloadManager or freezing votes before
+  // first paint.
+  void StartAfterStartup();
+
   // Casts or withdraws the vote for one page, as it stands now.
   void Update(const performance_manager::PageNode* page);
+
+  // Runs recheck_timer_ only while at least one background tab exists.
+  void UpdateRecheckTimer(
+      const performance_manager::PageNode* excluding = nullptr);
 
   // Video and downloads send no graph notification, so background tabs
   // are looked at again every little while.
   void UpdateAll();
 
+  bool started_ = false;
   std::map<const performance_manager::PageNode*,
            std::unique_ptr<performance_manager::freezing::FreezingVote>>
       votes_;
   base::RepeatingTimer recheck_timer_;
+  base::WeakPtrFactory<IdleTabFreezer> weak_factory_{this};
 };
 
 }  // namespace boring::performance

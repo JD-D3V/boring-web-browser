@@ -4,23 +4,32 @@
 
 #include <memory>
 #include <set>
+#include <span>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
+#include "base/containers/span.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/files/memory_mapped_file.h"
 #include "base/functional/bind.h"
+#include "base/hash/sha1.h"
 #include "base/logging.h"
 #include "base/memory/ref_counted.h"
+#include "base/strings/string_util.h"
 #include "base/supports_user_data.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "url/gurl.h"
 
-#include "components/boring/adblock/adblock_ffi.h"
+#include "components/boring/adblock/startup_cache.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/lists/list_paths.h"
 
@@ -44,6 +53,58 @@ constexpr size_t kMinHosts = 10;
 // so they die with the profile and never reach another one.
 constexpr char kAllowedHostsKey[] = "boring_scam_allowed_hosts";
 
+// Binary cache of the pre-parsed sorted scam host index, beside the adblock
+// engine caches so --boring-list-dir isolates tests automatically.
+constexpr base::FilePath::CharType kEngineCacheDir[] =
+    FILE_PATH_LITERAL("engine-cache");
+constexpr base::FilePath::CharType kScamCacheFile[] =
+    FILE_PATH_LITERAL("scamlist.dat");
+constexpr size_t kMaxScamCacheBytes = 160 * 1024 * 1024;
+
+base::FilePath ScamCachePath() {
+  const base::FilePath dir = GetDownloadedListDir();
+  if (dir.empty()) {
+    return base::FilePath();
+  }
+  return dir.Append(kEngineCacheDir).Append(kScamCacheFile);
+}
+
+void SaveScamCache(const base::FilePath& path,
+                   const ScamHostIndex& index,
+                   uint64_t stat_fingerprint,
+                   const base::SHA1Digest& content_sha1) {
+  if (path.empty() || !base::CreateDirectory(path.DirName())) {
+    return;
+  }
+  const std::vector<uint8_t> bytes =
+      SerializeScamHostIndex(index, stat_fingerprint, content_sha1);
+  if (bytes.empty()) {
+    return;
+  }
+  const base::FilePath part = path.AddExtensionASCII(".part");
+  if (!base::WriteFile(part, bytes) || !base::ReplaceFile(part, path, nullptr)) {
+    base::DeleteFile(part);
+  }
+}
+
+bool HostIsListed(const ScamBlocklist& list, std::string_view raw_host) {
+  std::string normalized = base::ToLowerASCII(raw_host);
+  while (!normalized.empty() && normalized.back() == '.') {
+    normalized.pop_back();
+  }
+  if (normalized.empty()) {
+    return false;
+  }
+  const std::string registrable =
+      net::registry_controlled_domains::GetDomainAndRegistry(
+          normalized,
+          net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+  if (registrable.empty()) {
+    return false;
+  }
+  return list.ContainsHostOrParent(normalized, registrable);
+}
+
 class AllowedHosts : public base::SupportsUserData::Data {
  public:
   std::set<std::string> hosts;
@@ -66,16 +127,9 @@ AllowedHosts* GetAllowedHosts(content::BrowserContext* context, bool create) {
 }
 }  // namespace
 
-ScamBlocklist::ScamBlocklist(void* handle) : handle_(handle) {}
+ScamBlocklist::ScamBlocklist(ScamHostIndex index) : index_(std::move(index)) {}
 
-ScamBlocklist::~ScamBlocklist() {
-  if (!handle_) {
-    return;
-  }
-  if (const BoringLibrary* lib = GetBoringLibrary()) {
-    lib->scamlist_free(handle_);
-  }
-}
+ScamBlocklist::~ScamBlocklist() = default;
 
 // static
 ScamService* ScamService::GetInstance() {
@@ -83,7 +137,18 @@ ScamService* ScamService::GetInstance() {
   return instance.get();
 }
 
-ScamService::ScamService() = default;
+ScamService::ScamService()
+    : load_runner_(base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {}
+
+void ScamService::PostLoad() {
+  if (!load_coalescer_.RequestLoad()) {
+    return;
+  }
+  load_runner_->PostTask(
+      FROM_HERE, base::BindOnce(&ScamService::LoadOnBackgroundThread,
+                                base::Unretained(this)));
+}
 
 void ScamService::EnsureLoading() {
   const int64_t now_us =
@@ -91,10 +156,7 @@ void ScamService::EnsureLoading() {
 
   if (!load_started_.exchange(true)) {
     last_checked_us_.store(now_us, std::memory_order_relaxed);
-    base::ThreadPool::PostTask(
-        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-        base::BindOnce(&ScamService::LoadOnBackgroundThread,
-                       base::Unretained(this)));
+    PostLoad();
     return;
   }
 
@@ -110,13 +172,12 @@ void ScamService::EnsureLoading() {
     // Another thread got there first, and is doing the check.
     return;
   }
-  base::ThreadPool::PostTask(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
-      base::BindOnce(&ScamService::LoadOnBackgroundThread,
-                     base::Unretained(this)));
+  PostLoad();
 }
 
 void ScamService::LoadOnBackgroundThread() {
+  load_coalescer_.BeginRun();
+
   auto fail = [this](const std::string& why) {
     base::AutoLock lock(lock_);
     // A refresh that fails leaves the list already in use alone. Only
@@ -136,6 +197,12 @@ void ScamService::LoadOnBackgroundThread() {
     fail("the blocklist file is missing");
     return;
   }
+  if (info.size <= 0) {
+    LOG(ERROR) << "boring scam: blocklist at " << path
+               << " is empty or unreadable, scam protection is OFF";
+    fail("the blocklist file is empty or unreadable");
+    return;
+  }
   const int64_t mtime_us =
       info.last_modified.ToDeltaSinceWindowsEpoch().InMicroseconds();
   {
@@ -145,38 +212,75 @@ void ScamService::LoadOnBackgroundThread() {
     }
   }
 
+  const base::FilePath cache_path = ScamCachePath();
+  const uint64_t stat_fingerprint = ComputeScamStatFingerprint(
+      {path.AsUTF8Unsafe(), info.size, mtime_us});
+
+  ScamHostIndex index;
+  bool loaded = false;
+  bool from_cache = false;
+  base::SHA1Digest content_sha1 = {};
+  bool have_text = false;
   std::string text;
-  if (!base::ReadFileToString(path, &text) || text.empty()) {
-    LOG(ERROR) << "boring scam: blocklist at " << path
-               << " is empty or unreadable, scam protection is OFF";
-    fail("the blocklist file is empty or unreadable");
-    return;
-  }
-  const BoringLibrary* lib = GetBoringLibrary();
-  if (!lib) {
-    LOG(ERROR) << "boring scam: the engine did not load, scam protection "
-                  "is OFF";
-    fail("the engine did not load");
-    return;
-  }
-  void* handle = lib->scamlist_new(
-      reinterpret_cast<const unsigned char*>(text.data()), text.size());
-  if (!handle) {
-    LOG(ERROR) << "boring scam: blocklist failed to parse, scam protection "
-                  "is OFF";
-    fail("the blocklist could not be read");
-    return;
+
+  // Scope the memory mapping so the cache file handle is always closed before
+  // SaveScamCache replaces it on Windows.
+  {
+    base::MemoryMappedFile mapped;
+    ScamCacheHeader cache_header;
+    bool header_ok = false;
+    if (!cache_path.empty() && mapped.Initialize(cache_path) &&
+        mapped.IsValid() && mapped.length() <= kMaxScamCacheBytes) {
+      header_ok = ParseScamCacheHeader(mapped.bytes(), &cache_header);
+    }
+
+    bool tried_deserialize = false;
+    if (header_ok && cache_header.stat_fingerprint == stat_fingerprint) {
+      tried_deserialize = true;
+      if (DeserializeScamHostIndex(mapped.bytes(), &index)) {
+        loaded = true;
+        from_cache = true;
+      }
+    }
+
+    if (!loaded) {
+      if (!base::ReadFileToString(path, &text) || text.empty()) {
+        LOG(ERROR) << "boring scam: blocklist at " << path
+                   << " is empty or unreadable, scam protection is OFF";
+        fail("the blocklist file is empty or unreadable");
+        return;
+      }
+      have_text = true;
+      content_sha1 = base::SHA1Hash(base::as_byte_span(text));
+      if (header_ok && !tried_deserialize &&
+          cache_header.content_sha1 == content_sha1 &&
+          DeserializeScamHostIndex(mapped.bytes(), &index)) {
+        loaded = true;
+        from_cache = true;
+      }
+    }
   }
 
-  const size_t hosts = lib->scamlist_size(handle);
+  if (!loaded) {
+    if (!have_text) {
+      fail("the blocklist file is empty or unreadable");
+      return;
+    }
+    index = BuildScamHostIndex(text);
+  }
+
+  const size_t hosts = index.size();
   if (hosts < kMinHosts) {
-    lib->scamlist_free(handle);
     LOG(ERROR) << "boring scam: blocklist has only " << hosts
                << " hosts, scam protection is OFF";
     fail("the blocklist has too few hosts");
     return;
   }
-  auto built = base::MakeRefCounted<ScamBlocklist>(handle);
+  if (!from_cache) {
+    SaveScamCache(cache_path, index, stat_fingerprint, content_sha1);
+  }
+
+  auto built = base::MakeRefCounted<ScamBlocklist>(std::move(index));
   const base::Time made_at = GetListMadeAt(path, info.last_modified);
   {
     base::AutoLock lock(lock_);
@@ -188,7 +292,8 @@ void ScamService::LoadOnBackgroundThread() {
     status_ = Status::kReady;
     status_message_.clear();
   }
-  VLOG(1) << "boring scam: ready, " << hosts << " hosts";
+  VLOG(1) << "boring scam: ready, " << hosts << " hosts"
+          << (from_cache ? " (cache)" : " (parsed)");
 }
 
 scoped_refptr<ScamBlocklist> ScamService::current() const {
@@ -231,11 +336,7 @@ bool ScamService::ShouldBlock(content::BrowserContext* context,
   } else if (allowed && allowed->hosts.count(host)) {
     return false;
   }
-  const BoringLibrary* lib = GetBoringLibrary();
-  if (!lib) {
-    return false;
-  }
-  return lib->scamlist_contains(list->handle(), host.c_str()) == 1;
+  return HostIsListed(*list, host);
 }
 
 bool ScamService::IsListed(const GURL& url) const {
@@ -243,12 +344,7 @@ bool ScamService::IsListed(const GURL& url) const {
   if (!list || !url.SchemeIsHTTPOrHTTPS() || !url.has_host()) {
     return false;
   }
-  const BoringLibrary* lib = GetBoringLibrary();
-  if (!lib) {
-    return false;
-  }
-  const std::string host(url.host());
-  return lib->scamlist_contains(list->handle(), host.c_str()) == 1;
+  return HostIsListed(*list, url.host());
 }
 
 void ScamService::AllowHostForSession(content::BrowserContext* context,
