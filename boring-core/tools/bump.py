@@ -10,6 +10,7 @@ which stages are done. See BUMP.txt next to this file.
   python bump.py --dir E:\ung-160 --branch r4/chromium-160          (resume)
   python bump.py --dir E:\ung-160 --status
   python bump.py --dir E:\ung-160 --branch ... --redo sort
+  python bump.py --dir E:\ung-160 --branch ... --until gn
   python bump.py --dir E:\ung-160 --branch ... --accept-scan
   python bump.py --dir E:\ung-160 --branch ... --accept-args
   python bump.py --dir E:\ung-160 --branch ... --write-port tab-shape.patch
@@ -161,9 +162,17 @@ def new_state(tag, root, prev, branch, source, *, with_installer=False):
     }
 
 
-def next_stage(state):
-    """The first stage that is not done, or None when all are."""
-    for name in NAMES:
+def _stage_limit(until):
+    if until is None:
+        return len(NAMES)
+    if until not in NAMES:
+        raise ValueError(f"unknown stage: {until}")
+    return NAMES.index(until) + 1
+
+
+def next_stage(state, until=None):
+    """The first stage that is not done (up through until), or None when done."""
+    for name in NAMES[: _stage_limit(until)]:
         if state["stages"][name]["status"] != "done":
             return name
     return None
@@ -182,12 +191,13 @@ def redo(state, name):
 # ----------------------------------------------------------------- disk
 
 
-def disk_need_gb(state):
+def disk_need_gb(state, until=None):
     """Space the stages still to run need, roughly."""
+    selected = STAGES[: _stage_limit(until)]
     if state is None:
-        return sum(gb for _, gb, _ in STAGES)
+        return sum(gb for _, gb, _ in selected)
     return sum(
-        gb for name, gb, _ in STAGES if state["stages"][name]["status"] != "done"
+        gb for name, gb, _ in selected if state["stages"][name]["status"] != "done"
     )
 
 
@@ -1565,7 +1575,11 @@ def preflight(args, root, state):
         )
     if os.name == "nt" and not Path(args.vcvars).exists():
         sys.exit(f"no Visual Studio environment at {args.vcvars}; pass --vcvars")
-    need = args.min_free_gb if args.min_free_gb is not None else disk_need_gb(state)
+    need = (
+        args.min_free_gb
+        if args.min_free_gb is not None
+        else disk_need_gb(state, until=getattr(args, "until", None))
+    )
     ok, msg = check_disk(root, need)
     print("disk:", msg)
     if not ok:
@@ -1629,6 +1643,12 @@ def main(argv=None):
     )
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--redo", choices=NAMES)
+    ap.add_argument(
+        "--until",
+        choices=NAMES,
+        default=None,
+        help="stop cleanly after completing this stage (e.g. --until gn)",
+    )
     ap.add_argument("--accept-scan", action="store_true")
     ap.add_argument("--accept-args", action="store_true")
     ap.add_argument(
@@ -1645,6 +1665,8 @@ def main(argv=None):
         ap.error("--with-installer and --no-installer cannot both be set")
     if args.seed_cache and args.no_seed_cache:
         ap.error("--seed-cache and --no-seed-cache cannot both be set")
+    if args.redo and args.until and NAMES.index(args.redo) > NAMES.index(args.until):
+        ap.error("--redo stage cannot be after --until stage")
 
     root = Path(args.dir).resolve()
     state_path = root / STATE_DIR / "state.json"
@@ -1732,7 +1754,7 @@ def main(argv=None):
         if args.write_port:
             write_port(bump, args.write_port)
             return 0
-        while (name := next_stage(state)) is not None:
+        while (name := next_stage(state, until=args.until)) is not None:
             print(f"\n== {name}", flush=True)
             mark(state, name, "running")
             save_state(state_path, state)
@@ -1758,6 +1780,13 @@ def main(argv=None):
             print(f"   {note}")
     finally:
         bump.release_lock()
+    remaining = [n for n in NAMES if state["stages"][n]["status"] != "done"]
+    if args.until and remaining:
+        print(
+            f"\nStopped after stage '{args.until}' (--until {args.until}). "
+            f"Still to run: {', '.join(remaining)}"
+        )
+        return 0
     print(
         "\nThe new tree compiles. Left for people: smoke_all.py, package and check_package.py, "
         "the sandbox update test, the real-window pass, and moving the workflows to the new tree."

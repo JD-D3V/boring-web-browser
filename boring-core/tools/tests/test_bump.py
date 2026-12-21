@@ -1378,3 +1378,181 @@ def test_cli_rejects_conflicting_installer_and_seed_cache_flags():
     with pytest.raises(SystemExit) as exc2:
         bump.main(["--dir", "x", "--seed-cache", "y", "--no-seed-cache"])
     assert exc2.value.code == 2
+
+
+# ---------------------------------------------------------------- --until
+
+
+def test_next_stage_and_disk_need_respect_until(tmp_path):
+    total = sum(gb for _, gb, _ in bump.STAGES)
+    until_gn_total = sum(
+        gb for name, gb, _ in bump.STAGES[: bump.NAMES.index("gn") + 1]
+    )
+    assert until_gn_total == total - 30
+    assert bump.disk_need_gb(None, until="gn") == until_gn_total
+
+    state = bump.new_state(
+        "159.0.8154.112-1.1", tmp_path, tmp_path / "prev", "phase0/prep-112", "tarball"
+    )
+    for name in bump.NAMES[: bump.NAMES.index("gn")]:
+        bump.mark(state, name, "done", "ok")
+
+    assert bump.next_stage(state, until="gn") == "gn"
+    assert bump.disk_need_gb(state, until="gn") == 0
+    assert bump.disk_need_gb(state) == 30
+
+    bump.mark(state, "gn", "done", "gn gen and gn check OK")
+    assert bump.next_stage(state, until="gn") is None
+    assert bump.next_stage(state) == "compile"
+    assert bump.next_stage(state, until="compile") == "compile"
+
+    with pytest.raises(ValueError, match="unknown stage"):
+        bump.next_stage(state, until="bogus")
+    with pytest.raises(ValueError, match="unknown stage"):
+        bump.disk_need_gb(state, until="bogus")
+
+
+def test_main_until_stops_cleanly_before_compile(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", "")
+    root = tmp_path / "ung-159-112"
+    (root / bump.STATE_DIR).mkdir(parents=True)
+    state_path = root / bump.STATE_DIR / "state.json"
+    state = bump.new_state(
+        "159.0.8154.112-1.1",
+        root,
+        tmp_path / "ung-159-58",
+        "phase0/prep-112",
+        "tarball",
+    )
+    for name in bump.NAMES[: bump.NAMES.index("toolchain")]:
+        bump.mark(state, name, "done", "ok")
+    bump.save_state(state_path, state)
+
+    ran = []
+    locks = []
+
+    monkeypatch.setattr(bump, "preflight", lambda *_a, **_kw: None)
+    monkeypatch.setattr(bump.Bump, "take_lock", lambda _s: locks.append("take"))
+    monkeypatch.setattr(bump.Bump, "release_lock", lambda _s: locks.append("release"))
+    monkeypatch.setattr(
+        bump.Bump, "do_toolchain", lambda _s: ran.append("toolchain") or "toolchain ok"
+    )
+    monkeypatch.setattr(
+        bump.Bump, "do_gn", lambda _s: ran.append("gn") or "gn gen and gn check OK"
+    )
+    monkeypatch.setattr(
+        bump.Bump,
+        "do_compile",
+        lambda _s: pytest.fail("do_compile must not run with --until gn"),
+    )
+    monkeypatch.setattr(
+        bump.Bump,
+        "do_record",
+        lambda _s: pytest.fail("do_record must not run with --until gn"),
+    )
+
+    rc = bump.main(["--dir", str(root), "--branch", "phase0/prep-112", "--until", "gn"])
+    assert rc == 0
+    assert ran == ["toolchain", "gn"]
+    assert locks == ["take", "release"]
+    out = capsys.readouterr().out
+    assert "Stopped after stage 'gn' (--until gn)" in out
+    assert "Still to run: compile, record" in out
+
+    saved = bump.load_state(state_path)
+    assert saved["stages"]["toolchain"]["status"] == "done"
+    assert saved["stages"]["gn"]["status"] == "done"
+    assert saved["stages"]["compile"]["status"] == "pending"
+    assert saved["stages"]["record"]["status"] == "pending"
+
+    # Re-running with --until gn when gn is already done is a clean no-op.
+    ran.clear()
+    locks.clear()
+    rc2 = bump.main(
+        ["--dir", str(root), "--branch", "phase0/prep-112", "--until", "gn"]
+    )
+    assert rc2 == 0
+    assert ran == []
+    assert locks == ["take", "release"]
+
+    # --redo gn --until gn reruns only gn and still stops before compile.
+    ran.clear()
+    rc3 = bump.main(
+        [
+            "--dir",
+            str(root),
+            "--branch",
+            "phase0/prep-112",
+            "--redo",
+            "gn",
+            "--until",
+            "gn",
+        ]
+    )
+    assert rc3 == 0
+    assert ran == ["gn"]
+    saved3 = bump.load_state(state_path)
+    assert saved3["stages"]["gn"]["status"] == "done"
+    assert saved3["stages"]["compile"]["status"] == "pending"
+
+
+def test_main_without_until_keeps_existing_compile_behavior(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", "")
+    root = tmp_path / "ung-159-112"
+    (root / bump.STATE_DIR).mkdir(parents=True)
+    state_path = root / bump.STATE_DIR / "state.json"
+    state = bump.new_state(
+        "159.0.8154.112-1.1",
+        root,
+        tmp_path / "ung-159-58",
+        "phase0/prep-112",
+        "tarball",
+    )
+    for name in bump.NAMES[: bump.NAMES.index("compile")]:
+        bump.mark(state, name, "done", "ok")
+    bump.save_state(state_path, state)
+
+    ran = []
+    monkeypatch.setattr(bump, "preflight", lambda *_a, **_kw: None)
+    monkeypatch.setattr(bump.Bump, "take_lock", lambda _s: None)
+    monkeypatch.setattr(bump.Bump, "release_lock", lambda _s: None)
+    monkeypatch.setattr(
+        bump.Bump, "do_compile", lambda _s: ran.append("compile") or "started"
+    )
+
+    rc = bump.main(["--dir", str(root), "--branch", "phase0/prep-112"])
+    assert rc == 0
+    assert ran == ["compile"]
+    saved = bump.load_state(state_path)
+    assert saved["stages"]["compile"]["status"] == "running"
+
+
+def test_cli_rejects_invalid_until_and_redo_after_until():
+    with pytest.raises(SystemExit) as exc1:
+        bump.main(["--dir", "x", "--until", "not-a-stage"])
+    assert exc1.value.code == 2
+
+    with pytest.raises(SystemExit) as exc2:
+        bump.main(["--dir", "x", "--redo", "compile", "--until", "gn"])
+    assert exc2.value.code == 2
+
+
+def test_write_minibranch_skips_when_lastchange_lacks_flag(tmp_path, monkeypatch):
+    import stage_upstream
+
+    util = tmp_path / "build" / "util"
+    util.mkdir(parents=True)
+    lastchange = util / "lastchange.py"
+    called = []
+    monkeypatch.setattr(stage_upstream, "run", lambda args, **kw: called.append(args))
+
+    # Chromium >= 159.0.8154.112 removed --minibranch-out from lastchange.py.
+    lastchange.write_text("# lastchange without minibranch\n", encoding="utf-8")
+    stage_upstream.write_minibranch(tmp_path)
+    assert called == []
+
+    # Older trees with --minibranch-out still invoke lastchange.py.
+    lastchange.write_text('parser.add_argument("--minibranch-out")\n', encoding="utf-8")
+    stage_upstream.write_minibranch(tmp_path)
+    assert len(called) == 1
+    assert "--minibranch-out" in called[0]

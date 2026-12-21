@@ -464,11 +464,17 @@ def write_minibranch(source_tree: Path) -> None:
     """build/util/MINIBRANCH, which ninja wants and clone.py never writes.
 
     build.py runs the 'minibranch' DEPS hook by hand after a clone; a
-    tree without the file stops on the first ninja step.
+    tree without the file stops on the first ninja step. Chromium removed
+    --minibranch-out in 159.0.8154.112, so skip when lastchange.py does not
+    support that option.
     """
     out = source_tree / "build" / "util" / "MINIBRANCH"
     lastchange = source_tree / "build" / "util" / "lastchange.py"
     if out.exists() or not lastchange.exists():
+        return
+    if "--minibranch-out" not in lastchange.read_text(
+        encoding="utf-8", errors="replace"
+    ):
         return
     run([sys.executable, str(lastchange), "--minibranch-out", str(out)])
 
