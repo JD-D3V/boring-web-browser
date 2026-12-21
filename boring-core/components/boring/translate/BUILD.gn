@@ -1,0 +1,19 @@
+# Copyright 2026 boring. BSD style license.
+
+# Private on-device page translation foundation (Bergamot / Opus-MT compatible).
+# Pure offline language detection, verified language-pair model registry, and
+# local disk store with explicit user-request download gating.
+source_set("translate") {
+  sources = [
+    "language_detector.cc",
+    "language_detector.h",
+    "model_registry.cc",
+    "model_registry.h",
+    "model_store.cc",
+    "model_store.h",
+  ]
+  deps = [
+    "//base",
+    "//third_party/boringssl",
+  ]
+}
