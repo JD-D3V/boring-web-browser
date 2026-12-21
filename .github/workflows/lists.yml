@@ -37,10 +37,10 @@
 name: lists
 
 on:
-  # Twice a week. The browser looks at most once a day, and only once
-  # its lists are a week old.
+  # Daily, so the scam blocklist refreshes every 24 hours. The browser compares
+  # file SHA-256 hashes against lists.json and only downloads files that changed.
   schedule:
-    - cron: "17 4 * * 1,4"
+    - cron: "17 4 * * *"
   workflow_dispatch:
     inputs:
       allow_degraded:
@@ -229,7 +229,7 @@ jobs:
           if ! gh release view lists -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create lists -R "$GITHUB_REPOSITORY" \
               --title "Blocking lists" \
-              --notes "Ad, tracker and annoyance filter lists the browser downloads to stay current. Replaced twice a week; this tag always holds the newest set." \
+              --notes "Ad, tracker, annoyance, and scam blocklists the browser downloads to stay current. Replaced daily; this tag always holds the newest set." \
               --latest=false
           fi
 

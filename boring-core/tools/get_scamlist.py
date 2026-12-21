@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Build the scam and phishing blocklist from the feeds we may redistribute.
 
-Two feeds are used, each because its licence was read at the source and
+Three feeds are used, each because its licence was read at the source and
 allows passing the data on inside an installer and a public update feed
 (see PERMITTED_SOURCES for the terms; every other feed looked at was
-turned down or is waiting on its provenance). URLhaus and OpenPhish stay out: their terms cover getting at the
-data, not handing it on. See docs/release/URLHAUS_PERMISSION_REVIEW.md.
+turned down or is waiting on its provenance). URLhaus and OpenPhish stay out:
+their terms cover getting at the data, not handing it on. See
+docs/release/URLHAUS_PERMISSION_REVIEW.md.
 
 Adding a feed here is a distribution decision, not a coding one: the
 permission has to be written down in PERMITTED_SOURCES before the entry
@@ -24,6 +25,7 @@ Usage: python get_scamlist.py [--out DIR]
 """
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -32,6 +34,7 @@ import re
 import sys
 from urllib.parse import urlparse
 
+import build_config
 from get_filterlists import (
     BuildResult,
     FeedError,
@@ -44,7 +47,19 @@ from get_filterlists import (
     write_text,
 )
 
-DEFAULT_OUT = os.environ.get("BORING_OUT", r"E:\ung-159-58\build\src\out\Default")
+
+def _default_out() -> str:
+    """Resolve the default output directory from BORING_OUT or UPSTREAM_VERSION."""
+    env_out = os.environ.get("BORING_OUT", "").strip()
+    if env_out:
+        return env_out
+    try:
+        return build_config.resolve_config()["BORING_OUT"]
+    except (build_config.ConfigError, OSError):
+        return ""
+
+
+DEFAULT_OUT = _default_out()
 
 # Always present, used by the smoke tests. Never counted as coverage.
 TEST_HOSTS = ("boring-scam-test.invalid",)
@@ -62,11 +77,12 @@ TEST_MARKER = "# --- test entries below this line, not protection ---"
 URLHAUS_URL = "https://urlhaus.abuse.ch/downloads/hostfile/"
 OPENPHISH_URL = "https://openphish.com/feed.txt"
 
-# The two feeds we may pass on, see PERMITTED_SOURCES.
+# The three feeds we may pass on, see PERMITTED_SOURCES.
 CERT_URL = "https://hole.cert.pl/domains/v2/domains.txt"
 DURABLENAPKIN_URL = (
     "https://raw.githubusercontent.com/durablenapkin/scamblocklist/master/hosts.txt"
 )
+PHISHDESTROY_CONTENT_URL = "https://raw.githubusercontent.com/phishdestroy/destroylist/main/dns/content_active.txt"
 
 # The addresses a hostfile points blocked names at.
 HOSTFILE_SINKS = ("127.0.0.1", "0.0.0.0")
@@ -171,48 +187,82 @@ PUBLIC_SUFFIX_FILE = _data_file(
     PUBLIC_SUFFIX_NAME, "net", "base", "registry_controlled_domains", PUBLIC_SUFFIX_NAME
 )
 
-# A feed has no reason to hold more than a stray suffix. More than this and
-# the source is refused as a whole, like any other bad download.
+# A feed has no reason to hold more than a stray ICANN suffix. More than
+# this and the source is refused as a whole, like any other bad download.
+# Private PSL entries (hosting suffixes such as github.io or alwaysdata.net)
+# are always dropped from the list, without failing the source.
 MAX_SUFFIX_DROPS = 5
 
+PSL_ICANN_BEGIN = "// ===BEGIN ICANN DOMAINS==="
+PSL_ICANN_END = "// ===END ICANN DOMAINS==="
+PSL_PRIVATE_BEGIN = "// ===BEGIN PRIVATE DOMAINS==="
+PSL_PRIVATE_END = "// ===END PRIVATE DOMAINS==="
 
-def load_public_suffixes() -> tuple[set[str], set[str], set[str]]:
-    """The plain, wildcard (*.x) and exception (!x) rules, as ASCII names."""
-    plain: set[str] = set()
-    wild: set[str] = set()
-    exceptions: set[str] = set()
+
+def load_public_suffix_sections() -> tuple[
+    tuple[set[str], set[str], set[str]],
+    tuple[set[str], set[str], set[str]],
+]:
+    """Return ((icann_plain, icann_wild, icann_exc), (priv_plain, priv_wild, priv_exc))."""
+    icann: tuple[set[str], set[str], set[str]] = (set(), set(), set())
+    private: tuple[set[str], set[str], set[str]] = (set(), set(), set())
+    section = "icann"
+    saw_private = False
     with open(PUBLIC_SUFFIX_FILE, encoding="utf-8") as f:
-        for line in f:
-            rule = line.split()[0].lower() if line.strip() else ""
+        for raw in f:
+            stripped = raw.strip()
+            if stripped == PSL_ICANN_BEGIN:
+                section = "icann"
+                continue
+            if stripped == PSL_PRIVATE_BEGIN:
+                section = "private"
+                saw_private = True
+                continue
+            if stripped in (PSL_ICANN_END, PSL_PRIVATE_END):
+                continue
+            rule = stripped.split()[0].lower() if stripped else ""
             if not rule or rule.startswith("//"):
                 continue
-            try:
+            with contextlib.suppress(UnicodeError):
                 rule = rule.encode("idna").decode("ascii")
-            except UnicodeError:
-                pass
+            plain, wild, exceptions = icann if section == "icann" else private
             if rule.startswith("!"):
                 exceptions.add(rule[1:])
             elif rule.startswith("*."):
                 wild.add(rule[2:])
             else:
                 plain.add(rule)
-    if "com" not in plain or "co.uk" not in plain:
+    if "com" not in icann[0] or "co.uk" not in icann[0] or not saw_private:
         raise FeedError(f"{PUBLIC_SUFFIX_FILE} does not look like the suffix list")
-    return plain, wild, exceptions
+    return icann, private
 
 
-def drop_public_suffixes(hosts: set[str]) -> tuple[set[str], set[str]]:
-    """Splits hosts into (kept, dropped), dropping the public suffixes."""
-    plain, wild, exceptions = load_public_suffixes()
-    dropped = set()
+def load_public_suffixes() -> tuple[set[str], set[str], set[str]]:
+    """The plain, wildcard (*.x) and exception (!x) rules, as ASCII names."""
+    (ip, iw, ie), (pp, pw, pe) = load_public_suffix_sections()
+    return ip | pp, iw | pw, ie | pe
+
+
+def drop_public_suffixes(hosts: set[str]) -> tuple[set[str], set[str], set[str]]:
+    """Split hosts into (kept, icann_dropped, private_dropped).
+
+    Both ICANN suffixes (co.uk, com.pl) and private PSL suffixes (github.io,
+    blogspot.co.uk, alwaysdata.net) are dropped so a feed can never block an
+    entire registry or hosting suffix. Returning them separately lets _collect
+    hold ICANN drops to the strict MAX_SUFFIX_DROPS failure threshold while
+    stripping private PSL suffixes without failing the source.
+    """
+    (ip, iw, ie), (pp, pw, pe) = load_public_suffix_sections()
+    icann_dropped: set[str] = set()
+    private_dropped: set[str] = set()
     for host in hosts:
         h = host.rstrip(".")
-        if h in exceptions:
-            continue
         parent = h.split(".", 1)[1] if "." in h else ""
-        if h in plain or parent in wild:
-            dropped.add(host)
-    return hosts - dropped, dropped
+        if h not in ie and (h in ip or parent in iw):
+            icann_dropped.add(host)
+        elif h not in pe and (h in pp or parent in pw):
+            private_dropped.add(host)
+    return hosts - icann_dropped - private_dropped, icann_dropped, private_dropped
 
 
 # The sites people use most, and the brands scammers copy. No feed line may
@@ -222,7 +272,11 @@ def drop_public_suffixes(hosts: set[str]) -> tuple[set[str], set[str]]:
 # the brand names are our own.
 TOP_DOMAINS_FILE = _data_file(
     TOP_DOMAINS_NAME,
-    "components", "url_formatter", "spoof_checks", "top_domains", TOP_DOMAINS_NAME,
+    "components",
+    "url_formatter",
+    "spoof_checks",
+    "top_domains",
+    TOP_DOMAINS_NAME,
 )
 BRANDS_FILE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -267,18 +321,28 @@ def registrable_domain(host: str, plain, wild, exceptions) -> str:
     labels = host.rstrip(".").split(".")
     for i in range(len(labels)):
         candidate = ".".join(labels[i:])
-        parent = ".".join(labels[i + 1:])
+        parent = ".".join(labels[i + 1 :])
         if candidate in exceptions:
             return candidate
         if candidate in plain or parent in wild:
-            return ".".join(labels[i - 1:]) if i > 0 else ""
+            return ".".join(labels[i - 1 :]) if i > 0 else ""
     return ".".join(labels[-2:]) if len(labels) > 1 else ""
 
 
-# Top sites that rent out names to anyone: a blog at name.wordpress.com is its
-# own site, not wordpress.com. The public suffix list's private section covers
-# github.io, pages.dev, blogspot.com and the like, but not these two.
-PLATFORM_SUFFIXES = frozenset({"wordpress.com", "tumblr.com"})
+# Top sites that rent out names to anyone: a blog or store under one of these
+# (name.wordpress.com, shop.myshopify.com) is its own tenant site, not the
+# platform itself. The public suffix list's private section covers github.io,
+# pages.dev, blogspot.com and the like, but not these.
+PLATFORM_SUFFIXES = frozenset(
+    {
+        "wordpress.com",
+        "tumblr.com",
+        "squarespace.com",
+        "myshopify.com",
+        "carrd.co",
+        "webflow.io",
+    }
+)
 
 
 def drop_popular_sites(hosts: set[str]) -> tuple[set[str], set[str]]:
@@ -290,7 +354,8 @@ def drop_popular_sites(hosts: set[str]) -> tuple[set[str], set[str]]:
     plain = plain | PLATFORM_SUFFIXES
     popular = load_popular_sites()
     dropped = {
-        h for h in hosts
+        h
+        for h in hosts
         if h in popular or registrable_domain(h, plain, wild, exceptions) in popular
     }
     return hosts - dropped, dropped
@@ -304,10 +369,12 @@ def count_popular_sites(dropped: set[str]) -> int:
     plain, wild, exceptions = load_public_suffixes()
     plain = plain | PLATFORM_SUFFIXES
     popular = load_popular_sites()
-    return len({
-        h if h in popular else registrable_domain(h, plain, wild, exceptions)
-        for h in dropped
-    })
+    return len(
+        {
+            h if h in popular else registrable_domain(h, plain, wild, exceptions)
+            for h in dropped
+        }
+    )
 
 
 def parse_hostfile(text: str) -> set[str]:
@@ -405,11 +472,19 @@ def parse_url_feed(text: str) -> set[str]:
 CERT_MIN_HOSTS = 20_000
 CERT_MAX_HOSTS = 1_000_000
 
+# PhishDestroy primary HTTP content-verified active phishing feed
+# (dns/content_active.txt), measured 2026-12-21: 27,953 domains (27,951 kept,
+# 501 KB). 5,000 leaves room for quiet periods while catching truncation;
+# 250,000 catches an unexpectedly bloated or misdirected download.
+PHISHDESTROY_CONTENT_MIN_HOSTS = 5_000
+PHISHDESTROY_CONTENT_MAX_HOSTS = 250_000
+
 # The floor for each permitted source, checked after the filters in _collect.
 # A source not named here is held to MIN_SOURCE_HOSTS.
 SOURCE_MIN_HOSTS = {
     "cert-polska": CERT_MIN_HOSTS,
     "durablenapkin": DURABLENAPKIN_MIN_HOSTS,
+    "phishdestroy-content": PHISHDESTROY_CONTENT_MIN_HOSTS,
 }
 
 
@@ -460,6 +535,13 @@ def parse_cert_list(text: str) -> set[str]:
     return parse_domain_list(text, CERT_MIN_HOSTS, CERT_MAX_HOSTS)
 
 
+def parse_phishdestroy_content(text: str) -> set[str]:
+    """PhishDestroy's dns/content_active.txt, held to its expected size bounds."""
+    return parse_domain_list(
+        text, PHISHDESTROY_CONTENT_MIN_HOSTS, PHISHDESTROY_CONTENT_MAX_HOSTS
+    )
+
+
 def _collect(name: str, url: str, parse, fetch_fn) -> tuple[SourceStatus, set[str]]:
     """Fetches and parses one source, and says how it went either way."""
     status = SourceStatus(name=name, url=url)
@@ -477,9 +559,14 @@ def _collect(name: str, url: str, parse, fetch_fn) -> tuple[SourceStatus, set[st
     # figure is real coverage too.
     hosts -= set(TEST_HOSTS)
     hosts -= NEVER_BLOCK
-    hosts, suffixes = drop_public_suffixes(hosts)
-    if len(suffixes) > MAX_SUFFIX_DROPS:
-        status.reason = f"{len(suffixes)} entries are public suffixes"
+    hosts, icann_suffixes, private_suffixes = drop_public_suffixes(hosts)
+    if private_suffixes:
+        print(
+            f"{name}: dropped private PSL suffixes: {sorted(private_suffixes)[:20]}",
+            file=sys.stderr,
+        )
+    if len(icann_suffixes) > MAX_SUFFIX_DROPS:
+        status.reason = f"{len(icann_suffixes)} entries are public suffixes"
         return status, set()
 
     hosts, popular = drop_popular_sites(hosts)
@@ -517,9 +604,14 @@ def _collect(name: str, url: str, parse, fetch_fn) -> tuple[SourceStatus, set[st
 # durablenapkin: Scam Blocklist by DurableNapkin, MIT licence, (c) 2019
 #   durablenapkin, github.com/durablenapkin/scamblocklist. The MIT notice
 #   has to travel with every copy: see notice_text().
+# phishdestroy-content: PhishDestroy DestroyList primary HTTP content-verified
+#   feed (dns/content_active.txt, not community/), MIT licence, (c) 2019
+#   PhishDestroy, github.com/phishdestroy/destroylist. The MIT notice has to
+#   travel with every copy: see notice_text().
 PERMITTED_SOURCES: tuple[tuple[str, str, object], ...] = (
     ("cert-polska", CERT_URL, parse_cert_list),
     ("durablenapkin", DURABLENAPKIN_URL, parse_hostfile),
+    ("phishdestroy-content", PHISHDESTROY_CONTENT_URL, parse_phishdestroy_content),
 )
 
 # What the notice beside the browser says about each permitted feed.
@@ -537,9 +629,19 @@ SOURCE_NOTES = {
         "https://github.com/durablenapkin/scamblocklist",
         "Used under the MIT licence, whose text follows.",
     ),
+    "phishdestroy-content": (
+        "PhishDestroy DestroyList (content_active.txt)",
+        "https://github.com/phishdestroy/destroylist",
+        "Used under the MIT licence, whose text follows.",
+    ),
 }
 
 DURABLENAPKIN_COPYRIGHT = "2019 durablenapkin"
+PHISHDESTROY_COPYRIGHT = "2019 PhishDestroy"
+MIT_COPYRIGHTS: dict[str, str] = {
+    "durablenapkin": DURABLENAPKIN_COPYRIGHT,
+    "phishdestroy-content": PHISHDESTROY_COPYRIGHT,
+}
 NOTICE_NAME = "NOTICES-scam-blocklist.txt"
 MIT_TEXT_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "licence_texts", "MIT.txt"
@@ -549,9 +651,9 @@ MIT_TEXT_PATH = os.path.join(
 def notice_text(fetched_at: str) -> str:
     """The notice that ships beside chrome.exe for the scam blocklist.
 
-    The MIT licence asks for its notice and text in every copy, and the
-    list holds durablenapkin's entries, so both go in whatever else the
-    list is made from.
+    The MIT licence asks for its copyright notice and text in every copy, so
+    every MIT-licensed source in PERMITTED_SOURCES gets a copyright line above
+    the licence text.
     """
     lines = [
         "Scam and phishing blocklist",
@@ -563,12 +665,18 @@ def notice_text(fetched_at: str) -> str:
         f"Fetched: {fetched_at}.",
         "",
     ]
+    mit_holders: list[str] = []
     for name, _url, _parse in PERMITTED_SOURCES:
         title, url, terms = SOURCE_NOTES[name]
         lines += [title, "-" * len(title), url, "", terms, ""]
-    with open(MIT_TEXT_PATH, encoding="utf-8") as f:
-        mit = f.read().replace("{copyright}", DURABLENAPKIN_COPYRIGHT)
-    lines.append(mit.rstrip("\n"))
+        if name in MIT_COPYRIGHTS:
+            mit_holders.append(MIT_COPYRIGHTS[name])
+    if mit_holders:
+        with open(MIT_TEXT_PATH, encoding="utf-8") as f:
+            mit_template = f.read()
+        copyright_block = "\n".join(f"Copyright (c) {holder}" for holder in mit_holders)
+        mit = mit_template.replace("Copyright (c) {copyright}", copyright_block)
+        lines.append(mit.rstrip("\n"))
     return "\n".join(lines) + "\n"
 
 
@@ -633,7 +741,10 @@ def dev_test_hosts() -> list[str]:
     """TEST_HOSTS plus numbered names, DEV_PAD_COUNT in all."""
     extra = DEV_PAD_COUNT - len(TEST_HOSTS)
     return sorted(
-        [*TEST_HOSTS, *(f"boring-scam-pad-{i:02d}.invalid" for i in range(1, extra + 1))]
+        [
+            *TEST_HOSTS,
+            *(f"boring-scam-pad-{i:02d}.invalid" for i in range(1, extra + 1)),
+        ]
     )
 
 
@@ -670,6 +781,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if not PERMITTED_SOURCES:
         print("no scam feed is cleared for redistribution, so no list is built.")
+        return 2
+    if not args.out:
+        print(
+            "no --out given and BORING_OUT could not be resolved from UPSTREAM_VERSION",
+            file=sys.stderr,
+        )
         return 2
 
     fetched_at = utc_stamp(datetime.datetime.now(datetime.UTC))

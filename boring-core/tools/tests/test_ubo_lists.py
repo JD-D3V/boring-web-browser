@@ -27,9 +27,8 @@ if TOOLS not in sys.path:
 import get_filterlists as gf  # noqa: E402
 import get_ubo_resources as gr  # noqa: E402
 import publish_lists  # noqa: E402
-from get_filterlists import FeedError, Fetched  # noqa: E402
-
 import scam_data  # noqa: E402
+from get_filterlists import FeedError, Fetched  # noqa: E402
 
 
 def setUpModule():
@@ -38,6 +37,7 @@ def setUpModule():
 
 def tearDownModule():
     scam_data.stop_vendored_data()
+
 
 NOW = datetime.datetime(2026, 9, 25, 12, 0, tzinfo=datetime.UTC)
 
@@ -436,11 +436,13 @@ class PublishExtras(unittest.TestCase):
         self.addCleanup(shutil.rmtree, work, ignore_errors=True)
         answers = test_lists.healthy_answers()
         answers[gf.UBO.sources[3].url] = FeedError("HTTP 503")
+        fetch = test_lists.stub_fetch(answers)
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             code = publish_lists.main(
                 ["--out", work, "--unsigned", "--version", "5"],
-                fetch_filters=test_lists.stub_fetch(answers),
+                fetch_filters=fetch,
+                fetch_scam=fetch,
                 check_parse=test_lists.stub_check,
             )
         self.assertEqual(code, 1)

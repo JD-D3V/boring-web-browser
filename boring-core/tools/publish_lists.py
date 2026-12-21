@@ -23,7 +23,7 @@ keeps its files in one folder; the browser maps regional-* into its
 regional folder.
 
 The scam blocklist (scamlist.txt) is built by get_scamlist.py from the
-two feeds whose terms allow passing them on, and published with its
+three feeds whose terms allow passing them on, and published with its
 notice (NOTICES-scam-blocklist.txt). It is host names, not filter rules,
 so the engine check skips it; the coverage floors below still apply. The
 browser reads the manifest, checks the
@@ -158,35 +158,31 @@ class Policy:
     degraded_shrink_floor: float
 
 
-# The scam list, published whole or not at all like the others. Floors reset
-# for the two permitted feeds on 2026-11-10 (they were set for URLhaus and
-# OpenPhish), measured by fetching each once:
+# The scam list, published whole or not at all like the others. Measured
+# across the three permitted feeds on 2026-12-21:
 #
-#   cert-polska    2,578,377 bytes   124,937 hosts   (125,420 on 2026-10-28)
-#   durablenapkin     60,231 bytes     2,187 hosts   2,165 after the filters
+#   cert-polska           2,760 KB   130,967 hosts   0 drops
+#   durablenapkin            59 KB     2,145 hosts   3 popular-site drops (passes)
+#   phishdestroy-content    501 KB    27,951 hosts   2 popular-site drops (passes)
 #
-# The suffix filter dropped 0 from either feed. The top-sites filter dropped
-# 0 from CERT and 22 from DurableNapkin (wordpress.com and tumblr.com
-# subdomains, binomo.com, wallpaperflare.com, z-lib.is), which is past
-# MAX_POPULAR_DROPS, so DurableNapkin is refused as a source today and the
-# list is CERT alone. The feeds did not overlap. CERT keeps a six month
-# window and moved under half a per cent in 13 days.
+# Combined, the three feeds hold about 161,000 hosts (~3.3 MB). CERT Polska
+# keeps a six-month window (~81 per cent of the list), PhishDestroy adds global
+# HTTP content-verified phishing coverage (~17 per cent), and DurableNapkin
+# passes MAX_POPULAR_DROPS after PLATFORM_SUFFIXES separated hosting tenants.
 SCAM_POLICY = Policy(
     name="scamlist.txt",
-    # CERT carries the list (98 per cent of it). get_scamlist already holds
-    # it to 20,000 hosts, and DurableNapkin alone is about 2,000, so a first
-    # run with no previous bundle needs 20,000: CERT answered whole, or a
-    # list of the same size. Under 17 per cent of today's 124,937.
+    # CERT carries the largest share of the list. get_scamlist already holds
+    # CERT to 20,000 hosts, so a first run with no previous bundle needs at
+    # least 20,000 real hosts before publishing.
     first_run_floor=20_000,
     # Refuse a drop of more than 30 per cent with every source answering.
-    # 0.4 per cent moved in 13 days, so this leaves room for a campaign
-    # ending and the six month window rolling, and still refuses a truncated
-    # or emptied feed.
+    # Leaves room for a campaign ending and the six-month window rolling, and
+    # still refuses a truncated or emptied feed.
     healthy_shrink_floor=0.70,
-    # Losing DurableNapkin costs under 2 per cent, so a failed source barely
-    # moves the count. Losing CERT leaves under 2 per cent of the list and
-    # is refused at any floor. 60 keeps a source outage plus ordinary churn
-    # publishable.
+    # Losing a secondary feed (DurableNapkin or PhishDestroy) leaves over 80
+    # per cent of the list and stays publishable once reviewed (lists.yml holds
+    # degraded bundles unless manually approved). Losing CERT leaves under 20
+    # per cent and is refused at 60 per cent.
     degraded_shrink_floor=0.60,
 )
 
@@ -909,7 +905,7 @@ def main(
         return build_bundle(
             args,
             fetch_filters or fetch_url,
-            fetch_scam or fetch_url,
+            fetch_scam,
         )
     except RefusedError as e:
         print("not publishing:", e, file=sys.stderr)

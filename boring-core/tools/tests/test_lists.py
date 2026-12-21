@@ -22,6 +22,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if TOOLS not in sys.path:
@@ -30,9 +31,8 @@ if TOOLS not in sys.path:
 import get_filterlists  # noqa: E402
 import get_scamlist  # noqa: E402
 import publish_lists  # noqa: E402
-from get_filterlists import FeedError, Fetched  # noqa: E402
-
 import scam_data  # noqa: E402
+from get_filterlists import FeedError, Fetched  # noqa: E402
 
 
 def setUpModule():
@@ -94,6 +94,10 @@ def hostfile_bytes(count: int = 300, start: int = 0) -> bytes:
 
 def cert_bytes(count: int = 20_500) -> bytes:
     return "".join(f"cert{i:06d}.example.invalid\n" for i in range(count)).encode()
+
+
+def phishdestroy_bytes(count: int = 5_500) -> bytes:
+    return "".join(f"phishd{i:06d}.example.invalid\n" for i in range(count)).encode()
 
 
 def url_feed_bytes(count: int = 150, start: int = 90000) -> bytes:
@@ -186,6 +190,7 @@ def healthy_answers() -> dict:
         OPENPHISH_URL: url_feed_bytes(),
         get_scamlist.CERT_URL: cert_bytes(),
         get_scamlist.DURABLENAPKIN_URL: hostfile_bytes(count=600, start=70000),
+        get_scamlist.PHISHDESTROY_CONTENT_URL: phishdestroy_bytes(),
         **output_answers(*publish_lists.BUNDLED_OUTPUTS),
         get_filterlists.GPL3_UASSETS.text_url: GPL_TEXT,
         get_filterlists.GPL3_ADGUARD.text_url: GPL_TEXT,
@@ -302,7 +307,7 @@ class HostfileChecks(unittest.TestCase):
 class ScamListBuild(unittest.TestCase):
     """The builder, with a pretend feed standing in for a permitted one."""
 
-    def test_only_the_two_cleared_feeds_are_permitted(self):
+    def test_only_the_three_cleared_feeds_are_permitted(self):
         # If this ever fails, someone has added a feed, and that needs a
         # written permission behind it, not a passing test.
         self.assertEqual(
@@ -310,6 +315,7 @@ class ScamListBuild(unittest.TestCase):
             [
                 ("cert-polska", get_scamlist.CERT_URL),
                 ("durablenapkin", get_scamlist.DURABLENAPKIN_URL),
+                ("phishdestroy-content", get_scamlist.PHISHDESTROY_CONTENT_URL),
             ],
         )
         self.assertEqual(
@@ -543,8 +549,8 @@ class PublishPath(unittest.TestCase):
 
         # EasyList, EasyPrivacy, the four uAssets lists, the cookie list,
         # uBO Annoyances, three Fanboy lists, seven regional lists and
-        # the two scam feeds.
-        self.assertEqual(len(manifest["sources"]), 20)
+        # the three scam feeds.
+        self.assertEqual(len(manifest["sources"]), 21)
         self.assertTrue(all(s["ok"] for s in manifest["sources"]))
         self.assertIn("without a signature", log)
 
@@ -555,20 +561,23 @@ class PublishPath(unittest.TestCase):
         entry = next(f for f in manifest["files"] if f["name"] == "scamlist.txt")
         with open(os.path.join(self.out, "scamlist.txt"), encoding="utf-8") as f:
             text = f.read()
-        # 20,500 CERT hosts and 600 DurableNapkin hosts; the test entry
-        # below the marker is not counted.
-        self.assertEqual(entry["entries"], 21_100)
-        self.assertEqual(get_scamlist.count_real_hosts(text), 21_100)
+        # 20,500 CERT hosts, 600 DurableNapkin hosts, and 5,500 PhishDestroy
+        # hosts; the test entry below the marker is not counted.
+        self.assertEqual(entry["entries"], 26_600)
+        self.assertEqual(get_scamlist.count_real_hosts(text), 26_600)
         self.assertEqual(entry["size"], len(text.encode("utf-8")))
         self.assertIn(get_scamlist.TEST_MARKER, text)
         self.assertEqual(
             {s["name"] for s in manifest["sources"] if s["list"] == "scamlist.txt"},
-            {"cert-polska", "durablenapkin"},
+            {"cert-polska", "durablenapkin", "phishdestroy-content"},
         )
         self.assertIn(get_scamlist.NOTICE_NAME, manifest["notices"])
-        self.assertTrue(
-            os.path.exists(os.path.join(self.out, get_scamlist.NOTICE_NAME))
-        )
+        notice_path = os.path.join(self.out, get_scamlist.NOTICE_NAME)
+        self.assertTrue(os.path.exists(notice_path))
+        with open(notice_path, encoding="utf-8") as f:
+            notice = f.read()
+        self.assertIn("Copyright (c) 2019 durablenapkin", notice)
+        self.assertIn("Copyright (c) 2019 PhishDestroy", notice)
 
     def test_feeds_that_may_not_be_passed_on_never_reach_the_bundle(self):
         code, _ = self.run_publish(healthy_answers(), extra=["--version", "500"])
@@ -599,6 +608,13 @@ class PublishPath(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(self.read_manifest()["degraded"])
 
+    def test_phishdestroy_down_publishes_a_degraded_bundle(self):
+        answers = healthy_answers()
+        answers[get_scamlist.PHISHDESTROY_CONTENT_URL] = FeedError("HTTP 503")
+        code, _ = self.run_publish(answers, extra=["--version", "500"])
+        self.assertEqual(code, 0)
+        self.assertTrue(self.read_manifest()["degraded"])
+
     def test_cert_down_alone_is_not_a_scam_list_on_a_first_run(self):
         answers = healthy_answers()
         answers[get_scamlist.CERT_URL] = FeedError("HTTP 503")
@@ -611,6 +627,7 @@ class PublishPath(unittest.TestCase):
         answers = healthy_answers()
         answers[get_scamlist.CERT_URL] = FeedError("HTTP 503")
         answers[get_scamlist.DURABLENAPKIN_URL] = FeedError("HTTP 503")
+        answers[get_scamlist.PHISHDESTROY_CONTENT_URL] = FeedError("HTTP 503")
         code, log = self.run_publish(answers, extra=["--version", "101"])
         self.assertEqual(code, 1)
         self.assertIn("scamlist.txt", log)
@@ -850,10 +867,45 @@ class PublishPath(unittest.TestCase):
             code = publish_lists.main(
                 ["--out", self.out, "--unsigned", "--checker", missing],
                 fetch_filters=fetch,
+                fetch_scam=fetch,
             )
         self.assertEqual(code, 1)
         self.assertIn("checker", err.getvalue())
         self.assertFalse(os.path.exists(os.path.join(self.out, "lists.json")))
+
+    def test_main_reuses_fetch_filters_for_scam_without_touching_network(self):
+        fetch = stub_fetch(healthy_answers())
+
+        def forbid_network(url: str):
+            raise AssertionError(f"unexpected live network fetch: {url}")
+
+        with (
+            mock.patch.object(publish_lists, "fetch_url", forbid_network),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            code = publish_lists.main(
+                ["--out", self.out, "--unsigned", "--version", "500"],
+                fetch_filters=fetch,
+                check_parse=stub_check,
+            )
+        self.assertEqual(code, 0)
+
+    def test_lists_workflow_runs_daily_with_all_safeguards(self):
+        workflow = os.path.join(
+            os.path.dirname(os.path.dirname(TOOLS)),
+            ".github",
+            "workflows",
+            "lists.yml",
+        )
+        with open(workflow, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('cron: "17 4 * * *"', text)
+        self.assertNotIn('cron: "17 4 * * 1,4"', text)
+        self.assertIn("--bin check_lists", text)
+        self.assertIn('--previous "$PREV"', text)
+        self.assertIn("hold:", text)
+        self.assertIn("allow_degraded", text)
+        self.assertIn("environment: lists", text)
 
     def test_a_regional_list_that_shrinks_sharply_is_refused(self):
         before = self.seed_previous()
@@ -1001,6 +1053,7 @@ class Signing(unittest.TestCase):
             code = publish_lists.main(
                 ["--out", self.out, "--unsigned", "--version", "500"],
                 fetch_filters=fetch,
+                fetch_scam=fetch,
                 check_parse=stub_check,
             )
             self.assertEqual(code, 0)
