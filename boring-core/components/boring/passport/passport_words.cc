@@ -164,9 +164,13 @@ std::vector<Fact> FactsFor(Chip layout, const FactInputs& in) {
       if (in.lookalike || in.punycode_spoof) {
         facts.push_back(Fact::kTwin);
       }
-      // A known shop asking for a card is normal; here it is a warning.
+      // A known shop or bank asking for a card or sign-in is normal; here it
+      // is a warning.
       if (in.asks_card) {
         facts.push_back(Fact::kCard);
+      }
+      if (in.asks_password) {
+        facts.push_back(Fact::kSignIn);
       }
       // A scam site has a private connection too, so the positive line
       // would read as reassurance. Only the warning is said.
@@ -245,6 +249,10 @@ std::u16string TwinFact(const std::u16string& domain,
 
 std::u16string CardFact() {
   return u"This page asks for card details.";
+}
+
+std::u16string SignInFact() {
+  return u"This page asks for sign-in details.";
 }
 
 std::u16string ScamListFact() {

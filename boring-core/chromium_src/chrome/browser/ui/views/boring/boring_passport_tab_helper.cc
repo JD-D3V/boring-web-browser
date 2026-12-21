@@ -9,6 +9,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/location.h"
+#include "base/strings/string_util.h"
 #include "base/values.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
@@ -104,12 +105,22 @@ bool LookalikeCandidate(const GURL& url) {
       domain.empty() ? lookalikes::GetETLDPlusOne(host) : domain);
 }
 
-// The one question the card fact asks a page's frame when autofill does not
-// parse forms. Fixed text, run in an isolated world (never the page's own),
-// and its only answer is true or false: no value, no other attribute.
-constexpr char16_t kAsksCardScript[] =
-    u"!!document.querySelector('input[autocomplete*=\"cc-number\" i],"
-    u"input[autocomplete*=\"cc-csc\" i]')";
+// The one question the card and sign-in facts ask a page's frame when autofill
+// does not parse forms. Fixed text, run in an isolated world (never the page's
+// own), and its only answer is a 2-bit integer (bit 1: card field, bit 2:
+// password/sign-in field): no value, no other attribute.
+constexpr char16_t kAsksSensitiveFieldsScript[] =
+    u"(document.querySelector('input[autocomplete*=\"cc-number\" i],"
+    u"input[autocomplete*=\"cc-csc\" i]')?1:0)|"
+    u"(document.querySelector('input[type=\"password\" i],"
+    u"input[autocomplete*=\"current-password\" i],"
+    u"input[autocomplete*=\"new-password\" i]')?2:0)";
+
+bool IsPasswordAutocomplete(std::string_view autocomplete) {
+  const std::string lower = base::ToLowerASCII(autocomplete);
+  return lower.find("current-password") != std::string::npos ||
+         lower.find("new-password") != std::string::npos;
+}
 
 int64_t Micros(base::Time time) {
   return time.ToDeltaSinceWindowsEpoch().InMicroseconds();
@@ -267,7 +278,7 @@ BoringPassportTabHelper::BoringPassportTabHelper(content::WebContents* contents)
   }
   StartQueries();
   // Made after the page loaded (the chip asks late): ask what is there now.
-  AskPageForCardFields();
+  AskPageForSensitiveFields();
 }
 
 BoringPassportTabHelper::~BoringPassportTabHelper() = default;
@@ -361,6 +372,7 @@ boring::passport::ChipInputs BoringPassportTabHelper::Inputs(
   in.days_before_today = same_page ? facts_.days_before_today : 0;
   in.lookalike = same_page && facts_.lookalike;
   in.punycode_spoof = same_page && facts_.punycode_spoof;
+  in.asks_password = same_page && facts_.asks_password;
   in.pending = !same_page || facts_.pending > 0 ||
                scam->status() == boring::ScamService::Status::kLoading;
   // A list that failed to load says nothing about this site: Known site
@@ -391,21 +403,36 @@ void BoringPassportTabHelper::OnFieldTypesDetermined(
     autofill::FormGlobalId form,
     FieldTypeSource source,
     bool small_forms_were_parsed) {
-  if (facts_.asks_card) {
+  if (facts_.asks_card && facts_.asks_password) {
     return;  // Sticky for this page.
   }
   const autofill::FormStructure* structure = manager.FindCachedFormById(form);
   if (!structure) {
     return;
   }
+  bool changed = false;
   for (const auto& field : structure->fields()) {
     const autofill::FieldTypeSet types = field->Type().GetTypes();
-    if (types.contains(autofill::CREDIT_CARD_NUMBER) ||
-        types.contains(autofill::CREDIT_CARD_VERIFICATION_CODE)) {
+    if (!facts_.asks_card &&
+        (types.contains(autofill::CREDIT_CARD_NUMBER) ||
+         types.contains(autofill::CREDIT_CARD_VERIFICATION_CODE))) {
       facts_.asks_card = true;
-      CardFactFound();
-      return;
+      changed = true;
     }
+    if (!facts_.asks_password &&
+        (field->form_control_type() ==
+             autofill::FormControlType::kInputPassword ||
+         IsPasswordAutocomplete(field->autocomplete_attribute()) ||
+         types.contains(autofill::PASSWORD) ||
+         types.contains(autofill::ACCOUNT_CREATION_PASSWORD) ||
+         types.contains(autofill::NEW_PASSWORD) ||
+         types.contains(autofill::CONFIRMATION_PASSWORD))) {
+      facts_.asks_password = true;
+      changed = true;
+    }
+  }
+  if (changed) {
+    SensitiveFieldFactFound();
   }
 }
 
@@ -413,7 +440,7 @@ void BoringPassportTabHelper::DidFinishLoad(
     content::RenderFrameHost* render_frame_host,
     const GURL& validated_url) {
   if (&render_frame_host->GetPage() == &web_contents()->GetPrimaryPage()) {
-    AskFrameForCardFields(render_frame_host);
+    AskFrameForSensitiveFields(render_frame_host);
   }
 }
 
@@ -425,45 +452,56 @@ bool BoringPassportTabHelper::AutofillParsesForms() const {
          (client->IsAutofillEnabled() || client->IsPasswordManagerEnabled());
 }
 
-void BoringPassportTabHelper::AskPageForCardFields() {
-  if (facts_.asks_card || AutofillParsesForms()) {
+void BoringPassportTabHelper::AskPageForSensitiveFields() {
+  if ((facts_.asks_card && facts_.asks_password) || AutofillParsesForms()) {
     return;
   }
   web_contents()->GetPrimaryPage().GetMainDocument().ForEachRenderFrameHost(
       [this](content::RenderFrameHost* frame) {
-        AskFrameForCardFields(frame);
+        AskFrameForSensitiveFields(frame);
       });
 }
 
-void BoringPassportTabHelper::AskFrameForCardFields(
+void BoringPassportTabHelper::AskFrameForSensitiveFields(
     content::RenderFrameHost* frame) {
-  if (facts_.asks_card || AutofillParsesForms() || !frame->IsRenderFrameLive() ||
+  if ((facts_.asks_card && facts_.asks_password) || AutofillParsesForms() ||
+      !frame->IsRenderFrameLive() ||
       !frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
     return;
   }
   // Where the person blocked JavaScript (for this frame's site or the
   // page's), the page is not asked at all, not even in an isolated world
-  // (S-D7). The card row is then left out, as with autofill's own parse.
+  // (S-D7). The card and sign-in rows are then left out, as with autofill's
+  // own parse.
   Profile* profile = ProfileOf(web_contents());
   if (JavaScriptBlocked(profile, frame->GetLastCommittedURL()) ||
       JavaScriptBlocked(profile, web_contents()->GetLastCommittedURL())) {
     return;
   }
   // The answer comes from a renderer, so it is untrusted: it can only add
-  // the cautionary row (sticky for this page), never take a warning away
-  // or change the chip. Nothing of it is kept or logged but that one bit.
+  // cautionary facts (sticky for this page), never take a warning away or
+  // change the chip. Nothing of it is kept or logged but those two bits.
   frame->ExecuteJavaScriptInIsolatedWorld(
-      kAsksCardScript,
+      kAsksSensitiveFieldsScript,
       base::BindOnce(
           [](base::WeakPtr<BoringPassportTabHelper> self, int generation,
              base::Value result) {
-            if (!self || generation != self->generation_ ||
-                self->facts_.asks_card || !result.is_bool() ||
-                !result.GetBool()) {
+            if (!self || generation != self->generation_ || !result.is_int()) {
               return;
             }
-            self->facts_.asks_card = true;
-            self->CardFactFound();
+            const int mask = result.GetInt();
+            bool changed = false;
+            if ((mask & 1) != 0 && !self->facts_.asks_card) {
+              self->facts_.asks_card = true;
+              changed = true;
+            }
+            if ((mask & 2) != 0 && !self->facts_.asks_password) {
+              self->facts_.asks_password = true;
+              changed = true;
+            }
+            if (changed) {
+              self->SensitiveFieldFactFound();
+            }
           },
           weak_factory_.GetWeakPtr(), generation_),
       ISOLATED_WORLD_ID_CHROME_INTERNAL);
@@ -668,10 +706,11 @@ void BoringPassportTabHelper::NoteSettled() {
   }
 }
 
-void BoringPassportTabHelper::CardFactFound() {
+void BoringPassportTabHelper::SensitiveFieldFactFound() {
   Changed();
   // A Passport already open for this tab was built before the answer: it
-  // gains the row now rather than at its next opening (S-D3).
+  // gains the row and updated risk callout now rather than at its next
+  // opening (S-D3).
   BoringPassportBubble::FactsChangedFor(web_contents());
 }
 
@@ -798,6 +837,7 @@ base::DictValue BoringPassportTabHelper::StateForTesting() const {
   out.Set("lookalikeUsedSite", facts_.lookalike_used_site);
   out.Set("punycodeSpoof", facts_.punycode_spoof);
   out.Set("asksCard", facts_.asks_card);
+  out.Set("asksPassword", facts_.asks_password);
   out.Set("scamListed", facts_.scam_listed);
   out.Set("savedPassword", facts_.saved_password);
   out.Set("eligible", Eligible());

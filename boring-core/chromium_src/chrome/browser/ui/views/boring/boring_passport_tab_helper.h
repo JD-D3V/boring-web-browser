@@ -58,6 +58,7 @@ class BoringPassportTabHelper
     bool lookalike_used_site = false;
     bool punycode_spoof = false;
     bool asks_card = false;
+    bool asks_password = false;
     bool scam_listed = false;
     bool saved_password = false;
   };
@@ -86,11 +87,12 @@ class BoringPassportTabHelper
   boring::passport::ChipInputs Inputs(bool editing_or_empty,
                                       bool chromium_text) const;
 
-  // The card fact when autofill does not parse forms for this profile (our
-  // defaults turn autofill and password saving off): asks every http or
-  // https frame of the page, in an isolated world, one fixed yes or no
-  // question. Called at each frame's load and when the Passport opens.
-  void AskPageForCardFields();
+  // The card and sign-in facts when autofill does not parse forms for this
+  // profile (our defaults turn autofill and password saving off): asks every
+  // http or https frame of the page, in an isolated world, one fixed read-only
+  // question (no field values are ever read). Called at each frame's load and
+  // when the Passport opens.
+  void AskPageForSensitiveFields();
 
   // Test only: the facts as a dictionary.
   base::DictValue StateForTesting() const;
@@ -114,18 +116,18 @@ class BoringPassportTabHelper
                      password_manager::PasswordStoreBackendError>
           results_or_error) override;
 
-  // autofill::AutofillManager::Observer: "this page asks for card details".
-  // Reads only the predicted type of each field (from the field's
-  // autocomplete word or autofill's own guess), never anything typed.
+  // autofill::AutofillManager::Observer: "this page asks for card details" and
+  // "this page asks for sign-in details". Reads only predicted types, control
+  // type, and autocomplete attribute, never anything typed.
   void OnFieldTypesDetermined(autofill::AutofillManager& manager,
                               autofill::FormGlobalId form,
                               FieldTypeSource source,
                               bool small_forms_were_parsed) override;
 
   // Whether autofill parses this tab's forms (then OnFieldTypesDetermined
-  // gives the card fact and the page is not asked).
+  // gives the card and sign-in facts and the page is not asked).
   bool AutofillParsesForms() const;
-  void AskFrameForCardFields(content::RenderFrameHost* frame);
+  void AskFrameForSensitiveFields(content::RenderFrameHost* frame);
 
   void StartQueries();
   // The earliest time this tab showed `url`'s site (its origin or www
@@ -142,8 +144,8 @@ class BoringPassportTabHelper
   // to you" site, the warning the chip keeps while the next page of the
   // same site is answered (S-D4).
   void NoteSettled();
-  // The card answer came in: an open Passport for this tab gains the row.
-  void CardFactFound();
+  // A card or sign-in answer came in: an open Passport for this tab updates.
+  void SensitiveFieldFactFound();
   // Asks the address field to run its icon update again.
   void Changed();
 

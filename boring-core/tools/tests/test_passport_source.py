@@ -24,7 +24,11 @@ PASSPORT = [
     VIEWS / "boring_passport_tab_helper.h",
     VIEWS / "boring_passport_chip.cc",
     VIEWS / "boring_passport_bubble.cc",
+    VIEWS / "boring_passport_bubble.h",
     PARTS / "passport_words.cc",
+    PARTS / "passport_words.h",
+    PARTS / "risk_explainer.cc",
+    PARTS / "risk_explainer.h",
     PARTS / "registry_answers.cc",
     PARTS / "registry_rules.cc",
 ]
@@ -327,58 +331,79 @@ class PassportSourceTest(unittest.TestCase):
         self.assertEqual(fields, {"blocked_by_user", "match_type"})
 
     def test_card_question_is_fixed_isolated_and_one_way(self):
-        # Item 56: with autofill's parser off, the page is asked one fixed
-        # yes or no question in an isolated world. The answer may only add
-        # the card row; it never clears a fact or touches the chip.
+        # Item 56 + Phase 2: with autofill's parser off, the page is asked one
+        # fixed read-only question in an isolated world returning a 2-bit mask
+        # (bit 1: card field, bit 2: password/sign-in field). The answer never
+        # reads field values, may only add cautionary facts, and never clears
+        # a fact or changes the chip.
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
         script = re.search(
-            r"kAsksCardScript\[\] =\s*((?:u\"(?:[^\"\\]|\\.)*\"\s*)+);", helper
+            r"kAsksSensitiveFieldsScript\[\] =\s*((?:u\"(?:[^\"\\]|\\.)*\"\s*)+);",
+            helper,
         )
         self.assertIsNotNone(script, "the question is one fixed constant")
         joined = "".join(re.findall(r"u\"((?:[^\"\\]|\\.)*)\"", script.group(1)))
+        unescaped = joined.replace('\\"', '"')
         self.assertEqual(
-            joined.replace('\\"', '"'),
-            '!!document.querySelector(\'input[autocomplete*="cc-number" i],'
-            'input[autocomplete*="cc-csc" i]\')',
+            unescaped,
+            '(document.querySelector(\'input[autocomplete*="cc-number" i],'
+            'input[autocomplete*="cc-csc" i]\')?1:0)|'
+            '(document.querySelector(\'input[type="password" i],'
+            'input[autocomplete*="current-password" i],'
+            'input[autocomplete*="new-password" i]\')?2:0)',
         )
+        for forbidden in (".value", "innerText", "textContent", "fetch(", "XMLHttp"):
+            self.assertNotIn(forbidden, unescaped)
         # Only the isolated world call, once, with the fixed text.
         self.assertEqual(len(re.findall(r"ExecuteJavaScript\w*\(", helper)), 1)
         call = helper[helper.index("ExecuteJavaScriptInIsolatedWorld(") :]
         call = call[: call.index("ISOLATED_WORLD_ID_CHROME_INTERNAL)")]
-        self.assertIn("kAsksCardScript,", call)
-        # The answer: a bool that can only set the fact, never clear it.
-        self.assertEqual(
-            set(re.findall(r"result\.(\w+)", call)), {"is_bool", "GetBool"}
-        )
+        self.assertIn("kAsksSensitiveFieldsScript,", call)
+        # The answer: a 2-bit integer that can only set facts, never clear them.
+        self.assertEqual(set(re.findall(r"result\.(\w+)", call)), {"is_int", "GetInt"})
         self.assertIn("facts_.asks_card = true;", call)
+        self.assertIn("facts_.asks_password = true;", call)
         self.assertNotIn("asks_card = false", helper)
+        self.assertNotIn("asks_password = false", helper)
         for word in ("LOG(", "VLOG(", "DVLOG("):
             self.assertNotIn(word, helper)
         # Only http and https frames, only when the parser is not running.
-        ask = helper[helper.index("::AskFrameForCardFields(") :]
+        ask = helper[helper.index("::AskFrameForSensitiveFields(") :]
         ask = ask[: ask.index("\n}\n")]
         self.assertIn("SchemeIsHTTPOrHTTPS()", ask)
         self.assertIn("AutofillParsesForms()", ask)
-        page = helper[helper.index("::AskPageForCardFields(") :]
+        page = helper[helper.index("::AskPageForSensitiveFields(") :]
         page = page[: page.index("\n}\n")]
         self.assertIn("AutofillParsesForms()", page)
         self.assertIn("GetPrimaryPage()", page)
-        # The chip's inputs never read the card fact.
+        # The chip's inputs never read the card fact, and DecideChip never lets
+        # renderer form booleans alter the chip.
         inputs = helper[helper.index("::Inputs(") :]
         inputs = inputs[: inputs.index("\n}\n")]
         self.assertNotIn("asks_card", inputs)
+        words = code(PARTS / "passport_words.cc")
+        decide = words[
+            words.index("Chip DecideChip(") : words.index("Chip DecideLayout(")
+        ]
+        self.assertNotIn("asks_password", decide)
 
     def test_card_fact_reads_only_predicted_types(self):
-        # Card details: the page asks if a field is predicted to be a card
-        # number or a security code. Nothing a person types is read.
+        # Card and sign-in details: reads only predicted type, HTML input type
+        # enum, and autocomplete attribute. Nothing a person types is read.
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
         start = helper.index("::OnFieldTypesDetermined(")
         body = helper[start : helper.index("\n}\n", start)]
         self.assertIn("field->Type().GetTypes()", body)
         self.assertIn("CREDIT_CARD_NUMBER", body)
         self.assertIn("CREDIT_CARD_VERIFICATION_CODE", body)
-        # The only thing taken from a field is its predicted type.
-        self.assertEqual(set(re.findall(r"field->(\w+)", body)), {"Type"})
+        self.assertIn("FormControlType::kInputPassword", body)
+        self.assertIn("IsPasswordAutocomplete(field->autocomplete_attribute())", body)
+        self.assertIn("autofill::PASSWORD", body)
+        # Only structural metadata accessors on fields, never typed values.
+        self.assertEqual(
+            set(re.findall(r"field->(\w+)", body)),
+            {"Type", "form_control_type", "autocomplete_attribute"},
+        )
         for path in PASSPORT:
             for word in ("LOG(", "DLOG(", "VLOG(", "DVLOG(", "base::debug"):
                 self.assertNotIn(word, code(path), f"{path.name} names {word}")
@@ -508,7 +533,7 @@ class PassportSourceTest(unittest.TestCase):
         # Ledger 59 (S-D7): checked before the isolated-world script runs.
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
         ask = helper[
-            helper.index("void BoringPassportTabHelper::AskFrameForCardFields(") :
+            helper.index("void BoringPassportTabHelper::AskFrameForSensitiveFields(") :
         ]
         ask = ask[: ask.index("\n}\n")]
         self.assertIn("ContentSettingsType::JAVASCRIPT", helper)
@@ -528,14 +553,18 @@ class PassportSourceTest(unittest.TestCase):
         self.assertIn("FirstShown(url)", helper)
 
     def test_open_passport_gains_a_late_card_row(self):
-        # Ledger 59 (S-D3).
+        # Ledger 59 (S-D3): late card or password form answers update both rows
+        # and the composite risk callout in an open Passport bubble.
         helper = code(VIEWS / "boring_passport_tab_helper.cc")
-        found = helper[helper.index("void BoringPassportTabHelper::CardFactFound(") :]
+        found = helper[
+            helper.index("void BoringPassportTabHelper::SensitiveFieldFactFound(") :
+        ]
         self.assertIn(
             "BoringPassportBubble::FactsChangedFor(", found[: found.index("\n}\n")]
         )
         self.assertEqual(helper.count("asks_card = true;"), 2)
-        self.assertEqual(helper.count("CardFactFound();"), 2)
+        self.assertEqual(helper.count("asks_password = true;"), 2)
+        self.assertEqual(helper.count("SensitiveFieldFactFound();"), 2)
 
     def test_shelf_rechecks_a_download_at_the_press(self):
         # Ledger 59 (Shelf): the row was built earlier; the press checks again.
@@ -585,9 +614,82 @@ class PassportSourceTest(unittest.TestCase):
         self.assertIn("in.punycode_spoof = same_page && facts.punycode_spoof;", rows)
         self.assertIn("facts.punycode_spoof", rows)
 
+    def test_zero_auto_network_invariant(self):
+        # Pure offline core files must stay Chromium-free and network-free.
+        for path in (
+            PARTS / "passport_words.h",
+            PARTS / "passport_words.cc",
+            PARTS / "risk_explainer.h",
+            PARTS / "risk_explainer.cc",
+        ):
+            body = code(path)
+            for forbidden in (
+                "services/network/",
+                "net/",
+                "content/",
+                "url/gurl.h",
+                "URLLoader",
+                "ResourceRequest",
+                "DownloadToString",
+                "socket",
+                "winhttp",
+                "wininet",
+            ):
+                self.assertNotIn(forbidden, body, f"{path.name} names {forbidden}")
+
+        # Tab helper, chip, and bubble constructor/risk summary must NEVER kick
+        # off any network request automatically (RDAP stays strictly on button
+        # press in CheckRegistry).
+        bubble = code(VIEWS / "boring_passport_bubble.cc")
+        for fn in (
+            "BoringPassportBubble::BoringPassportBubble(",
+            "BoringPassportBubble::MakeRows(",
+            "BoringPassportBubble::MakeRiskSummary(",
+            "BoringPassportBubble::FactsChangedFor(",
+            "BoringPassportBubble::Show(",
+        ):
+            body = function(bubble, fn)
+            self.assertNotIn("RegistryCheck", body, fn)
+            self.assertNotIn("CheckRegistry", body, fn)
+            self.assertNotIn("URLLoader", body, fn)
+
+        helper = code(VIEWS / "boring_passport_tab_helper.cc")
+        self.assertNotIn("RegistryCheck", helper)
+        self.assertNotIn("URLLoader", helper)
+
+    def test_risk_explainer_integrated_in_bubble(self):
+        bubble = code(VIEWS / "boring_passport_bubble.cc")
+        summary = function(bubble, "BoringPassportBubble::MakeRiskSummary(")
+        for signal in (
+            "facts.lookalike",
+            "facts.punycode_spoof",
+            "facts.asks_card",
+            "facts.asks_password",
+            "IsRecent(*registry_answer_, now)",
+            "!ConnectionPrivate(contents)",
+            "TakeoverTabHelper::LooksLikeScam(contents)",
+            "boring::passport::ExplainRisk(in)",
+        ):
+            self.assertIn(signal, summary)
+
+        contents = function(bubble, "BoringPassportBubble::MakeContents(")
+        # Composite risk callout renders at the top, above the fact rows.
+        self.assertLess(contents.index("risk_view_"), contents.index("facts_view_"))
+        self.assertIn("FillRiskCallout();", contents)
+
+        callout = function(bubble, "void BoringPassportBubble::FillRiskCallout(")
+        self.assertIn("RiskSeverity::kCaution", callout)
+        self.assertIn("RiskSeverity::kHighRisk", callout)
+
+        redraw = function(bubble, "void BoringPassportBubble::RedrawFacts(")
+        self.assertIn("FillRiskCallout();", redraw)
+
+        closed = function(bubble, "void BoringPassportBubble::OnClosed(")
+        self.assertIn("risk_view_ = nullptr;", closed)
+
     def test_no_em_dashes_or_browser_names_in_words(self):
         for path in PASSPORT:
-            for literal in re.findall(r'u"([^"]*)"', text(path)):
+            for literal in re.findall(r'\bu"([^"]*)"', code(path)):
                 self.assertNotIn("—", literal)
                 self.assertNotIn("Chrom", literal)
 

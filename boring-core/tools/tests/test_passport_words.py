@@ -18,6 +18,7 @@ import unittest
 TESTS = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(os.path.dirname(TESTS))
 WORDS = os.path.join(CORE, "components", "boring", "passport", "passport_words.cc")
+RISK = os.path.join(CORE, "components", "boring", "passport", "risk_explainer.cc")
 if TESTS not in sys.path:
     sys.path.insert(0, TESTS)
 
@@ -38,10 +39,11 @@ def inputs(
     held=0,
     failed=0,
     punycode=0,
+    asks_password=0,
 ):
     return (
         f"{eligible} {blocked} {scam} {text} {marked} {visited} {lookalike} {pending}"
-        f" {held} {failed} {punycode}"
+        f" {held} {failed} {punycode} {asks_password}"
     )
 
 
@@ -65,7 +67,7 @@ class PassportWordsTest(unittest.TestCase):
     def setUpClass(cls):
         cls.exe = _probe_cache.build_probe(
             "passport_probe",
-            [os.path.join(TESTS, "passport_probe.cc"), WORDS],
+            [os.path.join(TESTS, "passport_probe.cc"), WORDS, RISK],
             include_dirs=[CORE],
         )
 
@@ -376,17 +378,38 @@ class PassportWordsTest(unittest.TestCase):
         self.assertEqual(known_rows, "visits;twin;connection;")
         self.assertEqual(scam_rows, "scam;visits;twin;")
 
+    def test_asks_password_adds_signin_row_only_on_unfamiliar_or_scam_sites(self):
+        # Known bank asking for password is normal: no signin row and chip stays Known.
+        self.assertEqual(self.chip(visited=3, asks_password=1)[0], KNOWN)
+        self.assertEqual(self.chip(visited=0, asks_password=1)[0], NEW)
+        self.assertEqual(self.chip(visited=2, lookalike=1, asks_password=1)[0], NEW)
+        new_pw, new_both, known_pw, scam_pw, blocked_pw, signin_text = self.ask(
+            f"facts {NEW} 0 0 1 0 0 0 1",
+            f"facts {NEW} 1 1 0 0 0 1 1",
+            f"facts {KNOWN} 0 0 1 0 0 0 1",
+            f"facts {SCAM} 0 0 1 0 0 0 1",
+            f"facts {BLOCKED} 0 0 1 0 0 0 1",
+            "signin",
+        )
+        self.assertEqual(new_pw, "visits;signin;")
+        self.assertEqual(new_both, "visits;twin;card;signin;connection;")
+        self.assertEqual(known_pw, "visits;connection;")
+        self.assertEqual(scam_pw, "scam;visits;signin;")
+        self.assertEqual(blocked_pw, "")
+        self.assertEqual(signin_text, "This page asks for sign-in details.")
+
     def test_blocked_and_none_have_no_rows(self):
         self.assertEqual(
             self.ask(f"facts {BLOCKED} 1 1 0 1", f"facts {NONE} 1 1 0 1"), ["", ""]
         )
 
     def test_no_em_dashes_or_browser_names(self):
-        with open(WORDS, encoding="utf-8") as f:
-            text = f.read()
-        self.assertNotIn("\u2014", text)
-        self.assertNotIn("Chrome", text)
-        self.assertNotIn("Chromium", text)
+        for path in (WORDS, RISK):
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            self.assertNotIn("\u2014", text, path)
+            self.assertNotIn("Chrome", text, path)
+            self.assertNotIn("Chromium", text, path)
 
 
 if __name__ == "__main__":

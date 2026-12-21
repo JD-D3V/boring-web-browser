@@ -14,6 +14,7 @@
 #include "chrome/browser/ui/views/boring/boring_popup.h"
 #include "components/boring/passport/passport_words.h"
 #include "components/boring/passport/registry_rules.h"
+#include "components/boring/passport/risk_explainer.h"
 #include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
@@ -83,7 +84,10 @@ class BoringPassportBubble {
                        boring::passport::Chip layout);
 
   std::vector<Row> MakeRows(content::WebContents* contents) const;
+  boring::passport::RiskSummary MakeRiskSummary(
+      content::WebContents* contents) const;
   std::unique_ptr<views::View> MakeContents();
+  void FillRiskCallout();
   void FillFacts();
   void RedrawFacts();
   // The registration date row as it stands: the button, "Checking..." or
@@ -106,6 +110,7 @@ class BoringPassportBubble {
   GURL url_;
   std::u16string verdict_;
   std::u16string host_;
+  boring::passport::RiskSummary risk_summary_;
   std::vector<Row> rows_;
   // The name the registry would be asked about, empty where there is none
   // to ask, and its ending as shown. The check exists while an answer is on
@@ -116,6 +121,7 @@ class BoringPassportBubble {
   std::optional<boring::passport::RegistryAnswer> registry_answer_;
   std::u16string footer_;
   bool asking_ = false;
+  raw_ptr<views::View> risk_view_ = nullptr;
   raw_ptr<views::View> facts_view_ = nullptr;
   raw_ptr<views::View> button_row_ = nullptr;
   std::unique_ptr<views::BubbleDialogDelegate> delegate_;

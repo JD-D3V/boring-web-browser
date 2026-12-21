@@ -3,15 +3,28 @@
 file, trimmed by get_rdap_bootstrap.py): the committed file is well formed,
 its age is printed, and the tool refuses what it should. No network."""
 
+import datetime
 import json
+import re
+import socket
 import sys
 import unittest
+import urllib.request
 from pathlib import Path
+from unittest import mock
+from urllib.parse import urlsplit
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 
 import get_rdap_bootstrap as tool  # noqa: E402
+
+# Offline freshness ceiling for the committed IANA bootstrap snapshot.
+# Run tools/get_rdap_bootstrap.py before a release if this threshold is crossed.
+MAX_BOOTSTRAP_AGE_DAYS = 365
+# Realistic modern floor for IANA DNS RDAP endings with HTTPS servers.
+MIN_COMMITTED_ENDINGS = 1000
+PRIVATE_ENDINGS = ("local", "localhost", "internal", "arpa", "lan", "home")
 
 
 def iana_file(services, **changed):
@@ -63,6 +76,111 @@ class CommittedFileTest(unittest.TestCase):
                     self.assertNotIn(
                         "data.iana.org", path.read_text(encoding="utf-8"), path.name
                     )
+
+    def test_offline_metadata_freshness_and_tld_floor(self):
+        raw = tool.OUT.read_text(encoding="utf-8")
+        published, servers = tool.read_back(raw)
+
+        # Header metadata matches the parsed rows and valid UTC timestamp.
+        pub_dt = datetime.datetime.fromisoformat(published.replace("Z", "+00:00"))
+        self.assertEqual(pub_dt.tzinfo, datetime.UTC)
+        self.assertGreaterEqual(pub_dt.year, 2026)
+
+        age = tool.age_in_days(published)
+        self.assertGreaterEqual(age, 0, f"future IANA timestamp: {published}")
+        self.assertLessEqual(
+            age,
+            MAX_BOOTSTRAP_AGE_DAYS,
+            f"rdap_bootstrap.inc is {age} days old (published {published}); "
+            "refresh with tools/get_rdap_bootstrap.py",
+        )
+
+        # Count floor: above both the tool floor and realistic modern floor.
+        self.assertGreaterEqual(len(servers), tool.MIN_ENDINGS)
+        self.assertGreaterEqual(len(servers), MIN_COMMITTED_ENDINGS)
+        self.assertRegex(raw, re.compile(rf"^// Endings: {len(servers)}$", re.M))
+        self.assertRegex(raw, r"is not here \(\d+ of them\)\.")
+
+        # Core gTLDs, frequent scam/phishing TLDs, and major ccTLDs.
+        for ending in (
+            "com",
+            "net",
+            "org",
+            "gov",
+            "ai",
+            "app",
+            "dev",
+            "xyz",
+            "shop",
+            "top",
+            "online",
+            "site",
+            "vip",
+            "click",
+            "club",
+            "buzz",
+            "icu",
+            "uk",
+            "fr",
+            "ca",
+            "au",
+            "nl",
+            "br",
+            "in",
+        ):
+            self.assertIn(ending, servers, f"missing expected TLD: {ending}")
+
+    def test_every_entry_has_valid_https_url_and_no_malformed_lines(self):
+        raw = tool.OUT.read_text(encoding="utf-8")
+        seen = set()
+        ordered = []
+        for lineno, line in enumerate(raw.splitlines(), start=1):
+            if not line or line.startswith("//"):
+                continue
+            match = tool.ROW.fullmatch(line)
+            self.assertIsNotNone(match, f"malformed entry on line {lineno}: {line!r}")
+            ending, address = match.group(1), match.group(2)
+            self.assertRegex(ending, tool.ENDING, f"invalid TLD on line {lineno}")
+            self.assertNotIn(ending, seen, f"duplicate TLD on line {lineno}: {ending}")
+            seen.add(ending)
+            ordered.append(ending)
+
+            # Strict HTTPS URL integrity: default port, public host, clean path.
+            self.assertEqual(tool.check_address(address), address)
+            parts = urlsplit(address)
+            self.assertEqual(parts.scheme, "https")
+            self.assertTrue(address.endswith("/"), address)
+            self.assertIsNone(parts.username)
+            self.assertIsNone(parts.password)
+            self.assertIsNone(parts.port)
+            self.assertEqual(parts.query, "")
+            self.assertEqual(parts.fragment, "")
+            self.assertNotIn("..", parts.path)
+            self.assertNotIn("//", parts.path)
+            self.assertLessEqual(len(address), tool.MAX_ADDRESS)
+            host_labels = (parts.hostname or "").split(".")
+            self.assertGreaterEqual(len(host_labels), 2, address)
+            self.assertNotIn(host_labels[-1], PRIVATE_ENDINGS, address)
+
+        self.assertEqual(ordered, sorted(ordered), "entries must stay sorted")
+        self.assertGreaterEqual(len(ordered), MIN_COMMITTED_ENDINGS)
+
+    def test_integrity_checks_have_zero_live_network_dependency(self):
+        def forbid_network(*args, **kwargs):
+            raise AssertionError(
+                f"offline RDAP bootstrap test must never touch network: {args!r}"
+            )
+
+        with (
+            mock.patch.object(urllib.request, "urlopen", side_effect=forbid_network),
+            mock.patch.object(socket, "create_connection", side_effect=forbid_network),
+        ):
+            raw = tool.OUT.read_text(encoding="utf-8")
+            published, servers = tool.read_back(raw)
+            self.assertGreaterEqual(len(servers), MIN_COMMITTED_ENDINGS)
+            self.assertGreaterEqual(tool.age_in_days(published), 0)
+            sample = tool.trim(iana_file(many([["example"], ["https://rdap.ex.net/"]])))
+            self.assertIn("example", sample[1])
 
 
 class ToolTest(unittest.TestCase):

@@ -35,6 +35,7 @@
 #include "components/boring/passport/passport_test.h"
 #include "components/boring/passport/registry_answers.h"
 #include "components/boring/passport/registry_check.h"
+#include "components/boring/scam/takeover/takeover_tab_helper.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/omnibox/browser/location_bar_model.h"
@@ -45,6 +46,7 @@
 #include "components/url_formatter/url_formatter.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/base/page_transition_types.h"
@@ -77,6 +79,7 @@ using boring::passport::Fact;
 
 constexpr int kWidth = 384;
 constexpr int kPanelCorner = boring_ui::kPopupCornerRadius;
+constexpr float kRiskCardRadius = 10.f;
 constexpr int kIconSize = 16;
 constexpr int kRowButtonHeight = 32;
 constexpr int kButtonHeight = 36;
@@ -121,6 +124,8 @@ const gfx::VectorIcon& IconFor(Fact fact) {
       return kBoringTwinIcon;
     case Fact::kCard:
       return kBoringCardIcon;
+    case Fact::kSignIn:
+      return kBoringKeyIcon;
     case Fact::kConnection:
       return kBoringLockIcon;
     case Fact::kPassword:
@@ -141,6 +146,8 @@ const char* IconName(Fact fact) {
       return "twin";
     case Fact::kCard:
       return "card";
+    case Fact::kSignIn:
+      return "signIn";
     case Fact::kConnection:
       return "lock";
     case Fact::kPassword:
@@ -149,6 +156,18 @@ const char* IconName(Fact fact) {
       return "cal";
   }
   return "";
+}
+
+const char* RiskSeverityName(boring::passport::RiskSeverity severity) {
+  switch (severity) {
+    case boring::passport::RiskSeverity::kNone:
+      return "none";
+    case boring::passport::RiskSeverity::kCaution:
+      return "caution";
+    case boring::passport::RiskSeverity::kHighRisk:
+      return "highRisk";
+  }
+  return "none";
 }
 
 // The verdict's tone, and its name for the test hook.
@@ -208,6 +227,7 @@ BoringPassportBubble::BoringPassportBubble(LocationIconView* icon,
             ->Find(registry_domain_);
   }
   rows_ = MakeRows(contents);
+  risk_summary_ = MakeRiskSummary(contents);
 
   const boring::BlockedTotals totals = boring::BlockedCounts::Get(url_);
   auto* popups =
@@ -231,6 +251,7 @@ std::vector<BoringPassportBubble::Row> BoringPassportBubble::MakeRows(
   in.lookalike = same_page && facts.lookalike;
   in.punycode_spoof = same_page && facts.punycode_spoof;
   in.asks_card = same_page && facts.asks_card;
+  in.asks_password = same_page && facts.asks_password;
   in.connection_private = ConnectionPrivate(contents);
   in.saved_password = same_page && facts.saved_password;
   in.registry = !registry_domain_.empty();
@@ -270,6 +291,10 @@ std::vector<BoringPassportBubble::Row> BoringPassportBubble::MakeRows(
         row.text = boring::passport::CardFact();
         row.color = "warnDot";
         break;
+      case Fact::kSignIn:
+        row.text = boring::passport::SignInFact();
+        row.color = "warnDot";
+        break;
       case Fact::kConnection:
         row.text = boring::passport::ConnectionFact(in.connection_private);
         row.color = in.connection_private ? "ink2" : "warnDot";
@@ -286,6 +311,33 @@ std::vector<BoringPassportBubble::Row> BoringPassportBubble::MakeRows(
   return rows;
 }
 
+boring::passport::RiskSummary BoringPassportBubble::MakeRiskSummary(
+    content::WebContents* contents) const {
+  BoringPassportTabHelper* helper =
+      BoringPassportTabHelper::GetOrCreate(contents);
+  const BoringPassportTabHelper::Facts& facts = helper->facts();
+  const bool same_page = helper->FactsAreFor(url_);
+  boring::passport::RiskInputs in;
+  in.layout = layout_;
+  in.first_visit = !same_page || facts.visits_before <= 0;
+  in.lookalike = same_page && facts.lookalike;
+  if (same_page && !facts.lookalike_of.empty()) {
+    in.lookalike_official = url_formatter::IDNToUnicode(facts.lookalike_of);
+  }
+  in.lookalike_used_site = same_page && facts.lookalike_used_site;
+  in.punycode_spoof = same_page && facts.punycode_spoof;
+  in.asks_card = same_page && facts.asks_card;
+  in.asks_password = same_page && facts.asks_password;
+  if (registry_answer_) {
+    const int64_t now =
+        (base::Time::Now() - base::Time::UnixEpoch()).InSeconds();
+    in.recent_rdap = boring::passport::IsRecent(*registry_answer_, now);
+  }
+  in.insecure_http = !ConnectionPrivate(contents);
+  in.phone_scam = contents && boring::TakeoverTabHelper::LooksLikeScam(contents);
+  return boring::passport::ExplainRisk(in);
+}
+
 // static
 void BoringPassportBubble::FactsChangedFor(content::WebContents* contents) {
   BoringPassportBubble* bubble = Current().get();
@@ -295,13 +347,16 @@ void BoringPassportBubble::FactsChangedFor(content::WebContents* contents) {
     return;
   }
   std::vector<Row> rows = bubble->MakeRows(contents);
+  boring::passport::RiskSummary risk = bubble->MakeRiskSummary(contents);
   const auto same = [](const Row& a, const Row& b) {
     return a.text == b.text && a.icon == b.icon && a.color == b.color;
   };
-  if (std::ranges::equal(rows, bubble->rows_, same)) {
+  if (std::ranges::equal(rows, bubble->rows_, same) &&
+      risk == bubble->risk_summary_) {
     return;
   }
   bubble->rows_ = std::move(rows);
+  bubble->risk_summary_ = std::move(risk);
   bubble->RedrawFacts();
 }
 
@@ -351,6 +406,9 @@ void BoringPassportBubble::RegistryChanged() {
     if (row.icon == IconName(Fact::kRegistry)) {
       row = RegistryRow();
     }
+  }
+  if (content::WebContents* contents = contents_.get()) {
+    risk_summary_ = MakeRiskSummary(contents);
   }
   RedrawFacts();
 }
@@ -412,8 +470,9 @@ bool BoringPassportBubble::Show(LocationIconView* icon) {
     Current()->Close();
     return true;
   }
-  // Card fields a page added after it loaded count from here on (item 56).
-  BoringPassportTabHelper::GetOrCreate(contents)->AskPageForCardFields();
+  // Card and sign-in fields a page added after it loaded count from here on
+  // (item 56).
+  BoringPassportTabHelper::GetOrCreate(contents)->AskPageForSensitiveFields();
   Current() = base::WrapUnique(new BoringPassportBubble(icon, contents, layout));
   BoringPassportBubble* bubble = Current().get();
 
@@ -473,6 +532,13 @@ std::unique_ptr<views::View> BoringPassportBubble::MakeContents() {
   // Keep the registrable end visible on a long name.
   host->SetElideBehavior(gfx::ELIDE_HEAD);
 
+  // Composite risk callout at the top of the bubble when severity >= kCaution.
+  risk_view_ = contents->AddChildView(std::make_unique<views::View>());
+  risk_view_->SetLayoutManager(std::make_unique<views::BoxLayout>(
+      views::BoxLayout::Orientation::kVertical,
+      gfx::Insets::TLBR(0, 14, 10, 14)));
+  FillRiskCallout();
+
   // Facts: one row each, a line on top of each.
   facts_view_ = contents->AddChildView(std::make_unique<views::View>());
   facts_view_->SetLayoutManager(std::make_unique<views::BoxLayout>(
@@ -506,10 +572,73 @@ void BoringPassportBubble::RedrawFacts() {
   if (!widget_ || !facts_view_) {
     return;
   }
+  if (risk_view_) {
+    risk_view_->RemoveAllChildViews();
+    FillRiskCallout();
+  }
   facts_view_->RemoveAllChildViews();
   FillFacts();
   widget_->GetRootView()->DeprecatedLayoutImmediately();
   delegate_->SizeToContents();
+}
+
+void BoringPassportBubble::FillRiskCallout() {
+  if (!risk_view_) {
+    return;
+  }
+  const bool show =
+      risk_summary_.severity >= boring::passport::RiskSeverity::kCaution;
+  risk_view_->SetVisible(show);
+  if (!show) {
+    return;
+  }
+  const bool high_risk =
+      risk_summary_.severity == boring::passport::RiskSeverity::kHighRisk;
+  const ui::ColorId fill_color =
+      high_risk ? kColorBoringPassportBadTint : kColorBoringPassportWarnTint;
+  const ui::ColorId border_color =
+      high_risk ? kColorBoringPassportBad : kColorBoringPassportWarnLine;
+  const ui::ColorId accent_color =
+      high_risk ? kColorBoringPassportBad : kColorBoringPassportWarnText;
+
+  auto* card = risk_view_->AddChildView(std::make_unique<views::View>());
+  card->SetLayoutManager(std::make_unique<views::BoxLayout>(
+      views::BoxLayout::Orientation::kVertical,
+      gfx::Insets::TLBR(10, 12, 10, 12), 6));
+  card->SetBackground(views::CreateRoundedRectBackground(
+      fill_color, kRiskCardRadius, /*for_border_thickness=*/1));
+  card->SetBorder(
+      views::CreateRoundedRectBorder(1, kRiskCardRadius, border_color));
+  card->GetViewAccessibility().SetRole(high_risk ? ax::mojom::Role::kAlert
+                                                 : ax::mojom::Role::kRegion);
+  card->GetViewAccessibility().SetName(risk_summary_.headline);
+
+  auto* headline = card->AddChildView(MakeLabel(
+      risk_summary_.headline, kFactFontSize, gfx::Font::Weight::SEMIBOLD,
+      accent_color));
+  headline->SetMultiLine(true);
+
+  for (const std::u16string& bullet : risk_summary_.bullets) {
+    auto* row = card->AddChildView(std::make_unique<views::View>());
+    auto* row_layout = row->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 6));
+    row_layout->set_cross_axis_alignment(
+        views::BoxLayout::CrossAxisAlignment::kStart);
+    row->AddChildView(
+        MakeLabel(u"\u2022", 12, gfx::Font::Weight::BOLD, accent_color));
+    auto* item = row->AddChildView(
+        MakeLabel(bullet, 12, gfx::Font::Weight::NORMAL, kColorOmniboxText));
+    item->SetMultiLine(true);
+    row_layout->SetFlexForView(item, 1);
+  }
+
+  if (!risk_summary_.guidance.empty()) {
+    auto* guidance = card->AddChildView(MakeLabel(
+        risk_summary_.guidance, 12, gfx::Font::Weight::MEDIUM, accent_color));
+    guidance->SetMultiLine(true);
+    guidance->SetBorder(
+        views::CreateEmptyBorder(gfx::Insets::TLBR(2, 0, 0, 0)));
+  }
 }
 
 void BoringPassportBubble::FillFacts() {
@@ -529,7 +658,8 @@ void BoringPassportBubble::FillFacts() {
     }
     Fact fact = Fact::kVisits;
     for (Fact f : {Fact::kScamList, Fact::kVisits, Fact::kTwin, Fact::kCard,
-                   Fact::kConnection, Fact::kPassword, Fact::kRegistry}) {
+                   Fact::kSignIn, Fact::kConnection, Fact::kPassword,
+                   Fact::kRegistry}) {
       if (row.icon == IconName(f)) {
         fact = f;
       }
@@ -699,6 +829,7 @@ void BoringPassportBubble::OnCloseRequested(
 void BoringPassportBubble::OnClosed() {
   views::View* icon = icon_.view();
   motion_.Detach();
+  risk_view_ = nullptr;
   facts_view_ = nullptr;
   button_row_ = nullptr;
   widget_.reset();
@@ -717,6 +848,16 @@ base::DictValue BoringPassportBubble::StateForTesting() const {
   out.Set("verdict", verdict_);
   out.Set("verdictTone", VerdictTone(layout_).second);
   out.Set("host", host_);
+  base::DictValue risk;
+  risk.Set("severity", RiskSeverityName(risk_summary_.severity));
+  risk.Set("headline", risk_summary_.headline);
+  base::ListValue risk_bullets;
+  for (const std::u16string& bullet : risk_summary_.bullets) {
+    risk_bullets.Append(bullet);
+  }
+  risk.Set("bullets", std::move(risk_bullets));
+  risk.Set("guidance", risk_summary_.guidance);
+  out.Set("risk", std::move(risk));
   base::ListValue facts;
   for (size_t i = 0; i < rows_.size(); ++i) {
     const Row& row = rows_[i];

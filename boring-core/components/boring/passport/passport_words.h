@@ -49,6 +49,8 @@ struct ChipInputs {
   // The address fell back to punycode because its characters failed IDN spoof
   // checks or matched a top site.
   bool punycode_spoof = false;
+  // The page asks for a password or sign-in credentials (read-only boolean).
+  bool asks_password = false;
   // This tab already showed "New to you" for this site, and the answers for
   // a newer page of the same site are still on their way: the warning
   // stays meanwhile. Known site and Blocked are never held over this way.
@@ -121,6 +123,7 @@ enum class Fact {
   kVisits,
   kTwin,
   kCard,
+  kSignIn,
   kConnection,
   kPassword,
   // "Check registration date", then its answer (registry_rules.h).
@@ -131,6 +134,7 @@ struct FactInputs {
   bool lookalike = false;
   bool punycode_spoof = false;
   bool asks_card = false;
+  bool asks_password = false;
   bool connection_private = false;
   bool saved_password = false;
   // The site's registry can be asked when the name was registered
@@ -167,6 +171,7 @@ std::u16string TwinFact(const std::u16string& domain,
                         bool punycode_spoof);
 std::u16string PunycodeFact();
 std::u16string CardFact();
+std::u16string SignInFact();
 std::u16string ScamListFact();
 std::u16string ConnectionFact(bool connection_private);
 std::u16string PasswordFact();
