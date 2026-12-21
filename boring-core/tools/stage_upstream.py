@@ -30,6 +30,8 @@ Usage:
 
 import argparse
 import base64
+import configparser
+import contextlib
 import hashlib
 import os
 import re
@@ -42,6 +44,254 @@ from pathlib import Path
 
 REPO = "https://github.com/ungoogled-software/ungoogled-chromium-windows"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+CACHE_HASH_ALGOS = ("md5", "sha1", "sha256", "sha512")
+CACHE_HASH_CHUNK_BYTES = 262_144
+
+
+def read_chromium_version(root: Path) -> str | None:
+    """Read ungoogled-chromium/chromium_version.txt if present."""
+    path = Path(root) / "ungoogled-chromium" / "chromium_version.txt"
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return text or None
+
+
+def _is_safe_cache_filename(name: str) -> bool:
+    """Reject empty names, partial downloads, path separators, or traversal."""
+    if not name or name.endswith(".partial"):
+        return False
+    if "/" in name or "\\" in name or name in (".", ".."):
+        return False
+    return Path(name).name == name
+
+
+def parse_download_entries(
+    ini_paths: list[Path] | tuple[Path, ...],
+    chromium_version: str | None = None,
+) -> list[dict]:
+    """Read expected download filenames and hashes from downloads.ini files."""
+    entries: list[dict] = []
+    defaults = {"_chromium_version": chromium_version} if chromium_version else None
+    for ini_path in ini_paths:
+        ini_path = Path(ini_path)
+        if not ini_path.is_file():
+            continue
+        parser = configparser.ConfigParser(defaults=defaults)
+        parser.read(ini_path, encoding="utf-8")
+        for section in parser.sections():
+            try:
+                filename = parser.get(section, "download_filename", fallback="").strip()
+            except configparser.InterpolationError:
+                continue
+            if not _is_safe_cache_filename(filename):
+                continue
+            hashes: dict[str, str] = {}
+            for algo in CACHE_HASH_ALGOS:
+                try:
+                    value = parser.get(section, algo, fallback="").strip().lower()
+                except configparser.InterpolationError:
+                    value = ""
+                if value:
+                    hashes[algo] = value
+            hash_filename = None
+            try:
+                raw_hash_url = parser.get(section, "hash_url", fallback="").strip()
+            except configparser.InterpolationError:
+                raw_hash_url = ""
+            if raw_hash_url:
+                parts = raw_hash_url.split("|")
+                if (
+                    len(parts) == 3
+                    and parts[0] == "chromium"
+                    and _is_safe_cache_filename(parts[1])
+                ):
+                    hash_filename = parts[1]
+            entries.append(
+                {
+                    "section": section,
+                    "filename": filename,
+                    "hashes": hashes,
+                    "hash_filename": hash_filename,
+                }
+            )
+    return entries
+
+
+def _parse_chromium_hashes_file(path: Path) -> dict[str, str]:
+    """Parse `<algo>  <hex>  <filename>` lines from a Chromium .hashes file."""
+    hashes: dict[str, str] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return hashes
+    for line in lines:
+        parts = line.lower().split("  ")
+        if len(parts) < 2:
+            continue
+        algo, digest = parts[0].strip(), parts[1].strip()
+        if algo in hashlib.algorithms_available and digest:
+            hashes[algo] = digest
+    return hashes
+
+
+def _verify_file_hashes(path: Path, expected_hashes: dict[str, str]) -> bool:
+    """Verify every expected hash digest of `path` in a single streaming pass."""
+    hashers = {}
+    for algo, expected in expected_hashes.items():
+        try:
+            hashers[algo] = (hashlib.new(algo), expected.lower())
+        except ValueError:
+            return False
+    if not hashers:
+        return True
+    try:
+        with path.open("rb") as handle:
+            while True:
+                chunk = handle.read(CACHE_HASH_CHUNK_BYTES)
+                if not chunk:
+                    break
+                for hasher, _expected in hashers.values():
+                    hasher.update(chunk)
+    except OSError:
+        return False
+    return all(
+        hasher.hexdigest().lower() == expected for hasher, expected in hashers.values()
+    )
+
+
+def _place_cached_file(
+    src: Path,
+    dst: Path,
+    *,
+    link_fn=os.link,
+    copy_fn=shutil.copy2,
+) -> str:
+    """Hardlink `src` to `dst`, falling back to atomic copy or graceful skip."""
+    try:
+        link_fn(src, dst)
+        return "linked"
+    except FileExistsError:
+        return "already_present"
+    except (OSError, NotImplementedError):
+        pass
+
+    tmp = dst.with_name(dst.name + ".seed.tmp")
+    try:
+        copy_fn(src, tmp)
+        os.replace(tmp, dst)
+        return "copied"
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        return "skipped"
+
+
+def seed_download_cache(
+    seed_dir: Path | None,
+    dest_cache: Path,
+    ini_paths: list[Path] | tuple[Path, ...],
+    *,
+    chromium_version: str | None = None,
+    link_fn=os.link,
+    copy_fn=shutil.copy2,
+) -> dict:
+    """Seed `dest_cache` with matching verified archives from `seed_dir`.
+
+    Hardlinks archives listed in `ini_paths` when they exist in `seed_dir` and
+    match their declared hashes (falling back to atomic copy on cross-volume
+    errors, or skipping gracefully if missing/corrupt/unwritable).
+    """
+    summary = {
+        "linked": [],
+        "copied": [],
+        "already_present": [],
+        "mismatch": [],
+        "missing": [],
+        "skipped": [],
+        "bytes_reused": 0,
+    }
+    if seed_dir is None:
+        return summary
+    seed_path = Path(seed_dir)
+    dest_path = Path(dest_cache)
+    if not seed_path.is_dir():
+        print(f"seed cache not found, skipping: {seed_path}")
+        return summary
+    if seed_path.resolve() == dest_path.resolve():
+        return summary
+
+    entries = parse_download_entries(ini_paths, chromium_version=chromium_version)
+    if not entries:
+        return summary
+
+    dest_path.mkdir(parents=True, exist_ok=True)
+    seen_files: set[str] = set()
+    for entry in entries:
+        filename = entry["filename"]
+        if filename in seen_files:
+            continue
+        seen_files.add(filename)
+
+        dst = dest_path / filename
+        if dst.exists():
+            summary["already_present"].append(filename)
+            continue
+
+        src = seed_path / filename
+        if not src.is_file():
+            summary["missing"].append(filename)
+            continue
+
+        expected_hashes = dict(entry["hashes"])
+        hash_filename = entry["hash_filename"]
+        companion_hash_src = (
+            seed_path / hash_filename if hash_filename is not None else None
+        )
+        if not expected_hashes and companion_hash_src is not None:
+            if not companion_hash_src.is_file():
+                summary["mismatch"].append(filename)
+                continue
+            expected_hashes = _parse_chromium_hashes_file(companion_hash_src)
+            if not expected_hashes:
+                summary["mismatch"].append(filename)
+                continue
+
+        if expected_hashes:
+            if not _verify_file_hashes(src, expected_hashes):
+                summary["mismatch"].append(filename)
+                continue
+        else:
+            try:
+                if src.stat().st_size <= 0:
+                    summary["mismatch"].append(filename)
+                    continue
+            except OSError:
+                summary["skipped"].append(filename)
+                continue
+
+        outcome = _place_cached_file(src, dst, link_fn=link_fn, copy_fn=copy_fn)
+        summary[outcome].append(filename)
+        if outcome in ("linked", "copied"):
+            with contextlib.suppress(OSError):
+                summary["bytes_reused"] += src.stat().st_size
+            if companion_hash_src is not None and hash_filename is not None:
+                hash_dst = dest_path / hash_filename
+                if not hash_dst.exists():
+                    _place_cached_file(
+                        companion_hash_src, hash_dst, link_fn=link_fn, copy_fn=copy_fn
+                    )
+
+    reused_gb = summary["bytes_reused"] / (1024**3)
+    print(
+        f"seeded download_cache from {seed_path}: "
+        f"{len(summary['linked'])} linked, {len(summary['copied'])} copied, "
+        f"{len(summary['missing'])} missing, {len(summary['mismatch'])} mismatch"
+        f" ({reused_gb:.2f} GB reused)",
+        flush=True,
+    )
+    return summary
 
 
 def built_tree_at(path: Path) -> Path | None:
@@ -422,7 +672,10 @@ def fix_header_guards(source_tree: Path) -> None:
 
 
 def prepare(
-    dest: Path, disable_ssl_verification: bool, source: str = "tarball"
+    dest: Path,
+    disable_ssl_verification: bool,
+    source: str = "tarball",
+    seed_cache: Path | None = None,
 ) -> None:
     """Downloads, prunes and patches the source, then stops.
 
@@ -447,6 +700,17 @@ def prepare(
     cache = root / "build" / "download_cache"
     source_tree.mkdir(parents=True, exist_ok=True)
     cache.mkdir(parents=True, exist_ok=True)
+
+    if seed_cache is not None:
+        ini_paths = [root / "downloads.ini"]
+        if source != "clone":
+            ini_paths.append(root / "ungoogled-chromium" / "downloads.ini")
+        seed_download_cache(
+            seed_cache,
+            cache,
+            ini_paths,
+            chromium_version=read_chromium_version(root),
+        )
 
     extractors = {
         ExtractorEnum.SEVENZIP: USE_REGISTRY,
@@ -572,6 +836,11 @@ def main() -> None:
         "never published the tarball for the tag.",
     )
     ap.add_argument("--disable-ssl-verification", action="store_true")
+    ap.add_argument(
+        "--seed-cache",
+        default=None,
+        help="previous tree's build/download_cache to hardlink matching toolchain archives from",
+    )
     args = ap.parse_args()
 
     dest = Path(args.dir).resolve()
@@ -586,7 +855,8 @@ def main() -> None:
     clone(args.tag, dest, args.expect_sha)
     if args.clone_only:
         return
-    prepare(dest, args.disable_ssl_verification, args.source)
+    seed_cache = Path(args.seed_cache) if args.seed_cache else None
+    prepare(dest, args.disable_ssl_verification, args.source, seed_cache=seed_cache)
 
 
 if __name__ == "__main__":

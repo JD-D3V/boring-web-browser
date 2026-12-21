@@ -53,6 +53,8 @@ LOCK_NAME = "boring-build.lock"
 BELOW_NORMAL = 0x00004000
 DETACHED = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
 DEFAULT_CARGO_TARGET_DIR = r"E:\tmp\boring-rust-target"
+DEFAULT_COMPILE_TARGETS = ("chrome", "chromedriver")
+INSTALLER_TARGET = "mini_installer"
 
 # Stage name, free space it needs in GB (rough: the 154 and 157 trees were
 # about 46 GB each, source plus out\Default), and what it replaces.
@@ -146,7 +148,7 @@ def save_state(path, state):
     os.replace(tmp, path)
 
 
-def new_state(tag, root, prev, branch, source):
+def new_state(tag, root, prev, branch, source, *, with_installer=False):
     return {
         "tag": tag,
         "major": parse_tag(tag)[0],
@@ -154,6 +156,7 @@ def new_state(tag, root, prev, branch, source):
         "prev": str(prev),
         "branch": branch,
         "source": source,
+        "with_installer": bool(with_installer),
         "stages": {name: {"status": "pending"} for name in NAMES},
     }
 
@@ -693,6 +696,37 @@ def resolve_ninja_jobs(jobs=None):
     return jobs
 
 
+def resolve_compile_targets(with_installer=False):
+    """Ninja targets built by do_compile (adds mini_installer when opted in)."""
+    if with_installer:
+        return (*DEFAULT_COMPILE_TARGETS, INSTALLER_TARGET)
+    return DEFAULT_COMPILE_TARGETS
+
+
+def resolve_with_installer(args, state=None):
+    """Determine whether do_compile should include mini_installer."""
+    if getattr(args, "no_installer", False):
+        return False
+    if getattr(args, "with_installer", False):
+        return True
+    if state is not None:
+        return bool(state.get("with_installer", False))
+    return False
+
+
+def resolve_seed_cache(prev_root, explicit_seed_cache=None, no_seed_cache=False):
+    """Choose the download_cache directory to hardlink matching archives from."""
+    if no_seed_cache:
+        return None
+    if explicit_seed_cache:
+        candidate = Path(explicit_seed_cache)
+        return candidate if candidate.is_dir() else None
+    if not prev_root:
+        return None
+    candidate = Path(prev_root) / "build" / "download_cache"
+    return candidate if candidate.is_dir() else None
+
+
 def rust_build_env(base_env=None):
     """Environment for apply.py / boring-core/rust builds with a shared target dir."""
     env = dict(os.environ if base_env is None else base_env)
@@ -807,6 +841,13 @@ class Bump:
         cmd += ["--dir", self.root, "--source", self.state["source"]]
         if self.state.get("tag_sha"):
             cmd += ["--expect-sha", self.state["tag_sha"]]
+        seed_cache = resolve_seed_cache(
+            self.state.get("prev"),
+            getattr(self.args, "seed_cache", None),
+            getattr(self.args, "no_seed_cache", False),
+        )
+        if seed_cache is not None:
+            cmd += ["--seed-cache", str(seed_cache)]
         if self.call(cmd, self.log("stage")):
             raise NeedsHuman(
                 f"staging failed, see {self.log('stage')}. If Google never published the "
@@ -1202,10 +1243,14 @@ class Bump:
     def do_compile(self):
         log = self.log("compile")
         jobs = resolve_ninja_jobs(getattr(self.args, "jobs", None))
+        targets = resolve_compile_targets(
+            with_installer=resolve_with_installer(self.args, self.state)
+        )
+        targets_str = " ".join(targets)
         body = (
             f'set "PATH={self.dir / "gnbin"};%PATH%"\n'
             f'echo START %DATE% %TIME% >> "{log}"\n'
-            f'third_party\\ninja\\ninja.exe -C out\\Default -j {jobs} chrome chromedriver >> "{log}" 2>&1\n'
+            f'third_party\\ninja\\ninja.exe -C out\\Default -j {jobs} {targets_str} >> "{log}" 2>&1\n'
             "set RC=%ERRORLEVEL%\n"
             f'echo DONE RC=%RC% >> "{log}"\n'
         )
@@ -1244,7 +1289,12 @@ class Bump:
                 close_fds=True,
             )
         confirm_handover(self.root / LOCK_NAME, compile_owner, proc)
-        self.state["compile"] = {"pid": proc.pid, "log": str(log), "started": now()}
+        self.state["compile"] = {
+            "pid": proc.pid,
+            "log": str(log),
+            "started": now(),
+            "targets": list(targets),
+        }
         return "started"
 
     def do_record(self):
@@ -1554,6 +1604,29 @@ def main(argv=None):
         action="store_true",
         help="run build subprocesses and ninja at BELOW_NORMAL priority",
     )
+    ap.add_argument(
+        "--seed-cache",
+        default=None,
+        metavar="DIR",
+        help="directory of cached downloads to hardlink into build/download_cache "
+        "(defaults to <prev>/build/download_cache when present)",
+    )
+    ap.add_argument(
+        "--no-seed-cache",
+        action="store_true",
+        help="do not auto-seed build/download_cache from --prev",
+    )
+    ap.add_argument(
+        "--with-installer",
+        action="store_true",
+        help="also build mini_installer alongside chrome and chromedriver "
+        "(avoids a second ninja pass in release_gate.py --stage package)",
+    )
+    ap.add_argument(
+        "--no-installer",
+        action="store_true",
+        help="do not build mini_installer during compile (overrides saved state)",
+    )
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--redo", choices=NAMES)
     ap.add_argument("--accept-scan", action="store_true")
@@ -1568,6 +1641,10 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.jobs is not None and args.jobs < 1:
         ap.error("--jobs must be >= 1")
+    if args.with_installer and args.no_installer:
+        ap.error("--with-installer and --no-installer cannot both be set")
+    if args.seed_cache and args.no_seed_cache:
+        ap.error("--seed-cache and --no-seed-cache cannot both be set")
 
     root = Path(args.dir).resolve()
     state_path = root / STATE_DIR / "state.json"
@@ -1602,7 +1679,12 @@ def main(argv=None):
                 f"refusing: {root} is not empty and holds no bump; give a new folder"
             )
         state = new_state(
-            tag, root, Path(args.prev).resolve(), args.branch, args.source or "tarball"
+            tag,
+            root,
+            Path(args.prev).resolve(),
+            args.branch,
+            args.source or "tarball",
+            with_installer=args.with_installer,
         )
         cmd = [sys.executable, TOOLS / "stage_upstream.py", "--tag", tag, "--dir", root]
         if subprocess.call([str(c) for c in cmd + ["--clone-only"]]):
@@ -1639,6 +1721,11 @@ def main(argv=None):
     try:
         if args.source and state["stages"]["stage"]["status"] != "done":
             state["source"] = args.source
+        if state["stages"]["compile"]["status"] != "done":
+            if args.with_installer:
+                state["with_installer"] = True
+            elif args.no_installer:
+                state["with_installer"] = False
         if args.redo:
             redo(state, args.redo)
             save_state(state_path, state)

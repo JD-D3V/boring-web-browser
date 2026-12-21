@@ -742,12 +742,42 @@ def test_build_steps_know_build_pys_calls_and_flag_new_ones():
     assert [k for k, _ in bump.build_steps(extra)][-1] is None
 
 
-REAL_BUILD_PY = Path(r"E:\ung-157\build.py")
+def _active_build_py(upstream_version=None):
+    """Resolve `<active_tree>/build.py` via build_config.py / UPSTREAM_VERSION."""
+    import build_config
+
+    path = upstream_version or (bump.CORE / "UPSTREAM_VERSION")
+    try:
+        resolved = build_config.resolve_config(path)
+    except (build_config.ConfigError, OSError):
+        return None
+    tree = resolved.get("UNG")
+    return Path(tree) / "build.py" if tree else None
 
 
-@pytest.mark.skipif(not REAL_BUILD_PY.exists(), reason="no 157 tree on this machine")
-def test_real_157_build_py_is_understood():
-    """Reads only: the 157 tag's build.py, flags.gn and flags.windows.gn."""
+REAL_BUILD_PY = _active_build_py()
+
+
+def test_active_build_py_resolves_from_upstream_version(tmp_path):
+    uv = tmp_path / "UPSTREAM_VERSION"
+    uv.write_text(
+        "# active\n159.0.8154.112-1.1\n# tree E:\\ung-159-112\n",
+        encoding="utf-8",
+    )
+    assert _active_build_py(uv) == Path(r"E:\ung-159-112\build.py")
+    assert _active_build_py(tmp_path / "missing") is None
+    no_tree = tmp_path / "NO_TREE"
+    no_tree.write_text("159.0.8154.112-1.1\n", encoding="utf-8")
+    assert _active_build_py(no_tree) is None
+
+
+@pytest.mark.skipif(
+    REAL_BUILD_PY is None or not REAL_BUILD_PY.exists(),
+    reason="active upstream build.py not present on this machine",
+)
+def test_real_active_build_py_is_understood():
+    """Reads only: the active tree's build.py, flags.gn and flags.windows.gn."""
+    assert REAL_BUILD_PY is not None
     text = REAL_BUILD_PY.read_text(encoding="utf-8")
     assert all(k is not None for k, _ in bump.build_steps(text))
     assert {"bootstrap", "gen", "bindgen", "crubit", "ninja"} <= {
@@ -974,3 +1004,377 @@ def test_append_bloat_trim_args_overrides_upstream_true():
     assert vals["enable_openxr"] == "false"
     assert vals["pdf_enable_xfa"] == "false"
     assert vals["enable_pdf_save_to_drive"] == "false"
+
+
+# ---------------------------------------------- seed-cache & mini_installer
+
+
+def _sha512(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha512(data).hexdigest()
+
+
+def test_seed_download_cache_hardlinks_verifies_and_skips_mismatch_or_missing(
+    tmp_path,
+):
+    import stage_upstream
+
+    prev_cache = tmp_path / "prev_cache"
+    dest_cache = tmp_path / "dest_cache"
+    prev_cache.mkdir()
+
+    llvm_bytes = b"clang-llvm-23.1.0-archive"
+    rust_bytes = b"rust-nightly-2026-09-09"
+    dx_bytes = b"directx-headers-zip"
+    bad_go_bytes = b"corrupted-go-archive"
+    stale_bytes = b"old-ninja-1.12.1"
+
+    (prev_cache / "clang+llvm-23.1.0.tar.xz").write_bytes(llvm_bytes)
+    (prev_cache / "rust-nightly-2026-09-09.tar.gz").write_bytes(rust_bytes)
+    (prev_cache / "directx-headers-abc123.zip").write_bytes(dx_bytes)
+    (prev_cache / "go-1.25.0.zip").write_bytes(bad_go_bytes)
+    (prev_cache / "empty-webauthn.zip").write_bytes(b"")
+    (prev_cache / "ninja-win-1.12.1.zip").write_bytes(stale_bytes)
+    # Already present in destination must stay untouched.
+    dest_cache.mkdir()
+    (dest_cache / "rust-nightly-2026-09-09.tar.gz").write_bytes(b"existing-rust")
+
+    ini = tmp_path / "downloads.ini"
+    ini.write_text(
+        "\n".join(
+            [
+                "[llvm]",
+                "version = 23.1.0",
+                "download_filename = clang+llvm-%(version)s.tar.xz",
+                f"sha512 = {_sha512(llvm_bytes)}",
+                "[rust]",
+                "version = 2026-09-09",
+                "download_filename = rust-nightly-%(version)s.tar.gz",
+                f"sha512 = {_sha512(rust_bytes)}",
+                "[directx]",
+                "version = abc123",
+                "download_filename = directx-headers-%(version)s.zip",
+                "[webauthn]",
+                "download_filename = empty-webauthn.zip",
+                "[go]",
+                "version = 1.25.0",
+                "download_filename = go-%(version)s.zip",
+                f"sha512 = {_sha512(b'expected-real-go')}",
+                "[ninja]",
+                "version = 1.13.2",
+                "download_filename = ninja-win-%(version)s.zip",
+                f"sha512 = {_sha512(b'ninja-1.13.2')}",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    summary = stage_upstream.seed_download_cache(prev_cache, dest_cache, [ini])
+
+    assert set(summary["linked"]) == {
+        "clang+llvm-23.1.0.tar.xz",
+        "directx-headers-abc123.zip",
+    }
+    assert summary["copied"] == []
+    assert summary["already_present"] == ["rust-nightly-2026-09-09.tar.gz"]
+    assert set(summary["mismatch"]) == {"go-1.25.0.zip", "empty-webauthn.zip"}
+    assert summary["missing"] == ["ninja-win-1.13.2.zip"]
+    assert summary["skipped"] == []
+    assert summary["bytes_reused"] == len(llvm_bytes) + len(dx_bytes)
+
+    # Hardlinked file shares the same underlying file identity (st_ino).
+    src_stat = (prev_cache / "clang+llvm-23.1.0.tar.xz").stat()
+    dst_stat = (dest_cache / "clang+llvm-23.1.0.tar.xz").stat()
+    assert src_stat.st_ino == dst_stat.st_ino
+    assert src_stat.st_nlink >= 2
+
+    # Mismatched, empty, and stale files were not placed in dest_cache.
+    assert not (dest_cache / "go-1.25.0.zip").exists()
+    assert not (dest_cache / "empty-webauthn.zip").exists()
+    assert not (dest_cache / "ninja-win-1.12.1.zip").exists()
+    assert (dest_cache / "rust-nightly-2026-09-09.tar.gz").read_bytes() == (
+        b"existing-rust"
+    )
+
+
+def test_seed_download_cache_cross_device_fallback_and_copy_failure_skip(tmp_path):
+    import errno
+
+    import stage_upstream
+
+    prev_cache = tmp_path / "prev_cache"
+    dest_cache = tmp_path / "dest_cache"
+    prev_cache.mkdir()
+
+    data = b"crubit-archive-payload"
+    (prev_cache / "crubit-1.zip").write_bytes(data)
+    ini = tmp_path / "downloads.ini"
+    ini.write_text(
+        f"[crubit]\ndownload_filename = crubit-1.zip\nsha512 = {_sha512(data)}\n",
+        encoding="utf-8",
+    )
+
+    def fail_exdev(_src, _dst):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    # Cross-device link error falls back cleanly to atomic copy.
+    copied = stage_upstream.seed_download_cache(
+        prev_cache, dest_cache, [ini], link_fn=fail_exdev
+    )
+    assert copied["linked"] == []
+    assert copied["copied"] == ["crubit-1.zip"]
+    assert copied["bytes_reused"] == len(data)
+    assert (dest_cache / "crubit-1.zip").read_bytes() == data
+    assert not (dest_cache / "crubit-1.zip.seed.tmp").exists()
+
+    # If both hardlink and copy fail, skip gracefully and leave no temp file behind.
+    dest_cache_2 = tmp_path / "dest_cache_2"
+
+    def fail_copy(_src, dst):
+        Path(dst).write_bytes(b"partial")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    skipped = stage_upstream.seed_download_cache(
+        prev_cache, dest_cache_2, [ini], link_fn=fail_exdev, copy_fn=fail_copy
+    )
+    assert skipped["skipped"] == ["crubit-1.zip"]
+    assert skipped["bytes_reused"] == 0
+    assert not (dest_cache_2 / "crubit-1.zip").exists()
+    assert not (dest_cache_2 / "crubit-1.zip.seed.tmp").exists()
+
+
+def test_seed_download_cache_missing_dir_same_dir_and_chromium_hashes(tmp_path):
+    import hashlib
+
+    import stage_upstream
+
+    dest_cache = tmp_path / "dest_cache"
+    ini = tmp_path / "chromium.ini"
+    ini.write_text(
+        "[chromium]\n"
+        "download_filename = chromium-%(_chromium_version)s-lite.tar.xz\n"
+        "hash_url = chromium|chromium-%(_chromium_version)s-lite.tar.xz.hashes|https://example.invalid/h\n",
+        encoding="utf-8",
+    )
+
+    # Missing seed dir and self-seeding are safe no-ops.
+    empty = stage_upstream.seed_download_cache(
+        tmp_path / "does-not-exist", dest_cache, [ini], chromium_version="159.0.8154.58"
+    )
+    assert empty["linked"] == [] and empty["bytes_reused"] == 0
+
+    dest_cache.mkdir()
+    same = stage_upstream.seed_download_cache(
+        dest_cache, dest_cache, [ini], chromium_version="159.0.8154.58"
+    )
+    assert same["linked"] == [] and same["bytes_reused"] == 0
+
+    # Matching Chromium tarball + companion .hashes file are both seeded.
+    prev_cache = tmp_path / "prev_cache"
+    prev_cache.mkdir()
+    tarball = b"chromium-lite-tarball-data"
+    sha256 = hashlib.sha256(tarball).hexdigest()
+    (prev_cache / "chromium-159.0.8154.58-lite.tar.xz").write_bytes(tarball)
+    (prev_cache / "chromium-159.0.8154.58-lite.tar.xz.hashes").write_text(
+        f"sha256  {sha256}  chromium-159.0.8154.58-lite.tar.xz\n",
+        encoding="utf-8",
+    )
+    seeded = stage_upstream.seed_download_cache(
+        prev_cache, dest_cache, [ini], chromium_version="159.0.8154.58"
+    )
+    assert seeded["linked"] == ["chromium-159.0.8154.58-lite.tar.xz"]
+    assert (dest_cache / "chromium-159.0.8154.58-lite.tar.xz.hashes").is_file()
+
+    # Corrupted Chromium tarball vs .hashes is rejected and neither file is placed.
+    dest_bad = tmp_path / "dest_bad"
+    bad_cache = tmp_path / "bad_cache"
+    bad_cache.mkdir()
+    (bad_cache / "chromium-159.0.8154.58-lite.tar.xz").write_bytes(b"corrupted")
+    (bad_cache / "chromium-159.0.8154.58-lite.tar.xz.hashes").write_text(
+        f"sha256  {sha256}  chromium-159.0.8154.58-lite.tar.xz\n",
+        encoding="utf-8",
+    )
+    rejected = stage_upstream.seed_download_cache(
+        bad_cache, dest_bad, [ini], chromium_version="159.0.8154.58"
+    )
+    assert rejected["mismatch"] == ["chromium-159.0.8154.58-lite.tar.xz"]
+    assert not (dest_bad / "chromium-159.0.8154.58-lite.tar.xz").exists()
+    assert not (dest_bad / "chromium-159.0.8154.58-lite.tar.xz.hashes").exists()
+
+    # Unsafe or .partial filenames in downloads.ini are ignored.
+    unsafe_ini = tmp_path / "unsafe.ini"
+    unsafe_ini.write_text(
+        "[a]\ndownload_filename = ../escape.zip\n"
+        "[b]\ndownload_filename = sub/dir.zip\n"
+        "[c]\ndownload_filename = archive.tar.xz.partial\n"
+        "[ok]\ndownload_filename = good.zip\n",
+        encoding="utf-8",
+    )
+    parsed = stage_upstream.parse_download_entries([unsafe_ini])
+    assert [e["filename"] for e in parsed] == ["good.zip"]
+
+
+def test_stage_upstream_cli_forwards_seed_cache_to_prepare(tmp_path, monkeypatch):
+    import stage_upstream
+
+    dest = tmp_path / "ung-new"
+    seed = tmp_path / "prev-cache"
+    seed.mkdir()
+    seen = {}
+
+    monkeypatch.setattr(stage_upstream, "clone", lambda tag, d, sha: SHA_A)
+    monkeypatch.setattr(
+        stage_upstream,
+        "prepare",
+        lambda d, ssl_off, source, seed_cache=None: seen.update(
+            {"dest": d, "source": source, "seed_cache": seed_cache}
+        ),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "stage_upstream.py",
+            "--tag",
+            "159.0.8154.112-1.1",
+            "--dir",
+            str(dest),
+            "--seed-cache",
+            str(seed),
+        ],
+    )
+    stage_upstream.main()
+    assert seen["dest"] == dest.resolve()
+    assert seen["source"] == "tarball"
+    assert seen["seed_cache"] == seed
+
+
+def test_resolve_seed_cache_and_do_stage_auto_seeding(tmp_path, monkeypatch):
+    import stage_upstream
+
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", "")
+    prev = tmp_path / "ung-159-58"
+    prev_cache = prev / "build" / "download_cache"
+    prev_cache.mkdir(parents=True)
+    custom_cache = tmp_path / "shared_cache"
+    custom_cache.mkdir()
+
+    assert bump.resolve_seed_cache(prev) == prev_cache
+    assert bump.resolve_seed_cache(prev, explicit_seed_cache=str(custom_cache)) == (
+        custom_cache
+    )
+    assert bump.resolve_seed_cache(
+        prev, explicit_seed_cache=str(tmp_path / "nope")
+    ) is (None)
+    assert bump.resolve_seed_cache(prev, no_seed_cache=True) is None
+    assert bump.resolve_seed_cache(tmp_path / "no-cache-prev") is None
+
+    # Verify Bump.do_stage passes --seed-cache automatically when prev cache exists.
+    root = tmp_path / "ung-159-112"
+    (root / "build" / "src" / "chrome").mkdir(parents=True)
+    (root / "build" / "src" / "chrome" / "VERSION").write_text(
+        "MAJOR=159\nMINOR=0\nBUILD=8154\nPATCH=112\n", encoding="utf-8"
+    )
+    (root / bump.STATE_DIR).mkdir()
+    state = {
+        "tag": "159.0.8154.112-1.1",
+        "major": 159,
+        "prev": str(prev),
+        "source": "tarball",
+        "tag_sha": SHA_A,
+    }
+    captured_cmds = []
+
+    def fake_call(cmd, _log, **_kw):
+        captured_cmds.append([str(c) for c in cmd])
+        return 0
+
+    monkeypatch.setattr(stage_upstream, "add_rustc_dev", lambda _src: None)
+    monkeypatch.setattr(stage_upstream, "write_minibranch", lambda _src: None)
+
+    b_auto = bump.Bump(
+        root, state, types.SimpleNamespace(seed_cache=None, no_seed_cache=False)
+    )
+    monkeypatch.setattr(b_auto, "call", fake_call)
+    assert b_auto.do_stage() == "Chromium 159.0.8154.112"
+    assert "--seed-cache" in captured_cmds[0]
+    assert captured_cmds[0][captured_cmds[0].index("--seed-cache") + 1] == str(
+        prev_cache
+    )
+
+    b_disabled = bump.Bump(
+        root, state, types.SimpleNamespace(seed_cache=None, no_seed_cache=True)
+    )
+    monkeypatch.setattr(b_disabled, "call", fake_call)
+    b_disabled.do_stage()
+    assert "--seed-cache" not in captured_cmds[1]
+
+
+def test_compile_targets_and_do_compile_with_installer(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", "")
+    monkeypatch.setattr(bump.os, "cpu_count", lambda: 16)
+
+    assert bump.resolve_compile_targets(False) == ("chrome", "chromedriver")
+    assert bump.resolve_compile_targets(True) == (
+        "chrome",
+        "chromedriver",
+        "mini_installer",
+    )
+
+    # State persistence and CLI override precedence.
+    state_saved = bump.new_state(
+        "159.0.8154.112-1.1",
+        tmp_path,
+        tmp_path / "prev",
+        "port/159-112",
+        "tarball",
+        with_installer=True,
+    )
+    assert state_saved["with_installer"] is True
+    assert bump.resolve_with_installer(types.SimpleNamespace(), state_saved) is True
+    assert (
+        bump.resolve_with_installer(
+            types.SimpleNamespace(no_installer=True), state_saved
+        )
+        is False
+    )
+
+    root = tmp_path / "ung-installer"
+    (root / bump.STATE_DIR).mkdir(parents=True)
+    state = {
+        "major": 159,
+        "prev": str(tmp_path / "prev"),
+        "source": "tarball",
+        "tag": "159.0.8154.112-1.1",
+        "with_installer": False,
+    }
+    b = bump.Bump(
+        root,
+        state,
+        types.SimpleNamespace(
+            vcvars="vcvars64.bat", jobs=12, low_priority=False, with_installer=True
+        ),
+    )
+    b.take_lock()
+
+    def fake_popen(_cmd, **_kw):
+        write_holder(root / bump.LOCK_NAME, owner="bump-159-compile", pid=888)
+        return FakeProc(888)
+
+    monkeypatch.setattr(bump.subprocess, "Popen", fake_popen)
+    assert b.do_compile() == "started"
+    bat = (root / bump.STATE_DIR / "compile.bat").read_text(encoding="utf-8")
+    assert "-C out\\Default -j 12 chrome chromedriver mini_installer" in bat
+    assert state["compile"]["targets"] == ["chrome", "chromedriver", "mini_installer"]
+
+
+def test_cli_rejects_conflicting_installer_and_seed_cache_flags():
+    with pytest.raises(SystemExit) as exc1:
+        bump.main(["--dir", "x", "--with-installer", "--no-installer"])
+    assert exc1.value.code == 2
+
+    with pytest.raises(SystemExit) as exc2:
+        bump.main(["--dir", "x", "--seed-cache", "y", "--no-seed-cache"])
+    assert exc2.value.code == 2
