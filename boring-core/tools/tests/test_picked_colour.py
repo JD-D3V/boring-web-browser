@@ -24,8 +24,25 @@ import newest_set
 from test_palettes import PALETTES
 
 CORE = Path(__file__).resolve().parents[2]
-MIXER = CORE / "chromium_src" / "chrome" / "browser" / "ui" / "color" / "boring_color_mixer.cc"
-GLASS = CORE / "chromium_src" / "chrome" / "browser" / "ui" / "views" / "boring" / "boring_glass.h"
+MIXER = (
+    CORE
+    / "chromium_src"
+    / "chrome"
+    / "browser"
+    / "ui"
+    / "color"
+    / "boring_color_mixer.cc"
+)
+GLASS = (
+    CORE
+    / "chromium_src"
+    / "chrome"
+    / "browser"
+    / "ui"
+    / "views"
+    / "boring"
+    / "boring_glass.h"
+)
 
 WHITE, BLACK = (255, 255, 255), (0, 0, 0)
 INK_LIGHT, INK_DARK = (0x1F, 0x1E, 0x1C), (0xEC, 0xEB, 0xE7)
@@ -77,11 +94,16 @@ def contrast(a, b):
 
 
 def blend(fg, bg, alpha):
-    return tuple(math.floor(f * alpha + b * (1 - alpha) + 0.5) for f, b in zip(fg, bg, strict=True))
+    return tuple(
+        math.floor(f * alpha + b * (1 - alpha) + 0.5)
+        for f, b in zip(fg, bg, strict=True)
+    )
 
 
 def from_hsl(h, s, lightness):
-    return tuple(math.floor(v * 255 + 0.5) for v in colorsys.hls_to_rgb(h, lightness, s))
+    return tuple(
+        math.floor(v * 255 + 0.5) for v in colorsys.hls_to_rgb(h, lightness, s)
+    )
 
 
 def to_hsl(c):
@@ -125,7 +147,11 @@ def picked_palette(seed, dark, neutral):
         p["toolbar"] = tint_for(hue, WHITE, p["ink"], 0.45, 0.10)
         p["field"] = blend(hue, WHITE, 0.18)
         p["line"] = blend(p["ink"], p["toolbar"], 0.16)
-        p["accent"] = PALETTES["kSoftWhiteLight"]["accent"] if grey else from_hsl(h, max(sat, 0.65), 0.36)
+        p["accent"] = (
+            PALETTES["kSoftWhiteLight"]["accent"]
+            if grey
+            else from_hsl(h, max(sat, 0.65), 0.36)
+        )
         p["muted"] = legible_on(p, (0x5D, 0x5A, 0x54), 4.5)
         p["edge"] = legible_on(p, (0x8A, 0x86, 0x7D), 3.0)
         p["tint"] = tint_for(p["accent"], p["paper"], p["ink"], 0.14, 0.06)
@@ -142,7 +168,11 @@ def picked_palette(seed, dark, neutral):
         p["toolbar"] = tint_for(hue, (0x1A, 0x1B, 0x20), p["ink"], 0.28, 0.12)
         p["field"] = tint_for(hue, (0x12, 0x13, 0x17), p["ink"], 0.18, 0.08)
         p["line"] = blend(hue, (0x34, 0x35, 0x3A), 0.30)
-        p["accent"] = PALETTES["kSoftWhiteDark"]["accent"] if grey else from_hsl(h, max(sat, 0.60), 0.72)
+        p["accent"] = (
+            PALETTES["kSoftWhiteDark"]["accent"]
+            if grey
+            else from_hsl(h, max(sat, 0.60), 0.72)
+        )
         p["muted"] = legible_on(p, (0xA9, 0xA7, 0x9F), 4.5)
         p["edge"] = legible_on(p, (0x77, 0x75, 0x6D), 3.0)
         p["tint"] = tint_for(p["accent"], p["paper"], p["ink"], 0.18, 0.06)
@@ -152,7 +182,10 @@ def picked_palette(seed, dark, neutral):
     else:
         p["footer"] = blend(p["toolbar"], p["paper"], 0.45)
     hover_alpha = 0x33 if dark else 0x24
-    while hover_alpha > 0x18 and contrast(p["ink"], blend(p["accent"], p["footer"], hover_alpha / 255)) < 7.0:
+    while (
+        hover_alpha > 0x18
+        and contrast(p["ink"], blend(p["accent"], p["footer"], hover_alpha / 255)) < 7.0
+    ):
         hover_alpha -= 0x04
     p["card_hover"] = blend(p["accent"], p["footer"], hover_alpha / 255)
     return p
@@ -165,7 +198,10 @@ def chroma(c):
 def disabled_alpha(p, dark):
     """The mixer's kColorToolbarButtonIconDisabled alpha for a picked colour."""
     a = 0xA6 if dark else 0x99
-    while a < 0xE0 and contrast(blend(p["ink"], p["toolbar"], a / 255), p["toolbar"]) < 3.5:
+    while (
+        a < 0xE0
+        and contrast(blend(p["ink"], p["toolbar"], a / 255), p["toolbar"]) < 3.5
+    ):
         a += 0x08
     return a
 
@@ -173,7 +209,11 @@ def disabled_alpha(p, dark):
 def every_palette():
     for name, (seed, neutral) in SWATCHES.items():
         for dark in (False, True):
-            yield f"{name} {'dark' if dark else 'light'}", dark, picked_palette(seed, dark, neutral)
+            yield (
+                f"{name} {'dark' if dark else 'light'}",
+                dark,
+                picked_palette(seed, dark, neutral),
+            )
 
 
 class PickedPaletteTest(unittest.TestCase):
@@ -187,8 +227,12 @@ class PickedPaletteTest(unittest.TestCase):
             ring = legible_on(p, p["accent"], 3.0)
             text = legible_on(p, p["accent"], 4.5)
             for s in SURFACES:
-                self.assertGreaterEqual(contrast(p["muted"], p[s]), 4.5, f"{tag} muted {s}")
-                self.assertGreaterEqual(contrast(p["edge"], p[s]), 3.0, f"{tag} edge {s}")
+                self.assertGreaterEqual(
+                    contrast(p["muted"], p[s]), 4.5, f"{tag} muted {s}"
+                )
+                self.assertGreaterEqual(
+                    contrast(p["edge"], p[s]), 3.0, f"{tag} edge {s}"
+                )
                 self.assertGreaterEqual(contrast(ring, p[s]), 3.0, f"{tag} ring {s}")
                 self.assertGreaterEqual(contrast(text, p[s]), 4.5, f"{tag} link {s}")
             on = WHITE if contrast(WHITE, p["accent"]) >= 4.5 else BLACK
@@ -201,10 +245,16 @@ class PickedPaletteTest(unittest.TestCase):
         for tag, dark, p in every_palette():
             inactive = blend(p["ink"], p["toolbar"], (0xC8 if dark else 0xBF) / 255)
             a = disabled_alpha(p, dark)
-            self.assertLess(a, 0xBF if not dark else 0xC8, f"{tag} disabled softer than inactive")
+            self.assertLess(
+                a, 0xBF if not dark else 0xC8, f"{tag} disabled softer than inactive"
+            )
             disabled = blend(p["ink"], p["toolbar"], a / 255)
-            self.assertGreaterEqual(contrast(inactive, p["toolbar"]), 3.5, f"{tag} inactive")
-            self.assertGreaterEqual(contrast(disabled, p["toolbar"]), 3.5, f"{tag} disabled")
+            self.assertGreaterEqual(
+                contrast(inactive, p["toolbar"]), 3.5, f"{tag} inactive"
+            )
+            self.assertGreaterEqual(
+                contrast(disabled, p["toolbar"]), 3.5, f"{tag} disabled"
+            )
         src = MIXER.read_text(encoding="utf-8")
         self.assertIn("int disabled_alpha = dark ? 0xA6 : 0x99;", src)
         self.assertIn("disabled_alpha += 0x08;", src)
@@ -222,11 +272,25 @@ class PickedPaletteTest(unittest.TestCase):
                 self.assertEqual(p["paper"], PAPER_DARK_GREY if dark else WHITE, tag)
             else:
                 self.assertGreater(chroma(p["paper"]), 0, tag)
-            self.assertGreaterEqual(contrast(p["ink"], p["paper"]), 10.0 if dark else 11.0, f"{tag} ink/paper")
-            self.assertGreaterEqual(contrast(p["muted"], p["paper"]), 4.8 if dark else 5.0, f"{tag} muted/paper")
-            self.assertGreaterEqual(contrast(p["ink"], p["footer"]), 8.0, f"{tag} ink/footer")
-            self.assertGreaterEqual(contrast(p["ink"], p["tint"]), 7.0, f"{tag} ink/tint")
-            self.assertGreaterEqual(contrast(p["ink"], p["card_hover"]), 7.0, f"{tag} ink/card_hover")
+            self.assertGreaterEqual(
+                contrast(p["ink"], p["paper"]),
+                10.0 if dark else 11.0,
+                f"{tag} ink/paper",
+            )
+            self.assertGreaterEqual(
+                contrast(p["muted"], p["paper"]),
+                4.8 if dark else 5.0,
+                f"{tag} muted/paper",
+            )
+            self.assertGreaterEqual(
+                contrast(p["ink"], p["footer"]), 8.0, f"{tag} ink/footer"
+            )
+            self.assertGreaterEqual(
+                contrast(p["ink"], p["tint"]), 7.0, f"{tag} ink/tint"
+            )
+            self.assertGreaterEqual(
+                contrast(p["ink"], p["card_hover"]), 7.0, f"{tag} ink/card_hover"
+            )
         # Pin flagship cohesive popup tones (100% solid opaque).
         orange_l = picked_palette((255, 128, 0), False, False)
         orange_d = picked_palette((255, 128, 0), True, False)
@@ -337,13 +401,19 @@ class ColouredGlassTest(unittest.TestCase):
     def test_the_chroma_line_and_the_alphas(self):
         src = GLASS.read_text(encoding="utf-8")
         self.assertIn("return std::max({r, g, b}) - std::min({r, g, b}) >= 22;", src)
-        frame = re.search(r"inline uint8_t GlassFrameAlpha\(.*?\n\}", src, re.S).group(0)
+        frame = re.search(r"inline uint8_t GlassFrameAlpha\(.*?\n\}", src, re.S).group(
+            0
+        )
         self.assertIn("return dark ? 0x70 : 0x94;", frame)
         self.assertIn("return dark ? 0x42 : 0x38;", frame)
-        toolbar = re.search(r"inline uint8_t GlassToolbarAlpha\(.*?\n\}", src, re.S).group(0)
+        toolbar = re.search(
+            r"inline uint8_t GlassToolbarAlpha\(.*?\n\}", src, re.S
+        ).group(0)
         self.assertIn("return dark ? 0x82 : 0x9E;", toolbar)
         self.assertIn("return dark ? 0x6E : 0x66;", toolbar)
-        shelf = re.search(r"inline SkColor GlassShelfColor\(.*?\n\}", src, re.S).group(0)
+        shelf = re.search(r"inline SkColor GlassShelfColor\(.*?\n\}", src, re.S).group(
+            0
+        )
         self.assertIn("dark ? 0x6E : 0x90", shelf)
         self.assertIn("dark ? 0x52 : 0x4A", shelf)
         # The Omnibox dropdown scrim is untouched.
@@ -359,11 +429,17 @@ class ColouredGlassTest(unittest.TestCase):
             re.S,
         ).group(0)
         self.assertIn("IsChromaticGlassSurface(color_provider)", opacity)
-        colour = re.search(r"inline SkColor GlassToolbarColor\(.*?\n\}", src, re.S).group(0)
-        self.assertIn("GlassToolbarAlpha(dark, IsChromaticGlassSurface(color_provider))", colour)
+        colour = re.search(
+            r"inline SkColor GlassToolbarColor\(.*?\n\}", src, re.S
+        ).group(0)
+        self.assertIn(
+            "GlassToolbarAlpha(dark, IsChromaticGlassSurface(color_provider))", colour
+        )
         patch = newest_set.patch("cui-glass-native.patch").read_text(encoding="utf-8")
         self.assertEqual(patch.count("boring_ui::GlassFrameOpacity(boring_colors)"), 2)
-        self.assertEqual(patch.count("boring_ui::GlassToolbarOpacity(boring_colors)"), 2)
+        self.assertEqual(
+            patch.count("boring_ui::GlassToolbarOpacity(boring_colors)"), 2
+        )
         self.assertNotIn("boring_dark", patch)
 
 

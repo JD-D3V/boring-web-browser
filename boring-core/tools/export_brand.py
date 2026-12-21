@@ -846,9 +846,7 @@ def outputs():
         # Chromium's emblem was and the rest of the canvas is clear.
         h = 22 * mult
         w = 97 * mult
-        img = png_of(
-            tile_in_square(w, h, 0, 0, h, h if h in SIZE_TWEAKS else None)
-        )
+        img = png_of(tile_in_square(w, h, 0, 0, h, h if h in SIZE_TWEAKS else None))
         for suffix in ("", "_white"):
             yield (
                 f"chromium_src/chrome/app/theme/default_{pct}_percent/chromium/product_logo_name_22{suffix}.png",
@@ -965,9 +963,7 @@ def vector_icon_text(canvases):
             ph * k - 2.0 * edge,
             max(0.0, prx * k - edge),
         )
-        lines.append(
-            "ROUND_RECT, " + ", ".join(fmt(v) for v in inner_vals) + ","
-        )
+        lines.append("ROUND_RECT, " + ", ".join(fmt(v) for v in inner_vals) + ",")
         for _name, color, pts in SVG_FACETS:
             scaled = scale_points(pts, cs)
             lines.append("NEW_PATH,")
@@ -986,8 +982,18 @@ def vector_icon_text(canvases):
 
 def text_outputs(tile, glyph):
     """Text files: SVG masters, the page header and Chromium's SVG logos."""
-    yield (TILE_SVG, None, "master: obsidian squircle + 3-facet Quartz prism, 64 box", tile)
-    yield (GLYPH_SVG, None, "master: standalone 3-facet Quartz prism, transparent", glyph)
+    yield (
+        TILE_SVG,
+        None,
+        "master: obsidian squircle + 3-facet Quartz prism, 64 box",
+        tile,
+    )
+    yield (
+        GLYPH_SVG,
+        None,
+        "master: standalone 3-facet Quartz prism, transparent",
+        glyph,
+    )
     yield (
         HEADER,
         "components/boring/branding/brand_mark.h (synced by apply.py)",

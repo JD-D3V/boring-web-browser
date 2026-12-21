@@ -72,7 +72,9 @@ class ThemePickerAndAppearanceSyncTest(unittest.TestCase):
         self.assertIn("settings_api::PrefType::kBoolean", plus)
 
     def test_appearance_page_syncs_and_embeds_theme_color_picker(self):
-        ts = added("chrome/browser/resources/settings/appearance_page/appearance_page.ts")
+        ts = added(
+            "chrome/browser/resources/settings/appearance_page/appearance_page.ts"
+        )
         self.assertIn(
             "chrome://resources/cr_components/theme_color_picker/theme_color_picker.js",
             ts,
@@ -108,10 +110,16 @@ class DynamicGlassMeshTest(unittest.TestCase):
 
     def test_settings_vars_and_fallbacks_updated(self):
         vars_plus = added("chrome/browser/resources/settings/settings_vars.css")
-        self.assertIn("var(--boring-glass-mesh-a, rgba(125, 182, 248, 0.22))", vars_plus)
-        self.assertIn("var(--boring-glass-mesh-b, rgba(192, 174, 246, 0.20))", vars_plus)
+        self.assertIn(
+            "var(--boring-glass-mesh-a, rgba(125, 182, 248, 0.22))", vars_plus
+        )
+        self.assertIn(
+            "var(--boring-glass-mesh-b, rgba(192, 174, 246, 0.20))", vars_plus
+        )
         self.assertIn("var(--boring-glass-mesh-a, rgba(96, 156, 248, 0.26))", vars_plus)
-        self.assertIn("var(--boring-glass-mesh-b, rgba(154, 134, 238, 0.24))", vars_plus)
+        self.assertIn(
+            "var(--boring-glass-mesh-b, rgba(154, 134, 238, 0.24))", vars_plus
+        )
         self.assertNotIn("#176b5b", vars_plus)
         self.assertNotIn("#92d4bb", vars_plus)
 
@@ -122,7 +130,9 @@ class DynamicGlassMeshTest(unittest.TestCase):
         self.assertIn("#9b98ff", menu_plus)
 
         accounts = ACCOUNTS_HTML.read_text(encoding="utf-8")
-        self.assertIn("--cr-card-background-image: var(--boring-glass-sheen);", accounts)
+        self.assertIn(
+            "--cr-card-background-image: var(--boring-glass-sheen);", accounts
+        )
 
 
 class SettingsRoutingAndCleanupTest(unittest.TestCase):
@@ -131,7 +141,12 @@ class SettingsRoutingAndCleanupTest(unittest.TestCase):
         route_minus = removed("chrome/browser/resources/settings/route.ts")
         self.assertIn("return routes.PROTECTION ||", route_plus)
         self.assertIn("routes.PEOPLE", route_plus)
-        for dead in ("r.SYNC =", "r.SYNC_ADVANCED =", "r.ACCOUNT =", "r.GOOGLE_SERVICES ="):
+        for dead in (
+            "r.SYNC =",
+            "r.SYNC_ADVANCED =",
+            "r.ACCOUNT =",
+            "r.GOOGLE_SERVICES =",
+        ):
             self.assertIn(dead, route_minus)
             self.assertNotIn(dead, route_plus)
 
@@ -159,11 +174,17 @@ class SettingsRoutingAndCleanupTest(unittest.TestCase):
             "chrome/browser/resources/settings/people_page/people_page.html.ts"
         )
         self.assertIn("Customize profile and theme color", ppl_plus)
-        for dead in ('id="sync-setup"', 'id="google-services"', 'id="manage-google-account"'):
+        for dead in (
+            'id="sync-setup"',
+            'id="google-services"',
+            'id="manage-google-account"',
+        ):
             self.assertIn(dead, ppl_minus)
 
     def test_search_suggest_toggle_moved_to_search_page(self):
-        html = added("chrome/browser/resources/settings/search_page/search_page.html.ts")
+        html = added(
+            "chrome/browser/resources/settings/search_page/search_page.html.ts"
+        )
         self.assertIn('id="searchSuggestToggle"', html)
         self.assertIn('pref-key="search.suggest_enabled"', html)
 
@@ -174,7 +195,7 @@ class SettingsRoutingAndCleanupTest(unittest.TestCase):
         priv_plus = added(
             "chrome/browser/resources/settings/privacy_page/privacy_page_index.html"
         )
-        self.assertIn("if=\"[[!inSearchMode]]\"", priv_plus)
+        self.assertIn('if="[[!inSearchMode]]"', priv_plus)
         self.assertIn("no-search", priv_plus)
 
     def test_dead_google_links_removed_and_summaries_searchable(self):

@@ -283,7 +283,7 @@ class ReleaseGateTest(unittest.TestCase):
             list(release_gate.STAGES), plans_default, serial=True
         )
         self.assertEqual(
-            [w.lanes for w in serial_waves], [[ [s] ] for s in release_gate.STAGES]
+            [w.lanes for w in serial_waves], [[[s]] for s in release_gate.STAGES]
         )
 
         # When look includes headful capture, it moves out of Wave A into its own serial wave.

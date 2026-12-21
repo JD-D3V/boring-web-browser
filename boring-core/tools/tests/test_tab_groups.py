@@ -262,7 +262,9 @@ class Pictures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             profile = Path(tmp) / "profile"
             sm.seed_profile(profile)
-            prefs = json.loads((profile / "Default" / "Preferences").read_text(encoding="utf-8"))
+            prefs = json.loads(
+                (profile / "Default" / "Preferences").read_text(encoding="utf-8")
+            )
         self.assertIs(prefs["boring"]["appearance"]["glass"], False)
 
 

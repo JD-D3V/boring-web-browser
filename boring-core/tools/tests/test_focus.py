@@ -138,9 +138,7 @@ class LaunchIsolationTest(unittest.TestCase):
             mock.patch("builtins.print") as printed,
         ):
             run.return_value.returncode = 0
-            self.assertEqual(
-                smoke_all.main(["--include-headful", "--out-dir", tmp]), 1
-            )
+            self.assertEqual(smoke_all.main(["--include-headful", "--out-dir", tmp]), 1)
         run.assert_called_once()
         self.assertTrue(run.call_args.args[0][1].endswith("smoke_scam.py"))
         self.assertIn("blocked", str(printed.call_args_list).lower())

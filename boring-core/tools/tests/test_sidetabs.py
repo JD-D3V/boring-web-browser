@@ -65,7 +65,9 @@ class StateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             profile = Path(tmp) / "profile"
             smoke_sidetabs.seed_profile(profile, True, bookmarks=False)
-            prefs = json.loads((profile / "Default" / "Preferences").read_text(encoding="utf-8"))
+            prefs = json.loads(
+                (profile / "Default" / "Preferences").read_text(encoding="utf-8")
+            )
         self.assertEqual(prefs["vertical_tabs"], {"enabled": True})
         self.assertEqual(prefs["bookmark_bar"], {"show_on_all_tabs": False})
         self.assertIs(prefs["boring"]["appearance"]["glass"], False)

@@ -4,18 +4,19 @@
 # public here: the release is a draft until someone reads it over and
 # presses Publish on the Releases page.
 #
-# Start it by hand from the Actions tab and give it a version: the
-# Chromium version and our kBoringRelease, for example 158.0.8127.107.1,
-# optionally with a suffix, 158.0.8127.107.1-beta. The same number names
-# the downloads (BoringBrowser_158.0.8127.107.1_installer_x64.exe) and is
-# what the updater compares. The release number (4 for 158.0.8127.107.1)
-# is typed in too, and the draft is titled "Boring Browser 4 (158.0.8127.107.1)".
+# Start it by hand from the Actions tab. The active Chromium version, patch
+# set, and build tree default to boring-core/UPSTREAM_VERSION (plus
+# kBoringRelease from boring_release.h), and each can be overridden via
+# workflow_dispatch inputs. A version is <chromium>.<kBoringRelease> (with an
+# optional suffix such as -beta), naming the downloads
+# (BoringBrowser_<chromium>.<kBoringRelease>_installer_x64.exe) and giving the
+# updater its compared version. The release number is typed in too, and the
+# draft is titled "Boring Browser <release_number> (<version>)".
 #
-# The build tree is E:\ung-158-107, and it may have been prepared by hand
-# (release 4's is). By default this job does not run the patch step on
-# it: apply.py then only copies boring-core's own files in, and never
-# applies or rewinds a patch. Tick apply_patches for a tree that should
-# be brought to this commit's patches.
+# By default this job does not run the patch step on the build tree: apply.py
+# then only copies boring-core's own files in, and never applies or rewinds a
+# patch. Tick apply_patches for a tree that should be brought to this commit's
+# patches.
 #
 # The update feed has to be signed with the update key, whose public
 # half is compiled into the browser. The path to the private key file on
@@ -42,12 +43,20 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release, <chromium>.<kBoringRelease>, for example 158.0.8127.107.1"
-        required: true
+        description: "Optional version override (<chromium>.<kBoringRelease>[-suffix]); defaults to UPSTREAM_VERSION + kBoringRelease"
+        required: false
         type: string
       release_number:
-        description: "Release number for the title, for example 4 (Boring Browser 4)"
+        description: "Release number for the title, for example 5 (Boring Browser 5)"
         required: true
+        type: string
+      build_tree:
+        description: "Optional build tree root override (defaults to # tree in boring-core/UPSTREAM_VERSION)"
+        required: false
+        type: string
+      patch_set:
+        description: "Optional patch-set major override (defaults to Chromium major in boring-core/UPSTREAM_VERSION)"
+        required: false
         type: string
       apply_patches:
         description: "Apply and rebrand patches in the build tree (leave off for a tree prepared by hand)"
@@ -64,6 +73,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 # Shared with build.yml, so a build cannot start while a
 # release is part way through the one build tree on this machine.
@@ -76,15 +87,9 @@ jobs:
     runs-on: [self-hosted, windows, chromium-build]
     timeout-minutes: 720
     env:
-      VERSION: ${{ inputs.version }}
       RELEASE_NUMBER: ${{ inputs.release_number }}
       NOTES_FILE: ${{ inputs.notes_file }}
       DIST: ${{ github.workspace }}\dist
-      UNG: E:\ung-158-107
-      OUT: E:\ung-158-107\build\src\out\Default
-      # The tools default to E:\ung; point them at the current tree.
-      BORING_OUT: E:\ung-158-107\build\src\out\Default
-      BORING_JOBLOCK: E:\ung-158-107\boring-build.lock
       LOCK: ${{ github.workspace }}\boring-core\tools\joblock.py
       SIGN: ${{ github.workspace }}\boring-core\tools\sign_windows.py
       SIGN_LIST: E:\tmp\boring-sign-list.txt
@@ -108,14 +113,34 @@ jobs:
       - name: Check out our files
         uses: actions/checkout@v4
 
+      - name: Resolve active build tree and version
+        id: build_config
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUILD_TREE: ${{ inputs.build_tree }}
+          INPUT_PATCH_SET: ${{ inputs.patch_set }}
+        run: |
+          $argsList = @(
+            'boring-core\tools\build_config.py',
+            '--include-release-version',
+            '--env-out', $env:GITHUB_ENV,
+            '--github-output', $env:GITHUB_OUTPUT
+          )
+          if ($env:INPUT_VERSION) { $argsList += @('--version', $env:INPUT_VERSION) }
+          if ($env:INPUT_BUILD_TREE) { $argsList += @('--build-tree', $env:INPUT_BUILD_TREE) }
+          if ($env:INPUT_PATCH_SET) { $argsList += @('--patch-set', $env:INPUT_PATCH_SET) }
+          python @argsList
+          if ($LASTEXITCODE -ne 0) { throw "build_config.py failed" }
+
       - name: Check the version looks like one
         shell: pwsh
         run: |
           if ($env:VERSION -notmatch '^\d+\.\d+\.\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') {
-            throw "Version '$env:VERSION' should look like 158.0.8127.107.1 or 158.0.8127.107.1-beta"
+            throw "Version '$env:VERSION' should look like <chromium>.<kBoringRelease> (optional -suffix)"
           }
           if ($env:RELEASE_NUMBER -notmatch '^[1-9]\d{0,2}$') {
-            throw "Release number '$env:RELEASE_NUMBER' should be a plain number such as 4"
+            throw "Release number '$env:RELEASE_NUMBER' should be a plain number such as 5"
           }
 
       # Before hours of building: a release without a signed feed is
@@ -161,12 +186,12 @@ jobs:
       - name: Put boring-core into the build tree
         if: ${{ !inputs.apply_patches }}
         shell: cmd
-        run: python "%LOCK%" --owner "%LOCK_OWNER%" --job apply -- python boring-core\tools\apply.py --src E:\ung-158-107\build\src --patch-set 158 --no-patches
+        run: python "%LOCK%" --owner "%LOCK_OWNER%" --job apply -- python boring-core\tools\apply.py --src "%UNG_SRC%" --patch-set "%PATCH_SET%" --no-patches
 
       - name: Put boring-core into the build tree and apply the patches
         if: ${{ inputs.apply_patches }}
         shell: cmd
-        run: python "%LOCK%" --owner "%LOCK_OWNER%" --job apply -- python boring-core\tools\apply.py --src E:\ung-158-107\build\src --patch-set 158
+        run: python "%LOCK%" --owner "%LOCK_OWNER%" --job apply -- python boring-core\tools\apply.py --src "%UNG_SRC%" --patch-set "%PATCH_SET%"
 
       - name: Refresh the filter lists
         shell: cmd
@@ -204,7 +229,7 @@ jobs:
           set TMP=E:\tmp
           set TEMP=E:\tmp
           set DEPOT_TOOLS_WIN_TOOLCHAIN=0
-          cd /d %UNG%\build\src || exit /b 1
+          cd /d "%UNG_SRC%" || exit /b 1
           python "%LOCK%" --owner "%LOCK_OWNER%" --job "ninja build" -- ninja -C out\Default chrome chromedriver mini_installer || exit /b 1
 
       - name: Check the build produced what it should have
@@ -338,14 +363,14 @@ jobs:
           set TMP=E:\tmp
           set TEMP=E:\tmp
           set DEPOT_TOOLS_WIN_TOOLCHAIN=0
-          cd /d %UNG%\build\src || exit /b 1
+          cd /d "%UNG_SRC%" || exit /b 1
           python "%LOCK%" --owner "%LOCK_OWNER%" --job "repack installer" -- ninja -C out\Default mini_installer || exit /b 1
 
       - name: Package
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          cd /d %UNG% || exit /b 1
+          cd /d "%UNG%" || exit /b 1
           python "%LOCK%" --owner "%LOCK_OWNER%" --job package -- python3 package.py || exit /b 1
 
       # By the exact names package.py writes, and newer than the build.
@@ -457,6 +482,21 @@ jobs:
             --out "$env:DIST\appcast.xml"
           if ($LASTEXITCODE -ne 0) { throw "make_appcast.py failed" }
 
+      # Cryptographic SLSA build provenance tied to this workflow run and commit.
+      # Runs on the finalized, renamed (and, when configured, signed) artifacts
+      # in dist/ before uploading the draft release. Guarded to public repos
+      # because GitHub Artifact Attestations require Enterprise Cloud on
+      # private forks.
+      - name: Attest SLSA build provenance
+        id: attest
+        if: ${{ github.event.repository.visibility == 'public' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/BoringBrowser_${{ env.BORING_VERSION }}_installer_x64.exe
+            dist/BoringBrowser_${{ env.BORING_VERSION }}_windows_x64.zip
+            dist/SHA256SUMS.txt
+
       - name: Make the draft release
         shell: pwsh
         env:
@@ -500,7 +540,7 @@ jobs:
       # Best effort. The lease runs out on its own, so a job that dies
       # before this point does not wedge the tree.
       - name: Give the build tree back
-        if: always()
+        if: always() && env.BORING_JOBLOCK != ''
         continue-on-error: true
         shell: cmd
         run: python "%LOCK%" --release --owner "%LOCK_OWNER%"

@@ -684,9 +684,7 @@ def run_all_scenarios(
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             future_map = {
-                pool.submit(
-                    run_scenario, name, seconds, keep, ann_names, True
-                ): name
+                pool.submit(run_scenario, name, seconds, keep, ann_names, True): name
                 for name in rest
             }
             for fut in concurrent.futures.as_completed(future_map):

@@ -223,7 +223,9 @@ def write_minibranch(source_tree: Path) -> None:
     run([sys.executable, str(lastchange), "--minibranch-out", str(out)])
 
 
-HUNSPELL_REPO = "https://chromium.googlesource.com/chromium/deps/hunspell_dictionaries.git"
+HUNSPELL_REPO = (
+    "https://chromium.googlesource.com/chromium/deps/hunspell_dictionaries.git"
+)
 
 
 def _hunspell_rev(deps_text: str) -> str:
@@ -253,7 +255,9 @@ def fetch_hunspell_en_us(source_tree: Path) -> None:
     When absent, fetch the exact DEPS-pinned files from chromium.googlesource.com.
     """
     dst = source_tree / "third_party" / "hunspell_dictionaries"
-    sc_path = source_tree / "components" / "spellcheck" / "common" / "spellcheck_common.cc"
+    sc_path = (
+        source_tree / "components" / "spellcheck" / "common" / "spellcheck_common.cc"
+    )
     deps_path = source_tree / "DEPS"
     if not (sc_path.is_file() and deps_path.is_file()):
         return

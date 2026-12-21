@@ -424,7 +424,7 @@ class VerifyBuildAndBatsTest(unittest.TestCase):
             smoke_args, smoke_env = by_name["smoke"]
             self.assertNotIn("BORING_ALLOW_HEADFUL", smoke_env)
             self.assertNotIn("--include-headful", smoke_args)
-            self.assertEqual(smoke_env["BORING_OUT"], str(dev_out))
+            self.assertEqual(Path(smoke_env["BORING_OUT"]).resolve(), dev_out.resolve())
 
             # window skips 4-net-audit when --network is also set.
             window_args, _ = by_name["window"]
@@ -463,7 +463,8 @@ class VerifyBuildAndBatsTest(unittest.TestCase):
         build_bat = (TOOLS / "build_chrome.bat").read_text(encoding="utf-8")
         self.assertIn("BORING_OUT", build_bat)
         self.assertIn("ninja_guard.py", build_bat)
-        self.assertIn(r"E:\ung-159-58\build\src", build_bat)
+        self.assertIn("UPSTREAM_VERSION", build_bat)
+        self.assertIn(r'set "BORING_SRC=%%C\build\src"', build_bat)
         self.assertNotIn("%* chrome chromedriver", build_bat)
 
 

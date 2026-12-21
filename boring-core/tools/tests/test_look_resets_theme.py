@@ -51,9 +51,7 @@ class LookResetsThemeTest(unittest.TestCase):
             "+                service->GetIsGrayscale() || service->UsingDeviceTheme();",
             block,
         )
-        self.assertIn(
-            "if ((!service->UsingDefaultTheme() || picked_colour) &&", block
-        )
+        self.assertIn("if ((!service->UsingDefaultTheme() || picked_colour) &&", block)
 
     def test_it_is_in_theme_service(self):
         text = PATCH.read_text(encoding="utf-8")

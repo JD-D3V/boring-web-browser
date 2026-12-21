@@ -80,7 +80,9 @@ class ShelfStateTests(unittest.TestCase):
             profile = Path(tmp) / "profile"
             downloads = Path(tmp) / "downloads"
             smoke_shelf.seed_profile(profile, downloads)
-            prefs = json.loads((profile / "Default" / "Preferences").read_text(encoding="utf-8"))
+            prefs = json.loads(
+                (profile / "Default" / "Preferences").read_text(encoding="utf-8")
+            )
         self.assertEqual(prefs["download"]["default_directory"], str(downloads))
         self.assertIs(prefs["boring"]["appearance"]["glass"], False)
 

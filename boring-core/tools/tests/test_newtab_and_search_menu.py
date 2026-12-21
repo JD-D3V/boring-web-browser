@@ -104,9 +104,7 @@ class NewTabPageTest(unittest.TestCase):
         self.assertNotIn("\u2014", text)
         self.assertNotIn("\u2014", read(self.WALLPAPERS))
         self.assertIn('return "image/webp";', text)
-        self.assertIn(
-            "img-src 'self' data: chrome://favicon2 chrome://favicon;", text
-        )
+        self.assertIn("img-src 'self' data: chrome://favicon2 chrome://favicon;", text)
         self.assertIn("font-src 'self' data:;", text)
         self.assertIn('"search"', text)
         self.assertIn("GetSearchEngines(", text)

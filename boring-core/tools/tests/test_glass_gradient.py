@@ -114,9 +114,7 @@ def to_hsl(c):
 
 
 def from_hsl(h, s, lit):
-    return tuple(
-        math.floor(v * 255.0 + 0.5) for v in colorsys.hls_to_rgb(h, lit, s)
-    )
+    return tuple(math.floor(v * 255.0 + 0.5) for v in colorsys.hls_to_rgb(h, lit, s))
 
 
 def toolbar_veil(stop, dark):
@@ -228,7 +226,9 @@ class GlassGradientWiringTest(unittest.TestCase):
         self.assertIn("kBoringGradientPref,", colours)
         self.assertIn("kBoringGradientColorsPref,", colours)
         # color_provider_key.h chunk must never mention gradient.
-        key_chunk = colours.split("diff --git a/chrome/browser/themes/theme_service.cc")[0]
+        key_chunk = colours.split(
+            "diff --git a/chrome/browser/themes/theme_service.cc"
+        )[0]
         self.assertNotIn("gradient", key_chunk.lower())
 
     def test_native_paint_sites_and_header_helpers_wired(self):

@@ -1093,9 +1093,7 @@ class Bump:
             "crubit" in kinds,
         )
         content = append_bloat_trim_args(
-            args_gn_from_build_py(
-                text, self.root, self.state["source"] == "tarball"
-            )
+            args_gn_from_build_py(text, self.root, self.state["source"] == "tarball")
         )
         # A flag upstream added or flipped (official build, dcheck, symbols,
         # sandbox, API keys) must not slip into our build unseen.

@@ -302,7 +302,7 @@ class D3UpgradedProfilesStartFresh(unittest.TestCase):
         src = PREFS_CC.read_text(encoding="utf-8")
         self.assertRegex(
             src,
-            r'constexpr char kRetiredColoursResetPref\[\] =\s*'
+            r"constexpr char kRetiredColoursResetPref\[\] =\s*"
             r'"boring\.appearance\.retired_colours_reset";',
         )
         self.assertIn(
@@ -319,7 +319,9 @@ class D3UpgradedProfilesStartFresh(unittest.TestCase):
             body,
         )
         # Checked after the unit-test guard and before anything is cleared.
-        self.assertLess(body.index("Not a browser profile"), body.index("kRetiredColoursResetPref"))
+        self.assertLess(
+            body.index("Not a browser profile"), body.index("kRetiredColoursResetPref")
+        )
         self.assertLess(body.index("kRetiredColoursResetPref"), body.index("ClearPref"))
 
     def test_green_gets_the_accent_rows_green_only_over_the_default(self):

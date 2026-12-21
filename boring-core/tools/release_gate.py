@@ -265,8 +265,7 @@ def find_look_dir(
 
 def _stage_uses_headful(plan: StagePlan) -> bool:
     return any(
-        spec.env_overrides.get("BORING_ALLOW_HEADFUL") == "1"
-        for spec in plan.commands
+        spec.env_overrides.get("BORING_ALLOW_HEADFUL") == "1" for spec in plan.commands
     )
 
 
@@ -798,9 +797,7 @@ def main(argv: list[str] | None = None, *, runner=run_command_spec) -> int:
         for lane in wave.lanes:
             pending: list[str] = []
             for stage in lane:
-                if not args.force and is_stage_cached(
-                    state, stage, fingerprint["key"]
-                ):
+                if not args.force and is_stage_cached(state, stage, fingerprint["key"]):
                     with state_lock:
                         print(
                             f"\n[{stage}] CACHED (fingerprint {fingerprint['key'][:12]} unchanged)",

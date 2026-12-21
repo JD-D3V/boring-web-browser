@@ -64,9 +64,7 @@ class ScenariosTest(unittest.TestCase):
             "chrome://password-manager",
         ):
             self.assertIn(url, spec["urls"])
-        self.assertIn(
-            "addPassword", spec["scripts"]["chrome://password-manager"]
-        )
+        self.assertIn("addPassword", spec["scripts"]["chrome://password-manager"])
 
 
 class DwellAndParallelAuditTest(unittest.TestCase):
@@ -76,9 +74,7 @@ class DwellAndParallelAuditTest(unittest.TestCase):
         self.assertEqual(net_audit.scenario_dwell_seconds("pages", 15), 15)
         for strict_name in ("first-run", "idle", "all-off", "opt-out", "google"):
             with self.subTest(strict_name):
-                self.assertEqual(
-                    net_audit.scenario_dwell_seconds(strict_name, 90), 90
-                )
+                self.assertEqual(net_audit.scenario_dwell_seconds(strict_name, 90), 90)
 
     def test_net_audit_remains_strictly_headful(self):
         source = (TOOLS / "net_audit.py").read_text(encoding="utf-8")

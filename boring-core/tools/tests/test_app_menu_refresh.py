@@ -576,10 +576,14 @@ class SmokeWiringTest(unittest.TestCase):
             mock.patch.object(sm, "Browser", return_value=fake_browser),
             mock.patch.object(sm, "frame_window", return_value=99),
             mock.patch.object(sm, "read_menu", return_value=fake_menu) as m_read,
-            mock.patch.object(sm.page_checks, "save_capture", return_value="cap.png") as m_cap,
+            mock.patch.object(
+                sm.page_checks, "save_capture", return_value="cap.png"
+            ) as m_cap,
             mock.patch.object(sm, "check_places", return_value=[]) as m_places,
             mock.patch.object(sm, "press_opens_tab", return_value=None) as m_tab,
-            mock.patch.object(sm, "press_reading_mode", return_value=None) as m_read_mode,
+            mock.patch.object(
+                sm, "press_reading_mode", return_value=None
+            ) as m_read_mode,
             mock.patch.object(sm, "press_forget", return_value=None) as m_forget,
             mock.patch.object(sm, "walk_keys", return_value=([], True)) as m_keys,
             mock.patch.object(sm, "mouse_opens_settings", return_value=None) as m_mouse,

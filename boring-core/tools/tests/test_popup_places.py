@@ -221,11 +221,19 @@ class ColourTest(unittest.TestCase):
         self.assertIn("PaintSatinPopupSurface(", popup_h)
         self.assertIn("CreateTonalChipBackground(", popup_h)
         accounts = read(VIEWS / "toolbar" / "boring_accounts_button.cc")
-        self.assertIn("constexpr int kPanelCorner = boring_ui::kPopupCornerRadius;", accounts)
-        self.assertIn("constexpr int kAddButtonCorner = kAddButtonHeight / 2;", accounts)
-        self.assertIn("boring_ui::CreateTonalChipBackground(owner, -1.0f, 0x18)", accounts)
+        self.assertIn(
+            "constexpr int kPanelCorner = boring_ui::kPopupCornerRadius;", accounts
+        )
+        self.assertIn(
+            "constexpr int kAddButtonCorner = kAddButtonHeight / 2;", accounts
+        )
+        self.assertIn(
+            "boring_ui::CreateTonalChipBackground(owner, -1.0f, 0x18)", accounts
+        )
         self.assertIn("boring_ui::CreateSatinPopupBackground(", accounts)
-        self.assertNotIn("CreateRoundedRectBorder(1, kSmallCorner, kColorBoringEdge)", accounts)
+        self.assertNotIn(
+            "CreateRoundedRectBorder(1, kSmallCorner, kColorBoringEdge)", accounts
+        )
 
 
 def smoke_module():

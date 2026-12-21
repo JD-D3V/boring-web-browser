@@ -134,6 +134,7 @@ class HeadlessDefaultAndCliTest(unittest.TestCase):
             ),
             mock.patch.object(smoke_all.subprocess, "run") as run,
         ):
+
             def side_effect(cmd, **kwargs):
                 name = Path(cmd[1]).name
                 return mock.Mock(
@@ -290,9 +291,7 @@ class ProofCacheTest(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.dict(os.environ, {"BORING_ALLOW_HEADFUL": "1"}),
-            mock.patch.object(
-                smoke_all, "CHECKS", [("colours", "smoke_colours.py")]
-            ),
+            mock.patch.object(smoke_all, "CHECKS", [("colours", "smoke_colours.py")]),
             mock.patch.object(smoke_all.subprocess, "run") as run,
         ):
             out_dir = Path(tmp)
@@ -304,9 +303,7 @@ class ProofCacheTest(unittest.TestCase):
 
             # Headful mode must NOT treat a headless pass of a hybrid check as cached.
             run.reset_mock()
-            self.assertEqual(
-                smoke_all.main(["--out-dir", tmp, "--include-headful"]), 0
-            )
+            self.assertEqual(smoke_all.main(["--out-dir", tmp, "--include-headful"]), 0)
             self.assertEqual(run.call_count, 1)
 
 
@@ -319,7 +316,9 @@ class ImpactMapTest(unittest.TestCase):
             self.assertTrue("prefix" in rule or "glob" in rule, rule)
             self.assertTrue(rule["smokes"], rule)
             for script in rule["smokes"]:
-                self.assertIn(script, known, f"unknown smoke in impact_map.json: {script}")
+                self.assertIn(
+                    script, known, f"unknown smoke in impact_map.json: {script}"
+                )
 
     def test_changed_selection_targets_affected_smokes_and_keeps_sandbox(self):
         impact = smoke_all.load_impact_map()

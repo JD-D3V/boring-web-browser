@@ -353,7 +353,11 @@ class FeatureDefaultsTest(unittest.TestCase):
                 raw.index("flags_ui::PrefServiceFlagsStorage flags_storage("),
             )
             creator = (
-                TREE / "chrome" / "browser" / "metrics" / "chrome_feature_list_creator.cc"
+                TREE
+                / "chrome"
+                / "browser"
+                / "metrics"
+                / "chrome_feature_list_creator.cc"
             ).read_text(encoding="utf-8")
             self.assertLess(
                 creator.index("BoringDisableAlwaysOff(feature_list.get());"),
