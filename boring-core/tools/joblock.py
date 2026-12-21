@@ -30,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import build_config  # noqa: E402
 import ninja_guard  # noqa: E402
 
 # Told apart from the exit code of whatever we ran, so a caller can see
@@ -41,20 +42,12 @@ BUSY_EXIT = 75
 POLL_SECONDS = 5.0
 
 
-DEFAULT_TREE = Path(r"E:\ung-159-58")
+DEFAULT_TREE = build_config.tree_root(use_env=False)
 
 
 def _tree_from_upstream_version() -> Path | None:
     """Read '# tree <path>' from boring-core/UPSTREAM_VERSION if present."""
-    version_file = Path(__file__).resolve().parents[1] / "UPSTREAM_VERSION"
-    if not version_file.is_file():
-        return None
-    for line in version_file.read_text(encoding="utf-8").splitlines():
-        if line.startswith("# tree "):
-            raw = line[len("# tree ") :].strip()
-            if raw:
-                return Path(raw)
-    return None
+    return build_config.recorded_tree()
 
 
 def default_lock_path() -> Path:

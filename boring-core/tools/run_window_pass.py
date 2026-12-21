@@ -50,12 +50,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_BUILD = r"E:\ung-159-58\build\src\out\Default"
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import build_config  # noqa: E402
+
+DEFAULT_BUILD = str(build_config.out_dir())
 DEFAULT_OUT = r"E:\tmp\r4-window-pass"
 DEFAULT_NET_SECONDS = 90
 # The Chromium this pass is for. A later build of the same branch starts with
 # it too; another major does not.
-EXPECT_VERSION = "159.0.8154."
+EXPECT_VERSION = build_config.version_prefix()
 
 # Scripts that parse arguments, so `--help` is safe to run on them. A smoke
 # without argparse would START the test on --help, so none of those are asked.

@@ -191,6 +191,115 @@ class BuildConfigTest(unittest.TestCase):
         self.assertEqual(code, build_config.CONFIG_ERROR)
         self.assertIn("build_config:", stderr.getvalue())
 
+    def test_tree_src_out_and_version_helpers_follow_upstream_and_env(self):
+        # Pure UPSTREAM_VERSION resolution (ignoring process env).
+        self.assertEqual(
+            build_config.recorded_tree(self.upstream), Path(r"E:\ung-159-58")
+        )
+        self.assertEqual(
+            build_config.tree_root(self.upstream, use_env=False),
+            Path(r"E:\ung-159-58"),
+        )
+        self.assertEqual(
+            build_config.src_dir(self.upstream, use_env=False),
+            Path(r"E:\ung-159-58\build\src"),
+        )
+        self.assertEqual(
+            build_config.out_dir(self.upstream, use_env=False),
+            Path(r"E:\ung-159-58\build\src\out\Default"),
+        )
+        self.assertEqual(build_config.chromium_version(self.upstream), "159.0.8154.58")
+        self.assertEqual(build_config.chromium_major(self.upstream), "159")
+        self.assertEqual(build_config.version_prefix(self.upstream), "159.0.8154.")
+
+        # Env precedence: BORING_ROOT -> BORING_SRC -> BORING_OUT (abs or relative).
+        self.assertEqual(
+            build_config.out_dir(self.upstream, env={"BORING_ROOT": r"E:\ung-159-112"}),
+            Path(r"E:\ung-159-112\build\src\out\Default"),
+        )
+        self.assertEqual(
+            build_config.out_dir(
+                self.upstream,
+                env={
+                    "BORING_ROOT": r"E:\ung-159-112",
+                    "BORING_SRC": r"D:\alt\build\src",
+                },
+            ),
+            Path(r"D:\alt\build\src\out\Default"),
+        )
+        self.assertEqual(
+            build_config.out_dir(
+                self.upstream,
+                env={
+                    "BORING_SRC": r"D:\alt\build\src",
+                    "BORING_OUT": r"out\Dev",
+                },
+            ),
+            Path(r"D:\alt\build\src\out\Dev"),
+        )
+        self.assertEqual(
+            build_config.out_dir(
+                self.upstream,
+                env={
+                    "BORING_SRC": r"D:\alt\build\src",
+                    "BORING_OUT": r"F:\custom\out\Release",
+                },
+            ),
+            Path(r"F:\custom\out\Release"),
+        )
+
+        # Missing UPSTREAM_VERSION falls back cleanly without crashing.
+        missing = self.root / "missing-upstream"
+        self.assertIsNone(build_config.recorded_tree(missing))
+        self.assertEqual(
+            build_config.tree_root(missing, use_env=False, fallback=r"E:\ung-fallback"),
+            Path(r"E:\ung-fallback"),
+        )
+
+    def test_tier_b_and_c_tools_use_build_config_without_hardcoded_tree_literals(self):
+        import pristine
+        import prune_worktrees
+        import run_window_pass
+
+        # Active tree must keep getting a versioned pristine store, not legacy .pristine.
+        active_src = str(build_config.src_dir(use_env=False))
+        self.assertNotEqual(pristine.store_for(active_src), pristine.DEFAULT_STORE)
+
+        # run_window_pass and prune_worktrees derive version/port metadata dynamically.
+        self.assertEqual(run_window_pass.EXPECT_VERSION, build_config.version_prefix())
+        active_major = build_config.chromium_major()
+        self.assertIn(f"port/{active_major}", prune_worktrees.DEFAULT_MERGE_TARGETS)
+        self.assertIn(f"port-{active_major}", prune_worktrees.PROTECTED_WORKTREE_NAMES)
+        self.assertIn(f"port/{active_major}", prune_worktrees.PROTECTED_BRANCHES)
+
+        wired_files = [
+            TOOLS / "drive.py",
+            TOOLS / "check_compile.py",
+            TOOLS / "check_package.py",
+            TOOLS / "get_filterlists.py",
+            TOOLS / "icon_map.py",
+            TOOLS / "make_patch.py",
+            TOOLS / "snapshot.py",
+            TOOLS / "smoke_lists.py",
+            TOOLS / "capture_search_menu.py",
+            TOOLS / "rebrand.py",
+            TOOLS / "run_window_pass.py",
+            TOOLS / "prune_worktrees.py",
+            TOOLS / "apply.py",
+            TOOLS / "joblock.py",
+            TOOLS / "release_gate.py",
+            TOOLS / "tests" / "newest_set.py",
+            TOOLS / "tests" / "test_default_browser_prompts.py",
+            TOOLS / "tests" / "test_quick_buttons.py",
+            REPO / "sync-server" / "tools" / "gen_protos.py",
+        ]
+        for path in wired_files:
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(file=path.relative_to(REPO).as_posix()):
+                self.assertIn("build_config", text)
+                self.assertNotIn("ung-159-58", text)
+                self.assertNotIn(r"E:\ung\build\src", text)
+
 
 class WorkflowContractTest(unittest.TestCase):
     def _read_workflow(self, name: str) -> str:

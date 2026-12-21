@@ -8,9 +8,11 @@ import os
 import shutil
 import sys
 
+import build_config
+import pristine
+
 CORE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.environ.get("BORING_SRC", r"E:\ung-159-58\build\src")
-import pristine  # noqa: E402
+SRC = str(build_config.src_dir())
 
 
 def main():

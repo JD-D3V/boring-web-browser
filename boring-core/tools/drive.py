@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.request
 
+import build_config
 import safe_ports
 
 # Every local test server that asks for any free port gets one Chromium will
@@ -30,7 +31,7 @@ import safe_ports
 # port and the page it serves is an ERR_UNSAFE_PORT error page.
 safe_ports.install()
 
-OUT = os.environ.get("BORING_OUT", r"E:\ung-159-58\build\src\out\Default")
+OUT = str(build_config.out_dir())
 CHROME = os.path.join(OUT, "chrome.exe")
 DRIVER = os.path.join(OUT, "chromedriver.exe")
 

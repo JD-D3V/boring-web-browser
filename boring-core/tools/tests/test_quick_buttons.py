@@ -19,7 +19,9 @@ PATCH = patch_file("toolbar-quick-buttons.patch")
 SERIES = CORE / "patches" / "series"
 MENU = CORE / "chromium_src" / "chrome" / "browser" / "ui" / "views" / "toolbar"
 sys.path.insert(0, str(TOOLS))
-os.environ.setdefault("BORING_OUT", r"E:\ung-159-58\build\src\out\Default")
+import build_config  # noqa: E402
+
+os.environ.setdefault("BORING_OUT", str(build_config.out_dir()))
 
 import smoke_quick_buttons as sqb  # noqa: E402
 

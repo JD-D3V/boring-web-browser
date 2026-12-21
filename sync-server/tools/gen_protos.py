@@ -18,12 +18,19 @@ import os
 import subprocess
 import sys
 
-SRC = r"E:\ung\build\src"
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO = os.path.dirname(HERE)
+TOOLS_DIR = os.path.join(REPO, "boring-core", "tools")
+if TOOLS_DIR not in sys.path:
+    sys.path.insert(0, TOOLS_DIR)
+
+import build_config  # noqa: E402
+
+SRC = str(build_config.src_dir())
 PROTOC = os.path.join(SRC, "out", "Default", "protoc.exe")
 PROTO_DIR = "components/sync/protocol"
 GO_PACKAGE = "github.com/JD-D3V/boring-web-browser/sync-server/protocol"
 
-HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_DIR = os.path.join(HERE, "protocol")
 
 

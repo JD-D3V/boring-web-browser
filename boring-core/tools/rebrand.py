@@ -8,22 +8,19 @@ apply.py --restore puts the originals back.
 
 Credit to the Chromium authors is left as it is.
 
-Usage: python rebrand.py [--src E:\\ung\\build\\src]
+Usage: python rebrand.py [--src <build_src>]
 """
 
 import argparse
 import os
 import re
 
-CORE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_SRC = r"E:\ung\build\src"
-# One store per source tree. See pristine.py for why this is not a
-# single shared folder any more.
-import pristine  # noqa: E402
+import build_config
+import pristine
+from product_name import ID, NAME, PUBLISHER
 
-# The name, the publisher and the no-spaces id live in product_name.py,
-# which the packaging reads too.
-from product_name import ID, NAME, PUBLISHER  # noqa: E402
+CORE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_SRC = str(build_config.src_dir())
 
 STRING_FILES = [
     "chrome/app/chromium_strings.grd",

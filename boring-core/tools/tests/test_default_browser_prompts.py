@@ -16,7 +16,9 @@ TOOLS = CORE / "tools"
 PATCH = patch_file("default-browser-prompts-off.patch")
 SERIES = CORE / "patches" / "series"
 sys.path.insert(0, str(TOOLS))
-os.environ.setdefault("BORING_OUT", r"E:\ung-159-58\build\src\out\Default")
+import build_config  # noqa: E402
+
+os.environ.setdefault("BORING_OUT", str(build_config.out_dir()))
 
 PROMPT = "chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt.cc"
 PIN_PREFS = (

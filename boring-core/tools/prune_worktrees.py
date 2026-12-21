@@ -5,10 +5,10 @@ Defaults to --dry-run. Pass --apply to actually remove worktrees.
 Safety invariants:
   - Never removes the primary repo root (e.g. E:\\WEBBrowser), the current
     working tree, locked worktrees, or explicitly protected worktrees
-    (port-158, port-159, pipeline-speedups).
+    (port-<major>, port-<prev>, pipeline-speedups).
   - Never removes a worktree with ANY staged, unstaged, or untracked files.
   - Never removes a worktree whose HEAD is not an ancestor of at least one
-    merge target (default: origin/main, port/158, port/159).
+    merge target (default: origin/main plus active/previous port/<major>).
   - Never uses `git worktree remove --force` or `git branch -D` on unmerged
     refs.
 
@@ -27,17 +27,33 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_MERGE_TARGETS = ("origin/main", "port/158", "port/159")
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import build_config  # noqa: E402
+
+
+def _active_port_majors() -> tuple[int, ...]:
+    """Return previous and active Chromium major milestones from UPSTREAM_VERSION."""
+    try:
+        major = int(build_config.chromium_major())
+    except (build_config.ConfigError, ValueError):
+        return ()
+    return (major - 1, major) if major > 1 else (major,)
+
+
+_PORT_MAJORS = _active_port_majors()
+DEFAULT_MERGE_TARGETS = ("origin/main", *(f"port/{m}" for m in _PORT_MAJORS))
 PROTECTED_WORKTREE_NAMES = frozenset(
-    {"webbrowser", "port-158", "port-159", "pipeline-speedups"}
+    {"webbrowser", "pipeline-speedups", *(f"port-{m}" for m in _PORT_MAJORS)}
 )
 PROTECTED_BRANCHES = frozenset(
     {
         "main",
         "master",
         "gh-pages",
-        "port/158",
-        "port/159",
+        *(f"port/{m}" for m in _PORT_MAJORS),
         "perf/pipeline-speedups",
         "release-4",
     }
@@ -396,7 +412,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if not is_merged_into_any(primary_root, sha_res.stdout.strip(), targets):
                 continue
-            # Safe delete: verified merged into origin/main, port/158, or port/159.
+            # Safe delete: verified merged into one of the configured targets.
             del_res = run_git(["branch", "-D", branch], cwd=primary_root)
             if del_res.returncode == 0:
                 deleted_branches += 1

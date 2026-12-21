@@ -41,10 +41,10 @@ Also checks, beyond the original content/secret/version checks:
     workspace exists, so its presence is never accepted as covering it.
 
 Usage:
-  python check_package.py --zip E:\ung\build\..._windows_x64.zip
-                          [--installer E:\ung\build\..._installer_x64.exe]
-                          [--dir E:\ung\build\src\out\Default]
-                          [--expect-version 151.0.7922.173]
+  python check_package.py --zip <tree>\build\..._windows_x64.zip
+                          [--installer <tree>\build\..._installer_x64.exe]
+                          [--dir <tree>\build\src\out\Default]
+                          [--expect-version <chromium_version>]
 """
 
 import argparse
@@ -61,6 +61,7 @@ import sys
 import tempfile
 import zipfile
 
+import build_config
 from get_filterlists import version_fetched, version_for
 from get_scamlist import count_real_hosts
 
@@ -166,7 +167,7 @@ DICTIONARY_PATTERN = "Dictionaries/en-US-*.bdic"
 
 def tree_dictionary(out=None):
     """Dictionaries/en-US-<version>.bdic, as the tree beside out names it."""
-    out = out or os.environ.get("BORING_OUT", r"E:\ung-159-58\build\src\out\Default")
+    out = out or str(build_config.out_dir())
     table = os.path.join(
         out, "..", "..", "components", "spellcheck", "common", "spellcheck_common.cc"
     )

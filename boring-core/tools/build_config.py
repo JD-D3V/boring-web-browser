@@ -19,14 +19,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 HERE = Path(__file__).resolve().parent
 CORE = HERE.parent
 DEFAULT_UPSTREAM_VERSION = CORE / "UPSTREAM_VERSION"
 DEFAULT_RELEASE_HEADER = CORE / "components" / "boring" / "core" / "boring_release.h"
+DEFAULT_FALLBACK_TREE = r"E:\ung-159-58"
 
 CONFIG_ERROR = 2
 
@@ -124,6 +127,93 @@ def join_tree(tree: str, *parts: str) -> str:
     if WIN_DRIVE_RE.match(tree):
         return str(PureWindowsPath(tree, *parts))
     return str(PurePosixPath(tree, *parts))
+
+
+def recorded_tree(upstream_version: Path = DEFAULT_UPSTREAM_VERSION) -> Path | None:
+    """Return the '# tree <path>' recorded in UPSTREAM_VERSION, or None."""
+    if not upstream_version.is_file():
+        return None
+    for raw in upstream_version.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.startswith(TREE_PREFIX):
+            candidate = line[len(TREE_PREFIX) :].strip()
+            if candidate:
+                return Path(candidate)
+    return None
+
+
+def tree_root(
+    upstream_version: Path = DEFAULT_UPSTREAM_VERSION,
+    *,
+    use_env: bool = True,
+    env: Mapping[str, str] | None = None,
+    fallback: str | Path = DEFAULT_FALLBACK_TREE,
+) -> Path:
+    """Resolve the active Chromium build tree root (e.g. E:\\ung-159-58)."""
+    if use_env:
+        active_env = os.environ if env is None else env
+        from_root = active_env.get("BORING_ROOT", "").strip()
+        if from_root:
+            return Path(from_root)
+    return recorded_tree(upstream_version) or Path(fallback)
+
+
+def src_dir(
+    upstream_version: Path = DEFAULT_UPSTREAM_VERSION,
+    *,
+    use_env: bool = True,
+    env: Mapping[str, str] | None = None,
+    fallback: str | Path = DEFAULT_FALLBACK_TREE,
+) -> Path:
+    """Resolve the active Chromium source directory (<tree>\\build\\src)."""
+    if use_env:
+        active_env = os.environ if env is None else env
+        from_src = active_env.get("BORING_SRC", "").strip()
+        if from_src:
+            return Path(from_src)
+    root = tree_root(upstream_version, use_env=use_env, env=env, fallback=fallback)
+    return Path(join_tree(str(root), "build", "src"))
+
+
+def out_dir(
+    upstream_version: Path = DEFAULT_UPSTREAM_VERSION,
+    *,
+    use_env: bool = True,
+    env: Mapping[str, str] | None = None,
+    fallback: str | Path = DEFAULT_FALLBACK_TREE,
+) -> Path:
+    """Resolve the active Chromium build output directory (<src>\\out\\Default)."""
+    if use_env:
+        active_env = os.environ if env is None else env
+        from_out = active_env.get("BORING_OUT", "").strip()
+        if from_out:
+            candidate = Path(from_out)
+            if candidate.is_absolute() or WIN_DRIVE_RE.match(from_out):
+                return candidate
+            base_src = src_dir(
+                upstream_version, use_env=True, env=active_env, fallback=fallback
+            )
+            return Path(join_tree(str(base_src), from_out))
+    base_src = src_dir(upstream_version, use_env=use_env, env=env, fallback=fallback)
+    return Path(join_tree(str(base_src), "out", "Default"))
+
+
+def chromium_version(upstream_version: Path = DEFAULT_UPSTREAM_VERSION) -> str:
+    """Return the tracked Chromium version (e.g. '159.0.8154.58')."""
+    _, chromium, _, _ = parse_upstream_version(upstream_version)
+    return chromium
+
+
+def chromium_major(upstream_version: Path = DEFAULT_UPSTREAM_VERSION) -> str:
+    """Return the tracked Chromium major milestone string (e.g. '159')."""
+    _, _, major, _ = parse_upstream_version(upstream_version)
+    return major
+
+
+def version_prefix(upstream_version: Path = DEFAULT_UPSTREAM_VERSION) -> str:
+    """Return the tracked MAJOR.MINOR.BUILD. prefix (e.g. '159.0.8154.')."""
+    parts = chromium_version(upstream_version).split(".")
+    return ".".join(parts[:3]) + "."
 
 
 def resolve_config(

@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 
+import build_config
 import get_scamlist
 import pristine
 from rebrand import STRING_FILES, rebrand
@@ -30,19 +31,11 @@ CORE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _default_tree_root():
-    """Tree root recorded on '# tree ' in UPSTREAM_VERSION, else E:\\ung-159-58."""
-    version_path = os.path.join(CORE, "UPSTREAM_VERSION")
-    if os.path.exists(version_path):
-        with open(version_path, encoding="utf-8") as f:
-            for line in f:
-                if line.startswith("# tree "):
-                    tree = line[len("# tree ") :].strip()
-                    if tree:
-                        return tree
-    return r"E:\ung-159-58"
+    """Tree root recorded on '# tree ' in UPSTREAM_VERSION."""
+    return str(build_config.tree_root(use_env=False))
 
 
-DEFAULT_SRC = os.path.join(_default_tree_root(), "build", "src")
+DEFAULT_SRC = str(build_config.src_dir(use_env=False))
 # Originals of every Chromium file we replace, so --restore can put the
 # tree back. One store per source tree: a copy saved from Chromium 151
 # is not what a 153 tree wants back, and restoring the wrong one looks

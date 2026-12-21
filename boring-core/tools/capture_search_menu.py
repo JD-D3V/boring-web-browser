@@ -29,6 +29,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
+import build_config
 from capture_native import (
     BITMAPINFOHEADER,
     ENUMPROC,
@@ -193,10 +194,7 @@ def main():
     size = tuple(int(v) for v in args.size.lower().split("x"))
     binary = os.environ.get(
         "BORING_CHROME",
-        os.path.join(
-            os.environ.get("BORING_OUT", r"E:\ung-159-58\build\src\out\Default"),
-            "chrome.exe",
-        ),
+        os.path.join(str(build_config.out_dir()), "chrome.exe"),
     )
     results = [run(theme, out, size, binary) for theme in ("light", "dark")]
     return 0 if all(results) else 1

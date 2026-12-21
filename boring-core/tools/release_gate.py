@@ -18,7 +18,7 @@ fingerprint is unchanged, unless --force is passed.
 
 Usage:
   python release_gate.py --dry-run
-  python release_gate.py --tree E:\ung-159-58 --out-dir out\Default --stage all
+  python release_gate.py --tree <tree> --out-dir out\Default --stage all
   python release_gate.py --stage unit --stage headless
   python release_gate.py --stage package --force
 """
@@ -43,11 +43,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CORE = HERE.parent
 REPO = CORE.parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import build_config  # noqa: E402
 
 STAGES = ("unit", "headless", "window", "net", "look", "package")
 FINGERPRINT_BINARIES = ("chrome.exe", "chrome.dll", "boring_adblock.dll")
 STATE_FILENAME = "release-gate-state.json"
-DEFAULT_TREE = Path(r"E:\ung-159-58")
+DEFAULT_TREE = build_config.tree_root(use_env=False)
 DEFAULT_JOBS = min(12, os.cpu_count() or 12)
 DEFAULT_HEADLESS_JOBS = 8
 DEFAULT_NET_JOBS = 8
@@ -77,14 +81,7 @@ class Wave:
 
 def default_tree_root() -> Path:
     """Tree root recorded on '# tree ' in boring-core/UPSTREAM_VERSION."""
-    version_file = CORE / "UPSTREAM_VERSION"
-    if version_file.is_file():
-        for line in version_file.read_text(encoding="utf-8").splitlines():
-            if line.startswith("# tree "):
-                raw = line[len("# tree ") :].strip()
-                if raw:
-                    return Path(raw)
-    return DEFAULT_TREE
+    return build_config.tree_root(use_env=False)
 
 
 def resolve_out_dir(tree: Path, out_dir: str | None = None) -> Path:
@@ -616,7 +613,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--tree",
         default=None,
-        help="Chromium build tree root (defaults to UPSTREAM_VERSION '# tree' or E:\\ung-159-58)",
+        help="Chromium build tree root (defaults to UPSTREAM_VERSION '# tree')",
     )
     ap.add_argument(
         "--out-dir",

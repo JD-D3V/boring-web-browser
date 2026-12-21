@@ -23,13 +23,14 @@ import subprocess
 import sys
 import tempfile
 
+import build_config
 import pristine
 import svg_to_icon
 
 CORE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(CORE)
 ICONS_SVG = os.path.join(REPO, "design", "v7", "icons-dotted", "icons.svg")
-DEFAULT_TREE = r"E:\ung-159-58\build\src"
+DEFAULT_TREE = str(build_config.src_dir())
 SEARCH_ROOTS = ("chrome", "components", "ui")
 REFERENCE_SIZE_DIP = 48
 SKIP_DIRS = {"out", "third_party", "node_modules", "test", "tests"}
