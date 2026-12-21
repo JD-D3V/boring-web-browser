@@ -1,0 +1,14 @@
+# Copyright 2026 boring. BSD style license.
+
+# Patch-free Workspace state model and deterministic JSON persistence store
+# ready for Side Rail / Shelf integration.
+# Pure standard C++20 with no Chromium headers so tools/tests/workspaces_probe.cc
+# compiles and exercises the exact production code directly.
+static_library("workspaces") {
+  sources = [
+    "workspace_model.cc",
+    "workspace_model.h",
+    "workspace_store.cc",
+    "workspace_store.h",
+  ]
+}

@@ -1,0 +1,11 @@
+# Copyright 2026 boring. BSD style license.
+
+# Safe, explicit-consent Widevine/DRM fallback helper for Windows.
+# Pure standard C++20 with no Chromium headers so tools/tests/drm_handoff_probe.cc
+# compiles and exercises the exact production code directly.
+static_library("drm_handoff") {
+  sources = [
+    "drm_handoff.cc",
+    "drm_handoff.h",
+  ]
+}
