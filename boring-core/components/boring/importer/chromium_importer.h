@@ -11,8 +11,9 @@
 #include "base/files/scoped_temp_dir.h"
 #include "chrome/utility/importer/importer.h"
 
-// Imports bookmarks, history and search engines from one Google Chrome
-// or Microsoft Edge profile folder, found by chromium_profiles.cc.
+// Imports bookmarks, history and search engines from one Chromium-based
+// browser profile folder (Chrome, Edge, Brave, Vivaldi, Opera, Opera GX or
+// Chromium), found by chromium_profiles.cc.
 //
 // This file is built into //chrome/utility, next to Chromium's own
 // importers, because it is one of them: it runs in the profile import

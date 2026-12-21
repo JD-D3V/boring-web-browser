@@ -11,6 +11,10 @@ static_library("folder_copy") {
     "folder_copy_settings.h",
     "folder_picker.cc",
     "folder_picker.h",
+    "folder_sync_crypto.cc",
+    "folder_sync_crypto.h",
+    "folder_sync_merge.cc",
+    "folder_sync_merge.h",
   ]
   deps = [
     "//base",
@@ -25,6 +29,8 @@ static_library("folder_copy") {
     "//components/prefs",
     "//components/user_data_importer/common",
     "//content/public/browser",
+    "//crypto",
+    "//third_party/boringssl",
     "//ui/shell_dialogs",
     "//url",
   ]

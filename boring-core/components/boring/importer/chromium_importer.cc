@@ -148,6 +148,24 @@ void ReadBookmarksFile(
       }
     }
   }
+  // Opera keeps user bookmark folders under roots.custom_root (userRoot and
+  // unsorted). Skip roots.custom_root.trash so deleted items stay deleted.
+  if (const base::DictValue* custom_root = roots->FindDict("custom_root")) {
+    for (const char* key : {"userRoot", "unsorted"}) {
+      const base::DictValue* folder = custom_root->FindDict(key);
+      const base::ListValue* children =
+          folder ? folder->FindList("children") : nullptr;
+      if (!children) {
+        continue;
+      }
+      std::vector<std::u16string> path;
+      for (const base::Value& child : *children) {
+        if (child.is_dict()) {
+          ReadBookmarkNode(child.GetDict(), /*in_toolbar=*/false, &path, out);
+        }
+      }
+    }
+  }
 }
 
 // Copies |from| to |to| while the other browser may have it open. It

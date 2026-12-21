@@ -10,14 +10,16 @@
 
 namespace boring {
 
-// Google Chrome and today's Microsoft Edge keep their data the same way:
-// a "User Data" folder with a Local State file that names each profile,
-// and one folder per profile holding Bookmarks (JSON), History (SQLite)
-// and Web Data (SQLite, where the search engines live). Chromium's own
-// import dialog knows neither, so this finds them for it.
+// Chromium-based browsers (Google Chrome, Microsoft Edge, Brave, Vivaldi,
+// Opera, Opera GX and Chromium) store their data in the same format:
+// Bookmarks (JSON), History (SQLite) and Web Data (SQLite, where search
+// engines live). Most keep one folder per profile inside "User Data" indexed
+// by Local State; Opera and Opera GX also support single-profile root folders
+// under %APPDATA%. Chromium's own import dialog knows none of them, so this
+// finds them for it.
 //
-// Passwords and cookies are never offered. Chrome encrypts them with a
-// key only Chrome itself can unlock, so another browser cannot read them.
+// Passwords and cookies are never offered. Each browser encrypts them with a
+// key only that browser can unlock, so another browser cannot read them.
 
 // The files read from each profile folder.
 inline constexpr base::FilePath::CharType kChromiumBookmarksFile[] =
@@ -31,9 +33,9 @@ inline constexpr base::FilePath::CharType kChromiumHistoryFile[] =
 inline constexpr base::FilePath::CharType kChromiumWebDataFile[] =
     FILE_PATH_LITERAL("Web Data");
 
-// Adds one entry per Chrome or Edge profile found on this computer, for
-// the import dialog. Blocks on the disk: call it where blocking is
-// allowed.
+// Adds one entry per supported Chromium-based browser profile found on this
+// computer, for the import dialog. Blocks on the disk: call it where blocking
+// is allowed.
 void DetectChromiumProfiles(
     std::vector<user_data_importer::SourceProfile>* profiles);
 
