@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: JD-D3V.BoringBrowser
+PackageVersion: 159.0.8154.58.1
+InstallerType: exe
+# Per-user install to %LOCALAPPDATA%\BoringBrowser, no admin rights.
+Scope: user
+# Chromium's installer has no window of its own: it always installs
+# quietly. The switch only stops it opening the browser at the end.
+InstallModes:
+- silent
+- silentWithProgress
+InstallerSwitches:
+  Silent: --do-not-launch-chrome
+  SilentWithProgress: --do-not-launch-chrome
+# setup.exe exit codes, chrome/installer/util/util_constants.h.
+ExpectedReturnCodes:
+- InstallerReturnCode: 3
+  ReturnResponse: alreadyInstalled
+- InstallerReturnCode: 4
+  ReturnResponse: downgrade
+- InstallerReturnCode: 9
+  ReturnResponse: systemNotSupported
+UpgradeBehavior: install
+# The uninstall key: HKCU\Software\Microsoft\Windows\CurrentVersion\
+# Uninstall\BoringBrowser.
+ProductCode: BoringBrowser
+AppsAndFeaturesEntries:
+- DisplayName: Boring Browser
+  Publisher: JD
+  # The uninstall entry carries Chromium's version, without our release
+  # number.
+  DisplayVersion: 159.0.8154.58
+  ProductCode: BoringBrowser
+ReleaseDate: 2026-12-18
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/JD-D3V/boring-web-browser/releases/download/v159.0.8154.58.1/BoringBrowser_159.0.8154.58.1_installer_x64.exe
+  # Hash of the Release 5 installer from README.md / SHA256SUMS.txt.
+  # Refill for new releases with boring-core/tools/make_winget.py.
+  InstallerSha256: 4F13BD6091984EBB7843AA9222591C1B60BAB0F65B67E0AEAF6983E36F7C37F0
+ManifestType: installer
+ManifestVersion: 1.28.0

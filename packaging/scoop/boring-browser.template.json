@@ -1,0 +1,48 @@
+{
+    "$schema": "https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json",
+    "version": "__VERSION__",
+    "description": "A plain, private Windows browser built on ungoogled-chromium, with ad and tracker blocking on by default.",
+    "homepage": "https://jd-d3v.github.io/boring-web-browser/",
+    "license": {
+        "identifier": "MIT AND BSD-3-Clause",
+        "url": "https://github.com/JD-D3V/boring-web-browser/blob/main/LICENSE"
+    },
+    "notes": [
+        "The portable zip does not auto-update itself; run 'scoop update boring-browser' to upgrade.",
+        "Profile data is stored in %LOCALAPPDATA%\\BoringBrowser\\User Data and survives Scoop upgrades.",
+        "Release binaries are not Authenticode code signed yet; verify SHA256SUMS.txt on GitHub Releases."
+    ],
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/JD-D3V/boring-web-browser/releases/download/v__VERSION__/BoringBrowser___VERSION___windows_x64.zip",
+            "hash": "__SHA256__",
+            "extract_dir": "BoringBrowser___VERSION___windows_x64"
+        }
+    },
+    "bin": [
+        [
+            "chrome.exe",
+            "boring-browser"
+        ]
+    ],
+    "shortcuts": [
+        [
+            "chrome.exe",
+            "Boring Browser"
+        ]
+    ],
+    "checkver": {
+        "github": "https://github.com/JD-D3V/boring-web-browser"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/JD-D3V/boring-web-browser/releases/download/v$version/BoringBrowser_$version_windows_x64.zip",
+                "extract_dir": "BoringBrowser_$version_windows_x64",
+                "hash": {
+                    "url": "$baseurl/SHA256SUMS.txt"
+                }
+            }
+        }
+    }
+}

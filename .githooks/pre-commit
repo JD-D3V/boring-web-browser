@@ -49,6 +49,7 @@ BLOCKED_ROOT_PREFIXES = (
 
 ALLOWED_MARKDOWN_EXACT = {
     "readme.md",
+    "security.md",
     "boring-core/branding/branding.md",
 }
 ALLOWED_MARKDOWN_PREFIXES = (
@@ -208,8 +209,8 @@ def check_blocked_paths(entries: list[tuple[str, str, str]]) -> list[str]:
         ):
             errors.append(
                 f"Blocked local-only markdown file staged: {path} "
-                "(only README.md, docs/portfolio/**, docs/download/**, "
-                "and boring-core/branding/BRANDING.md publish)"
+                "(only README.md, SECURITY.md, docs/portfolio/**, "
+                "docs/download/**, and boring-core/branding/BRANDING.md publish)"
             )
     return errors
 

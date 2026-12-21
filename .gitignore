@@ -50,9 +50,10 @@ secrets*
 /artifacts/
 
 # Local notes and working docs, deliberately kept off the published repo.
-# The readme and the docs/portfolio pages are the only markdown that ships.
+# Only the root README/SECURITY docs, docs/portfolio pages, and branding notice ship.
 *.md
 !/README.md
+!/SECURITY.md
 !/docs/portfolio/
 !/docs/portfolio/**
 # The artwork's licence and provenance. This one ships because a
