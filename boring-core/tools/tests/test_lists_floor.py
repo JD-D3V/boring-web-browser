@@ -180,12 +180,21 @@ class Rules(unittest.TestCase):
 
     def test_nothing_is_asked_for_while_the_lists_are_fresh(self):
         self.assertFalse(self.time_to_check(0, 0, None))
-        self.assertFalse(self.time_to_check(6.9, 6.9, None))
-        # The older of the two decides, and a missing one is the oldest.
+        # Filter lists stay fresh for a week; scamlist refreshes daily.
+        self.assertFalse(self.time_to_check(6.9, 0.99, None))
+        self.assertFalse(self.time_to_check(0, 0.99, None))
+        # A scam list one day old triggers a check even while filters are fresh.
+        self.assertTrue(self.time_to_check(0, 1, None))
+        self.assertTrue(self.time_to_check(6.9, 1, None))
         self.assertTrue(self.time_to_check(0, 7, None))
+        # Filter lists seven days old trigger a check even while scam is fresh.
         self.assertTrue(self.time_to_check(7, 0, None))
+        # Missing either list triggers a check immediately.
         self.assertTrue(self.time_to_check(None, 0, None))
         self.assertTrue(self.time_to_check(0, None, None))
+        # Daily scam checks still obey the 24h interval after a check.
+        self.assertFalse(self.time_to_check(0, 1.5, 0.5))
+        self.assertTrue(self.time_to_check(0, 1.5, 1))
 
     def test_after_that_once_a_day(self):
         self.assertFalse(self.time_to_check(30, 30, 0))

@@ -229,6 +229,7 @@ std::vector<BoringPassportBubble::Row> BoringPassportBubble::MakeRows(
   const bool same_page = helper->FactsAreFor(url_);
   boring::passport::FactInputs in;
   in.lookalike = same_page && facts.lookalike;
+  in.punycode_spoof = same_page && facts.punycode_spoof;
   in.asks_card = same_page && facts.asks_card;
   in.connection_private = ConnectionPrivate(contents);
   in.saved_password = same_page && facts.saved_password;
@@ -258,11 +259,11 @@ std::vector<BoringPassportBubble::Row> BoringPassportBubble::MakeRows(
         break;
       }
       case Fact::kTwin:
-        // From the person's own site engagement or our brand list, shown
-        // with the same IDN rules as the omnibox.
+        // From the person's own site engagement, Chromium's lookalike checks,
+        // or our brand list, shown with the same IDN rules as the omnibox.
         row.text = boring::passport::TwinFact(
             url_formatter::IDNToUnicode(facts.lookalike_of),
-            facts.lookalike_used_site);
+            facts.lookalike_used_site, same_page && facts.punycode_spoof);
         row.color = "warnDot";
         break;
       case Fact::kCard:

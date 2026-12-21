@@ -37,6 +37,8 @@ static_library("scam") {
   ]
   deps = [
     "//base",
+    "//chrome/browser/lookalikes",
+    "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/color:color_headers",
     "//components/boring/adblock:browser",
     "//components/boring/core",

@@ -52,7 +52,7 @@ int main() {
       ChipInputs c;
       in >> c.eligible >> c.blocked_page >> c.scam_listed >> c.chromium_text >>
           c.marked_known >> c.days_before_today >> c.lookalike >> c.pending >>
-          c.held_warning >> c.scam_list_failed;
+          c.held_warning >> c.scam_list_failed >> c.punycode_spoof;
       const Chip chip = op == "chip" ? DecideChip(c) : DecideLayout(c);
       std::cout << static_cast<int>(chip) << "|" << Narrow(ChipText(chip))
                 << "|" << Narrow(Verdict(chip)) << "|";
@@ -69,9 +69,16 @@ int main() {
                 << "\n";
     } else if (op == "twin") {
       std::string domain;
-      int used;
-      in >> domain >> used;
-      std::cout << Narrow(TwinFact(Widen(domain), used != 0)) << "\n";
+      int used = 0;
+      int punycode = 0;
+      in >> domain >> used >> punycode;
+      if (domain == "-") {
+        domain.clear();
+      }
+      std::cout << Narrow(TwinFact(Widen(domain), used != 0, punycode != 0))
+                << "\n";
+    } else if (op == "punycode") {
+      std::cout << Narrow(PunycodeFact()) << "\n";
     } else if (op == "footer") {
       uint32_t a, t, c, s, p;
       in >> a >> t >> c >> s >> p;
@@ -80,7 +87,7 @@ int main() {
       int layout;
       FactInputs f;
       in >> layout >> f.lookalike >> f.asks_card >> f.connection_private >>
-          f.saved_password >> f.registry;
+          f.saved_password >> f.registry >> f.punycode_spoof;
       for (Fact fact : FactsFor(static_cast<Chip>(layout), f)) {
         std::cout << FactName(fact) << ";";
       }

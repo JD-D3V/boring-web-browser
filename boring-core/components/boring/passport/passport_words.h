@@ -46,6 +46,9 @@ struct ChipInputs {
   int days_before_today = 0;
   // The name looks like a site the person uses, or a well known one.
   bool lookalike = false;
+  // The address fell back to punycode because its characters failed IDN spoof
+  // checks or matched a top site.
+  bool punycode_spoof = false;
   // This tab already showed "New to you" for this site, and the answers for
   // a newer page of the same site are still on their way: the warning
   // stays meanwhile. Known site and Blocked are never held over this way.
@@ -126,6 +129,7 @@ enum class Fact {
 
 struct FactInputs {
   bool lookalike = false;
+  bool punycode_spoof = false;
   bool asks_card = false;
   bool connection_private = false;
   bool saved_password = false;
@@ -153,8 +157,15 @@ std::u16string VisitsFact(int visits_before,
                           const std::u16string& month_name);
 
 // `used_site`: the match is a site the person uses (site engagement), not
-// a well known brand.
+// a well known brand. When `domain` is empty (failed IDN spoof checks without
+// one matched target), returns PunycodeFact().
 std::u16string TwinFact(const std::u16string& domain, bool used_site);
+// Same as above, adding an offline punycode spoof cue when `punycode_spoof` is
+// true (the address fell back to punycode).
+std::u16string TwinFact(const std::u16string& domain,
+                        bool used_site,
+                        bool punycode_spoof);
+std::u16string PunycodeFact();
 std::u16string CardFact();
 std::u16string ScamListFact();
 std::u16string ConnectionFact(bool connection_private);

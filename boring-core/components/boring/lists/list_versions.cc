@@ -12,11 +12,12 @@ constexpr int64_t kSecondsPerDay = 24 * 60 * 60;
 
 constexpr int kMaxDaysAhead = 366;
 
-// While the lists in use are younger than this, nothing is asked for at
-// all, so a browser installed this week never says a word.
-constexpr int64_t kFreshEnough = 7 * kSecondsPerDay;
+// Filter lists change slowly, so a fresh install stays quiet about them for a
+// week. Phishing hosts churn by the hour, so the scam list refreshes daily.
+constexpr int64_t kFiltersFreshEnough = 7 * kSecondsPerDay;
+constexpr int64_t kScamFreshEnough = kSecondsPerDay;
 
-// Once they are old enough to be worth replacing, look this often.
+// Once either list is old enough to be worth replacing, look this often.
 constexpr int64_t kCheckInterval = kSecondsPerDay;
 
 // True for a time in the past that is less than `within` seconds away.
@@ -71,8 +72,8 @@ bool IsTimeToCheck(std::optional<int64_t> filters_at,
                    std::optional<int64_t> scam_at,
                    std::optional<int64_t> checked_at,
                    int64_t now) {
-  const bool fresh = IsWithin(filters_at, now, kFreshEnough) &&
-                     IsWithin(scam_at, now, kFreshEnough);
+  const bool fresh = IsWithin(filters_at, now, kFiltersFreshEnough) &&
+                     IsWithin(scam_at, now, kScamFreshEnough);
   return !fresh && !IsWithin(checked_at, now, kCheckInterval);
 }
 

@@ -819,9 +819,13 @@ class SubdomainCopiesInTheBrowser(unittest.TestCase):
     """Ledger 18: the warning, the click-through, Forget and the Passport all
     speak about the site, not about the name in front of it."""
 
-    def test_the_early_outs_come_before_every_rule(self):
+    def _find_lookalike_body(self):
         cc = source(SCAM, "lookalike_navigation_throttle.cc")
-        find = cc.split("FindLookalike(const GURL& url) {", 1)[1].split("\n}\n", 1)[0]
+        after = cc.split("std::optional<Lookalike> FindLookalike(", 1)[1]
+        return after.split(") {", 1)[1].split("\n}\n", 1)[0]
+
+    def test_the_early_outs_come_before_every_rule(self):
+        find = self._find_lookalike_body()
         first_rule = find.index("GetMatchingDomain(")
         for early in (
             "HostStringIsLocalhost(host)",
@@ -863,18 +867,17 @@ class SubdomainCopiesInTheBrowser(unittest.TestCase):
         """rnetamask.eth.limo: the suffix list leaves no registrable name, and
         a fallback of the throttle's own ("eth.limo") let every other name on
         the platform through, with nothing for Forget this site to find."""
-        cc = source(SCAM, "lookalike_navigation_throttle.cc")
-        find = cc.split("FindLookalike(const GURL& url) {", 1)[1].split("\n}\n", 1)[0]
+        find = self._find_lookalike_body()
         self.assertEqual(
             re.findall(r"std::string site\b.*", find),
             ["std::string site = GetBlockingSite(url);"],
         )
         # Every answer carries it, and no other name of the host.
         answers = re.findall(r"return Lookalike\{(\w+),", find)
-        self.assertEqual(answers, ["site"] * 3)
+        self.assertEqual(answers, ["site"] * 4)
         # The platform's public name is asked about only, never handed on.
         self.assertEqual(
-            len(re.findall(r"\bpublic_domain\b", find)), 3, "a new use of public_domain"
+            len(re.findall(r"\bpublic_domain\b", find)), 5, "a new use of public_domain"
         )
         # Forget this site and the Passport's own question ask for the same.
         views = os.path.join(CORE, "chromium_src", "chrome", "browser", "ui", "views")
@@ -899,6 +902,19 @@ class SubdomainCopiesInTheBrowser(unittest.TestCase):
         self.assertIn("is_site_or_under(value.GetString())", fn)
         # An empty site would match nothing and "." + "" anything with a dot.
         self.assertLess(fn.index("site.empty()"), fn.index("ends_with"))
+
+    def test_throttle_wires_profile_engaged_sites_and_private_registry_idn(self):
+        cc = source(SCAM, "lookalike_navigation_throttle.cc")
+        self.assertIn("LookalikeUrlServiceFactory::GetForProfile(profile)", cc)
+        self.assertIn("service->GetLatestEngagedSites()", cc)
+        self.assertIn("LookalikeUrlMatchType::kSkeletonMatchSiteEngagement", cc)
+        # Excludes same eTLD+1 before GetMatchingDomain so Chromium's DCHECK_NE
+        # never triggers and an already-engaged site never blocks itself.
+        self.assertIn("engaged.domain_and_registry == info.domain_and_registry", cc)
+        # Private-registry IDN spoof check runs when site != public_domain.
+        self.assertIn("site != public_domain", cc)
+        self.assertIn("UnsafeIDNToUnicodeWithDetails(site)", cc)
+        self.assertIn("ShouldBlockBySpoofCheckResult(tenant_info)", cc)
 
     def test_the_passport_asks_the_same_rule(self):
         cc = source(

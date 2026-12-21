@@ -44,10 +44,11 @@ Chip DecideChip(const ChipInputs& in) {
     return in.held_warning && !in.marked_known ? Chip::kNewToYou
                                                : Chip::kNone;
   }
-  if (in.marked_known || (in.days_before_today >= 2 && !in.lookalike)) {
+  const bool name_warning = in.lookalike || in.punycode_spoof;
+  if (in.marked_known || (in.days_before_today >= 2 && !name_warning)) {
     return in.scam_list_failed ? Chip::kNone : Chip::kKnown;
   }
-  if (in.days_before_today == 1 && !in.lookalike) {
+  if (in.days_before_today == 1 && !name_warning) {
     return Chip::kNone;
   }
   return Chip::kNewToYou;
@@ -146,7 +147,7 @@ std::vector<Fact> FactsFor(Chip layout, const FactInputs& in) {
     case Chip::kKnown:
       // A look-alike the person marked as known keeps its true facts.
       facts.push_back(Fact::kVisits);
-      if (in.lookalike) {
+      if (in.lookalike || in.punycode_spoof) {
         facts.push_back(Fact::kTwin);
       }
       facts.push_back(Fact::kConnection);
@@ -160,7 +161,7 @@ std::vector<Fact> FactsFor(Chip layout, const FactInputs& in) {
         facts.push_back(Fact::kScamList);
       }
       facts.push_back(Fact::kVisits);
-      if (in.lookalike) {
+      if (in.lookalike || in.punycode_spoof) {
         facts.push_back(Fact::kTwin);
       }
       // A known shop asking for a card is normal; here it is a warning.
@@ -218,10 +219,28 @@ std::u16string VisitsFact(int visits_before,
   return text + u".";
 }
 
+std::u16string PunycodeFact() {
+  return u"This address is shown in punycode because its characters can mimic "
+         u"another site.";
+}
+
 std::u16string TwinFact(const std::u16string& domain, bool used_site) {
-  return u"It looks like " + domain +
-         (used_site ? u", a site you use, but it is not the same."
-                    : u", but it is not the same.");
+  return TwinFact(domain, used_site, /*punycode_spoof=*/false);
+}
+
+std::u16string TwinFact(const std::u16string& domain,
+                        bool used_site,
+                        bool punycode_spoof) {
+  if (domain.empty()) {
+    return PunycodeFact();
+  }
+  std::u16string text = u"It looks like " + domain +
+                        (used_site ? u", a site you use, but it is not the same."
+                                   : u", but it is not the same.");
+  if (punycode_spoof) {
+    text += u" Shown in punycode because its characters can mimic another site.";
+  }
+  return text;
 }
 
 std::u16string CardFact() {

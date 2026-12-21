@@ -37,10 +37,11 @@ def inputs(
     pending=0,
     held=0,
     failed=0,
+    punycode=0,
 ):
     return (
         f"{eligible} {blocked} {scam} {text} {marked} {visited} {lookalike} {pending}"
-        f" {held} {failed}"
+        f" {held} {failed} {punycode}"
     )
 
 
@@ -236,6 +237,14 @@ class PassportWordsTest(unittest.TestCase):
         self.assertEqual(self.chip(visited=2, lookalike=1)[0], NEW)
         self.assertEqual(self.chip(visited=2, lookalike=1, marked=1)[0], KNOWN)
 
+    def test_punycode_spoof_is_new_even_with_history_unless_marked(self):
+        self.assertEqual(self.chip(visited=0, punycode=1)[0], NEW)
+        self.assertEqual(self.chip(visited=1, punycode=1)[0], NEW)
+        self.assertEqual(self.chip(visited=2, punycode=1)[0], NEW)
+        self.assertEqual(self.chip(visited=2, punycode=1, marked=1)[0], KNOWN)
+        self.assertEqual(self.chip(visited=2, punycode=1, scam=1)[0], SCAM)
+        self.assertEqual(self.chip(visited=2, punycode=1, blocked=1)[0], BLOCKED)
+
     def test_pending_answers_show_no_soft_chip(self):
         # History is in, the look-alike answer is not: never "Known site".
         self.assertEqual(self.chip(visited=2, pending=1)[0], NONE)
@@ -272,17 +281,39 @@ class PassportWordsTest(unittest.TestCase):
         self.assertEqual(floor, "You have visited this site 2 times since May.")
 
     def test_twin_and_connection_words(self):
-        used, brand, priv, not_priv = self.ask(
-            "twin royalpost.example 1",
-            "twin paypal.com 0",
-            "connection 1",
-            "connection 0",
+        used, brand, puny_only, empty_domain, puny_brand, puny_used, priv, not_priv = (
+            self.ask(
+                "twin royalpost.example 1",
+                "twin paypal.com 0",
+                "punycode",
+                "twin - 0 0",
+                "twin apple.com 0 1",
+                "twin royalpost.example 1 1",
+                "connection 1",
+                "connection 0",
+            )
         )
         self.assertEqual(
             used,
             "It looks like royalpost.example, a site you use, but it is not the same.",
         )
         self.assertEqual(brand, "It looks like paypal.com, but it is not the same.")
+        self.assertEqual(
+            puny_only,
+            "This address is shown in punycode because its characters can mimic "
+            "another site.",
+        )
+        self.assertEqual(empty_domain, puny_only)
+        self.assertEqual(
+            puny_brand,
+            "It looks like apple.com, but it is not the same. Shown in punycode "
+            "because its characters can mimic another site.",
+        )
+        self.assertEqual(
+            puny_used,
+            "It looks like royalpost.example, a site you use, but it is not the same. "
+            "Shown in punycode because its characters can mimic another site.",
+        )
         self.assertEqual(priv, "The connection is private.")
         self.assertEqual(not_priv, "The connection is not private.")
 
@@ -334,6 +365,16 @@ class PassportWordsTest(unittest.TestCase):
         self.assertEqual(not_secure, "visits;connection;")
         for rows in (known, scam, blocked, none):
             self.assertNotIn("registry", rows)
+
+    def test_punycode_spoof_adds_twin_row(self):
+        new_rows, known_rows, scam_rows = self.ask(
+            f"facts {NEW} 0 0 1 0 0 1",
+            f"facts {KNOWN} 0 0 1 0 0 1",
+            f"facts {SCAM} 0 0 1 0 0 1",
+        )
+        self.assertEqual(new_rows, "visits;twin;")
+        self.assertEqual(known_rows, "visits;twin;connection;")
+        self.assertEqual(scam_rows, "scam;visits;twin;")
 
     def test_blocked_and_none_have_no_rows(self):
         self.assertEqual(

@@ -35,12 +35,12 @@ int64_t ListDayStart(int version);
 // https and no update is turned away here that could have come.
 bool IsRealListVersion(int version, int today);
 
-// Whether to ask for newer lists now. Not while both lists in use are less
-// than a week old, and not again within a day of the last check. Each is a
-// time in seconds since the Unix epoch, or nothing when there is no such list
-// or no check was made. A time later than `now` was written while this clock
-// was ahead, so it says nothing either. Taken as "just now" it would stop
-// every check until that day.
+// Whether to ask for newer lists now. Not while filter lists are less than a
+// week old and the scam list is less than a day old, and not again within a
+// day of the last check. Each is a time in seconds since the Unix epoch, or
+// nothing when there is no such list or no check was made. A time later than
+// `now` was written while this clock was ahead, so it says nothing either.
+// Taken as "just now" it would stop every check until that day.
 bool IsTimeToCheck(std::optional<int64_t> filters_at,
                    std::optional<int64_t> scam_at,
                    std::optional<int64_t> checked_at,

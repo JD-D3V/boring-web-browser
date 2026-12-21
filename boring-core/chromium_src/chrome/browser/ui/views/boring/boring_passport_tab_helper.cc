@@ -3,6 +3,7 @@
 #include "chrome/browser/ui/views/boring/boring_passport_tab_helper.h"
 
 #include <algorithm>
+#include <string_view>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -202,6 +203,35 @@ bool IsSiteEngagementMatch(lookalikes::LookalikeUrlMatchType type) {
          type == Type::kComboSquattingSiteEngagement;
 }
 
+// Non-blocking soft heuristics already compiled in components/lookalikes:
+// surfaced in the Passport as New to you + Fact::kTwin warnings.
+bool IsSoftLookalikeMatch(lookalikes::LookalikeUrlMatchType type) {
+  using Type = lookalikes::LookalikeUrlMatchType;
+  return type == Type::kSkeletonMatchTop500 ||
+         type == Type::kSkeletonMatchTop5k ||
+         type == Type::kFailedSpoofChecks ||
+         type == Type::kCharacterSwapTop500 ||
+         type == Type::kComboSquatting;
+}
+
+// Offline punycode/IDN spoof check: true when the host carries an IDN label
+// that falls back to punycode due to spoof checks or a top-domain skeleton
+// match (deviation characters like sharp-s are excluded to avoid false alarms).
+bool HasPunycodeSpoofFallback(std::string_view host) {
+  const url_formatter::IDNConversionResult idn =
+      url_formatter::UnsafeIDNToUnicodeWithDetails(host);
+  if (!idn.has_idn_component) {
+    return false;
+  }
+  if (!idn.matching_top_domain.domain.empty()) {
+    return true;
+  }
+  using Result = url_formatter::IDNSpoofCheckerResult;
+  return idn.spoof_check_result != Result::kNone &&
+         idn.spoof_check_result != Result::kSafe &&
+         idn.spoof_check_result != Result::kDeviationCharacters;
+}
+
 }  // namespace
 
 // static
@@ -330,6 +360,7 @@ boring::passport::ChipInputs BoringPassportTabHelper::Inputs(
   const bool same_page = FactsAreFor(url);
   in.days_before_today = same_page ? facts_.days_before_today : 0;
   in.lookalike = same_page && facts_.lookalike;
+  in.punycode_spoof = same_page && facts_.punycode_spoof;
   in.pending = !same_page || facts_.pending > 0 ||
                scam->status() == boring::ScamService::Status::kLoading;
   // A list that failed to load says nothing about this site: Known site
@@ -527,6 +558,7 @@ void BoringPassportTabHelper::StartQueries() {
     facts_.lookalike_of = boring::FindLookalikeBrandInAddress(
         url.host(), boring::GetBlockingSite(url));
     facts_.lookalike = !facts_.lookalike_of.empty();
+    facts_.punycode_spoof = HasPunycodeSpoofFallback(url.host());
     // Looks like a site you use, which is said before any brand: the matched
     // name comes from this profile's own site engagement, never from the
     // page.
@@ -546,6 +578,11 @@ void BoringPassportTabHelper::StartQueries() {
       } else {
         OnEngagedSites(generation, service->GetLatestEngagedSites());
       }
+    } else {
+      // Off-the-record profiles have no LookalikeUrlService; still run the
+      // offline top-domain soft heuristics and spoof checks with no engaged
+      // sites.
+      OnEngagedSites(generation, {});
     }
   }
 
@@ -621,6 +658,7 @@ void BoringPassportTabHelper::NoteSettled() {
   settled.marked_known = MarkedKnown();
   settled.days_before_today = facts_.days_before_today;
   settled.lookalike = facts_.lookalike;
+  settled.punycode_spoof = facts_.punycode_spoof;
   const std::string key = url::Origin::Create(facts_.url).Serialize();
   if (boring::passport::DecideChip(settled) ==
       boring::passport::Chip::kNewToYou) {
@@ -658,25 +696,50 @@ void BoringPassportTabHelper::OnEngagedSites(
                                  return site.domain_and_registry == domain;
                                });
   };
+  const lookalikes::DomainInfo info = lookalikes::GetDomainInfo(facts_.url);
+  const std::string site = boring::GetBlockingSite(facts_.url);
+  std::vector<lookalikes::DomainInfo> other_sites;
+  bool already_engaged = false;
+  for (const lookalikes::DomainInfo& engaged : sites) {
+    if (engaged.domain_and_registry == info.domain_and_registry) {
+      already_engaged = true;
+    } else {
+      other_sites.push_back(engaged);
+    }
+  }
   std::string matched;
   lookalikes::LookalikeUrlMatchType type =
       lookalikes::LookalikeUrlMatchType::kNone;
-  if (lookalikes::GetMatchingDomain(
-          lookalikes::GetDomainInfo(facts_.url), sites,
-          base::BindRepeating([](const std::string&) { return false; }),
-          /*config_proto=*/nullptr, &matched, &type) &&
-      (IsSiteEngagementMatch(type) ||
-       // The whole address of a site you use, or of a top site, in front of
-       // another site's name ("royalpost.net.parcel-fee.com").
-       (type == lookalikes::LookalikeUrlMatchType::kTargetEmbedding &&
-        !boring::ShowsSite(facts_.url.host(),
-                           boring::GetBlockingSite(facts_.url), matched)))) {
-    facts_.lookalike = true;
-    facts_.lookalike_of = lookalikes::GetETLDPlusOne(matched);
+  if (!info.domain_and_registry.empty() &&
+      !(already_engaged && site == info.domain_and_registry)) {
+    if (lookalikes::GetMatchingDomain(
+            info, other_sites,
+            base::BindRepeating([](const std::string&) { return false; }),
+            /*config_proto=*/nullptr, &matched, &type)) {
+      const bool target_embedding =
+          type == lookalikes::LookalikeUrlMatchType::kTargetEmbedding &&
+          !boring::ShowsSite(facts_.url.host(),
+                             boring::GetBlockingSite(facts_.url), matched);
+      if (IsSiteEngagementMatch(type) || target_embedding ||
+          IsSoftLookalikeMatch(type)) {
+        facts_.lookalike = true;
+        if (type == lookalikes::LookalikeUrlMatchType::kFailedSpoofChecks) {
+          facts_.punycode_spoof = true;
+        }
+        std::string target = lookalikes::GetETLDPlusOne(matched);
+        if (!target.empty()) {
+          facts_.lookalike_of = std::move(target);
+        }
+      }
+    } else if (lookalikes::ShouldBlockBySpoofCheckResult(info)) {
+      type = lookalikes::LookalikeUrlMatchType::kFailedSpoofChecks;
+      facts_.lookalike = true;
+      facts_.punycode_spoof = true;
+    }
   }
   // The brand found in StartQueries() may be a site you use as well.
   facts_.lookalike_used_site =
-      facts_.lookalike &&
+      facts_.lookalike && !facts_.lookalike_of.empty() &&
       (IsSiteEngagementMatch(type) || is_used(facts_.lookalike_of));
 }
 
@@ -733,6 +796,7 @@ base::DictValue BoringPassportTabHelper::StateForTesting() const {
   out.Set("lookalike", facts_.lookalike);
   out.Set("lookalikeOf", facts_.lookalike_of);
   out.Set("lookalikeUsedSite", facts_.lookalike_used_site);
+  out.Set("punycodeSpoof", facts_.punycode_spoof);
   out.Set("asksCard", facts_.asks_card);
   out.Set("scamListed", facts_.scam_listed);
   out.Set("savedPassword", facts_.saved_password);

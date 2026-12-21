@@ -560,6 +560,31 @@ class PassportSourceTest(unittest.TestCase):
         ):
             self.assertLess(press.index(word), press.index("OpenDownload()"), word)
 
+    def test_soft_lookalike_heuristics_and_punycode_cue_are_offline(self):
+        helper = code(VIEWS / "boring_passport_tab_helper.cc")
+        soft = function(helper, "bool IsSoftLookalikeMatch(")
+        for match_type in (
+            "kSkeletonMatchTop500",
+            "kSkeletonMatchTop5k",
+            "kFailedSpoofChecks",
+            "kCharacterSwapTop500",
+            "kComboSquatting",
+        ):
+            self.assertIn(match_type, soft)
+        engaged = function(helper, "void BoringPassportTabHelper::OnEngagedSites(")
+        self.assertIn("IsSoftLookalikeMatch(type)", engaged)
+        self.assertIn("ShouldBlockBySpoofCheckResult(info)", engaged)
+        puny = function(helper, "bool HasPunycodeSpoofFallback(")
+        self.assertIn("UnsafeIDNToUnicodeWithDetails(", puny)
+        self.assertIn("HasPunycodeSpoofFallback(", helper)
+        bubble = code(VIEWS / "boring_passport_bubble.cc")
+        rows = function(
+            bubble,
+            "std::vector<BoringPassportBubble::Row> BoringPassportBubble::MakeRows(",
+        )
+        self.assertIn("in.punycode_spoof = same_page && facts.punycode_spoof;", rows)
+        self.assertIn("facts.punycode_spoof", rows)
+
     def test_no_em_dashes_or_browser_names_in_words(self):
         for path in PASSPORT:
             for literal in re.findall(r'u"([^"]*)"', text(path)):

@@ -9,6 +9,10 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "chrome/browser/lookalikes/lookalike_url_service.h"
+#include "chrome/browser/lookalikes/lookalike_url_service_factory.h"
+#include "chrome/browser/profiles/profile.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/guards/guards_policy.h"
 #include "components/boring/scam/lookalike_blocking_page.h"
@@ -41,7 +45,27 @@ GURL RealSite(const std::string& domain) {
   return GURL("https://" + domain + "/");
 }
 
-std::optional<Lookalike> FindLookalike(const GURL& url) {
+// When a site lives on a private-registry host (github.io, pages.dev,
+// workers.dev), lookalikes::GetDomainInfo() strips the private registry and
+// inspects only the platform name. Run Chromium's IDN spoof check on the
+// tenant's own registrable site as well.
+bool FailsPrivateRegistryIdnSpoofCheck(const std::string& host,
+                                       const std::string& site) {
+  const url_formatter::IDNConversionResult tenant_idn =
+      url_formatter::UnsafeIDNToUnicodeWithDetails(site);
+  if (!tenant_idn.has_idn_component) {
+    return false;
+  }
+  const std::string tenant_label = site.substr(0, site.find('.'));
+  const lookalikes::DomainInfo tenant_info(
+      host, site, tenant_label, tenant_idn, url_formatter::Skeletons(),
+      url_formatter::Skeletons());
+  return lookalikes::ShouldBlockBySpoofCheckResult(tenant_info);
+}
+
+std::optional<Lookalike> FindLookalike(
+    const GURL& url,
+    const std::vector<lookalikes::DomainInfo>& engaged_sites) {
   if (!url.SchemeIsHTTPOrHTTPS()) {
     return std::nullopt;
   }
@@ -71,19 +95,35 @@ std::optional<Lookalike> FindLookalike(const GURL& url) {
   // one person's, and eth.limo everyone's.
   const std::string site = GetBlockingSite(url);
 
-  // Chromium's own checks. No engaged sites (what this profile visits
-  // most) and no safety tips file: nothing here depends on either. Of what
-  // they find, a full page warning is what Chromium itself shows for a
-  // letter-for-letter copy of a top 500 site written in other alphabets,
-  // a site that embeds a top site's name ("paypal.com.example.net"), and a
-  // name that fails the spoof checks. The rest it only counts, or shows a
-  // hint for, and we do not warn on those.
+  // Chromium's own checks, using this profile's cached engaged sites (no
+  // network call and no safety tips file). Exclude entries matching this
+  // eTLD+1 so GetMatchingDomain never compares a site against itself (which
+  // DCHECKs in Chromium), and do not warn against another engaged site when
+  // the user already engages with this exact public site.
   const lookalikes::DomainInfo info = lookalikes::GetDomainInfo(url);
+  std::vector<lookalikes::DomainInfo> other_engaged_sites;
+  bool already_engaged = false;
+  for (const lookalikes::DomainInfo& engaged : engaged_sites) {
+    if (engaged.domain_and_registry == info.domain_and_registry) {
+      already_engaged = true;
+    } else {
+      other_engaged_sites.push_back(engaged);
+    }
+  }
+  const std::vector<lookalikes::DomainInfo> no_engaged_sites;
+  const std::vector<lookalikes::DomainInfo>& lookup_engaged =
+      (already_engaged && site == public_domain) ? no_engaged_sites
+                                                 : other_engaged_sites;
+
+  // Full page warnings match Chromium's own interstitial tiers: a skeleton
+  // copy of a top 500 site or a site the person uses, a site that embeds a
+  // top or engaged site's name ("paypal.com.example.net"), and a name that
+  // fails the spoof checks. Softer heuristics surface in the Site Passport.
   std::string matched;
   lookalikes::LookalikeUrlMatchType type =
       lookalikes::LookalikeUrlMatchType::kNone;
   if (lookalikes::GetMatchingDomain(
-          info, /*engaged_sites=*/{},
+          info, lookup_engaged,
           base::BindRepeating([](const std::string&) { return false; }),
           /*config_proto=*/nullptr, &matched, &type)) {
     // Not where a translator or a gateway puts the real site's address in
@@ -91,11 +131,17 @@ std::optional<Lookalike> FindLookalike(const GURL& url) {
     // rule would stop, but it comes from Google's component updater and so
     // never arrives here.
     if (type == lookalikes::LookalikeUrlMatchType::kSkeletonMatchTop500 ||
+        type ==
+            lookalikes::LookalikeUrlMatchType::kSkeletonMatchSiteEngagement ||
         (type == lookalikes::LookalikeUrlMatchType::kTargetEmbedding &&
          !ShowsSite(host, site, matched))) {
       return Lookalike{site, RealSite(lookalikes::GetETLDPlusOne(matched))};
     }
   } else if (lookalikes::ShouldBlockBySpoofCheckResult(info)) {
+    return Lookalike{site, GURL()};
+  }
+
+  if (site != public_domain && FailsPrivateRegistryIdnSpoofCheck(host, site)) {
     return Lookalike{site, GURL()};
   }
 
@@ -149,7 +195,20 @@ LookalikeNavigationThrottle::Check() {
     return content::NavigationThrottle::PROCEED;
   }
   const GURL& url = handle->GetURL();
-  std::optional<Lookalike> found = FindLookalike(url);
+  std::vector<lookalikes::DomainInfo> engaged_sites;
+  if (Profile* profile =
+          context ? Profile::FromBrowserContext(context) : nullptr) {
+    if (LookalikeUrlService* service =
+            LookalikeUrlServiceFactory::GetForProfile(profile)) {
+      if (service->EngagedSitesNeedUpdating()) {
+        // Refresh the local engagement cache in the background without
+        // blocking or delaying this navigation.
+        service->ForceUpdateEngagedSites(base::DoNothing());
+      }
+      engaged_sites = service->GetLatestEngagedSites();
+    }
+  }
+  std::optional<Lookalike> found = FindLookalike(url, engaged_sites);
   if (!found || IsLookalikeAllowed(context, found->site)) {
     return content::NavigationThrottle::PROCEED;
   }

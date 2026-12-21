@@ -56,6 +56,7 @@ class BoringPassportTabHelper
     bool lookalike = false;
     std::string lookalike_of;
     bool lookalike_used_site = false;
+    bool punycode_spoof = false;
     bool asks_card = false;
     bool scam_listed = false;
     bool saved_password = false;

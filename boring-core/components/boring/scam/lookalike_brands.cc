@@ -28,9 +28,12 @@ constexpr Brand kBrands[] = {
 constexpr Brand kOtherAddresses[] = {
     {"amazon.co.uk", "amazon.com"},
     {"canadapost.ca", "canadapost-postescanada.ca"},
+    {"creditagricole.fr", "credit-agricole.fr"},
+    {"deutschebank.de", "deutsche-bank.de"},
     {"live.com", "microsoft.com"},
     {"microsoftonline.com", "microsoft.com"},
     {"office365.com", "office.com"},
+    {"protonmail.com", "proton.me"},
     {"rbc.com", "rbcroyalbank.com"},
     {"royalbank.com", "rbcroyalbank.com"},
     {"steamcommunity.com", "steampowered.com"},
@@ -41,9 +44,11 @@ constexpr Brand kOtherAddresses[] = {
 // kind of address, and so is "booking-com" for a hotel's booking tool, so
 // these need a stronger sign than the others do.
 constexpr std::string_view kEverydayWords[] = {
-    "blockchain", "booking", "chase",  "discover", "ledger", "live",
-    "messenger",  "norton",  "office", "outlook",  "rogers", "steam",
-    "stripe",     "target",  "uber",   "visa",     "wise",   "zoom",
+    "blockchain", "booking",    "chase",   "discover", "exodus",
+    "halifax",    "ledger",     "live",    "messenger", "nationwide",
+    "norton",     "office",     "outlook", "phantom",  "rogers",
+    "steam",      "stripe",     "target",  "uber",     "visa",
+    "wise",       "zoom",
 };
 
 // The words a made-up sign-in site is called by. Support and service words
