@@ -32,8 +32,32 @@ constexpr char16_t kQuestion[] =
 constexpr char16_t kStrongQuestion[] =
     u"This tab looked like a scam. Scammers ask people to install this so "
     u"they can control the computer. Do not continue.";
+constexpr char16_t kDoubleExtQuestion[] =
+    u"This file looks like a document, but it is actually a program that can "
+    u"run on your computer. Only continue if you trust the sender.";
+constexpr char16_t kDoubleExtStrongQuestion[] =
+    u"This tab looked like a scam. This file looks like a document, but it is "
+    u"a program that can run on your computer. Do not continue.";
+constexpr char16_t kLureQuestion[] =
+    u"This file type is often used in scams to run hidden commands on Windows. "
+    u"Only continue if you expected this exact file.";
+constexpr char16_t kLureStrongQuestion[] =
+    u"This tab looked like a scam. This file type can run hidden commands on "
+    u"Windows. Do not continue.";
 constexpr char16_t kStop[] = u"Don't download";
 constexpr char16_t kGoOn[] = u"Download anyway";
+
+const char16_t* QuestionFor(DownloadThreatKind kind, bool strong) {
+  switch (kind) {
+    case DownloadThreatKind::kDoubleExtensionDisguise:
+      return strong ? kDoubleExtStrongQuestion : kDoubleExtQuestion;
+    case DownloadThreatKind::kSuspiciousLureExtension:
+      return strong ? kLureStrongQuestion : kLureQuestion;
+    case DownloadThreatKind::kRemoteAccessTool:
+    case DownloadThreatKind::kNone:
+      return strong ? kStrongQuestion : kQuestion;
+  }
+}
 
 // A download waiting for an answer to its bar. It owns itself and ends
 // with the answer, or when the download ends some other way.
@@ -50,11 +74,13 @@ class HeldDownload : public DownloadItem::Observer {
   }
 
   // Puts the bar up. False if it could not be.
-  bool Ask(content::WebContents* web_contents, bool strong) {
+  bool Ask(content::WebContents* web_contents,
+           DownloadThreatKind kind,
+           bool strong) {
     showing_ = true;
     bar_ = GuardInfoBarDelegate::Show(
         web_contents,
-        {.message = strong ? kStrongQuestion : kQuestion,
+        {.message = QuestionFor(kind, strong),
          .safe_label = kStop,
          .risk_label = kGoOn},
         base::BindOnce(&HeldDownload::OnAnswer, weak_factory_.GetWeakPtr()));
@@ -138,12 +164,15 @@ bool HoldRemoteAccessDownload(DownloadItem* item, base::OnceClosure* proceed) {
                             std::string(), item->GetSuggestedFilename(),
                             std::string(), "download")
           .AsUTF8Unsafe();
-  if (MatchRemoteAccessTool(file_name, item->GetURL().host()).empty()) {
+  const DownloadRiskAssessment risk =
+      ClassifySuspiciousDownload(file_name, item->GetURL().host());
+  if (risk.kind == DownloadThreatKind::kNone) {
     return false;
   }
 
   auto* held = new HeldDownload(item);
-  if (!held->Ask(web_contents, TakeoverTabHelper::LooksLikeScam(web_contents))) {
+  if (!held->Ask(web_contents, risk.kind,
+                 TakeoverTabHelper::LooksLikeScam(web_contents))) {
     delete held;
     return false;
   }

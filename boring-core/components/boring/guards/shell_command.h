@@ -8,25 +8,28 @@
 namespace boring {
 namespace guards {
 
-// ClickFix: a fake "verify you are human" or "fix this error" page puts
-// a command on the clipboard, then tells the person to press Win+R (or
-// open a terminal), paste and press Enter. That hands the computer to
-// the page's author. This says whether copied text looks like such a
-// command: a PowerShell, cmd or mshta one-liner, a download piped into
-// iex or a shell, an encoded blob, or one of the Windows tools scammers
-// borrow (certutil, regsvr32 and the like).
+// ClickFix and FileFix: a fake "verify you are human" or "fix this error" page
+// puts a command on the clipboard, then tells the person to press Win+R, open
+// File Explorer's address bar, or open a terminal, paste and press Enter. That
+// hands the computer to the page's author. This says whether copied text looks
+// like such a command: a PowerShell, cmd or mshta one-liner, a download piped
+// into iex or a shell (including curl/wget piped to sh/bash and base64-decoded
+// shell payloads), an encoded blob, or one of the Windows tools scammers
+// borrow (certutil, regsvr32, rundll32, msiexec, bitsadmin, wscript/cscript,
+// conhost --headless, and the like).
 //
 // It looks for the commands themselves, wherever they sit in the text,
-// because the page often adds a fake captcha comment around them. Plain
-// sentences, addresses, URLs, ordinary code and the commands developer
-// sites hand out every day (git, npm, pip, winget, a curl that prints a
-// page, a Unix install script) do not match: the patterns aim at what a
-// Windows run box takes.
+// because the page often adds a fake captcha or FileFix path comment around
+// them, and it also normalizes cmd caret (^) and PowerShell backtick (`)
+// obfuscation. Plain sentences, addresses, URLs, ordinary code and everyday
+// developer commands (git, npm, pip, winget, curl fetching JSON or piping into
+// jq/tar/gpg) do not match.
 //
-// The trade-off is on purpose and written down: a Windows installer
-// one-liner (irm ... | iex, as Scoop and Deno publish) matches too,
-// because that is exactly the shape ClickFix copies. Those are rare for
-// most people, and the guard has its own switch.
+// The trade-off is on purpose and written down: one-liner remote installers
+// piped straight into a shell (irm ... | iex, curl ... | sh, wget ... | bash)
+// match too, because that is the exact shape ClickFix copies across Windows,
+// macOS and Linux. Those are rare for most people, and the guard has its own
+// switch.
 //
 // Plain standard C++ on purpose: tools/tests/test_scam_guards.py
 // compiles this file by itself and checks it against a table. `text` is

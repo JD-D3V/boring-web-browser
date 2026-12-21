@@ -1,10 +1,13 @@
 # Copyright 2026 boring. BSD style license.
 
-# The two scam guards (the headers say what each does):
-#   remote_access_tools / download_guard  ask before AnyDesk and the like
+# The scam guards (the headers say what each does):
+#   remote_access_tools / download_guard  ask before AnyDesk, RMMs, and lures
 #   shell_command / clipboard_guard       stop a page copying a command
-# remote_access_tools.cc and shell_command.cc are plain C++ so that
-# tools/tests/test_scam_guards.py can build them without Chromium.
+#   notification_guard                    detect notification traps & spam
+#   qr_url_guard                          analyze risky QR/link destinations
+# remote_access_tools.cc, shell_command.cc, notification_guard.cc, and
+# qr_url_guard.cc are plain C++ so that tools/tests can build them without
+# Chromium.
 #
 # guard_infobar.cc names CreateConfirmInfoBar() from chrome/browser, the
 # one thing here that lives above components. It is a static build, so the
@@ -20,6 +23,10 @@ static_library("guards") {
     "guard_infobar.h",
     "guards_policy.cc",
     "guards_policy.h",
+    "notification_guard.cc",
+    "notification_guard.h",
+    "qr_url_guard.cc",
+    "qr_url_guard.h",
     "remote_access_tools.cc",
     "remote_access_tools.h",
     "shell_command.cc",

@@ -1,10 +1,11 @@
-// Command line front for the two scam guard matchers, so a test can ask
+// Command line front for the scam guard matchers, so a test can ask
 // them questions without a Chromium build. See test_scam_guards.py.
 //
 // Reads one request per line from stdin: a kind, then hex encoded
 // arguments, separated by tabs.
 //   tool <file name> <host>   prints the tool name, or nothing
 //   cmd  <clipboard text>     prints 1 or 0
+//   dl   <file name> <host>   prints "<kind>\t<detail>\t<reason>"
 // Hex because clipboard text has newlines, tabs and quotes in it.
 
 #include <iostream>
@@ -38,6 +39,20 @@ std::vector<std::string> Split(const std::string& line) {
   }
 }
 
+const char* ThreatKindName(boring::guards::DownloadThreatKind kind) {
+  switch (kind) {
+    case boring::guards::DownloadThreatKind::kNone:
+      return "none";
+    case boring::guards::DownloadThreatKind::kRemoteAccessTool:
+      return "rmm";
+    case boring::guards::DownloadThreatKind::kDoubleExtensionDisguise:
+      return "double_ext";
+    case boring::guards::DownloadThreatKind::kSuspiciousLureExtension:
+      return "lure";
+  }
+  return "none";
+}
+
 }  // namespace
 
 int main() {
@@ -56,6 +71,12 @@ int main() {
                         ? "1"
                         : "0")
                 << "\n";
+    } else if (parts[0] == "dl" && parts.size() == 3) {
+      const boring::guards::DownloadRiskAssessment risk =
+          boring::guards::ClassifySuspiciousDownload(Unhex(parts[1]),
+                                                     Unhex(parts[2]));
+      std::cout << ThreatKindName(risk.kind) << "\t" << risk.detail << "\t"
+                << risk.reason << "\n";
     } else {
       std::cout << "bad request\n";
     }

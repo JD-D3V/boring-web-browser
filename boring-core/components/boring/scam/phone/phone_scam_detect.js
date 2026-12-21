@@ -9,9 +9,9 @@
 // pages quiet (a tab that already looked like a scam needs less, see
 // analyse):
 //   1. a phone number is on the page,
-//   2. the text is scare talk with a way out: a threat or pressure or a
-//      support brand, plus an invitation to call, in at least three
-//      kinds of wording,
+//   2. the text is scare talk with a way out: a threat, fake BSOD/Defender
+//      banner, pressure, countdown urgency with a toll-free number, or a
+//      support brand + billing scare, plus an invitation to call,
 //   3. the page is laid out like a warning: a pop-up holding the number,
 //      full screen, or a bare page with almost nothing else on it.
 // A shop's contact page, a bank's fraud advice or a news story about
@@ -26,68 +26,109 @@
   // Phone numbers as people write them. Fiction numbers (555-01xx) are
   // matched too, so the samples can use them.
   const PHONE_PATTERNS = [
-    // 1-888-555-0142, (888) 555-0142, +1 888 555 0142, 888.555.0142
-    /(?<![\w.+-])(?:\+?1[\s.-]+)?\(?[2-9]\d{2}\)?[\s.-]+[2-9]\d{2}[\s.-]+\d{4}(?![\w-])/,
-    // 1-800-MICROSOFT, 1-844-WIN-HELP
-    /(?<![\w.+-])1[\s.-]?8(?:00|33|44|55|66|77|88)[\s.-]?[A-Z0-9]{3}[\s.-]?[A-Z0-9]{4,6}(?![\w-])/,
-    // 18885550142
-    /(?<![\w.+-])1?8(?:00|33|44|55|66|77|88)\d{7}(?!\w)/,
-    // +44 20 7946 0958, +61 2 5550 1234
-    /(?<![\w.])\+\d{1,3}[\s.-]?\(?\d{1,4}\)?(?:[\s.-]?\d{2,4}){2,4}(?![\w-])/,
-    // 0800 555 0133, 020 7946 0958
+    // US/CA: 1-888-555-0142, (888) 555-0142, +1(888)555-0142, 888.555.0142
+    /(?<![\w.+-])(?:\+?1[\s.-]*)?(?:\([2-9]\d{2}\)[\s.-]*|[2-9]\d{2}[\s.-]+)[2-9]\d{2}[\s.-]+\d{4}(?![\w-])/,
+    // Vanity toll-free: 1-800-MICROSOFT, 1-844-WIN-HELP
+    /(?<![\w.+-])(?:\+?1[\s.-]?)?8(?:00|33|44|55|66|77|88)[\s.-]?[A-Z0-9]{3}[\s.-]?[A-Z0-9]{4,6}(?![\w-])/,
+    // Unspaced US/CA toll-free: 18885550142, +18005550142, 8885550142
+    /(?<![\w.+-])(?:\+?1)?8(?:00|33|44|55|66|77|88)\d{7}(?!\w)/,
+    // International +CC formats: +44 20 7946 0958, +44 (0) 800 555 0133,
+    // +49 800 555 0199, +61 1800 555 019
+    /(?<![\w.])\+\d{1,3}[\s.-]?(?:\(0\)[\s.-]?)?\(?\d{1,4}\)?(?:[\s./-]?\d{2,4}){2,4}(?![\w-])/,
+    // UK 0800/0808, DE/EU 0800, and EU UIFN 00800 (spaced, dashed, slashed, or
+    // digit pairs like 0800 12 34 56 78)
+    /(?<![\w.+])00?80[08](?:[\s./-]+\d{2,5}){2,4}(?![\w-])/,
+    // Compact UK/DE/EU toll-free: 08005550133, 08081570192, 008005550199
+    /(?<![\w.+])00?80[08][\s./-]?\d{6,8}(?!\w)/,
+    // National UK/EU/AU numbers: 020 7946 0958, 0333 555 0147, 02 5550 1234
     /(?<![\w.+])0[1-9]\d{1,3}[\s.-]\d{3,4}[\s.-]?\d{3,4}(?![\w-])/,
-    // 1800 555 019, 1300 555 019
-    /(?<![\w.+])1[38]00[\s.-]\d{3}[\s.-]\d{3}(?![\w-])/,
+    // AU 1800/1300: 1800 555 019, 1300 555 019, 1800555019
+    /(?<![\w.+])1[38]00(?:[\s.-]\d{3}[\s.-]\d{3,4}|\d{6,7})(?![\w-])/,
+  ];
+
+  // Toll-free formats specifically (US/CA 800-888, UK 0800/0808, AU 1800/1300,
+  // DE/EU 0800 and 00800) used to detect countdown urgency + toll-free combos.
+  const TOLL_FREE_PATTERNS = [
+    /(?<![\w.+-])(?:\+?1[\s.-]*)?\(?8(?:00|33|44|55|66|77|88)\)?[\s.-]*[2-9]\d{2}[\s.-]+\d{4}(?![\w-])/,
+    /(?<![\w.+-])(?:\+?1[\s.-]?)?8(?:00|33|44|55|66|77|88)[\s.-]?[A-Z0-9]{3}[\s.-]?[A-Z0-9]{4,6}(?![\w-])/,
+    /(?<![\w.+-])(?:\+?1)?8(?:00|33|44|55|66|77|88)\d{7}(?!\w)/,
+    /(?<![\w.+])00?80[08](?:[\s./-]+\d{2,5}){2,4}(?![\w-])/,
+    /(?<![\w.+])00?80[08][\s./-]?\d{6,8}(?!\w)/,
+    /(?<![\w.+])1[38]00(?:[\s.-]\d{3}[\s.-]\d{3,4}|\d{6,7})(?![\w-])/,
+    /(?<![\w.])\+(?:44|49|33|31|32|34|39|41|43|45|46|47|48)[\s.-]?(?:\(0\)[\s.-]?)?80[08](?:[\s./-]?\d{2,4}){2,4}(?![\w-])/,
+    /(?<![\w.])\+61[\s.-]?1[38]00[\s.-]?\d{3}[\s.-]?\d{3,4}(?![\w-])/,
   ];
 
   // The wording, by kind. Lower case text is matched against these.
   const WORDING = {
     // Something is wrong with the computer or the account.
     threat: [
-      /\b(?:virus(?:es)?|malware|spyware|trojans?|ransomware|keylogger|worm)\b/,
+      /\b(?:virus(?:es)?|malware|spyware|trojans?|ransomware|keylogger|worm|adware)\b/,
       /\b(?:infected|infection|hacked|compromised|breached|corrupted)\b/,
-      /\b(?:suspicious|unusual|illegal|unauthori[sz]ed)\s+(?:activity|activities|login|sign-?in|access|attempts?)\b/,
-      /\bsecurity\s+(?:alert|warning|breach|threat|risk)\b/,
-      /\bcritical\s+(?:alert|warning|error|failure)\b/,
-      /\byour\s+(?:computer|pc|mac|laptop|device|browser|system|windows|ip(?:\s+address)?|network)\b[^.!?\n]{0,50}?\b(?:locked|blocked|disabled|suspended|damaged|at risk|in danger|not safe)\b/,
+      /\b(?:suspicious|unusual|illegal|unauthori[sz]ed|fraudulent)\s+(?:activity|activities|login|sign-?in|access|attempts?|transfer|wire)\b/,
+      /\b(?:security|fraud)\s+(?:alert|warning|breach|threat|risk)\b/,
+      /\bcritical\s+(?:alert|warning|error|failure|threat)\b/,
+      /\byour\s+(?:computer|pc|mac|laptop|device|browser|system|windows|ip(?:\s+address)?|network|account|bank\s+account|apple\s+id)\b[^.!?\n]{0,50}?\b(?:locked|blocked|disabled|suspended|frozen|damaged|at risk|in danger|not safe|unprotected)\b/,
     ],
-    // Somebody official is on the other end: a big brand's support.
+    // Fake BSOD and Windows Defender threat banners.
+    bsod: [
+      /\byour\s+(?:pc|computer|device)\s+ran\s+into\s+a\s+problem\b/,
+      /\bstop\s*code\s*[:#-]?\s*[a-z0-9_x-]{4,}/,
+      /\b(?:windows|microsoft)\s+defender\b[^.!?\n]{0,60}\b(?:alert|warning|smartscreen|security\s+cent(?:er|re)|threat|trojan|virus|blocked|expired|infected|found|detected)\b/,
+      /\baccess\s+to\s+this\s+(?:pc|computer|device|mac|windows)\s+has\s+been\s+blocked\b/,
+      /\b(?:trojan|adware|spyware|worm|backdoor):(?:win32|win64|html|js|macos)\b/,
+      /\bapp:\s*ads\.[a-z0-9._-]+\b/,
+      /\b(?:fatal\s+system\s+error|blue\s+screen|kernel\s+security\s+check\s+failure|quarantine\s+failed|hard\s+drive\s+will\s+be\s+(?:erased|deleted|wiped))\b/,
+      /\b\d+\s+(?:threats?|viruses?|trojans?|infections?)\s+(?:found|detected)\b/,
+      /\b(?:found|detected)\s+\d+\s+(?:threats?|viruses?|trojans?|infections?)\b/,
+    ],
+    // Somebody official is on the other end: a big brand's support or bank
+    // fraud desk.
     support: [
-      /\b(?:microsoft|windows|apple|macos|mac os|icloud|norton|mcafee|geek squad|defender|google|amazon|paypal|facebook|instagram|yahoo|gmail|outlook|hotmail|aol)\b[^.!?\n]{0,40}\b(?:support|technicians?|engineers?|specialists?|helpline|help ?desk|security (?:team|center|centre)|customer (?:service|care)|billing)\b/,
-      /\b(?:support|technicians?|engineers?|specialists?|helpline|help ?desk)\b[^.!?\n]{0,40}\b(?:microsoft|windows|apple|norton|mcafee|geek squad|google|facebook|paypal|amazon)\b/,
-      /\bbilling\s+(?:department|team|desk)\b/,
-      /\bcertified\s+(?:microsoft|windows|apple)\b/,
+      /\b(?:microsoft|windows|apple|macos|mac os|icloud|apple ?care|norton|nortonlifelock|mcafee|avast|bitdefender|kaspersky|malwarebytes|totalav|geek squad|best ?buy|defender|google|amazon|paypal|facebook|instagram|yahoo|gmail|outlook|hotmail|aol|office 365|microsoft 365|chase|bank of america|wells fargo|citibank|citi|capital one|td bank|rbc|scotiabank|bmo|cibc|hsbc|barclays|lloyds|natwest|santander|commbank|commonwealth bank|westpac|anz|nab|sparkasse|deutsche bank|coinbase|binance|kraken|venmo|zelle|cash ?app)\b[^.!?\n]{0,45}\b(?:support|technicians?|engineers?|specialists?|helpline|help ?desk|security (?:team|center|centre|alert|warning|department)|fraud (?:department|team|alert|prevention|desk|center|centre)|customer (?:service|care|protection)|billing|resolution center|dispute department|defender)\b/,
+      /\b(?:support|technicians?|engineers?|specialists?|helpline|help ?desk|fraud (?:department|team|alert)|security (?:team|center|centre|alert))\b[^.!?\n]{0,45}\b(?:microsoft|windows|apple|norton|mcafee|geek squad|google|facebook|paypal|amazon|chase|bank of america|wells fargo|hsbc|barclays|commbank|commonwealth bank|sparkasse|deutsche bank)\b/,
+      /\b(?:billing|fraud|security|dispute)\s+(?:department|team|desk)\b/,
+      /\bcertified\s+(?:microsoft|windows|apple|norton|mcafee)\b/,
     ],
     // Call this number.
     call: [
-      /\b(?:call|dial|phone|ring|contact)\b[^.!?\n]{0,40}\b(?:now|immediately|right away|asap|urgently|today|toll[- ]?free|helpline|support|technicians?|hotline)\b/,
-      /\b(?:call|dial)\b[^.!?\n]{0,20}\b(?:microsoft|windows|apple|paypal|amazon|google|facebook|norton|mcafee|support|us|our|the)\b/,
-      /\b(?:toll[- ]?free|helpline|hotline)\b/,
-      /\bspeak\s+(?:to|with)\s+(?:a|an|our)\b[^.!?\n]{0,25}\b(?:technician|engineer|specialist|agent|representative|expert)\b/,
+      /\b(?:call|dial|phone|ring|contact)\b[^.!?\n]{0,45}\b(?:now|immediately|right away|asap|urgently|today|toll[- ]?free|free ?phone|free ?call|helpline|support|technicians?|hotline|fraud|security|billing)\b/,
+      /\b(?:call|dial)\b[^.!?\n]{0,25}\b(?:microsoft|windows|apple|paypal|amazon|google|facebook|norton|mcafee|chase|hsbc|barclays|support|us|our|the)\b/,
+      /\b(?:toll[- ]?free|free ?phone|free ?call|helpline|hotline)\b/,
+      /\bspeak\s+(?:to|with)\s+(?:a|an|our)\b[^.!?\n]{0,25}\b(?:technician|engineer|specialist|agent|representative|expert|advisor)\b/,
     ],
     // Do not stop, or something bad follows.
     pressure: [
-      /\b(?:do not|don't|dont|never)\s+(?:close|restart|reboot|shut\s?down|turn\s+off|power\s+off|ignore|navigate|leave|exit|use|continue|enter|type)\b/,
+      /\b(?:do not|don't|dont|never)\s+(?:close|restart|reboot|shut\s?down|turn\s+off|power\s+off|unplug|ignore|navigate|leave|exit|use|continue|enter|type|hang\s+up)\b/,
       /\b(?:prevent|avoid|stop)\s+(?:further|more|any|additional|permanent|data|serious|identity)\s+(?:damage|loss|theft|harm|attacks?)\b/,
-      /\b(?:will|may|could)\s+(?:be\s+)?(?:lost|deleted|erased|disabled|suspended|blocked|locked|stolen|shared|corrupted|damaged)\b/,
+      /\b(?:will|may|could)\s+(?:be\s+)?(?:permanently\s+)?(?:lost|deleted|erased|wiped|encrypted|disabled|suspended|blocked|locked|frozen|closed|terminated|stolen|shared|corrupted|damaged)\b/,
       /\b(?:failure|failing)\s+to\s+(?:call|respond|contact|act|comply|take)\b/,
-      /\bwithin\s+(?:the\s+next\s+)?\d+\s*(?:seconds?|minutes?|mins?|hours?)\b/,
+      /\bwithin\s+(?:the\s+next\s+)?\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?)\b/,
       /\b(?:immediate|urgent)\s+(?:action|attention|assistance|support|help|response)\b/,
-      /\b(?:your|all)\s+(?:personal|private|banking|financial|bank|credit card|login|saved)?\s*(?:data|information|passwords?|photos|files|details|accounts?)\b[^.!?\n]{0,50}\b(?:at risk|stolen|exposed|compromised|in danger|being stolen|deleted|lost|leaked)\b/,
+      /\bact\s+(?:now|immediately)\b/,
+      /\b(?:your|all)\s+(?:personal|private|banking|financial|bank|credit card|login|saved)?\s*(?:data|information|passwords?|photos|files|details|accounts?|funds|money)\b[^.!?\n]{0,50}\b(?:at risk|stolen|exposed|compromised|in danger|being stolen|being encrypted|deleted|erased|wiped|lost|leaked)\b/,
       /\bif you (?:close|leave|ignore|refresh|restart)\b/,
+    ],
+    // Countdown urgency clocks and short-window timers.
+    countdown: [
+      /\b(?:time\s+(?:remaining|left)|countdown|expires?\s+in|shutting\s+down\s+in|auto[- ]?delet(?:e|ing)\s+in|permanently\s+(?:locked|deleted|erased|closed|wiped)\s+in|system\s+lock\s+in|data\s+wipe\s+in)\s*[:#-]?\s*\d{1,2}(?::\d{2}|\s*(?:seconds?|secs?|minutes?|mins?))\b/,
+      /\b\d{1,2}:\d{2}\s*(?:remaining|left|until\s+(?:lock|deletion|erasure|suspension|shutdown))\b/,
+      /\b\d+\s*(?:seconds?|secs?|minutes?|mins?)\s+(?:remaining|left)\b/,
+      /\bwithin\s+(?:the\s+next\s+)?\d+\s*(?:seconds?|secs?|minutes?|mins?)\b/,
     ],
     // A code that looks technical.
     errorCode: [
-      /\berror\s*(?:code|number|no\.?|#)\s*[:#-]?\s*[a-z]*\d[a-z0-9-]{2,}/,
+      /\b(?:error|stop)\s*(?:code|number|no\.?|#)\s*[:#-]?\s*[a-z0-9_]*\d[a-z0-9_-]{2,}/,
+      /\bstop\s*code\s*[:#-]?\s*[a-z]{3,}_[a-z_]{3,}\b/,
       /\b0x[0-9a-f]{6,8}\b/,
       /\b(?:dw6vb36|ms-?\d{3,}|err_[a-z_]+)\b/,
     ],
     // A charge you did not make.
     billing: [
-      /\b(?:unauthori[sz]ed|suspicious|fraudulent|unknown)\s+(?:charge|transaction|purchase|payment|order|debit)s?\b/,
+      /\b(?:unauthori[sz]ed|suspicious|fraudulent|unknown)\s+(?:charge|transaction|purchase|payment|order|debit|transfer|wire)s?\b/,
       /\b(?:charged|debited|billed|deducted)\b[^.!?\n]{0,25}[$£€]\s?\d/,
-      /[$£€]\s?\d[\d,.]*\b[^.!?\n]{0,40}\b(?:charged|debited|billed|deducted|invoice|auto[- ]?renew|renewal)/,
-      /\b(?:subscription|licen[cs]e|membership)\b[^.!?\n]{0,30}\b(?:expired|renewed|auto[- ]?renew|will (?:renew|be charged))/,
+      /[$£€]\s?\d[\d,.]*\b[^.!?\n]{0,40}\b(?:charged|debited|billed|deducted|invoice|auto[- ]?renew|renewal|transfer|wire)/,
+      /\b(?:subscription|licen[cs]e|membership|protection)\b[^.!?\n]{0,30}\b(?:expired|has expired|renewed|auto[- ]?renew|will (?:renew|be charged))/,
       /\b(?:cancel|refund|dispute)\b[^.!?\n]{0,40}\b(?:call|dial|contact)\b/,
     ],
   };
@@ -95,8 +136,8 @@
   function normalise(text) {
     return String(text || '')
         .slice(0, MAX_TEXT)
-        .replace(/[​-‍⁠﻿]/g, '')
-        .replace(/[‘’]/g, "'")
+        .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+        .replace(/[\u2018\u2019]/g, "'")
         // Amounts and numbers like $349.99 are not the end of a sentence.
         .replace(/(\d)[.,](?=\d)/g, '$1')
         .replace(/\s+/g, ' ')
@@ -113,6 +154,11 @@
     return found;
   }
 
+  function hasTollFree(text) {
+    const source = String(text || '').slice(0, MAX_TEXT);
+    return TOLL_FREE_PATTERNS.some((pattern) => pattern.test(source));
+  }
+
   // Which kinds of wording the text has, by name.
   function classify(text) {
     const lower = normalise(text);
@@ -127,14 +173,26 @@
 
   // The scare talk part of the decision. `popup` is true when the page
   // is laid out as a pop-up or full screen, false for a bare page.
-  function wordingOk(kinds, popup, alertColor) {
+  function wordingOk(kinds, popup, alertColor, tollFree) {
     const has = (kind) => kinds.includes(kind);
-    const specific = has('threat') || has('pressure') ||
-        (has('billing') && has('support'));
+    const specific = has('threat') || has('bsod') || has('pressure') ||
+        (has('billing') && has('support')) ||
+        (has('countdown') && tollFree &&
+         (has('support') || has('billing') || has('threat') || has('bsod')));
     if (!has('call') || !specific) return false;
-    if (popup) return kinds.length >= MIN_KINDS;
-    // A bare page has to sound like a brand's support desk as well.
-    return has('support') && kinds.length >= (alertColor ? MIN_KINDS : MIN_KINDS + 1);
+    if (popup) {
+      if (kinds.length >= MIN_KINDS) return true;
+      return has('bsod') && tollFree;
+    }
+    // A bare page with countdown urgency + toll-free + threat/bsod/brand scam.
+    if (has('countdown') && tollFree &&
+        (has('threat') || has('bsod') || (has('billing') && has('support')))) {
+      return kinds.length >= MIN_KINDS;
+    }
+    // A bare page has to sound like a brand's support desk or BSOD/Defender
+    // alert as well.
+    return (has('support') || has('bsod')) &&
+        kinds.length >= (alertColor ? MIN_KINDS : MIN_KINDS + 1);
   }
 
   // snapshot: {
@@ -169,7 +227,9 @@
     const bare = !!layout.bare;
     const layoutNames = ['overlay', 'fullscreen', 'bare', 'alertColor']
         .filter((name) => layout[name]);
-    const scary = (popup || bare) && wordingOk(kinds, popup, !!layout.alertColor);
+    const tollFree = hasTollFree(text);
+    const scary = (popup || bare) &&
+        wordingOk(kinds, popup, !!layout.alertColor, tollFree);
     return {scary, kinds, layout: layoutNames};
   }
 
@@ -283,7 +343,9 @@
     }
     const kinds = classify(text);
     const needed = tabSuspicious ? MIN_KINDS_SUSPICIOUS : MIN_KINDS;
-    if (!kinds.includes('call') || kinds.length < needed) {
+    const fastBsod = !tabSuspicious && kinds.includes('bsod') &&
+        kinds.includes('call') && hasTollFree(text);
+    if (!kinds.includes('call') || (kinds.length < needed && !fastBsod)) {
       return {scary: false, kinds, layout: []};
     }
     return analyse(
@@ -291,5 +353,5 @@
         !!tabSuspicious);
   }
 
-  return Object.freeze({findPhones, classify, analyse, scanDocument});
+  return Object.freeze({findPhones, hasTollFree, classify, analyse, scanDocument});
 })();

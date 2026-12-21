@@ -19,6 +19,11 @@ bool IsStopTakeoversEnabled(content::WebContents* web_contents);
 // which a scared person does not know, and scam pages rely on it.
 bool ShouldEscAlwaysExit(content::WebContents* web_contents);
 
+// Whether browser notification permission prompts must be blocked for this
+// tab because stop-takeovers is enabled and the tab is currently in fullscreen
+// or has already shown scam behavior.
+bool ShouldBlockNotificationsForTakeover(content::WebContents* web_contents);
+
 }  // namespace boring
 
 #endif  // COMPONENTS_BORING_SCAM_TAKEOVER_TAKEOVER_POLICY_H_

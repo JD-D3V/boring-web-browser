@@ -25,6 +25,31 @@ namespace guards {
 std::string MatchRemoteAccessTool(std::string_view file_name,
                                   std::string_view host);
 
+enum class DownloadThreatKind {
+  kNone,
+  kRemoteAccessTool,
+  kDoubleExtensionDisguise,
+  kSuspiciousLureExtension,
+};
+
+struct DownloadRiskAssessment {
+  DownloadThreatKind kind = DownloadThreatKind::kNone;
+  std::string detail;
+  std::string reason;
+};
+
+// Evaluates a download filename and origin host for:
+//   1. Remote-access / RMM tools (AnyDesk, RustDesk, ScreenConnect, GoTo
+//      Resolve, AnyViewer, MeshCentral, etc.).
+//   2. Double-extension disguises (invoice.pdf.exe, report.docx.scr) and
+//      Unicode right-to-left override (RLO) extension spoofing.
+//   3. High-risk scam lure container/script extensions (.hta, .lnk, .vbs,
+//      .vbe, .jse, .wsf, .wsh, .msc, .chm, .vhd, .vhdx, .img).
+// Ordinary installers (.exe, .msi), documents (.pdf, .docx), images, and
+// archives (.zip) return kNone.
+DownloadRiskAssessment ClassifySuspiciousDownload(std::string_view file_name,
+                                                  std::string_view host);
+
 }  // namespace guards
 }  // namespace boring
 

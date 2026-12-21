@@ -3,6 +3,7 @@
 #include "components/boring/guards/remote_access_tools.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -23,22 +24,48 @@ constexpr Tool kTools[] = {
 #undef TOOL
 };
 
-// Things a person runs or installs. Judged by the end of the name.
+// Things a person runs, installs, or mounts as a drive. Judged by the end of
+// the name.
 constexpr const char* kProgramTypes[] = {
     "exe",  "msi", "msix", "msixbundle", "appx", "appxbundle",
     "dmg",  "pkg", "deb",  "rpm",        "apk",  "appimage",
-    // Programs under another name, or a disk image that opens as a drive.
+    // Programs under another name, or disk images that mount as a drive.
     "scr",  "com", "pif",  "bat",        "cmd",  "ps1",
-    "vbs",  "hta", "lnk",  "msp",        "iso",
+    "vbs",  "vbe", "hta",  "lnk",        "msp",  "iso",
+    "img",  "vhd", "vhdx",
     // Scripts and files Windows runs or applies on a double click.
-    "js",   "jse", "wsf",  "msc",        "cpl",  "jar",
-    "reg",
+    "js",   "jse", "wsf",  "wsh",        "msc",  "cpl",
+    "chm",  "jar", "reg",
 };
 
 // Could hold one of them. Counts for a name match, but not for a host
 // match: a zip from the vendor's server is as likely to be a manual.
-constexpr const char* kArchiveTypes[] = {"zip", "7z", "rar",
-                                         "img", "vhd", "vhdx", "cab"};
+constexpr const char* kArchiveTypes[] = {"zip", "7z", "rar", "cab"};
+
+// High-risk standalone lure extensions commonly used in phishing, ClickFix,
+// and Mark-of-the-Web bypasses. Ordinary software installers (.exe, .msi) and
+// regular scripts (.js) are intentionally NOT in this standalone list.
+constexpr const char* kSuspiciousLureTypes[] = {
+    "hta", "lnk", "vbs", "vbe", "jse", "wsf",
+    "wsh", "msc", "chm", "vhd", "vhdx", "img",
+};
+
+// Benign document/media endings scammers place before an executable extension
+// to make "invoice.pdf.exe" or "report.docx.scr" look safe.
+constexpr const char* kDisguiseInnerTypes[] = {
+    "pdf",  "doc",  "docx", "xls",  "xlsx", "ppt",  "pptx", "rtf",
+    "odt",  "ods",  "txt",  "csv",  "jpg",  "jpeg", "png",  "gif",
+    "bmp",  "webp", "svg",  "mp3",  "mp4",  "mov",  "avi",  "wav",
+    "html", "htm",  "xml",  "ics",  "eml",  "msg",
+};
+
+// Executable/script/container endings that are dangerous when disguised after
+// a benign document extension.
+constexpr const char* kDisguiseOuterTypes[] = {
+    "exe", "scr", "com", "pif", "bat", "cmd", "ps1", "vbs", "vbe",
+    "js",  "jse", "wsf", "wsh", "hta", "lnk", "msi", "msp", "msc",
+    "cpl", "jar", "reg", "chm", "iso", "img", "vhd", "vhdx",
+};
 
 char Lower(char c) {
   return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
@@ -46,6 +73,10 @@ char Lower(char c) {
 
 bool IsAlnum(char c) {
   return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+}
+
+bool IsDigit(char c) {
+  return c >= '0' && c <= '9';
 }
 
 // Latin letters with marks as their base letter ('-' for none): U+00C0 to
@@ -177,15 +208,75 @@ bool HostIsOrEndsWith(const std::string& host, const std::string& domain) {
          host[host.size() - domain.size() - 1] == '.';
 }
 
+std::string_view BaseName(std::string_view file_name) {
+  const size_t slash = file_name.find_last_of("/\\");
+  if (slash != std::string_view::npos) {
+    file_name.remove_prefix(slash + 1);
+  }
+  return file_name;
+}
+
+std::string LowerAscii(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (char c : s) {
+    out.push_back(Lower(c));
+  }
+  return out;
+}
+
+// Detects Unicode bidirectional override/isolate control characters
+// (U+202A..U+202E, U+2066..U+2069) used for RLO filename spoofing.
+bool ContainsBidiControl(std::string_view s) {
+  for (size_t i = 0; i + 2 < s.size(); ++i) {
+    const unsigned char b0 = static_cast<unsigned char>(s[i]);
+    if (b0 != 0xE2) {
+      continue;
+    }
+    const unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+    const unsigned char b2 = static_cast<unsigned char>(s[i + 2]);
+    if ((b1 == 0x80 && b2 >= 0xAA && b2 <= 0xAE) ||
+        (b1 == 0x81 && b2 >= 0xA6 && b2 <= 0xA9)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Strips trailing whitespace and browser deduplication suffixes like " (1)"
+// from a filename stem before checking for a disguised inner extension.
+std::string_view StripPaddingAndCopyNumber(std::string_view stem) {
+  auto trim_right = [](std::string_view v) {
+    while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) {
+      v.remove_suffix(1);
+    }
+    return v;
+  };
+  stem = trim_right(stem);
+  if (stem.size() >= 3 && stem.back() == ')') {
+    const size_t open = stem.rfind('(');
+    if (open != std::string_view::npos && open + 1 < stem.size() - 1) {
+      bool all_digits = true;
+      for (size_t i = open + 1; i < stem.size() - 1; ++i) {
+        if (!IsDigit(stem[i])) {
+          all_digits = false;
+          break;
+        }
+      }
+      if (all_digits) {
+        stem = trim_right(stem.substr(0, open));
+      }
+    }
+  }
+  return stem;
+}
+
 }  // namespace
 
 std::string MatchRemoteAccessTool(std::string_view file_name,
                                   std::string_view host) {
   // Only the last part of a path is the name.
-  const size_t slash = file_name.find_last_of("/\\");
-  if (slash != std::string_view::npos) {
-    file_name.remove_prefix(slash + 1);
-  }
+  file_name = BaseName(file_name);
   // A name with no ending may be saved as a program once the type is known
   // (served as application/x-msdownload), so it counts as one.
   const size_t dot = file_name.find_last_of('.');
@@ -193,9 +284,7 @@ std::string MatchRemoteAccessTool(std::string_view file_name,
 
   std::string extension;
   if (!no_extension) {
-    for (char c : file_name.substr(dot + 1)) {
-      extension.push_back(Lower(c));
-    }
+    extension = LowerAscii(file_name.substr(dot + 1));
   }
   const bool program = no_extension || OneOf(extension, kProgramTypes);
   if (!program && !OneOf(extension, kArchiveTypes)) {
@@ -216,10 +305,7 @@ std::string MatchRemoteAccessTool(std::string_view file_name,
   if (no_extension || !program) {
     return std::string();
   }
-  std::string lowered_host;
-  for (char c : host) {
-    lowered_host.push_back(Lower(c));
-  }
+  std::string lowered_host = LowerAscii(host);
   while (!lowered_host.empty() && lowered_host.back() == '.') {
     lowered_host.pop_back();
   }
@@ -229,6 +315,83 @@ std::string MatchRemoteAccessTool(std::string_view file_name,
     }
   }
   return std::string();
+}
+
+DownloadRiskAssessment ClassifySuspiciousDownload(std::string_view file_name,
+                                                  std::string_view host) {
+  DownloadRiskAssessment out;
+  file_name = BaseName(file_name);
+  if (file_name.empty()) {
+    return out;
+  }
+
+  // 1. Remote-access / RMM tool check.
+  const std::string tool = MatchRemoteAccessTool(file_name, host);
+  if (!tool.empty()) {
+    out.kind = DownloadThreatKind::kRemoteAccessTool;
+    out.detail = tool;
+    out.reason =
+        "Scammers ask people to install " + tool +
+        " so they can control the computer.";
+    return out;
+  }
+
+  // 2. Unicode bidirectional override (RLO) filename spoofing.
+  if (ContainsBidiControl(file_name)) {
+    out.kind = DownloadThreatKind::kDoubleExtensionDisguise;
+    out.detail = "bidi-spoof";
+    out.reason =
+        "This file name uses hidden text-direction controls to disguise its "
+        "real file type.";
+    return out;
+  }
+
+  // Strip trailing dots/spaces Windows ignores when executing a file.
+  std::string_view trimmed = file_name;
+  while (!trimmed.empty() &&
+         (trimmed.back() == ' ' || trimmed.back() == '\t' ||
+          trimmed.back() == '.')) {
+    trimmed.remove_suffix(1);
+  }
+  const size_t last_dot = trimmed.find_last_of('.');
+  if (last_dot == std::string_view::npos || last_dot + 1 >= trimmed.size()) {
+    return out;
+  }
+  const std::string outer_ext = LowerAscii(trimmed.substr(last_dot + 1));
+
+  // 3. Double-extension disguise: e.g. invoice.pdf.exe, report.docx.scr,
+  // statement.pdf   .bat, receipt.pdf (1).exe.
+  if (OneOf(outer_ext, kDisguiseOuterTypes)) {
+    const std::string_view stem =
+        StripPaddingAndCopyNumber(trimmed.substr(0, last_dot));
+    const size_t prev_dot = stem.find_last_of('.');
+    if (prev_dot != std::string_view::npos && prev_dot > 0 &&
+        prev_dot + 1 < stem.size()) {
+      const std::string inner_ext = LowerAscii(stem.substr(prev_dot + 1));
+      if (OneOf(inner_ext, kDisguiseInnerTypes)) {
+        out.kind = DownloadThreatKind::kDoubleExtensionDisguise;
+        out.detail = "." + inner_ext + "." + outer_ext;
+        out.reason =
+            "This file is disguised as a ." + inner_ext +
+            " document, but it is actually a ." + outer_ext + " file that can "
+            "run on your computer.";
+        return out;
+      }
+    }
+  }
+
+  // 4. High-risk standalone lure extensions (.hta, .lnk, .vbs, .vbe, .jse,
+  // .wsf, .wsh, .msc, .chm, .vhd, .vhdx, .img).
+  if (OneOf(outer_ext, kSuspiciousLureTypes)) {
+    out.kind = DownloadThreatKind::kSuspiciousLureExtension;
+    out.detail = "." + outer_ext;
+    out.reason =
+        "Files ending in ." + outer_ext +
+        " are often used in scams to run hidden commands on Windows.";
+    return out;
+  }
+
+  return out;
 }
 
 }  // namespace guards

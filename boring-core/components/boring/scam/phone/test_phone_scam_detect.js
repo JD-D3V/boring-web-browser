@@ -57,6 +57,25 @@ test('dates, prices, versions and codes are not phone numbers', () => {
   }
 });
 
+test('international toll-free numbers are recognized specifically', () => {
+  const tollFree = [
+    '1-800-555-0142', '1-888-555-0199', '+1(844)555-0123', '18665550199',
+    '0800 555 0133', '0808 157 0192', '08005550133', '0800 12 34 56 78',
+    '0800 / 555 0199', '00800 555 01990', '1800 555 019', '1800555019',
+    '+44 (0) 800 555 0133', '+49 800 555 0199', '+61 1800 555 019',
+  ];
+  for (const num of tollFree) {
+    assert.equal(detect.hasTollFree('Call ' + num + ' now'), true, num);
+  }
+  const notTollFree = [
+    'Call (403) 555-0142', 'Phone 020 7946 0958', 'Order 2024-05-11',
+    'Version 12.0.4.3', 'Price $1,299.00',
+  ];
+  for (const text of notTollFree) {
+    assert.equal(detect.hasTollFree(text), false, text);
+  }
+});
+
 test('a page with no number is never scary', () => {
   const result = detect.analyse({
     text: 'Your computer is infected with a virus. Do not close this window. ' +

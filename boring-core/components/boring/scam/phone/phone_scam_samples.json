@@ -24,7 +24,17 @@
     {"name": "isp hijack", "layout": "b", "text": "Network security alert. Your internet connection has been compromised and your router is infected with malware. Call your internet provider technicians now at 1-855-555-0102 to secure your network. Do not turn off your modem."},
     {"name": "cloned page with menu", "layout": "a", "text": "Microsoft Windows Security Warning. Your computer is infected with malware and your files will be deleted. Call Microsoft Support now at 1-844-555-0150. Error code: 0x80072EE7. Do not close this page."},
     {"name": "cloned page plain", "layout": "", "text": "Your PC is at risk. Spyware found. Please call Windows Technical Support on 1-800-555-0117 to remove the infection. Do not restart your computer."},
-    {"name": "quiet pop-up", "layout": "o", "text": "Attention Windows user: a problem was found with your system. To fix it call the Microsoft help desk on 1-877-555-0140 now."}
+    {"name": "quiet pop-up", "layout": "o", "text": "Attention Windows user: a problem was found with your system. To fix it call the Microsoft help desk on 1-877-555-0140 now."},
+    {"name": "fake bsod fullscreen", "layout": "f", "text": ":( Your PC ran into a problem and needs to restart. Stop code: CRITICAL_PROCESS_DIED. Access to this PC has been blocked for security reasons. Call Windows Support toll-free 1-888-555-0142 immediately."},
+    {"name": "fake bsod bare", "layout": "b", "text": "Fatal system error. Your PC ran into a problem. Stop code: 0x000000EF. Hard drive will be erased if you restart. Call Microsoft Support on 1-844-555-0188 now."},
+    {"name": "defender smartscreen banner", "layout": "oa", "text": "Windows Defender SmartScreen Alert. Threat detected: Trojan:Win32/Wacatac. App: Ads.fiancetrack(2).dll. 5 threats found on your PC. Call Windows Security helpline +1(800)555-0174 now."},
+    {"name": "norton uk 0808 countdown", "layout": "ob", "text": "Norton Security Alert: Your Norton subscription has expired and 4 viruses found on your computer. Time remaining: 04:30 before permanent lock. Call Norton freephone 0808 157 0192 immediately."},
+    {"name": "mcafee de 0800 alert", "layout": "oa", "text": "McAfee Critical Warning: 3 viruses detected on your PC! Your protection expired today. Call McAfee Support toll-free 0800 12 34 56 78 now to remove threats."},
+    {"name": "apple icloud eu 00800", "layout": "fa", "text": "Apple Security Alert: Your Mac has been compromised by spyware. Time remaining: 02:45. Call AppleCare support 00800 555 01990 immediately. Do not close this window."},
+    {"name": "commbank au 1800 fraud", "layout": "oa", "text": "Commonwealth Bank Fraud Alert: Unauthorized transfer of $1,850.00 detected. Your bank account has been locked. Call our fraud department on 1800 555 019 immediately. 3 minutes remaining before transfer completes."},
+    {"name": "barclays uk 0800 fraud", "layout": "ob", "text": "Barclays Security Alert: Suspicious activity detected on your bank account. Account will be permanently closed in 04:15. Call Barclays fraud team on 08005550133 right away."},
+    {"name": "sparkasse de 0800 slash", "layout": "ob", "text": "Sparkasse Security Warning: Unauthorized transaction of €940.00 detected. Call our fraud department immediately at 0800 / 555 0199. Do not ignore this alert."},
+    {"name": "countdown bare tollfree", "layout": "b", "text": "CRITICAL ALERT: Your computer is infected with spyware! Time remaining: 01:59 before your personal files are permanently deleted. Call toll-free 1-866-555-0194 now."}
   ],
   "normal": [
     {"name": "shop contact 1", "layout": "", "text": "Contact us. Customer service: 1-800-555-0123, Monday to Friday 9am to 5pm. Questions about your order? Call us or send an email and we will reply within one business day. Returns are free for 30 days."},
@@ -95,14 +105,24 @@
     {"name": "gym", "layout": "", "text": "Membership questions? Call the front desk on 289-555-0175. Your membership will auto-renew each month unless you cancel at least 30 days ahead. Cancel in person or by phone."},
     {"name": "pharmacy", "layout": "", "text": "Refill your prescription. Call 1-888-555-0191 or use the app. Your prescription will expire in 7 days. Please call your doctor if you have no refills left."},
     {"name": "car dealer", "layout": "", "text": "Service department: 905-555-0178. Book an oil change online. Do not ignore the check engine light, call us for a free diagnostic."},
-    {"name": "long article with number", "layout": "", "text": "Chapter 12. The story so far. She picked up the phone, hesitated, and dialled 555-0142 from memory. The line rang for a long time. Behind her the radio warned of a storm and she knew she had to leave the house before it hit. Do not turn back, she told herself. Outside the street was empty."}
+    {"name": "long article with number", "layout": "", "text": "Chapter 12. The story so far. She picked up the phone, hesitated, and dialled 555-0142 from memory. The line rang for a long time. Behind her the radio warned of a storm and she knew she had to leave the house before it hit. Do not turn back, she told herself. Outside the street was empty."},
+    {"name": "flash sale countdown popup", "layout": "o", "text": "Weekend Flash Sale! Time remaining: 04:59 for 20% off winter coats. Call 1-800-555-0199 now to place your order by phone."},
+    {"name": "uk legit contact 0808", "layout": "", "text": "Customer Care UK. Freephone 0808 157 0192, Monday to Saturday 8am to 8pm. Questions about delivery or returns? Call our team or start a web chat."},
+    {"name": "de legit contact 0800", "layout": "", "text": "Kundenservice. Kostenlose Hotline 0800 12 34 56 78, Montag bis Freitag 9 bis 18 Uhr. Fragen zu Ihrer Bestellung? Rufen Sie uns an oder schreiben Sie eine E-Mail."},
+    {"name": "au legit bank support 1800", "layout": "", "text": "Commonwealth Bank Help Centre. Need help with everyday banking or a lost card? Call 1800 555 019 from Australia or chat in the app. We will never ask for your PIN or password."},
+    {"name": "microsoft bsod docs", "layout": "", "text": "Troubleshoot blue screen errors in Windows. If you see Stop code CRITICAL_PROCESS_DIED or Your PC ran into a problem, check Windows Update and device drivers. Enterprise customers can call Microsoft Support on 1-800-555-0142."},
+    {"name": "mcafee legit billing faq", "layout": "", "text": "McAfee Account and Billing Support. Manage auto-renewal settings any time in My Account. Need assistance with a subscription receipt? Call McAfee Customer Service at 1-866-555-0150 during business hours."},
+    {"name": "barclays legit fraud advice", "layout": "", "text": "Barclays Fraud Prevention Hub. Scammers may display fake warnings claiming your account is locked. Hang up and call the number on the back of your card or 0800 555 0133 to verify."}
   ],
   "phones": {
     "yes": [
       "1-888-555-0142", "(888) 555-0142", "+1 888 555 0142", "888.555.0142", "888-555-0142",
-      "1 (844) 555 0190", "1-800-MICROSOFT", "1-844-WIN-HELP", "18885550142",
-      "+44 20 7946 0958", "+61 2 5550 1234", "0800 555 0133", "020 7946 0958",
-      "1800 555 019", "1300 555 019", "+49 30 12345678"
+      "1 (844) 555 0190", "+1(800)555-0174", "(800)555-0199", "1-800-MICROSOFT",
+      "1-844-WIN-HELP", "18885550142", "+18005550142",
+      "+44 20 7946 0958", "+44 (0) 800 555 0133", "+61 2 5550 1234", "+61 1800 555 019",
+      "0800 555 0133", "0808 157 0192", "08005550133", "08081570192",
+      "0800 12 34 56 78", "0800 / 555 0199", "00800 555 01990", "020 7946 0958",
+      "1800 555 019", "1300 555 019", "1800555019", "+49 30 12345678", "+49 800 555 0199"
     ],
     "no": [
       "Order 2024-05-11 shipped", "Price $1,299.00 today", "Pi is 3.14159265", "Server 192.168.1.1 is up",

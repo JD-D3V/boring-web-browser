@@ -31,8 +31,12 @@ char Lower(char c) {
   return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
+bool IsAlpha(char c) {
+  return c >= 'a' && c <= 'z';
+}
+
 bool IsAlnum(char c) {
-  return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+  return IsAlpha(c) || (c >= '0' && c <= '9');
 }
 
 bool IsWordChar(char c) {
@@ -74,12 +78,16 @@ bool Contains(View text, View part) {
   return text.find(part) != View::npos;
 }
 
-// What follows a command word that ends at `end`, past a ".exe", to the
-// end of its line: a one-liner keeps its options on one line, and prose
-// that happens to mention a command does not.
+// What follows a command word that ends at `end`, past a ".exe" (and an
+// optional closing quote on a quoted executable path), to the end of its line:
+// a one-liner keeps its options on one line, and prose that happens to mention
+// a command does not.
 View After(View text, size_t end) {
   if (text.substr(end, 4) == ".exe") {
     end += 4;
+  }
+  if (end < text.size() && (text[end] == '"' || text[end] == '\'')) {
+    ++end;
   }
   View rest = text.substr(end, kReach);
   const size_t newline = rest.find('\n');
@@ -102,14 +110,14 @@ View LineAt(View text, size_t pos) {
   return text.substr(from, stop == View::npos ? View::npos : stop - from);
 }
 
-// "-w", "-enc", "/c": a dash or slash and a letter, after a blank.
+// "-w", "-enc", "-e", "/c": a dash or slash and a letter, after a blank.
 bool StartsWithFlag(View rest) {
   if (rest.empty() || !IsBlank(rest[0])) {
     return false;
   }
   rest = SkipBlanks(rest);
   return rest.size() >= 2 && (rest[0] == '-' || rest[0] == '/') &&
-         rest[1] >= 'a' && rest[1] <= 'z';
+         IsAlpha(rest[1]);
 }
 
 // powershell and pwsh: with any option, or anything in the arguments
@@ -122,9 +130,9 @@ bool PowerShellCommand(View t) {
       if (StartsWithFlag(rest) ||
           HasWordAny(rest, {"iex", "iwr", "irm", "invoke-expression",
                             "invoke-webrequest", "invoke-restmethod",
-                            "downloadstring", "downloadfile",
+                            "downloadstring", "downloadfile", "downloaddata",
                             "frombase64string", "start-process",
-                            "new-object"})) {
+                            "start-bitstransfer", "new-object", "xmlhttp"})) {
         return true;
       }
     }
@@ -132,17 +140,36 @@ bool PowerShellCommand(View t) {
   return false;
 }
 
-// cmd /c, cmd /k, cmd /r, cmd /v:on: a command prompt told to run
-// something and exit or stay.
+// cmd /c, cmd /k, cmd /r, cmd /v:on, and combinations with leading switches
+// such as cmd /q /c or cmd /d /c.
 bool CmdCommand(View t) {
   for (size_t at = FindWord(t, "cmd"); at != View::npos;
        at = FindWord(t, "cmd", at + 1)) {
-    View rest = SkipBlanks(After(t, at + 3));
-    if (rest.size() >= 2 && rest[0] == '/' &&
-        (rest[1] == 'c' || rest[1] == 'k' || rest[1] == 'r' ||
-         rest[1] == 'v') &&
-        (rest.size() == 2 || !IsAlnum(rest[2]))) {
-      return true;
+    View rest = After(t, at + 3);
+    if (rest.empty() || !IsBlank(rest[0])) {
+      continue;
+    }
+    rest = SkipBlanks(rest);
+    // Walk up to 4 leading cmd switches (/q, /d, /a, /u, /s, /e:on, /f:on,
+    // /v:on) looking for /c, /k, /r, or /v.
+    for (int step = 0; step < 4 && rest.size() >= 2 && rest[0] == '/'; ++step) {
+      const char flag = rest[1];
+      const bool boundary = rest.size() == 2 || !IsAlnum(rest[2]);
+      if ((flag == 'c' || flag == 'k' || flag == 'r' || flag == 'v') &&
+          boundary) {
+        return true;
+      }
+      if ((flag == 'q' || flag == 'd' || flag == 'a' || flag == 'u' ||
+           flag == 's' || flag == 'e' || flag == 'f') &&
+          boundary) {
+        size_t next = 2;
+        while (next < rest.size() && !IsBlank(rest[next])) {
+          ++next;
+        }
+        rest = SkipBlanks(rest.substr(next));
+        continue;
+      }
+      break;
     }
   }
   return false;
@@ -179,8 +206,7 @@ size_t WordLength(View text) {
   return n;
 }
 
-// What a download can be piped into on Windows to run it.
-bool IsRunWord(View word) {
+View BaseCommandName(View word) {
   const size_t slash = word.find_last_of("/\\");
   if (slash != View::npos) {
     word.remove_prefix(slash + 1);
@@ -188,17 +214,32 @@ bool IsRunWord(View word) {
   if (word.size() > 4 && word.substr(word.size() - 4) == ".exe") {
     word.remove_suffix(4);
   }
-  for (View shell : {View("cmd"), View("powershell"), View("pwsh"),
-                     View("iex"), View("invoke-expression")}) {
-    if (word == shell) {
+  return word;
+}
+
+// Wrappers that commonly precede a shell after a pipe (e.g. "| sudo bash").
+bool IsPipeWrapper(View word) {
+  const View base = BaseCommandName(word);
+  return base == "sudo" || base == "env" || base == "doas" || base == "command";
+}
+
+// Shells and evaluators that execute piped remote scripts on Windows, macOS,
+// or Linux.
+bool IsRunWord(View word) {
+  const View base = BaseCommandName(word);
+  for (View shell : {View("cmd"), View("powershell"), View("pwsh"), View("iex"),
+                     View("invoke-expression"), View("sh"), View("bash"),
+                     View("zsh"), View("dash"), View("ash"), View("ksh")}) {
+    if (base == shell) {
       return true;
     }
   }
   return false;
 }
 
-// Something that fetches, a "|", then something that runs what came
-// through: curl ... | iex, irm ... | powershell -.
+// Something that fetches (or decodes), a "|", then something that runs what
+// came through: curl ... | sh, curl ... | sudo bash, irm ... | iex,
+// curl ... | powershell -.
 bool PipedIntoShell(View t, size_t from) {
   const View rest = After(t, from);
   for (size_t bar = rest.find('|'); bar != View::npos;
@@ -207,9 +248,55 @@ bool PipedIntoShell(View t, size_t from) {
       ++bar;  // "||" is "or", not a pipe.
       continue;
     }
-    const View target = SkipBlanks(rest.substr(bar + 1));
-    if (IsRunWord(target.substr(0, WordLength(target)))) {
+    View target = SkipBlanks(rest.substr(bar + 1));
+    View cmd = target.substr(0, WordLength(target));
+    // Skip wrappers like "sudo" or "env" and their short flags (e.g. sudo -E).
+    for (int wrap = 0; wrap < 2 && IsPipeWrapper(cmd); ++wrap) {
+      target = SkipBlanks(target.substr(cmd.size()));
+      while (!target.empty() && target[0] == '-') {
+        const size_t flag_len = WordLength(target);
+        target = SkipBlanks(target.substr(flag_len));
+      }
+      cmd = target.substr(0, WordLength(target));
+    }
+    if (IsRunWord(cmd)) {
       return true;
+    }
+  }
+  return false;
+}
+
+// curl/wget downloading a script/binary and immediately executing it via
+// &&, " & ", or ; on the same line (e.g. curl -o a.bat http://... && a.bat).
+bool DownloadedAndChained(View rest) {
+  const bool has_url =
+      Contains(rest, "http://") || Contains(rest, "https://");
+  if (!has_url) {
+    return false;
+  }
+  const bool has_output_flag =
+      Contains(rest, " -o ") || Contains(rest, " -o\"") ||
+      Contains(rest, " --output") || Contains(rest, " -o-") ||
+      Contains(rest, " >");
+  if (!has_output_flag) {
+    return false;
+  }
+  auto check_after = [](View after_chain) {
+    return HasWordAny(after_chain, {"sh", "bash", "zsh", "cmd", "powershell",
+                                    "pwsh", "start", "chmod", "python",
+                                    "python3", "perl", "ruby", "wscript",
+                                    "cscript", "mshta"}) ||
+           Contains(after_chain, ".exe") || Contains(after_chain, ".bat") ||
+           Contains(after_chain, ".cmd") || Contains(after_chain, ".ps1") ||
+           Contains(after_chain, ".vbs") || Contains(after_chain, ".hta") ||
+           Contains(after_chain, ".sh") || Contains(after_chain, "./");
+  };
+  for (View sep : {View("&&"), View(";"), View(" & ")}) {
+    for (size_t pos = rest.find(sep); pos != View::npos;
+         pos = rest.find(sep, pos + sep.size())) {
+      if (check_after(rest.substr(pos + sep.size()))) {
+        return true;
+      }
     }
   }
   return false;
@@ -223,6 +310,46 @@ bool FetchedAndRun(View t) {
       if (PipedIntoShell(t, at + tool.size())) {
         return true;
       }
+      if ((tool == "curl" || tool == "wget") &&
+          DownloadedAndChained(After(t, at + tool.size()))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// /bin/bash -c "$(curl -fsSL https://...)" or sh -c "$(wget -qO- https://...)".
+bool ShellSubshellFetch(View t) {
+  for (View shell : {View("bash"), View("sh"), View("zsh"), View("dash")}) {
+    for (size_t at = FindWord(t, shell); at != View::npos;
+         at = FindWord(t, shell, at + 1)) {
+      const View rest = After(t, at + shell.size());
+      if (!Contains(rest, " -c ") && !Contains(rest, " -c\"") &&
+          !Contains(rest, " -c'")) {
+        continue;
+      }
+      const bool has_subshell =
+          Contains(rest, "$(") || Contains(rest, "`");
+      if (has_subshell &&
+          HasWordAny(rest, {"curl", "wget"}) &&
+          (Contains(rest, "http://") || Contains(rest, "https://"))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// macOS / Linux ClickFix pattern: echo <b64> | base64 -d | bash (or -D /
+// --decode piped into sh/bash/zsh/powershell).
+bool Base64PipedToShell(View t) {
+  for (size_t at = FindWord(t, "base64"); at != View::npos;
+       at = FindWord(t, "base64", at + 1)) {
+    const View rest = After(t, at + 6);
+    if ((Contains(rest, " -d") || Contains(rest, " --decode")) &&
+        PipedIntoShell(t, at + 6)) {
+      return true;
     }
   }
   return false;
@@ -244,7 +371,8 @@ bool InvokeExpression(View t) {
       const View line = LineAt(t, at);
       if (HasWordAny(line, {"irm", "iwr", "invoke-restmethod",
                             "invoke-webrequest", "downloadstring",
-                            "new-object", "frombase64string"}) ||
+                            "downloaddata", "new-object",
+                            "frombase64string"}) ||
           Contains(line, "http://") || Contains(line, "https://")) {
         return true;
       }
@@ -261,14 +389,23 @@ bool BorrowedTools(View t) {
     std::vector<View> signs;
   };
   const Tool tools[] = {
-      {"certutil", {"-urlcache", "/urlcache", "-decode", "/decode"}},
-      {"bitsadmin", {"/transfer"}},
-      {"regsvr32", {"scrobj", "/i:", "http"}},
-      {"msiexec", {"http:", "https:"}},
-      {"rundll32", {"javascript:", "http:", "https:", "mshtml"}},
-      {"wscript", {"http", ".vbs", ".js", ".wsf", "//e:"}},
-      {"cscript", {"http", ".vbs", ".js", ".wsf", "//e:"}},
+      {"certutil",
+       {"-urlcache", "/urlcache", "-decode", "/decode", "-verifyctl",
+        "/verifyctl", "http://", "https://"}},
+      {"bitsadmin", {"/transfer", "-transfer", "/addfile", "-addfile"}},
+      {"regsvr32", {"scrobj", "/i:", "-i:", "http://", "https://", "\\\\"}},
+      {"msiexec", {"http://", "https://", "\\\\"}},
+      {"rundll32",
+       {"javascript:", "http://", "https://", "mshtml", "url.dll", "advpack",
+        "ieadvpack", "syssetup", "zipfldr", "\\\\"}},
+      {"wscript",
+       {"http://", "https://", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+        "//e:", "/e:", "\\\\"}},
+      {"cscript",
+       {"http://", "https://", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+        "//e:", "/e:", "\\\\"}},
       {"conhost", {"--headless"}},
+      {"pcalua", {"-a ", "/a "}},
   };
   for (const Tool& tool : tools) {
     for (size_t at = FindWord(t, tool.word); at != View::npos;
@@ -281,18 +418,83 @@ bool BorrowedTools(View t) {
       }
     }
   }
+  // hh.exe used to execute remote HTML Help / CHM payloads.
+  for (size_t at = FindWord(t, "hh"); at != View::npos;
+       at = FindWord(t, "hh", at + 1)) {
+    if (t.substr(at + 2, 4) != ".exe") {
+      continue;
+    }
+    const View rest = After(t, at + 2);
+    if (Contains(rest, "http://") || Contains(rest, "https://") ||
+        Contains(rest, ".chm")) {
+      return true;
+    }
+  }
+  // forfiles LOLBin spawning a shell or remote command.
+  for (size_t at = FindWord(t, "forfiles"); at != View::npos;
+       at = FindWord(t, "forfiles", at + 1)) {
+    const View rest = After(t, at + 8);
+    if ((Contains(rest, "/c ") || Contains(rest, "-c ")) &&
+        (HasWordAny(rest, {"cmd", "powershell", "pwsh", "mshta"}) ||
+         Contains(rest, "http://") || Contains(rest, "https://"))) {
+      return true;
+    }
+  }
   return false;
+}
+
+bool CheckLowered(View t) {
+  return PowerShellCommand(t) || CmdCommand(t) || MshtaCommand(t) ||
+         FetchedAndRun(t) || ShellSubshellFetch(t) || Base64PipedToShell(t) ||
+         InvokeExpression(t) || BorrowedTools(t);
+}
+
+// Strips cmd caret escapes (p^o^w^e^r^s^h^e^l^l), PowerShell inline backtick
+// escapes (i`e`x, i`r`m), and empty quote splits (m""shta) inside tokens.
+std::string Deobfuscate(View lowered) {
+  std::string out;
+  out.reserve(lowered.size());
+  for (size_t i = 0; i < lowered.size(); ++i) {
+    const char c = lowered[i];
+    if (c == '^' && i + 1 < lowered.size() &&
+        static_cast<unsigned char>(lowered[i + 1]) >= 0x20) {
+      continue;
+    }
+    if (c == '`' && i > 0 && i + 1 < lowered.size() &&
+        IsWordChar(lowered[i - 1]) && IsWordChar(lowered[i + 1])) {
+      continue;
+    }
+    if (c == '"' && i + 1 < lowered.size() && lowered[i + 1] == '"' && i > 0 &&
+        i + 2 < lowered.size() && IsAlpha(lowered[i - 1]) &&
+        IsAlpha(lowered[i + 2])) {
+      ++i;
+      continue;
+    }
+    out.push_back(c);
+  }
+  return out;
 }
 
 bool LooksLikeCommandText(View text) {
   std::string lowered;
   lowered.reserve(text.size());
+  bool maybe_obfuscated = false;
   for (char c : text) {
+    if (c == '^' || c == '`' || c == '"') {
+      maybe_obfuscated = true;
+    }
     lowered.push_back(Lower(c));
   }
-  const View t = lowered;
-  return PowerShellCommand(t) || CmdCommand(t) || MshtaCommand(t) ||
-         FetchedAndRun(t) || InvokeExpression(t) || BorrowedTools(t);
+  if (CheckLowered(lowered)) {
+    return true;
+  }
+  if (maybe_obfuscated) {
+    const std::string clean = Deobfuscate(lowered);
+    if (clean != lowered && CheckLowered(clean)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Without the blank space a page pads a command with.
