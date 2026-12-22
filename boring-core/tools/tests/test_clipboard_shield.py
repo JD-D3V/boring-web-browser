@@ -197,6 +197,21 @@ class ClipboardShieldContractTest(unittest.TestCase):
                     f"GN dep target missing in Chromium 159: {dep}",
                 )
 
+    def test_embedded_bip39_wordlist_matches_official_sha256(self) -> None:
+        src = SHIELD_CC.read_text(encoding="utf-8")
+        marker = "constexpr std::array<std::string_view, 2048> kBip39EnglishWords = {"
+        start = src.index(marker) + len(marker)
+        end = src.index("};", start)
+        words = re.findall(r'"([a-z]+)"', src[start:end])
+        self.assertEqual(len(words), 2048)
+        self.assertEqual(words, sorted(words))
+        self.assertEqual(len({w[:4] for w in words}), 2048)
+        payload = ("\n".join(words) + "\n").encode("ascii")
+        self.assertEqual(
+            hashlib.sha256(payload).hexdigest(),
+            "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda",
+        )
+
     def test_clang_cl_strict_standalone_syntax_check(self) -> None:
         clang_cl = find_clang_cl()
         if not clang_cl:
@@ -710,13 +725,23 @@ class ClipboardShieldProbeTest(unittest.TestCase):
             "legal winner thank yellow"
         )
         bip39_12_numbered = (
-            "1. witch 2. collapse 3. practice 4. feed 5. shame 6. open "
-            "7. despair 8. creek 9. road 10. again 11. ice 12. least"
+            "1. cat 2. swing 3. flag 4. economy 5. stadium 6. alone "
+            "7. churn 8. speed 9. unique 10. patch 11. report 12. train"
         )
         bip39_24 = (
             "letter advice cage absurd amount doctor acoustic avoid "
             "letter advice cage absurd amount doctor acoustic avoid "
             "letter advice cage absurd amount doctor acoustic bless"
+        )
+        bip39_12_dz_a = (
+            "donor donkey double dove draft dragon drama drink draw dream dress drift"
+        )
+        bip39_12_dz_b = (
+            "window winter wire wisdom wise wish witness wolf woman wonder wood wool"
+        )
+        bip39_12_dz_numbered = (
+            "1. window 2. winter 3. wire 4. wisdom 5. wise 6. wish "
+            "7. witness 8. wolf 9. woman 10. wonder 11. wood 12. wool"
         )
 
         sensitive_cases = [
@@ -734,18 +759,40 @@ class ClipboardShieldProbeTest(unittest.TestCase):
             (0, bip39_12_b, "bip39_seed_phrase"),
             (0, bip39_12_numbered, "bip39_seed_phrase"),
             (0, bip39_24, "bip39_seed_phrase"),
+            (0, bip39_12_dz_a, "bip39_seed_phrase"),
+            (0, bip39_12_dz_b, "bip39_seed_phrase"),
+            (0, bip39_12_dz_numbered, "bip39_seed_phrase"),
             (0, "4532 0151 1283 0366", "payment_card_number"),
             (0, "5105-1051-0510-5100", "payment_card_number"),
             (0, "3782 822463 10005", "payment_card_number"),
             (0, "Card number: 4532 0151 1283 0366", "payment_card_number"),
+            # Real card alongside a labeled IBAN is still detected.
+            (
+                0,
+                "IBAN: ES12 0000 4532 0151 1283 0366, Card: 5105-1051-0510-5100",
+                "payment_card_number",
+            ),
         ]
 
         non_sensitive_cases = [
             (0, ""),
             (0, "Hello, how are you doing today?"),
             (0, "The quick brown fox jumps over the lazy dog near the river."),
-            # 12 lowercase words with stopwords -> NOT BIP-39
+            # 12 lowercase words with non-BIP-39 words -> NOT BIP-39
             (0, "please send the report from your desk with the notes and file"),
+            (
+                0,
+                "please check open report before meeting tomorrow morning bring laptop charger cables",
+            ),
+            (
+                0,
+                "1. please 2. check 3. open 4. report 5. before 6. meeting "
+                "7. tomorrow 8. morning 9. bring 10. laptop 11. charger 12. cables",
+            ),
+            (
+                0,
+                "blargle florp check open zorbix quimble vaxtron bloopie snazzle wombat flibber glorb",
+            ),
             # 12 metasyntactic / NATO / counting words -> NOT BIP-39
             (0, "foo bar baz qux quux corge grault garply waldo fred plugh xyzzy"),
             (
@@ -762,12 +809,16 @@ class ClipboardShieldProbeTest(unittest.TestCase):
             # Luhn-invalid card numbers -> NOT payment card
             (0, "4532 0151 1283 0367"),
             (0, "5105-1051-0510-5101"),
-            # Public receiving wallet addresses & IBANs are NOT secrets!
+            # Public receiving wallet addresses & IBANs (bare and labeled, even
+            # when trailing digits happen to be Luhn-valid!) are NOT secrets.
             (0, BTC_BECH32_A),
             (0, BTC_P2PKH_A),
             (0, ETH_ADDR_A),
             (0, SOL_ADDR_B),
             (0, IBAN_DE_GROUPED),
+            (0, "IBAN: ES12 0000 4532 0151 1283 0366"),
+            (0, "Wire transfer to iban es12-0000-4532-0151-1283-0366 today"),
+            (0, "Account ES1200004532015112830366"),
             # Developer hashes, UUIDs, URLs -> NOT secrets
             (0, "550e8400-e29b-41d4-a716-446655440000"),
             (0, "f9d5ad700ed009bfed80b3052c5a8ca441f9d56f"),

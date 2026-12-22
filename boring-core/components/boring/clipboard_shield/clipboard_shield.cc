@@ -561,6 +561,63 @@ bool IsTokenDelimiter(char c) {
   return !IsAsciiAlnum(c);
 }
 
+struct IbanSpan {
+  size_t start = 0;
+  size_t end = 0;
+  std::string canonical;
+};
+
+// Finds all valid compact or space/hyphen-grouped ISO 13616 IBAN spans in
+// `text` with strict boundary checks and Mod-97-10 validation.
+std::vector<IbanSpan> ExtractValidIbanSpans(std::string_view text) {
+  std::vector<IbanSpan> spans;
+  for (size_t i = 0;
+       i + 15 <= text.size() && spans.size() < kMaxAddressesPerScan; ++i) {
+    if (!IsAsciiAlpha(text[i]) || !IsAsciiAlpha(text[i + 1]) ||
+        !IsAsciiDigit(text[i + 2]) || !IsAsciiDigit(text[i + 3])) {
+      continue;
+    }
+    if (i > 0 && IsAsciiAlnum(text[i - 1])) {
+      continue;
+    }
+    const uint8_t expected_len = LookupIbanCountryLength(
+        ToAsciiUpper(text[i]), ToAsciiUpper(text[i + 1]));
+    if (expected_len == 0) {
+      continue;
+    }
+
+    // Walk forward collecting alphanumerics separated by single spaces/hyphens
+    // on the same line until we reach expected_len alphanumerics.
+    size_t j = i;
+    size_t alnum_count = 0;
+    bool ok = true;
+    while (j < text.size() && (j - i) < 44 && alnum_count < expected_len) {
+      const char ch = text[j];
+      if (IsAsciiAlnum(ch)) {
+        ++alnum_count;
+        ++j;
+      } else if (ch == ' ' || ch == '-') {
+        ++j;
+      } else {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok || alnum_count != expected_len) {
+      continue;
+    }
+    if (j < text.size() && IsAsciiAlnum(text[j])) {
+      continue;
+    }
+    std::string canonical_iban;
+    if (CanonicalizeValidIban(text.substr(i, j - i), &canonical_iban)) {
+      spans.push_back(IbanSpan{i, j, std::move(canonical_iban)});
+      i = j - 1;
+    }
+  }
+  return spans;
+}
+
 // Extracts valid BTC (Bech32/Base58), ETH, Solana, and IBAN addresses from a
 // bounded text slice.
 std::vector<ExtractedAddress> ExtractValidAddresses(std::string_view text) {
@@ -608,50 +665,9 @@ std::vector<ExtractedAddress> ExtractValidAddresses(std::string_view text) {
   }
 
   // 2. Scan for space-grouped or hyphen-grouped IBANs (e.g. "DE89 3704 ...").
-  for (size_t i = 0;
-       i + 15 <= text.size() && results.size() < kMaxAddressesPerScan; ++i) {
-    if (!IsAsciiAlpha(text[i]) || !IsAsciiAlpha(text[i + 1]) ||
-        !IsAsciiDigit(text[i + 2]) || !IsAsciiDigit(text[i + 3])) {
-      continue;
-    }
-    if (i > 0 && IsAsciiAlnum(text[i - 1])) {
-      continue;
-    }
-    const uint8_t expected_len = LookupIbanCountryLength(
-        ToAsciiUpper(text[i]), ToAsciiUpper(text[i + 1]));
-    if (expected_len == 0) {
-      continue;
-    }
-
-    // Walk forward collecting alphanumerics separated by single spaces/hyphens
-    // on the same line until we reach expected_len alphanumerics.
-    size_t j = i;
-    size_t alnum_count = 0;
-    bool ok = true;
-    while (j < text.size() && (j - i) < 44 && alnum_count < expected_len) {
-      const char ch = text[j];
-      if (IsAsciiAlnum(ch)) {
-        ++alnum_count;
-        ++j;
-      } else if (ch == ' ' || ch == '-') {
-        ++j;
-      } else {
-        ok = false;
-        break;
-      }
-    }
-    if (!ok || alnum_count != expected_len) {
-      continue;
-    }
-    if (j < text.size() && IsAsciiAlnum(text[j])) {
-      continue;
-    }
-    std::string canonical_iban;
-    if (CanonicalizeValidIban(text.substr(i, j - i), &canonical_iban)) {
-      AppendUniqueAddress(&results, AddressKind::kIban,
-                          std::move(canonical_iban));
-      i = j - 1;
-    }
+  for (auto& span : ExtractValidIbanSpans(text)) {
+    AppendUniqueAddress(&results, AddressKind::kIban,
+                        std::move(span.canonical));
   }
 
   return results;
@@ -1482,154 +1498,292 @@ bool LooksLikeApiKeyOrToken(std::string_view text) {
   return false;
 }
 
-// Sorted list of common non-BIP-39 grammar/code/placeholder words verified
-// absent from the official English BIP-39 wordlist (binary-searched).
-constexpr auto kNonBip39Words = std::to_array<std::string_view>({
-    "amet",     "and",      "are",      "asdf",     "async",    "await",
-    "baz",      "been",     "bool",     "bravo",    "but",      "calloc",
-    "char",     "charlie",  "const",    "corge",    "could",    "css",
-    "did",      "does",     "dolor",    "done",     "enum",     "extern",
-    "foo",      "for",      "four",     "foxtrot",  "fred",     "from",
-    "func",     "garply",   "grault",   "had",      "has",      "her",
-    "him",      "his",      "html",     "http",     "https",    "india",
-    "inline",   "int",      "ipsum",    "its",      "json",     "juliet",
-    "kilo",     "lima",     "lorem",    "malloc",   "memcpy",   "memset",
-    "monday",   "not",      "null",     "plugh",    "printf",   "quebec",
-    "quux",     "qux",      "qwerty",   "romeo",    "saturday", "she",
-    "should",   "sizeof",   "sql",      "strlen",   "struct",   "sunday",
-    "the",      "them",     "these",    "those",    "thursday", "tuesday",
-    "typeof",   "uint",     "waldo",    "was",      "were",     "which",
-    "while",    "whiskey",  "with",     "without",  "would",
-});
-static_assert(IsStrictlySorted(kNonBip39Words),
-              "kNonBip39Words must be sorted for binary search");
-
-// Sorted verified core sample of official English BIP-39 words (covering all
-// standard BIP-39 specification test vectors plus high-frequency concrete
-// BIP-39 words across A-Z). Binary-searched in O(log N) with zero heap allocs.
-constexpr auto kVerifiedBip39CoreWords = std::to_array<std::string_view>({
-    "abandon",  "ability",  "able",     "about",    "above",    "absent",
-    "absorb",   "abstract", "absurd",   "abuse",    "access",   "accident",
-    "account",  "accuse",   "achieve",  "acid",     "acoustic", "acquire",
-    "across",   "act",      "action",   "actor",    "actual",   "adapt",
-    "add",      "addict",   "address",  "adjust",   "admit",    "adult",
-    "advance",  "advice",   "aerobic",  "affair",   "afford",   "afraid",
-    "again",    "age",      "agent",    "agree",    "ahead",    "aim",
-    "air",      "airport",  "aisle",    "alarm",    "album",    "alcohol",
-    "alert",    "alien",    "all",      "alley",    "allow",    "almost",
-    "alone",    "alpha",    "already",  "also",     "alter",    "always",
-    "amateur",  "amazing",  "among",    "amount",   "amused",   "analyst",
-    "anchor",   "ancient",  "anger",    "angle",    "angry",    "animal",
-    "ankle",    "announce", "annual",   "another",  "answer",   "antenna",
-    "antique",  "anxiety",  "any",      "apart",    "apology",  "appear",
-    "apple",    "approve",  "april",    "arch",     "arctic",   "area",
-    "arena",    "argue",    "arm",      "armed",    "armor",    "army",
-    "around",   "arrange",  "arrest",   "arrive",   "arrow",    "art",
-    "artist",   "artwork",  "ask",      "aspect",   "assault",  "asset",
-    "assist",   "assume",   "asthma",   "athlete",  "atom",     "attack",
-    "attend",   "attitude", "attract",  "auction",  "audit",    "august",
-    "aunt",     "author",   "auto",     "autumn",   "average",  "avocado",
-    "avoid",    "awake",    "aware",    "away",     "awesome",  "awful",
-    "awkward",  "axis",     "baby",     "bacon",    "badge",    "bag",
-    "balance",  "balcony",  "ball",     "bamboo",   "banana",   "banner",
-    "bar",      "barely",   "bargain",  "barrel",   "base",     "basic",
-    "basket",   "battle",   "beach",    "bean",     "beauty",   "because",
-    "become",   "beef",     "before",   "begin",    "behave",   "behind",
-    "believe",  "below",    "belt",     "bench",    "benefit",  "best",
-    "betray",   "better",   "between",  "beyond",   "bicycle",  "bid",
-    "bike",     "bind",     "biology",  "bird",     "birth",    "bitter",
-    "black",    "blade",    "blame",    "blanket",  "blast",    "bleak",
-    "bless",    "blind",    "blood",    "blossom",  "blouse",   "blue",
-    "blur",     "blush",    "board",    "boat",     "body",     "boil",
-    "bomb",     "bone",     "bonus",    "book",     "boost",    "border",
-    "boring",   "borrow",   "boss",     "bottom",   "bounce",   "box",
-    "boy",      "bracket",  "brain",    "brand",    "brass",    "brave",
-    "bread",    "breeze",   "brick",    "bridge",   "brief",    "bright",
-    "bring",    "brisk",    "broccoli", "broken",   "bronze",   "broom",
-    "brother",  "brown",    "brush",    "bubble",   "buddy",    "budget",
-    "buffalo",  "build",    "bulb",     "bulk",     "bullet",   "bundle",
-    "bunker",   "burden",   "burger",   "burst",    "bus",      "business",
-    "busy",     "butter",   "buyer",    "buzz",     "cabbage",  "cabin",
-    "cable",    "cactus",   "cage",     "cake",     "call",     "calm",
-    "camera",   "camp",     "can",      "canal",    "cancel",   "candy",
-    "cannon",   "canoe",    "canvas",   "canyon",   "capable",  "capital",
-    "captain",  "car",      "carbon",   "card",     "cargo",    "carpet",
-    "carry",    "cart",     "case",     "cash",     "casino",   "castle",
-    "casual",   "cat",      "catalog",  "catch",    "category", "cattle",
-    "caught",   "cause",    "caution",  "cave",     "ceiling",  "celery",
-    "cement",   "census",   "century",  "cereal",   "certain",  "chair",
-    "chalk",    "champion", "change",   "chaos",    "chapter",  "charge",
-    "chase",    "chat",     "cheap",    "check",    "cheese",   "chef",
-    "cherry",   "chest",    "chicken",  "chief",    "child",    "chimney",
-    "choice",   "choose",   "chronic",  "chuckle",  "chunk",    "churn",
-    "cigar",    "cinnamon", "circle",   "citizen",  "city",     "civil",
-    "claim",    "clap",     "clarify",  "claw",     "clay",     "clean",
-    "clerk",    "clever",   "click",    "client",   "cliff",    "climb",
-    "clinic",   "clip",     "clock",    "clog",     "close",    "cloth",
-    "cloud",    "clown",    "club",     "clump",    "cluster",  "clutch",
-});
-static_assert(IsStrictlySorted(kVerifiedBip39CoreWords),
-              "kVerifiedBip39CoreWords must be sorted for binary search");
-
-// Second sorted verified BIP-39 core block (D-Z words used in BIP-39 test
-// vectors and common wallet phrases).
-constexpr auto kVerifiedBip39TailWords = std::to_array<std::string_view>({
-    "collapse", "come",     "congress", "crack",    "crater",   "creek",
-    "cruise",   "crush",    "curtain",  "delay",    "despair",  "devote",
-    "diagram",  "digital",  "dilemma",  "discover", "doctor",   "drastic",
-    "drill",    "drive",    "dutch",    "ecology",  "economy",  "effort",
-    "eight",    "elder",    "elegant",  "error",    "exist",    "extend",
-    "eyebrow",  "famous",   "fancy",    "fatal",    "feature",  "federal",
-    "feed",     "female",   "fiber",    "filter",   "first",    "flag",
-    "flash",    "fog",      "fold",     "ghost",    "glass",    "gorilla",
-    "gospel",   "grab",     "grace",    "gravity",  "group",    "guard",
-    "guitar",   "hair",     "hamster",  "happy",    "heavy",    "hobby",
-    "hole",     "hour",     "ice",      "income",   "inflict",  "inner",
-    "inside",   "invite",   "involve",  "junior",   "ladder",   "lava",
-    "leader",   "least",    "legal",    "length",   "letter",   "level",
-    "light",    "little",   "loan",     "lock",     "machine",  "make",
-    "mango",    "maple",    "mass",     "meat",     "mesh",     "muffin",
-    "muscle",   "museum",   "narrow",   "nation",   "north",    "office",
-    "open",     "ostrich",  "output",   "ozone",    "panda",    "patch",
-    "path",     "patrol",   "peanut",   "picnic",   "picture",  "point",
-    "practice", "pride",    "primary",  "private",  "proud",    "pudding",
-    "quick",    "rapid",    "raw",      "razor",    "reform",   "reopen",
-    "report",   "road",     "rule",     "salt",     "sausage",  "scissors",
-    "screen",   "shame",    "shoot",    "shrug",    "sibling",  "sing",
-    "slide",    "slush",    "smoke",    "soft",     "sort",     "space",
-    "speed",    "squirrel", "stable",   "stadium",  "stay",     "suffer",
-    "sun",      "supply",   "supreme",  "survey",   "sustain",  "swing",
-    "system",   "taste",    "ten",      "tennis",   "thank",    "then",
-    "tiger",    "toddler",  "train",    "unfold",   "unique",   "upgrade",
-    "useful",   "valve",    "vessel",   "void",     "volume",   "warrior",
-    "wave",     "winner",   "witch",    "word",     "worth",    "wrap",
-    "wrong",    "year",     "yellow",   "zoo",
-});
-static_assert(IsStrictlySorted(kVerifiedBip39TailWords),
-              "kVerifiedBip39TailWords must be sorted for binary search");
-
-template <size_t N>
-bool BinarySearchSorted(const std::array<std::string_view, N>& table,
-                        std::string_view word) {
-  return std::binary_search(table.begin(), table.end(), word);
-}
-
-bool IsVerifiedBip39Word(std::string_view word) {
-  return BinarySearchSorted(kVerifiedBip39CoreWords, word) ||
-         BinarySearchSorted(kVerifiedBip39TailWords, word);
-}
-
-bool IsExcludedNonBip39Word(std::string_view word) {
-  return BinarySearchSorted(kNonBip39Words, word);
-}
-
-bool HasAsciiVowelOrY(std::string_view word) {
-  for (char c : word) {
-    if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y') {
-      return true;
+constexpr bool HasUniqueSortedPrefix4(const auto& arr) {
+  for (size_t i = 1; i < arr.size(); ++i) {
+    const std::string_view prev =
+        arr[i - 1].substr(0, std::min<size_t>(arr[i - 1].size(), 4));
+    const std::string_view curr =
+        arr[i].substr(0, std::min<size_t>(arr[i].size(), 4));
+    if (prev == curr) {
+      return false;
     }
   }
-  return false;
+  return true;
+}
+
+// Complete official 2,048-word English BIP-39 wordlist (SHA-256:
+// 2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda).
+// Strictly sorted with 2,048 unique 4-character prefixes; binary-searched in
+// O(log2(2048)) = 11 comparisons per word with zero heap allocations.
+constexpr std::array<std::string_view, 2048> kBip39EnglishWords = {
+    "abandon", "ability", "able", "about", "above", "absent", "absorb", "abstract",
+    "absurd", "abuse", "access", "accident", "account", "accuse", "achieve", "acid",
+    "acoustic", "acquire", "across", "act", "action", "actor", "actress", "actual",
+    "adapt", "add", "addict", "address", "adjust", "admit", "adult", "advance",
+    "advice", "aerobic", "affair", "afford", "afraid", "again", "age", "agent",
+    "agree", "ahead", "aim", "air", "airport", "aisle", "alarm", "album",
+    "alcohol", "alert", "alien", "all", "alley", "allow", "almost", "alone",
+    "alpha", "already", "also", "alter", "always", "amateur", "amazing", "among",
+    "amount", "amused", "analyst", "anchor", "ancient", "anger", "angle", "angry",
+    "animal", "ankle", "announce", "annual", "another", "answer", "antenna", "antique",
+    "anxiety", "any", "apart", "apology", "appear", "apple", "approve", "april",
+    "arch", "arctic", "area", "arena", "argue", "arm", "armed", "armor",
+    "army", "around", "arrange", "arrest", "arrive", "arrow", "art", "artefact",
+    "artist", "artwork", "ask", "aspect", "assault", "asset", "assist", "assume",
+    "asthma", "athlete", "atom", "attack", "attend", "attitude", "attract", "auction",
+    "audit", "august", "aunt", "author", "auto", "autumn", "average", "avocado",
+    "avoid", "awake", "aware", "away", "awesome", "awful", "awkward", "axis",
+    "baby", "bachelor", "bacon", "badge", "bag", "balance", "balcony", "ball",
+    "bamboo", "banana", "banner", "bar", "barely", "bargain", "barrel", "base",
+    "basic", "basket", "battle", "beach", "bean", "beauty", "because", "become",
+    "beef", "before", "begin", "behave", "behind", "believe", "below", "belt",
+    "bench", "benefit", "best", "betray", "better", "between", "beyond", "bicycle",
+    "bid", "bike", "bind", "biology", "bird", "birth", "bitter", "black",
+    "blade", "blame", "blanket", "blast", "bleak", "bless", "blind", "blood",
+    "blossom", "blouse", "blue", "blur", "blush", "board", "boat", "body",
+    "boil", "bomb", "bone", "bonus", "book", "boost", "border", "boring",
+    "borrow", "boss", "bottom", "bounce", "box", "boy", "bracket", "brain",
+    "brand", "brass", "brave", "bread", "breeze", "brick", "bridge", "brief",
+    "bright", "bring", "brisk", "broccoli", "broken", "bronze", "broom", "brother",
+    "brown", "brush", "bubble", "buddy", "budget", "buffalo", "build", "bulb",
+    "bulk", "bullet", "bundle", "bunker", "burden", "burger", "burst", "bus",
+    "business", "busy", "butter", "buyer", "buzz", "cabbage", "cabin", "cable",
+    "cactus", "cage", "cake", "call", "calm", "camera", "camp", "can",
+    "canal", "cancel", "candy", "cannon", "canoe", "canvas", "canyon", "capable",
+    "capital", "captain", "car", "carbon", "card", "cargo", "carpet", "carry",
+    "cart", "case", "cash", "casino", "castle", "casual", "cat", "catalog",
+    "catch", "category", "cattle", "caught", "cause", "caution", "cave", "ceiling",
+    "celery", "cement", "census", "century", "cereal", "certain", "chair", "chalk",
+    "champion", "change", "chaos", "chapter", "charge", "chase", "chat", "cheap",
+    "check", "cheese", "chef", "cherry", "chest", "chicken", "chief", "child",
+    "chimney", "choice", "choose", "chronic", "chuckle", "chunk", "churn", "cigar",
+    "cinnamon", "circle", "citizen", "city", "civil", "claim", "clap", "clarify",
+    "claw", "clay", "clean", "clerk", "clever", "click", "client", "cliff",
+    "climb", "clinic", "clip", "clock", "clog", "close", "cloth", "cloud",
+    "clown", "club", "clump", "cluster", "clutch", "coach", "coast", "coconut",
+    "code", "coffee", "coil", "coin", "collect", "color", "column", "combine",
+    "come", "comfort", "comic", "common", "company", "concert", "conduct", "confirm",
+    "congress", "connect", "consider", "control", "convince", "cook", "cool", "copper",
+    "copy", "coral", "core", "corn", "correct", "cost", "cotton", "couch",
+    "country", "couple", "course", "cousin", "cover", "coyote", "crack", "cradle",
+    "craft", "cram", "crane", "crash", "crater", "crawl", "crazy", "cream",
+    "credit", "creek", "crew", "cricket", "crime", "crisp", "critic", "crop",
+    "cross", "crouch", "crowd", "crucial", "cruel", "cruise", "crumble", "crunch",
+    "crush", "cry", "crystal", "cube", "culture", "cup", "cupboard", "curious",
+    "current", "curtain", "curve", "cushion", "custom", "cute", "cycle", "dad",
+    "damage", "damp", "dance", "danger", "daring", "dash", "daughter", "dawn",
+    "day", "deal", "debate", "debris", "decade", "december", "decide", "decline",
+    "decorate", "decrease", "deer", "defense", "define", "defy", "degree", "delay",
+    "deliver", "demand", "demise", "denial", "dentist", "deny", "depart", "depend",
+    "deposit", "depth", "deputy", "derive", "describe", "desert", "design", "desk",
+    "despair", "destroy", "detail", "detect", "develop", "device", "devote", "diagram",
+    "dial", "diamond", "diary", "dice", "diesel", "diet", "differ", "digital",
+    "dignity", "dilemma", "dinner", "dinosaur", "direct", "dirt", "disagree", "discover",
+    "disease", "dish", "dismiss", "disorder", "display", "distance", "divert", "divide",
+    "divorce", "dizzy", "doctor", "document", "dog", "doll", "dolphin", "domain",
+    "donate", "donkey", "donor", "door", "dose", "double", "dove", "draft",
+    "dragon", "drama", "drastic", "draw", "dream", "dress", "drift", "drill",
+    "drink", "drip", "drive", "drop", "drum", "dry", "duck", "dumb",
+    "dune", "during", "dust", "dutch", "duty", "dwarf", "dynamic", "eager",
+    "eagle", "early", "earn", "earth", "easily", "east", "easy", "echo",
+    "ecology", "economy", "edge", "edit", "educate", "effort", "egg", "eight",
+    "either", "elbow", "elder", "electric", "elegant", "element", "elephant", "elevator",
+    "elite", "else", "embark", "embody", "embrace", "emerge", "emotion", "employ",
+    "empower", "empty", "enable", "enact", "end", "endless", "endorse", "enemy",
+    "energy", "enforce", "engage", "engine", "enhance", "enjoy", "enlist", "enough",
+    "enrich", "enroll", "ensure", "enter", "entire", "entry", "envelope", "episode",
+    "equal", "equip", "era", "erase", "erode", "erosion", "error", "erupt",
+    "escape", "essay", "essence", "estate", "eternal", "ethics", "evidence", "evil",
+    "evoke", "evolve", "exact", "example", "excess", "exchange", "excite", "exclude",
+    "excuse", "execute", "exercise", "exhaust", "exhibit", "exile", "exist", "exit",
+    "exotic", "expand", "expect", "expire", "explain", "expose", "express", "extend",
+    "extra", "eye", "eyebrow", "fabric", "face", "faculty", "fade", "faint",
+    "faith", "fall", "false", "fame", "family", "famous", "fan", "fancy",
+    "fantasy", "farm", "fashion", "fat", "fatal", "father", "fatigue", "fault",
+    "favorite", "feature", "february", "federal", "fee", "feed", "feel", "female",
+    "fence", "festival", "fetch", "fever", "few", "fiber", "fiction", "field",
+    "figure", "file", "film", "filter", "final", "find", "fine", "finger",
+    "finish", "fire", "firm", "first", "fiscal", "fish", "fit", "fitness",
+    "fix", "flag", "flame", "flash", "flat", "flavor", "flee", "flight",
+    "flip", "float", "flock", "floor", "flower", "fluid", "flush", "fly",
+    "foam", "focus", "fog", "foil", "fold", "follow", "food", "foot",
+    "force", "forest", "forget", "fork", "fortune", "forum", "forward", "fossil",
+    "foster", "found", "fox", "fragile", "frame", "frequent", "fresh", "friend",
+    "fringe", "frog", "front", "frost", "frown", "frozen", "fruit", "fuel",
+    "fun", "funny", "furnace", "fury", "future", "gadget", "gain", "galaxy",
+    "gallery", "game", "gap", "garage", "garbage", "garden", "garlic", "garment",
+    "gas", "gasp", "gate", "gather", "gauge", "gaze", "general", "genius",
+    "genre", "gentle", "genuine", "gesture", "ghost", "giant", "gift", "giggle",
+    "ginger", "giraffe", "girl", "give", "glad", "glance", "glare", "glass",
+    "glide", "glimpse", "globe", "gloom", "glory", "glove", "glow", "glue",
+    "goat", "goddess", "gold", "good", "goose", "gorilla", "gospel", "gossip",
+    "govern", "gown", "grab", "grace", "grain", "grant", "grape", "grass",
+    "gravity", "great", "green", "grid", "grief", "grit", "grocery", "group",
+    "grow", "grunt", "guard", "guess", "guide", "guilt", "guitar", "gun",
+    "gym", "habit", "hair", "half", "hammer", "hamster", "hand", "happy",
+    "harbor", "hard", "harsh", "harvest", "hat", "have", "hawk", "hazard",
+    "head", "health", "heart", "heavy", "hedgehog", "height", "hello", "helmet",
+    "help", "hen", "hero", "hidden", "high", "hill", "hint", "hip",
+    "hire", "history", "hobby", "hockey", "hold", "hole", "holiday", "hollow",
+    "home", "honey", "hood", "hope", "horn", "horror", "horse", "hospital",
+    "host", "hotel", "hour", "hover", "hub", "huge", "human", "humble",
+    "humor", "hundred", "hungry", "hunt", "hurdle", "hurry", "hurt", "husband",
+    "hybrid", "ice", "icon", "idea", "identify", "idle", "ignore", "ill",
+    "illegal", "illness", "image", "imitate", "immense", "immune", "impact", "impose",
+    "improve", "impulse", "inch", "include", "income", "increase", "index", "indicate",
+    "indoor", "industry", "infant", "inflict", "inform", "inhale", "inherit", "initial",
+    "inject", "injury", "inmate", "inner", "innocent", "input", "inquiry", "insane",
+    "insect", "inside", "inspire", "install", "intact", "interest", "into", "invest",
+    "invite", "involve", "iron", "island", "isolate", "issue", "item", "ivory",
+    "jacket", "jaguar", "jar", "jazz", "jealous", "jeans", "jelly", "jewel",
+    "job", "join", "joke", "journey", "joy", "judge", "juice", "jump",
+    "jungle", "junior", "junk", "just", "kangaroo", "keen", "keep", "ketchup",
+    "key", "kick", "kid", "kidney", "kind", "kingdom", "kiss", "kit",
+    "kitchen", "kite", "kitten", "kiwi", "knee", "knife", "knock", "know",
+    "lab", "label", "labor", "ladder", "lady", "lake", "lamp", "language",
+    "laptop", "large", "later", "latin", "laugh", "laundry", "lava", "law",
+    "lawn", "lawsuit", "layer", "lazy", "leader", "leaf", "learn", "leave",
+    "lecture", "left", "leg", "legal", "legend", "leisure", "lemon", "lend",
+    "length", "lens", "leopard", "lesson", "letter", "level", "liar", "liberty",
+    "library", "license", "life", "lift", "light", "like", "limb", "limit",
+    "link", "lion", "liquid", "list", "little", "live", "lizard", "load",
+    "loan", "lobster", "local", "lock", "logic", "lonely", "long", "loop",
+    "lottery", "loud", "lounge", "love", "loyal", "lucky", "luggage", "lumber",
+    "lunar", "lunch", "luxury", "lyrics", "machine", "mad", "magic", "magnet",
+    "maid", "mail", "main", "major", "make", "mammal", "man", "manage",
+    "mandate", "mango", "mansion", "manual", "maple", "marble", "march", "margin",
+    "marine", "market", "marriage", "mask", "mass", "master", "match", "material",
+    "math", "matrix", "matter", "maximum", "maze", "meadow", "mean", "measure",
+    "meat", "mechanic", "medal", "media", "melody", "melt", "member", "memory",
+    "mention", "menu", "mercy", "merge", "merit", "merry", "mesh", "message",
+    "metal", "method", "middle", "midnight", "milk", "million", "mimic", "mind",
+    "minimum", "minor", "minute", "miracle", "mirror", "misery", "miss", "mistake",
+    "mix", "mixed", "mixture", "mobile", "model", "modify", "mom", "moment",
+    "monitor", "monkey", "monster", "month", "moon", "moral", "more", "morning",
+    "mosquito", "mother", "motion", "motor", "mountain", "mouse", "move", "movie",
+    "much", "muffin", "mule", "multiply", "muscle", "museum", "mushroom", "music",
+    "must", "mutual", "myself", "mystery", "myth", "naive", "name", "napkin",
+    "narrow", "nasty", "nation", "nature", "near", "neck", "need", "negative",
+    "neglect", "neither", "nephew", "nerve", "nest", "net", "network", "neutral",
+    "never", "news", "next", "nice", "night", "noble", "noise", "nominee",
+    "noodle", "normal", "north", "nose", "notable", "note", "nothing", "notice",
+    "novel", "now", "nuclear", "number", "nurse", "nut", "oak", "obey",
+    "object", "oblige", "obscure", "observe", "obtain", "obvious", "occur", "ocean",
+    "october", "odor", "off", "offer", "office", "often", "oil", "okay",
+    "old", "olive", "olympic", "omit", "once", "one", "onion", "online",
+    "only", "open", "opera", "opinion", "oppose", "option", "orange", "orbit",
+    "orchard", "order", "ordinary", "organ", "orient", "original", "orphan", "ostrich",
+    "other", "outdoor", "outer", "output", "outside", "oval", "oven", "over",
+    "own", "owner", "oxygen", "oyster", "ozone", "pact", "paddle", "page",
+    "pair", "palace", "palm", "panda", "panel", "panic", "panther", "paper",
+    "parade", "parent", "park", "parrot", "party", "pass", "patch", "path",
+    "patient", "patrol", "pattern", "pause", "pave", "payment", "peace", "peanut",
+    "pear", "peasant", "pelican", "pen", "penalty", "pencil", "people", "pepper",
+    "perfect", "permit", "person", "pet", "phone", "photo", "phrase", "physical",
+    "piano", "picnic", "picture", "piece", "pig", "pigeon", "pill", "pilot",
+    "pink", "pioneer", "pipe", "pistol", "pitch", "pizza", "place", "planet",
+    "plastic", "plate", "play", "please", "pledge", "pluck", "plug", "plunge",
+    "poem", "poet", "point", "polar", "pole", "police", "pond", "pony",
+    "pool", "popular", "portion", "position", "possible", "post", "potato", "pottery",
+    "poverty", "powder", "power", "practice", "praise", "predict", "prefer", "prepare",
+    "present", "pretty", "prevent", "price", "pride", "primary", "print", "priority",
+    "prison", "private", "prize", "problem", "process", "produce", "profit", "program",
+    "project", "promote", "proof", "property", "prosper", "protect", "proud", "provide",
+    "public", "pudding", "pull", "pulp", "pulse", "pumpkin", "punch", "pupil",
+    "puppy", "purchase", "purity", "purpose", "purse", "push", "put", "puzzle",
+    "pyramid", "quality", "quantum", "quarter", "question", "quick", "quit", "quiz",
+    "quote", "rabbit", "raccoon", "race", "rack", "radar", "radio", "rail",
+    "rain", "raise", "rally", "ramp", "ranch", "random", "range", "rapid",
+    "rare", "rate", "rather", "raven", "raw", "razor", "ready", "real",
+    "reason", "rebel", "rebuild", "recall", "receive", "recipe", "record", "recycle",
+    "reduce", "reflect", "reform", "refuse", "region", "regret", "regular", "reject",
+    "relax", "release", "relief", "rely", "remain", "remember", "remind", "remove",
+    "render", "renew", "rent", "reopen", "repair", "repeat", "replace", "report",
+    "require", "rescue", "resemble", "resist", "resource", "response", "result", "retire",
+    "retreat", "return", "reunion", "reveal", "review", "reward", "rhythm", "rib",
+    "ribbon", "rice", "rich", "ride", "ridge", "rifle", "right", "rigid",
+    "ring", "riot", "ripple", "risk", "ritual", "rival", "river", "road",
+    "roast", "robot", "robust", "rocket", "romance", "roof", "rookie", "room",
+    "rose", "rotate", "rough", "round", "route", "royal", "rubber", "rude",
+    "rug", "rule", "run", "runway", "rural", "sad", "saddle", "sadness",
+    "safe", "sail", "salad", "salmon", "salon", "salt", "salute", "same",
+    "sample", "sand", "satisfy", "satoshi", "sauce", "sausage", "save", "say",
+    "scale", "scan", "scare", "scatter", "scene", "scheme", "school", "science",
+    "scissors", "scorpion", "scout", "scrap", "screen", "script", "scrub", "sea",
+    "search", "season", "seat", "second", "secret", "section", "security", "seed",
+    "seek", "segment", "select", "sell", "seminar", "senior", "sense", "sentence",
+    "series", "service", "session", "settle", "setup", "seven", "shadow", "shaft",
+    "shallow", "share", "shed", "shell", "sheriff", "shield", "shift", "shine",
+    "ship", "shiver", "shock", "shoe", "shoot", "shop", "short", "shoulder",
+    "shove", "shrimp", "shrug", "shuffle", "shy", "sibling", "sick", "side",
+    "siege", "sight", "sign", "silent", "silk", "silly", "silver", "similar",
+    "simple", "since", "sing", "siren", "sister", "situate", "six", "size",
+    "skate", "sketch", "ski", "skill", "skin", "skirt", "skull", "slab",
+    "slam", "sleep", "slender", "slice", "slide", "slight", "slim", "slogan",
+    "slot", "slow", "slush", "small", "smart", "smile", "smoke", "smooth",
+    "snack", "snake", "snap", "sniff", "snow", "soap", "soccer", "social",
+    "sock", "soda", "soft", "solar", "soldier", "solid", "solution", "solve",
+    "someone", "song", "soon", "sorry", "sort", "soul", "sound", "soup",
+    "source", "south", "space", "spare", "spatial", "spawn", "speak", "special",
+    "speed", "spell", "spend", "sphere", "spice", "spider", "spike", "spin",
+    "spirit", "split", "spoil", "sponsor", "spoon", "sport", "spot", "spray",
+    "spread", "spring", "spy", "square", "squeeze", "squirrel", "stable", "stadium",
+    "staff", "stage", "stairs", "stamp", "stand", "start", "state", "stay",
+    "steak", "steel", "stem", "step", "stereo", "stick", "still", "sting",
+    "stock", "stomach", "stone", "stool", "story", "stove", "strategy", "street",
+    "strike", "strong", "struggle", "student", "stuff", "stumble", "style", "subject",
+    "submit", "subway", "success", "such", "sudden", "suffer", "sugar", "suggest",
+    "suit", "summer", "sun", "sunny", "sunset", "super", "supply", "supreme",
+    "sure", "surface", "surge", "surprise", "surround", "survey", "suspect", "sustain",
+    "swallow", "swamp", "swap", "swarm", "swear", "sweet", "swift", "swim",
+    "swing", "switch", "sword", "symbol", "symptom", "syrup", "system", "table",
+    "tackle", "tag", "tail", "talent", "talk", "tank", "tape", "target",
+    "task", "taste", "tattoo", "taxi", "teach", "team", "tell", "ten",
+    "tenant", "tennis", "tent", "term", "test", "text", "thank", "that",
+    "theme", "then", "theory", "there", "they", "thing", "this", "thought",
+    "three", "thrive", "throw", "thumb", "thunder", "ticket", "tide", "tiger",
+    "tilt", "timber", "time", "tiny", "tip", "tired", "tissue", "title",
+    "toast", "tobacco", "today", "toddler", "toe", "together", "toilet", "token",
+    "tomato", "tomorrow", "tone", "tongue", "tonight", "tool", "tooth", "top",
+    "topic", "topple", "torch", "tornado", "tortoise", "toss", "total", "tourist",
+    "toward", "tower", "town", "toy", "track", "trade", "traffic", "tragic",
+    "train", "transfer", "trap", "trash", "travel", "tray", "treat", "tree",
+    "trend", "trial", "tribe", "trick", "trigger", "trim", "trip", "trophy",
+    "trouble", "truck", "true", "truly", "trumpet", "trust", "truth", "try",
+    "tube", "tuition", "tumble", "tuna", "tunnel", "turkey", "turn", "turtle",
+    "twelve", "twenty", "twice", "twin", "twist", "two", "type", "typical",
+    "ugly", "umbrella", "unable", "unaware", "uncle", "uncover", "under", "undo",
+    "unfair", "unfold", "unhappy", "uniform", "unique", "unit", "universe", "unknown",
+    "unlock", "until", "unusual", "unveil", "update", "upgrade", "uphold", "upon",
+    "upper", "upset", "urban", "urge", "usage", "use", "used", "useful",
+    "useless", "usual", "utility", "vacant", "vacuum", "vague", "valid", "valley",
+    "valve", "van", "vanish", "vapor", "various", "vast", "vault", "vehicle",
+    "velvet", "vendor", "venture", "venue", "verb", "verify", "version", "very",
+    "vessel", "veteran", "viable", "vibrant", "vicious", "victory", "video", "view",
+    "village", "vintage", "violin", "virtual", "virus", "visa", "visit", "visual",
+    "vital", "vivid", "vocal", "voice", "void", "volcano", "volume", "vote",
+    "voyage", "wage", "wagon", "wait", "walk", "wall", "walnut", "want",
+    "warfare", "warm", "warrior", "wash", "wasp", "waste", "water", "wave",
+    "way", "wealth", "weapon", "wear", "weasel", "weather", "web", "wedding",
+    "weekend", "weird", "welcome", "west", "wet", "whale", "what", "wheat",
+    "wheel", "when", "where", "whip", "whisper", "wide", "width", "wife",
+    "wild", "will", "win", "window", "wine", "wing", "wink", "winner",
+    "winter", "wire", "wisdom", "wise", "wish", "witness", "wolf", "woman",
+    "wonder", "wood", "wool", "word", "work", "world", "worry", "worth",
+    "wrap", "wreck", "wrestle", "wrist", "write", "wrong", "yard", "year",
+    "yellow", "you", "young", "youth", "zebra", "zero", "zone", "zoo",
+};
+static_assert(kBip39EnglishWords.size() == 2048,
+              "kBip39EnglishWords must contain all 2048 official BIP-39 words");
+static_assert(IsStrictlySorted(kBip39EnglishWords),
+              "kBip39EnglishWords must be sorted for binary search");
+static_assert(
+    HasUniqueSortedPrefix4(kBip39EnglishWords),
+    "kBip39EnglishWords must satisfy the BIP-39 unique 4-char prefix invariant");
+
+bool IsOfficialBip39Word(std::string_view word) {
+  return std::binary_search(kBip39EnglishWords.begin(),
+                            kBip39EnglishWords.end(), word);
 }
 
 bool LooksLikeBip39SeedPhrase(std::string_view text) {
@@ -1654,7 +1808,6 @@ bool LooksLikeBip39SeedPhrase(std::string_view text) {
   ScopedWordsCleanse cleanse_words{&words};
   bool saw_any_upper = false;
   bool saw_any_lower = false;
-  bool saw_numbered = false;
 
   size_t pos = 0;
   size_t expected_num = 1;
@@ -1683,7 +1836,6 @@ bool LooksLikeBip39SeedPhrase(std::string_view text) {
       if (d > 0 && d < tok.size() &&
           (tok[d] == '.' || tok[d] == ')' || tok[d] == ':') &&
           num == expected_num) {
-        saw_numbered = true;
         if (d + 1 == tok.size()) {
           // Separate numbering token ("1." followed by whitespace + word).
           continue;
@@ -1719,7 +1871,8 @@ bool LooksLikeBip39SeedPhrase(std::string_view text) {
     if (word_has_upper && word_has_lower) {
       return false;
     }
-    if (!HasAsciiVowelOrY(lower_word) || IsExcludedNonBip39Word(lower_word)) {
+    // Require every single word to exist in the official 2,048-word BIP-39 list.
+    if (!IsOfficialBip39Word(lower_word)) {
       return false;
     }
 
@@ -1738,43 +1891,25 @@ bool LooksLikeBip39SeedPhrase(std::string_view text) {
     return false;
   }
 
-  // Enforce BIP-39 unique 4-character prefix invariant across distinct words,
-  // count distinct words, and count verified BIP-39 vocabulary hits.
-  size_t verified_hits = 0;
+  // Reject single-word spam ("abandon abandon ... abandon").
   size_t distinct_count = 0;
   for (size_t i = 0; i < words.size(); ++i) {
-    if (IsVerifiedBip39Word(words[i])) {
-      ++verified_hits;
-    }
     bool seen_same = false;
-    const std::string_view p_i =
-        words[i].size() >= 4 ? std::string_view(words[i]).substr(0, 4)
-                             : std::string_view(words[i]);
     for (size_t j = 0; j < i; ++j) {
       if (words[i] == words[j]) {
         seen_same = true;
-        continue;
-      }
-      if (words[i].size() >= 4 && words[j].size() >= 4) {
-        const std::string_view p_j = std::string_view(words[j]).substr(0, 4);
-        if (p_i == p_j) {
-          return false;
-        }
+        break;
       }
     }
     if (!seen_same) {
       ++distinct_count;
+      if (distinct_count >= 2) {
+        return true;
+      }
     }
   }
 
-  // Reject single-word spam ("apple apple ... apple").
-  if (distinct_count < 2) {
-    return false;
-  }
-  // Require verified BIP-39 vocabulary hits to prevent false positives on
-  // 12/24-word nonsense strings.
-  const size_t min_hits = (words.size() == 24) ? 2 : (saw_numbered ? 1 : 2);
-  return verified_hits >= min_hits;
+  return false;
 }
 
 bool MatchesPaymentCardIinAndLength(std::string_view digits) {
@@ -1853,8 +1988,24 @@ bool ContainsPaymentCardNumber(std::string_view text) {
   if (IsValidLuhnPaymentCard(trimmed)) {
     return true;
   }
-  // Also detect card numbers copied with a short label like "Card: 4532 ...".
+  // Detect card numbers copied with a short label like "Card: 4532 ...",
+  // while skipping any digit spans overlapping a valid IBAN (e.g.
+  // "IBAN: ES12 0000 4532 0151 1283 0366").
   const size_t limit = std::min(text.size(), static_cast<size_t>(256));
+  const size_t iban_scan_limit =
+      std::min(text.size(), static_cast<size_t>(512));
+  const std::vector<IbanSpan> iban_spans =
+      ExtractValidIbanSpans(text.substr(0, iban_scan_limit));
+
+  auto overlaps_iban = [&](size_t start, size_t end) {
+    for (const auto& span : iban_spans) {
+      if (start < span.end && end > span.start) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   for (size_t i = 0; i + 13 <= limit; ++i) {
     if (!IsAsciiDigit(text[i])) {
       continue;
@@ -1880,7 +2031,7 @@ bool ContainsPaymentCardNumber(std::string_view text) {
     if (j < limit && IsAsciiAlnum(text[j])) {
       continue;
     }
-    if (digits >= 13 && digits <= 19 &&
+    if (digits >= 13 && digits <= 19 && !overlaps_iban(i, j) &&
         IsValidLuhnPaymentCard(text.substr(i, j - i))) {
       return true;
     }
