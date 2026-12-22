@@ -12,7 +12,7 @@ hardcode a Chromium milestone or build tree path.
 Usage:
   python boring-core/tools/build_config.py --env-out "$GITHUB_ENV"
   python boring-core/tools/build_config.py --include-release-version \
-      --build-tree E:\\ung-159-58 --patch-set 159
+      --build-tree E:\\ung-159-58 --patch-set 159 --arch arm64
 """
 
 from __future__ import annotations
@@ -44,9 +44,51 @@ WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 UNSAFE_PATH_CHARS_RE = re.compile(r"[\r\n\x00-\x1f&|;<>%\"'`$^!]")
 TREE_PREFIX = "# tree "
 
+SUPPORTED_ARCHES = ("x64", "arm64")
+DEFAULT_ARCH = "x64"
+PGO_TARGET_BY_ARCH: dict[str, str] = {
+    "x64": "win64",
+    "arm64": "win-arm64",
+}
+PACKAGE_CPU_ARCH_BY_ARCH: dict[str, str] = {
+    "x64": "64bit",
+    "arm64": "arm",
+}
+RUST_TARGET_BY_ARCH: dict[str, str] = {
+    "x64": "x86_64-pc-windows-msvc",
+    "arm64": "aarch64-pc-windows-msvc",
+}
+
 
 class ConfigError(RuntimeError):
     """Raised when build configuration cannot be resolved safely."""
+
+
+def normalize_arch(raw: str | None) -> str:
+    """Validate and normalize a Windows target architecture (x64 or arm64)."""
+    cleaned = (raw or "").strip().lower()
+    if not cleaned:
+        return DEFAULT_ARCH
+    if cleaned not in SUPPORTED_ARCHES:
+        raise ConfigError(
+            f"unsupported arch {raw!r}; expected one of {', '.join(SUPPORTED_ARCHES)}"
+        )
+    return cleaned
+
+
+def pgo_target_for_arch(arch: str | None = None) -> str:
+    """Return Chromium's update_pgo_profiles.py --target name for arch."""
+    return PGO_TARGET_BY_ARCH[normalize_arch(arch)]
+
+
+def package_cpu_arch_for_arch(arch: str | None = None) -> str:
+    """Return ungoogled-chromium package.py --cpu-arch value for arch."""
+    return PACKAGE_CPU_ARCH_BY_ARCH[normalize_arch(arch)]
+
+
+def rust_target_for_arch(arch: str | None = None) -> str:
+    """Return the Cargo MSVC target triple for arch."""
+    return RUST_TARGET_BY_ARCH[normalize_arch(arch)]
 
 
 def parse_upstream_version(path: Path) -> tuple[str, str, str, str | None]:
@@ -222,6 +264,7 @@ def resolve_config(
     build_tree: str | None = None,
     patch_set: str | None = None,
     version: str | None = None,
+    arch: str | None = None,
     release_header: Path = DEFAULT_RELEASE_HEADER,
     include_release_version: bool = False,
 ) -> dict[str, str]:
@@ -241,6 +284,7 @@ def resolve_config(
             f"patch_set must be a Chromium major integer, got {chosen_patch_set!r}"
         )
 
+    chosen_arch = normalize_arch(arch)
     src = join_tree(tree, "build", "src")
     out = join_tree(src, "out", "Default")
     lock = join_tree(tree, "boring-build.lock")
@@ -250,6 +294,11 @@ def resolve_config(
         "UPSTREAM_CHROMIUM": chromium,
         "CHROMIUM_MAJOR": major,
         "PATCH_SET": chosen_patch_set,
+        "TARGET_CPU": chosen_arch,
+        "BORING_ARCH": chosen_arch,
+        "PGO_TARGET": PGO_TARGET_BY_ARCH[chosen_arch],
+        "PACKAGE_CPU_ARCH": PACKAGE_CPU_ARCH_BY_ARCH[chosen_arch],
+        "RUST_TARGET": RUST_TARGET_BY_ARCH[chosen_arch],
         "UNG": tree,
         "BORING_ROOT": tree,
         "UNG_SRC": src,
@@ -325,6 +374,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional release version override (<chromium>.<kBoringRelease>[-suffix])",
     )
     ap.add_argument(
+        "--arch",
+        default=None,
+        help="Target Windows architecture: x64 (default) or arm64",
+    )
+    ap.add_argument(
         "--include-release-version",
         action="store_true",
         help="Emit VERSION from --version or <UPSTREAM_CHROMIUM>.<kBoringRelease>",
@@ -358,6 +412,7 @@ def main(argv: list[str] | None = None) -> int:
             build_tree=args.build_tree,
             patch_set=args.patch_set,
             version=args.version,
+            arch=args.arch,
             release_header=args.release_header,
             include_release_version=args.include_release_version,
         )

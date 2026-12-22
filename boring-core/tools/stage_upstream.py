@@ -25,6 +25,8 @@ to build a tag whose tarball was never published.
 Usage:
   python stage_upstream.py --tag 153.0.8010.52-1.1 --dir E:\ung-153
   python stage_upstream.py --tag ... --dir ... --source clone
+  python stage_upstream.py --tag ... --dir ... --pgo --arch arm64
+  python stage_upstream.py --tag ... --dir ... --pgo-profile E:\profiles\win64.profdata
   python stage_upstream.py --tag ... --dir ... --clone-only
 """
 
@@ -46,6 +48,227 @@ REPO = "https://github.com/ungoogled-software/ungoogled-chromium-windows"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 CACHE_HASH_ALGOS = ("md5", "sha1", "sha256", "sha512")
 CACHE_HASH_CHUNK_BYTES = 262_144
+
+SUPPORTED_ARCHES = ("x64", "arm64")
+DEFAULT_ARCH = "x64"
+PGO_TARGET_BY_ARCH = {
+    "x64": "win64",
+    "arm64": "win-arm64",
+}
+PGO_GS_URL_BASE = "chromium-optimization-profiles/pgo_profiles"
+# LLVM indexed instrumentation profile magic (IndexedInstrProf::Magic):
+# 0x8169666f72706cff little-endian ("\xfflprofi\x81") or big-endian.
+PROFDATA_MAGIC_LE = b"\xfflprofi\x81"
+PROFDATA_MAGIC_BE = b"\x81iforpl\xff"
+PROFDATA_VALID_MAGICS = (PROFDATA_MAGIC_LE, PROFDATA_MAGIC_BE)
+PROFRAW_MAGICS = (b"\xfflprofr\x81", b"\x81rforpl\xff")
+PROFDATA_MIN_BYTES = 16
+PGO_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.profdata$")
+UNSAFE_PGO_PATH_CHARS_RE = re.compile(r'[\r\n\x00-\x1f&|;<>%"\'`$^!]')
+
+
+class PgoProfileError(RuntimeError):
+    """Raised when an official or local Chromium PGO profile cannot be used."""
+
+
+def normalize_arch(arch: str | None) -> str:
+    """Validate and normalize target Windows architecture (x64 or arm64)."""
+    cleaned = (arch or DEFAULT_ARCH).strip().lower()
+    if cleaned not in SUPPORTED_ARCHES:
+        raise ValueError(
+            f"unsupported arch {arch!r}; expected one of {', '.join(SUPPORTED_ARCHES)}"
+        )
+    return cleaned
+
+
+def pgo_target_for_arch(arch: str | None = DEFAULT_ARCH) -> str:
+    """Map target Windows arch to Chromium's update_pgo_profiles.py --target."""
+    return PGO_TARGET_BY_ARCH[normalize_arch(arch)]
+
+
+def validate_pgo_profile(path: Path | str) -> Path:
+    """Validate a local LLVM indexed .profdata file and return its resolved Path.
+
+    Rejects unsafe path characters, parent-directory traversal, non-.profdata
+    extensions, missing/empty/truncated files, raw .profraw files, and corrupt
+    headers.
+    """
+    raw = str(path).strip()
+    if not raw:
+        raise PgoProfileError("PGO profile path is empty")
+    if UNSAFE_PGO_PATH_CHARS_RE.search(raw):
+        raise PgoProfileError(
+            f"PGO profile path contains unsafe characters for GN/shell use: {raw!r}"
+        )
+    raw_path = Path(raw)
+    if ".." in raw_path.parts:
+        raise PgoProfileError(
+            f"PGO profile path must not contain '..' traversal segments: {raw!r}"
+        )
+    resolved = raw_path.resolve()
+    if UNSAFE_PGO_PATH_CHARS_RE.search(str(resolved)):
+        raise PgoProfileError(
+            f"resolved PGO profile path contains unsafe characters: {str(resolved)!r}"
+        )
+    if resolved.suffix.lower() != ".profdata":
+        raise PgoProfileError(
+            f"PGO profile {resolved} must have a .profdata extension "
+            "(LLVM indexed profile data)"
+        )
+    if not resolved.exists():
+        raise PgoProfileError(
+            f"PGO profile not found: {resolved}. "
+            "Pass --pgo to fetch Chromium's version-matched profile, supply a valid "
+            "--pgo-profile <path.profdata>, or omit --pgo for chrome_pgo_phase=0."
+        )
+    if not resolved.is_file():
+        raise PgoProfileError(f"PGO profile path is not a regular file: {resolved}")
+    try:
+        size = resolved.stat().st_size
+    except OSError as exc:
+        raise PgoProfileError(f"cannot stat PGO profile {resolved}: {exc}") from exc
+    if size == 0:
+        raise PgoProfileError(
+            f"PGO profile {resolved} is empty (0 bytes); delete and re-fetch or "
+            "provide a valid indexed .profdata file"
+        )
+    if size < PROFDATA_MIN_BYTES:
+        raise PgoProfileError(
+            f"PGO profile {resolved} is truncated ({size} bytes; expected at least "
+            f"{PROFDATA_MIN_BYTES} bytes)"
+        )
+    try:
+        with resolved.open("rb") as handle:
+            header = handle.read(PROFDATA_MIN_BYTES)
+    except OSError as exc:
+        raise PgoProfileError(f"cannot read PGO profile {resolved}: {exc}") from exc
+    magic = header[:8]
+    if magic in PROFRAW_MAGICS:
+        raise PgoProfileError(
+            f"PGO profile {resolved} is a raw LLVM .profraw file, not an indexed "
+            ".profdata file; merge it first with "
+            "'llvm-profdata merge -output=profile.profdata <raw>'"
+        )
+    if magic not in PROFDATA_VALID_MAGICS:
+        raise PgoProfileError(
+            f"PGO profile {resolved} does not have a valid LLVM indexed .profdata "
+            f"header (got magic 0x{magic.hex()}, expected 0x{PROFDATA_MAGIC_LE.hex()})"
+        )
+    endian = "<" if magic == PROFDATA_MAGIC_LE else ">"
+    version_word = int.from_bytes(
+        header[8:16], byteorder="little" if endian == "<" else "big"
+    )
+    if (version_word & 0xFFFFFFFF) == 0:
+        raise PgoProfileError(
+            f"PGO profile {resolved} has an invalid zero LLVM profile format version"
+        )
+    return resolved
+
+
+def read_expected_pgo_profile_name(source_tree: Path, arch: str = DEFAULT_ARCH) -> str:
+    """Read the version-matched .profdata filename from chrome/build/<target>.pgo.txt."""
+    target = pgo_target_for_arch(arch)
+    state_file = Path(source_tree) / "chrome" / "build" / f"{target}.pgo.txt"
+    if not state_file.is_file():
+        raise PgoProfileError(
+            f"Chromium PGO pin file not found at {state_file}; verify the source "
+            f"tree is unpacked or supply --pgo-profile <local.profdata>"
+        )
+    name = state_file.read_text(encoding="utf-8").strip()
+    if not name or not _is_safe_cache_filename(name) or not PGO_FILENAME_RE.match(name):
+        raise PgoProfileError(
+            f"{state_file} contains an invalid PGO profile filename: {name!r}"
+        )
+    return name
+
+
+def expected_pgo_profile_path(source_tree: Path, arch: str = DEFAULT_ARCH) -> Path:
+    """Return chrome/build/pgo_profiles/<name> for the tree's pinned profile."""
+    name = read_expected_pgo_profile_name(source_tree, arch=arch)
+    return Path(source_tree) / "chrome" / "build" / "pgo_profiles" / name
+
+
+def fetch_pgo_profile(
+    source_tree: Path,
+    arch: str = DEFAULT_ARCH,
+    *,
+    gs_url_base: str = PGO_GS_URL_BASE,
+    runner=None,
+) -> Path:
+    """Fetch (if absent) and validate Chromium's official PGO profile for arch."""
+    source_tree = Path(source_tree)
+    target = pgo_target_for_arch(arch)
+    profile_name = read_expected_pgo_profile_name(source_tree, arch=arch)
+    profile_path = source_tree / "chrome" / "build" / "pgo_profiles" / profile_name
+
+    if profile_path.exists():
+        validated = validate_pgo_profile(profile_path)
+        print(f"PGO profile ({target}) ready: {validated}", flush=True)
+        return validated
+
+    updater = source_tree / "tools" / "update_pgo_profiles.py"
+    if not updater.is_file():
+        raise PgoProfileError(
+            f"Chromium PGO updater script not found at {updater}; "
+            "supply --pgo-profile <local.profdata> or check the staged source tree"
+        )
+
+    cmd = [
+        sys.executable,
+        str(updater),
+        f"--target={target}",
+        "update",
+        f"--gs-url-base={gs_url_base}",
+    ]
+    print("fetching PGO profile:", " ".join(cmd), flush=True)
+    run_fn = runner or subprocess.run
+    try:
+        result = run_fn(
+            cmd,
+            cwd=source_tree,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise PgoProfileError(f"could not run {updater} for {target}: {exc}") from exc
+
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        tail = detail[-500:] if detail else f"exit code {result.returncode}"
+        direct_url = (
+            f"https://storage.googleapis.com/{gs_url_base.strip('/')}/{profile_name}"
+        )
+        raise PgoProfileError(
+            f"failed to fetch Chromium {target} PGO profile ({profile_name}) via "
+            f"tools/update_pgo_profiles.py (rc={result.returncode}): {tail}. "
+            f"Download {direct_url} manually and pass --pgo-profile <file.profdata>, "
+            "or omit --pgo to keep chrome_pgo_phase=0."
+        )
+
+    validated = validate_pgo_profile(profile_path)
+    print(f"PGO profile ({target}) fetched and verified: {validated}", flush=True)
+    return validated
+
+
+def resolve_pgo_profile(
+    source_tree: Path,
+    *,
+    arch: str = DEFAULT_ARCH,
+    pgo: bool = False,
+    pgo_profile: Path | str | None = None,
+    fetch: bool = True,
+    runner=None,
+) -> Path | None:
+    """Resolve and validate the PGO profile for build/staging, or None if disabled."""
+    if pgo_profile is not None:
+        return validate_pgo_profile(pgo_profile)
+    if not pgo:
+        return None
+    if fetch:
+        return fetch_pgo_profile(source_tree, arch=arch, runner=runner)
+    profile_path = expected_pgo_profile_path(source_tree, arch=arch)
+    return validate_pgo_profile(profile_path)
 
 
 def read_chromium_version(root: Path) -> str | None:
@@ -558,8 +781,9 @@ def fix_gclient_path(clone_py: Path) -> None:
     print("clone.py: .gclient gets a forward slash path")
 
 
-def fetch_source(root: Path, source: str) -> None:
+def fetch_source(root: Path, source: str, arch: str = DEFAULT_ARCH) -> None:
     """Puts Chromium's source under build/src, by whichever route."""
+    pgo_target = pgo_target_for_arch(arch)
     source_tree = root / "build" / "src"
     # A git checkout has BUILD.gn long before its dependencies are synced,
     # so the clone route only counts as done once clone.py has finished.
@@ -586,7 +810,7 @@ def fetch_source(root: Path, source: str) -> None:
                 "-o",
                 "build/src",
                 "-p",
-                "win64",
+                pgo_target,
             ],
             cwd=root,
         )
@@ -682,12 +906,19 @@ def prepare(
     disable_ssl_verification: bool,
     source: str = "tarball",
     seed_cache: Path | None = None,
+    *,
+    arch: str = DEFAULT_ARCH,
+    pgo: bool = False,
+    pgo_profile: Path | None = None,
 ) -> None:
     """Downloads, prunes and patches the source, then stops.
 
     Mirrors the source preparation half of ungoogled's build.py. The
     compile half is deliberately left out.
     """
+    arch = normalize_arch(arch)
+    if pgo_profile is not None:
+        validate_pgo_profile(pgo_profile)
     root = dest.resolve()
     utils = root / "ungoogled-chromium" / "utils"
     if not utils.is_dir():
@@ -724,7 +955,7 @@ def prepare(
     }
 
     if source == "clone":
-        fetch_source(root, source)
+        fetch_source(root, source, arch=arch)
         fetch_node_modules(source_tree)
         fix_header_guards(source_tree)
     elif (source_tree / "BUILD.gn").exists():
@@ -753,6 +984,14 @@ def prepare(
         add_rustc_dev(source_tree)
         write_minibranch(source_tree)
         fetch_hunspell_en_us(source_tree)
+        if pgo or pgo_profile is not None:
+            resolve_pgo_profile(
+                source_tree,
+                arch=arch,
+                pgo=pgo,
+                pgo_profile=pgo_profile,
+                fetch=True,
+            )
         return
 
     if pruned.exists():
@@ -820,6 +1059,14 @@ def prepare(
     add_rustc_dev(source_tree)
     write_minibranch(source_tree)
     fetch_hunspell_en_us(source_tree)
+    if pgo or pgo_profile is not None:
+        resolve_pgo_profile(
+            source_tree,
+            arch=arch,
+            pgo=pgo,
+            pgo_profile=pgo_profile,
+            fetch=True,
+        )
 
     version = (source_tree / "chrome" / "VERSION").read_text(encoding=ENCODING)
     print("\nstaged source is ready at", source_tree)
@@ -847,12 +1094,36 @@ def main() -> None:
         default=None,
         help="previous tree's build/download_cache to hardlink matching toolchain archives from",
     )
+    ap.add_argument(
+        "--arch",
+        choices=SUPPORTED_ARCHES,
+        default=DEFAULT_ARCH,
+        help="target Windows architecture (default: x64)",
+    )
+    ap.add_argument(
+        "--pgo",
+        action="store_true",
+        help="fetch and validate the version-matched official Chromium PGO profile",
+    )
+    ap.add_argument(
+        "--pgo-profile",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="validate a local LLVM indexed .profdata profile instead of fetching from GCS",
+    )
     args = ap.parse_args()
 
     dest = Path(args.dir).resolve()
     built = built_tree_at(dest)
     if built:
         sys.exit(f"refusing to stage inside {built}: it holds a built browser")
+
+    if args.pgo_profile is not None:
+        try:
+            validate_pgo_profile(args.pgo_profile)
+        except PgoProfileError as exc:
+            sys.exit(f"stage_upstream: {exc}")
 
     os.environ.setdefault("TMP", r"E:\tmp")
     os.environ.setdefault("TEMP", r"E:\tmp")
@@ -862,7 +1133,15 @@ def main() -> None:
     if args.clone_only:
         return
     seed_cache = Path(args.seed_cache) if args.seed_cache else None
-    prepare(dest, args.disable_ssl_verification, args.source, seed_cache=seed_cache)
+    prepare_kwargs: dict = {"seed_cache": seed_cache}
+    if args.arch != DEFAULT_ARCH or args.pgo or args.pgo_profile is not None:
+        prepare_kwargs["arch"] = args.arch
+        prepare_kwargs["pgo"] = bool(args.pgo or args.pgo_profile is not None)
+        prepare_kwargs["pgo_profile"] = args.pgo_profile
+    try:
+        prepare(dest, args.disable_ssl_verification, args.source, **prepare_kwargs)
+    except PgoProfileError as exc:
+        sys.exit(f"stage_upstream: {exc}")
 
 
 if __name__ == "__main__":

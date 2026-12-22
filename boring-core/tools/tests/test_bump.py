@@ -1556,3 +1556,18 @@ def test_write_minibranch_skips_when_lastchange_lacks_flag(tmp_path, monkeypatch
     stage_upstream.write_minibranch(tmp_path)
     assert len(called) == 1
     assert "--minibranch-out" in called[0]
+
+
+def test_real_active_build_py_arm64_args_gn():
+    """Reads only: verifies --arch arm64 produces target_cpu="arm64" on real build.py."""
+    if REAL_BUILD_PY is None or not REAL_BUILD_PY.exists():
+        pytest.skip("active upstream build.py not present on this machine")
+    text = REAL_BUILD_PY.read_text(encoding="utf-8")
+    spec = types.SimpleNamespace(submodule_search_locations=[r"C:\site\clang"])
+    out = bump.args_gn_from_build_py(
+        text, REAL_BUILD_PY.parent, True, lambda _n: spec, arch="arm64"
+    )
+    vals = bump.args_gn_values(out)
+    assert vals["target_cpu"] == '"arm64"'
+    assert vals["chrome_pgo_phase"] == "0"
+    assert 'target_cpu="x64"' not in out

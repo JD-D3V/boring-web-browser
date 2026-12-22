@@ -56,6 +56,8 @@ DETACHED = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROU
 DEFAULT_CARGO_TARGET_DIR = r"E:\tmp\boring-rust-target"
 DEFAULT_COMPILE_TARGETS = ("chrome", "chromedriver")
 INSTALLER_TARGET = "mini_installer"
+SUPPORTED_ARCHES = ("x64", "arm64")
+DEFAULT_ARCH = "x64"
 
 # Stage name, free space it needs in GB (rough: the 154 and 157 trees were
 # about 46 GB each, source plus out\Default), and what it replaces.
@@ -149,7 +151,30 @@ def save_state(path, state):
     os.replace(tmp, path)
 
 
-def new_state(tag, root, prev, branch, source, *, with_installer=False):
+def normalize_arch(arch=None):
+    """Validate and normalize target Windows architecture (x64 or arm64)."""
+    cleaned = (arch or DEFAULT_ARCH).strip().lower()
+    if cleaned not in SUPPORTED_ARCHES:
+        raise ValueError(
+            f"unsupported arch {arch!r}; expected one of {', '.join(SUPPORTED_ARCHES)}"
+        )
+    return cleaned
+
+
+def new_state(
+    tag,
+    root,
+    prev,
+    branch,
+    source,
+    *,
+    with_installer=False,
+    arch=DEFAULT_ARCH,
+    pgo=False,
+    pgo_profile=None,
+):
+    arch = normalize_arch(arch)
+    resolved_profile = str(Path(pgo_profile).resolve()) if pgo_profile else None
     return {
         "tag": tag,
         "major": parse_tag(tag)[0],
@@ -157,6 +182,9 @@ def new_state(tag, root, prev, branch, source, *, with_installer=False):
         "prev": str(prev),
         "branch": branch,
         "source": source,
+        "arch": arch,
+        "pgo": bool(pgo or resolved_profile),
+        "pgo_profile": resolved_profile,
         "with_installer": bool(with_installer),
         "stages": {name: {"status": "pending"} for name in NAMES},
     }
@@ -304,13 +332,21 @@ def _args_block(tree):
     raise NeedsHuman("build.py no longer writes out/Default/args.gn; write it by hand")
 
 
-def args_gn_from_build_py(text, root, tarball, find_spec=importlib.util.find_spec):
-    """args.gn exactly as the tag's build.py would write it (x64).
+def args_gn_from_build_py(
+    text,
+    root,
+    tarball,
+    find_spec=importlib.util.find_spec,
+    *,
+    arch=DEFAULT_ARCH,
+):
+    """args.gn exactly as the tag's build.py would write it (x64 or arm64).
 
     Interprets the few statements of build.py that build the file, with
     a whitelist: anything it does not understand stops the bump instead
     of being guessed at. Files are only read, and only under root.
     """
+    arch = normalize_arch(arch)
     root = Path(root).resolve()
     log = _Logger()
     real_find_spec = find_spec
@@ -339,7 +375,9 @@ def args_gn_from_build_py(text, root, tarball, find_spec=importlib.util.find_spe
         "_ROOT_DIR": root,
         "source_tree": root / "build" / "src",
         "ENCODING": "utf-8",
-        "args": types.SimpleNamespace(x86=False, arm=False, tarball=tarball, ci=False),
+        "args": types.SimpleNamespace(
+            x86=False, arm=(arch == "arm64"), tarball=tarball, ci=False
+        ),
         "importlib": types.SimpleNamespace(
             util=types.SimpleNamespace(find_spec=find_spec)
         ),
@@ -504,6 +542,80 @@ def append_bloat_trim_args(text):
     sep = "" if not text or text.endswith("\n") else "\n"
     block = "\n# Boring Browser unused-bloat trims\n" + "\n".join(missing) + "\n"
     return text + sep + block
+
+
+_TARGET_CPU_LINE_RE = re.compile(r"^\s*target_cpu\s*=.*$")
+_PGO_PHASE_LINE_RE = re.compile(r"^\s*chrome_pgo_phase\s*=.*$")
+_PGO_DATA_PATH_LINE_RE = re.compile(r"^\s*pgo_data_path\s*=.*$")
+
+
+def apply_pgo_and_arch_args(
+    text,
+    *,
+    arch=DEFAULT_ARCH,
+    pgo=False,
+    pgo_profile=None,
+    disable_pgo=False,
+):
+    """Apply opt-in Windows ARM64 target_cpu and official PGO overrides to args.gn.
+
+    Leaves default x64 non-PGO args.gn untouched so existing fast builds and
+    tests never regress. When arch == 'arm64', rewrites every target_cpu line
+    in place to target_cpu="arm64" (no spaces, matching ungoogled's package.py
+    detector) so no stale target_cpu="x64" remains. When PGO is enabled, strips
+    conflicting chrome_pgo_phase/pgo_data_path lines and writes
+    chrome_pgo_phase=2 (plus pgo_data_path="<posix>" when explicit).
+    """
+    arch = normalize_arch(arch)
+    pgo_enabled = bool(pgo or pgo_profile is not None) and not disable_pgo
+    if arch == DEFAULT_ARCH and not pgo_enabled and not disable_pgo:
+        return text
+
+    validated_profile = None
+    if pgo_enabled and pgo_profile is not None:
+        import stage_upstream
+
+        validated_profile = stage_upstream.validate_pgo_profile(pgo_profile)
+
+    had_trailing_newline = text.endswith("\n")
+    lines = text.splitlines()
+    out_lines = []
+    saw_target_cpu = False
+
+    for line in lines:
+        if arch != DEFAULT_ARCH and _TARGET_CPU_LINE_RE.match(line):
+            out_lines.append(f'target_cpu="{arch}"')
+            saw_target_cpu = True
+            continue
+        if pgo_enabled or disable_pgo:
+            if _PGO_PHASE_LINE_RE.match(line) or _PGO_DATA_PATH_LINE_RE.match(line):
+                continue
+            if line.strip() == "# Boring Browser PGO configuration":
+                continue
+        out_lines.append(line)
+
+    if arch != DEFAULT_ARCH and not saw_target_cpu:
+        out_lines.append(f'target_cpu="{arch}"')
+
+    if pgo_enabled:
+        while out_lines and not out_lines[-1].strip():
+            out_lines.pop()
+        out_lines.extend(
+            ["", "# Boring Browser PGO configuration", "chrome_pgo_phase=2"]
+        )
+        if validated_profile is not None:
+            out_lines.append(f'pgo_data_path="{validated_profile.as_posix()}"')
+    elif disable_pgo:
+        while out_lines and not out_lines[-1].strip():
+            out_lines.pop()
+        out_lines.extend(
+            ["", "# Boring Browser PGO configuration", "chrome_pgo_phase=0"]
+        )
+
+    result = "\n".join(out_lines)
+    if had_trailing_newline or result:
+        result += "\n"
+    return result
 
 
 def args_gn_values(text):
@@ -724,6 +836,32 @@ def resolve_with_installer(args, state=None):
     return False
 
 
+def resolve_arch(args, state=None):
+    """Determine target Windows architecture (x64 default, arm64 opt-in)."""
+    explicit = getattr(args, "arch", None)
+    if explicit:
+        return normalize_arch(explicit)
+    if state is not None and state.get("arch"):
+        return normalize_arch(state["arch"])
+    return DEFAULT_ARCH
+
+
+def resolve_pgo_config(args, state=None):
+    """Determine (pgo_enabled, pgo_profile_path_or_none) from CLI + saved state."""
+    if getattr(args, "no_pgo", False):
+        return False, None
+    explicit_profile = getattr(args, "pgo_profile", None)
+    if explicit_profile:
+        return True, str(Path(explicit_profile).resolve())
+    if getattr(args, "pgo", False):
+        saved_profile = state.get("pgo_profile") if state is not None else None
+        return True, saved_profile
+    if state is not None:
+        saved_profile = state.get("pgo_profile")
+        return bool(state.get("pgo", False) or saved_profile), saved_profile
+    return False, None
+
+
 def resolve_seed_cache(prev_root, explicit_seed_cache=None, no_seed_cache=False):
     """Choose the download_cache directory to hardlink matching archives from."""
     if no_seed_cache:
@@ -858,6 +996,14 @@ class Bump:
         )
         if seed_cache is not None:
             cmd += ["--seed-cache", str(seed_cache)]
+        arch = resolve_arch(self.args, self.state)
+        pgo_enabled, pgo_profile = resolve_pgo_config(self.args, self.state)
+        if arch != DEFAULT_ARCH:
+            cmd += ["--arch", arch]
+        if pgo_profile:
+            cmd += ["--pgo-profile", str(pgo_profile)]
+        elif pgo_enabled:
+            cmd += ["--pgo"]
         if self.call(cmd, self.log("stage")):
             raise NeedsHuman(
                 f"staging failed, see {self.log('stage')}. If Google never published the "
@@ -1131,6 +1277,8 @@ class Bump:
         )
 
     def do_args(self):
+        import stage_upstream
+
         text = (self.root / "build.py").read_text(encoding="utf-8")
         unknown = [line for kind, line in build_steps(text) if kind is None]
         if unknown:
@@ -1143,8 +1291,38 @@ class Bump:
             "bindgen" in kinds,
             "crubit" in kinds,
         )
-        content = append_bloat_trim_args(
-            args_gn_from_build_py(text, self.root, self.state["source"] == "tarball")
+        arch = resolve_arch(self.args, self.state)
+        pgo_enabled, pgo_profile = resolve_pgo_config(self.args, self.state)
+        disable_pgo = bool(getattr(self.args, "no_pgo", False))
+        resolved_pgo_path = None
+        if pgo_enabled:
+            try:
+                resolved_pgo_path = stage_upstream.resolve_pgo_profile(
+                    self.src,
+                    arch=arch,
+                    pgo=True,
+                    pgo_profile=pgo_profile,
+                    fetch=True,
+                )
+            except stage_upstream.PgoProfileError as exc:
+                raise NeedsHuman(f"PGO profile check failed: {exc}") from exc
+            self.state["pgo_resolved_profile"] = str(resolved_pgo_path)
+        elif disable_pgo:
+            self.state.pop("pgo_resolved_profile", None)
+
+        tarball = self.state["source"] == "tarball"
+        raw_args = (
+            args_gn_from_build_py(text, self.root, tarball, arch=arch)
+            if arch != DEFAULT_ARCH
+            else args_gn_from_build_py(text, self.root, tarball)
+        )
+        content = append_bloat_trim_args(raw_args)
+        content = apply_pgo_and_arch_args(
+            content,
+            arch=arch,
+            pgo=pgo_enabled,
+            pgo_profile=resolved_pgo_path if pgo_profile else None,
+            disable_pgo=disable_pgo,
         )
         # A flag upstream added or flipped (official build, dcheck, symbols,
         # sandbox, API keys) must not slip into our build unseen.
@@ -1587,7 +1765,14 @@ def preflight(args, root, state):
 
 
 def print_status(state, root):
-    print(f"{state['tag']} -> {root} (from {state['prev']}, branch {state['branch']})")
+    arch = state.get("arch", DEFAULT_ARCH)
+    pgo_note = "pgo=on" if state.get("pgo") else "pgo=off"
+    if state.get("pgo_profile"):
+        pgo_note += f" ({state['pgo_profile']})"
+    print(
+        f"{state['tag']} -> {root} (from {state['prev']}, branch {state['branch']}, "
+        f"arch={arch}, {pgo_note})"
+    )
     for name, _gb, what in STAGES:
         s = state["stages"][name]
         print(f"  {name:<10} {s['status']:<12} {s.get('note', '')}  [replaces {what}]")
@@ -1641,6 +1826,28 @@ def main(argv=None):
         action="store_true",
         help="do not build mini_installer during compile (overrides saved state)",
     )
+    ap.add_argument(
+        "--arch",
+        choices=SUPPORTED_ARCHES,
+        default=None,
+        help="target Windows architecture: x64 (default) or arm64",
+    )
+    ap.add_argument(
+        "--pgo",
+        action="store_true",
+        help="enable official Chromium PGO optimization (chrome_pgo_phase=2)",
+    )
+    ap.add_argument(
+        "--no-pgo",
+        action="store_true",
+        help="disable PGO optimization (chrome_pgo_phase=0, overrides saved state)",
+    )
+    ap.add_argument(
+        "--pgo-profile",
+        default=None,
+        metavar="FILE",
+        help="explicit local LLVM indexed .profdata profile (implies --pgo and sets pgo_data_path)",
+    )
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--redo", choices=NAMES)
     ap.add_argument(
@@ -1663,10 +1870,22 @@ def main(argv=None):
         ap.error("--jobs must be >= 1")
     if args.with_installer and args.no_installer:
         ap.error("--with-installer and --no-installer cannot both be set")
+    if args.no_pgo and (args.pgo or args.pgo_profile):
+        ap.error("--no-pgo cannot be combined with --pgo or --pgo-profile")
     if args.seed_cache and args.no_seed_cache:
         ap.error("--seed-cache and --no-seed-cache cannot both be set")
     if args.redo and args.until and NAMES.index(args.redo) > NAMES.index(args.until):
         ap.error("--redo stage cannot be after --until stage")
+
+    if args.pgo_profile:
+        import stage_upstream
+
+        try:
+            args.pgo_profile = str(
+                stage_upstream.validate_pgo_profile(args.pgo_profile)
+            )
+        except stage_upstream.PgoProfileError as exc:
+            sys.exit(f"refusing: {exc}")
 
     root = Path(args.dir).resolve()
     state_path = root / STATE_DIR / "state.json"
@@ -1690,6 +1909,11 @@ def main(argv=None):
         print("target tag:", tag)
     elif args.tag and args.tag not in ("latest", state["tag"]):
         sys.exit(f"refusing: {root} is a bump to {state['tag']}, not {args.tag}")
+    if args.arch and state and args.arch != state.get("arch", DEFAULT_ARCH):
+        sys.exit(
+            f"refusing: {root} is configured for arch {state.get('arch', DEFAULT_ARCH)}, "
+            f"not {args.arch}"
+        )
 
     preflight(args, root, state)
     if state is None:
@@ -1707,6 +1931,9 @@ def main(argv=None):
             args.branch,
             args.source or "tarball",
             with_installer=args.with_installer,
+            arch=args.arch or DEFAULT_ARCH,
+            pgo=bool(args.pgo or args.pgo_profile) and not args.no_pgo,
+            pgo_profile=args.pgo_profile if not args.no_pgo else None,
         )
         cmd = [sys.executable, TOOLS / "stage_upstream.py", "--tag", tag, "--dir", root]
         if subprocess.call([str(c) for c in cmd + ["--clone-only"]]):
@@ -1748,6 +1975,23 @@ def main(argv=None):
                 state["with_installer"] = True
             elif args.no_installer:
                 state["with_installer"] = False
+        if state["stages"]["args"]["status"] != "done" or args.redo in (
+            "stage",
+            "patchset",
+            "pristine",
+            "sort",
+            "scan",
+            "flips",
+            "args",
+        ):
+            if args.no_pgo:
+                state["pgo"] = False
+                state["pgo_profile"] = None
+            elif args.pgo_profile:
+                state["pgo"] = True
+                state["pgo_profile"] = args.pgo_profile
+            elif args.pgo:
+                state["pgo"] = True
         if args.redo:
             redo(state, args.redo)
             save_state(state_path, state)

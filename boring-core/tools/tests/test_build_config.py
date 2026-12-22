@@ -57,7 +57,27 @@ class BuildConfigTest(unittest.TestCase):
         self.assertEqual(cfg["OUT"], r"E:\ung-159-58\build\src\out\Default")
         self.assertEqual(cfg["BORING_OUT"], r"E:\ung-159-58\build\src\out\Default")
         self.assertEqual(cfg["BORING_JOBLOCK"], r"E:\ung-159-58\boring-build.lock")
+        self.assertEqual(cfg["TARGET_CPU"], "x64")
+        self.assertEqual(cfg["BORING_ARCH"], "x64")
+        self.assertEqual(cfg["PGO_TARGET"], "win64")
+        self.assertEqual(cfg["PACKAGE_CPU_ARCH"], "64bit")
+        self.assertEqual(cfg["RUST_TARGET"], "x86_64-pc-windows-msvc")
         self.assertEqual(cfg["VERSION"], "159.0.8154.58.2")
+
+    def test_arch_arm64_and_blank_arch_fallback(self):
+        arm = build_config.resolve_config(self.upstream, arch="arm64")
+        self.assertEqual(arm["TARGET_CPU"], "arm64")
+        self.assertEqual(arm["BORING_ARCH"], "arm64")
+        self.assertEqual(arm["PGO_TARGET"], "win-arm64")
+        self.assertEqual(arm["PACKAGE_CPU_ARCH"], "arm")
+        self.assertEqual(arm["RUST_TARGET"], "aarch64-pc-windows-msvc")
+
+        blank = build_config.resolve_config(self.upstream, arch="  ")
+        self.assertEqual(blank["TARGET_CPU"], "x64")
+        self.assertEqual(blank["PGO_TARGET"], "win64")
+
+        with self.assertRaises(build_config.ConfigError):
+            build_config.resolve_config(self.upstream, arch="x86")
 
     def test_real_repo_upstream_version_and_header_resolve(self):
         cfg = build_config.resolve_config(include_release_version=True)

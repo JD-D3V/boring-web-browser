@@ -45,6 +45,7 @@ Usage:
                           [--installer <tree>\build\..._installer_x64.exe]
                           [--dir <tree>\build\src\out\Default]
                           [--expect-version <chromium_version>]
+                          [--arch x64|arm64]
 """
 
 import argparse
@@ -589,8 +590,130 @@ def check_not_shipped(present, report, label):
             report.note(f"[{label}] {name} correctly absent")
 
 
-def check_contents_zip(zip_path, report):
+# PE COFF Machine header constants checked when --arch is specified.
+PE_MACHINE_AMD64 = 0x8664
+PE_MACHINE_ARM64 = 0xAA64
+PE_MACHINE_BY_ARCH = {
+    "x64": PE_MACHINE_AMD64,
+    "arm64": PE_MACHINE_ARM64,
+}
+PE_MACHINE_NAMES = {
+    0x014C: "x86",
+    PE_MACHINE_AMD64: "x64",
+    PE_MACHINE_ARM64: "arm64",
+    0x01C4: "arm",
+}
+_PE_MAX_NONSEEK_OFFSET = 16 * 1024 * 1024
+_ARCH_FILENAME_RE = re.compile(r"_(x64|arm64)\.(?:zip|exe)$", re.IGNORECASE)
+
+
+def format_pe_machine(machine):
+    """Human-readable PE machine tag such as '0x8664 (x64)'."""
+    name = PE_MACHINE_NAMES.get(machine)
+    return f"0x{machine:04X} ({name})" if name else f"0x{machine:04X}"
+
+
+def read_pe_machine_bytes(data):
+    """Return (machine_id, None) from PE header bytes, or (None, error)."""
+    if len(data) < 0x40:
+        return None, "too short to hold a DOS header"
+    if data[:2] != b"MZ":
+        return None, "missing MZ signature"
+    e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
+    if e_lfanew + 6 > len(data):
+        return None, "PE header offset past end of file"
+    if data[e_lfanew : e_lfanew + 4] != b"PE\x00\x00":
+        return None, "missing PE signature"
+    machine = struct.unpack_from("<H", data, e_lfanew + 4)[0]
+    return machine, None
+
+
+def read_pe_machine_stream(stream):
+    """Read only the DOS/PE header from a binary stream and return (machine, err)."""
+    dos = stream.read(0x40)
+    if len(dos) < 0x40:
+        return None, "too short to hold a DOS header"
+    if dos[:2] != b"MZ":
+        return None, "missing MZ signature"
+    e_lfanew = struct.unpack_from("<I", dos, 0x3C)[0]
+    if e_lfanew > _PE_MAX_NONSEEK_OFFSET:
+        return None, "PE header offset exceeds header scan limit"
+    if e_lfanew < 0x40:
+        pe = dos[e_lfanew : e_lfanew + 6]
+        if len(pe) < 6:
+            pe += stream.read(6 - len(pe))
+    elif hasattr(stream, "seekable") and stream.seekable():
+        stream.seek(e_lfanew)
+        pe = stream.read(6)
+    else:
+        remaining = e_lfanew - 0x40
+        while remaining > 0:
+            chunk = stream.read(min(remaining, 65536))
+            if not chunk:
+                return None, "PE header offset past end of file"
+            remaining -= len(chunk)
+        pe = stream.read(6)
+    if len(pe) < 6:
+        return None, "PE header offset past end of file"
+    if pe[:4] != b"PE\x00\x00":
+        return None, "missing PE signature"
+    machine = struct.unpack_from("<H", pe, 4)[0]
+    return machine, None
+
+
+def read_pe_machine_file(path):
+    """Read the PE COFF Machine field from a file on disk."""
+    try:
+        with open(path, "rb") as handle:
+            return read_pe_machine_stream(handle)
+    except OSError as exc:
+        return None, f"could not read file: {exc}"
+
+
+def pe_machine_problem(machine, error, expected_arch):
+    """Return a problem string if machine does not match expected_arch, or None."""
+    if expected_arch not in PE_MACHINE_BY_ARCH:
+        return (
+            f"unsupported expected arch {expected_arch!r}; "
+            f"expected one of {', '.join(sorted(PE_MACHINE_BY_ARCH))}"
+        )
+    if error is not None or machine is None:
+        return f"not a valid PE binary ({error or 'unknown error'})"
+    expected_machine = PE_MACHINE_BY_ARCH[expected_arch]
+    if machine != expected_machine:
+        return (
+            f"PE machine is {format_pe_machine(machine)}, "
+            f"expected {format_pe_machine(expected_machine)}"
+        )
+    return None
+
+
+def _is_pe_binary_name(relative):
+    return os.path.basename(relative).lower().endswith((".exe", ".dll"))
+
+
+def _check_pe_machine_report(machine, error, arch, report, label, name):
+    problem = pe_machine_problem(machine, error, arch)
+    if problem:
+        report.fail(f"[{label}] {name}: {problem}")
+    else:
+        report.note(f"[{label}] {name}: PE machine {format_pe_machine(machine)} OK")
+
+
+def _check_filename_arch(label, arch, report):
+    if not arch:
+        return
+    match = _ARCH_FILENAME_RE.search(label)
+    if match and match.group(1).lower() != arch:
+        report.fail(
+            f"[{label}] file name says {match.group(1).lower()} "
+            f"but --arch {arch} was expected"
+        )
+
+
+def check_contents_zip(zip_path, report, arch=None):
     label = os.path.basename(zip_path)
+    _check_filename_arch(label, arch, report)
     with zipfile.ZipFile(zip_path) as archive:
         names = [info.filename for info in archive.infolist() if not info.is_dir()]
         inner = strip_root(names)
@@ -610,6 +733,10 @@ def check_contents_zip(zip_path, report):
             check_feature_contents(
                 relative, lambda outer=outer: archive.read(outer), report, label
             )
+            if arch and _is_pe_binary_name(relative):
+                with archive.open(outer, "r") as stream:
+                    machine, err = read_pe_machine_stream(stream)
+                _check_pe_machine_report(machine, err, arch, report, label, relative)
             if relative in SIGNATURE_CANDIDATES or os.path.basename(
                 relative
             ).lower() in {n.lower() for n in SIGNATURE_CANDIDATES}:
@@ -762,8 +889,12 @@ def list_7z(archive_path):
     return entries, None
 
 
-def check_installer(installer_path, expect, report):
+def check_installer(installer_path, expect, report, arch=None):
     label = os.path.basename(installer_path)
+    _check_filename_arch(label, arch, report)
+    if arch:
+        machine, err = read_pe_machine_file(installer_path)
+        _check_pe_machine_report(machine, err, arch, report, label, label)
     version = file_version(installer_path)
     if version is None:
         report.fail(f"[{label}] could not read the file version")
@@ -847,7 +978,7 @@ def check_installer(installer_path, expect, report):
                 )
 
 
-def check_dir(dir_path, report):
+def check_dir(dir_path, report, arch=None):
     """Checks a raw build output directory as a stand-in for a package.
 
     Only DIR_SCAN_SUBPATHS are scanned; see the module docstring for why.
@@ -908,6 +1039,10 @@ def check_dir(dir_path, report):
         check_forbidden_and_secrets(relative, size, reader, report, label)
         check_feature_contents(relative, reader, report, label)
 
+        if arch and _is_pe_binary_name(relative):
+            machine, err = read_pe_machine_file(full_path)
+            _check_pe_machine_report(machine, err, arch, report, label, relative)
+
         base_name = os.path.basename(relative).lower()
         if base_name in {n.lower() for n in SIGNATURE_CANDIDATES}:
             digest = sha256_of_file(full_path)
@@ -945,7 +1080,7 @@ def check_version_dir(dir_path, expect, report):
         report.fail(f"[{label}] chrome.exe says {version} but {expect} was expected")
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--zip", help="a packaged zip to inspect")
     ap.add_argument("--installer", help="a mini_installer.exe to inspect")
@@ -960,7 +1095,14 @@ def main():
         help="a chrome/VERSION file; if given and --expect-version is not, "
         "the expected version is read from here",
     )
-    args = ap.parse_args()
+    ap.add_argument(
+        "--arch",
+        choices=("x64", "arm64"),
+        default=None,
+        help="verify PE machine headers of shipped binaries match this "
+        "architecture (x64=0x8664, arm64=0xAA64)",
+    )
+    args = ap.parse_args(argv)
 
     if not (args.zip or args.installer or args.dir):
         sys.exit("give at least one of --zip, --installer, --dir")
@@ -981,7 +1123,7 @@ def main():
         if not os.path.isfile(args.zip):
             report.fail("no zip at " + args.zip)
         else:
-            check_contents_zip(args.zip, report)
+            check_contents_zip(args.zip, report, arch=args.arch)
             check_version_zip(args.zip, expect, report)
             report.note(
                 f"{os.path.basename(args.zip)}: sha256 {sha256_of_file(args.zip)}"
@@ -992,7 +1134,7 @@ def main():
         if not os.path.isdir(args.dir):
             report.fail("no directory at " + args.dir)
         else:
-            check_dir(args.dir, report)
+            check_dir(args.dir, report, arch=args.arch)
             check_version_dir(args.dir, expect, report)
 
     if args.installer:
@@ -1000,7 +1142,7 @@ def main():
         if not os.path.isfile(args.installer):
             report.fail("no installer at " + args.installer)
         else:
-            check_installer(args.installer, expect, report)
+            check_installer(args.installer, expect, report, arch=args.arch)
 
     return report.finish()
 
