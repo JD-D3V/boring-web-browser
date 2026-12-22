@@ -68,15 +68,30 @@ def feature_name(entry):
     return re.split(r"[<:]", entry.removeprefix("*"), maxsplit=1)[0]
 
 
-def keep_off(always, default, enabled, disabled, default_on=()):
+def keep_off(
+    always,
+    default,
+    enabled,
+    disabled,
+    default_on=(),
+    allow_web_app_install_apis=False,
+    web_app_install_features=(),
+    default_params=(),
+):
     """BoringKeepFeaturesOff, step for step, on lists of entries. The test
     above pins the C++ lines this follows."""
     enabled = [e for e in enabled if feature_name(e) not in always]
     disabled = [e for e in disabled if feature_name(e) not in always]
     named = {feature_name(e) for e in enabled + disabled}
     disabled += list(always)
-    disabled += [n for n in default if n not in named]
+    disabled += [
+        n
+        for n in default
+        if not (allow_web_app_install_apis and n in web_app_install_features)
+        and n not in named
+    ]
     enabled += [n for n in default_on if n not in named]
+    enabled += [e for e in default_params if feature_name(e) not in named]
     return enabled, disabled
 
 
@@ -366,11 +381,79 @@ class FeatureDefaultsTest(unittest.TestCase):
 
     def test_runs_before_the_feature_list_is_built(self):
         self.assertIn(
-            "BoringKeepFeaturesOff(base::CommandLine::ForCurrentProcess());",
+            "BoringKeepFeaturesOff(base::CommandLine::ForCurrentProcess(),\n"
+            "                        local_state_.get());",
             self.text,
         )
         raw = PATCH.read_text(encoding="utf-8")
         self.assertIn("flags_ui::kAddSentinels);\n+  BoringKeepFeaturesOff", raw)
+
+    def test_web_app_install_apis_opt_in_pref_and_explicit_disable(self):
+        self.assertEqual(
+            names(self.text, "kBoringWebAppInstallFeatures"),
+            ["InstallElement", "WebAppInstallation"],
+        )
+        self.assertIn("boring::prefs::kBoringWebAppInstallApis", self.text)
+        self.assertIn(
+            "local_state->FindPreference(boring::prefs::kBoringWebAppInstallApis)",
+            self.text,
+        )
+        always = names(self.text, "kBoringAlwaysOffFeatures")
+        default = names(self.text, "kBoringDefaultOffFeatures")
+        pwa_apis = names(self.text, "kBoringWebAppInstallFeatures")
+
+        # Default (pref false / null local_state): both site-driven APIs stay off.
+        on, off = keep_off(
+            always,
+            default,
+            [],
+            [],
+            allow_web_app_install_apis=False,
+            web_app_install_features=pwa_apis,
+        )
+        self.assertIn("InstallElement", off)
+        self.assertIn("WebAppInstallation", off)
+
+        # Opt-in pref true: omitted from auto-disabled list.
+        on, off = keep_off(
+            always,
+            default,
+            [],
+            [],
+            allow_web_app_install_apis=True,
+            web_app_install_features=pwa_apis,
+        )
+        self.assertNotIn("InstallElement", off)
+        self.assertNotIn("WebAppInstallation", off)
+
+        # Explicit --disable-features is still honored even when pref is true.
+        on, off = keep_off(
+            always,
+            default,
+            [],
+            ["InstallElement"],
+            allow_web_app_install_apis=True,
+            web_app_install_features=pwa_apis,
+        )
+        self.assertIn("InstallElement", off)
+        self.assertNotIn("WebAppInstallation", off)
+
+    def test_pdf_ink2_extra_styles_enabled_outside_blink_default_on_list(self):
+        params = names(self.text, "kBoringDefaultFeatureParams")
+        self.assertEqual(params, ["PdfInk2:text-annotations-extra-styles/true"])
+        self.assertNotIn("PdfInk2", names(self.text, "kBoringDefaultOnFeatures"))
+        self.assertNotIn("signatures/true", self.text)
+        always = names(self.text, "kBoringAlwaysOffFeatures")
+        default = names(self.text, "kBoringDefaultOffFeatures")
+        default_on = names(self.text, "kBoringDefaultOnFeatures")
+        on, off = keep_off(always, default, [], [], default_on, default_params=params)
+        self.assertIn("PdfInk2:text-annotations-extra-styles/true", on)
+        # User naming PdfInk2 on the command line overrides our default param.
+        on2, off2 = keep_off(
+            always, default, [], ["PdfInk2"], default_on, default_params=params
+        )
+        self.assertNotIn("PdfInk2:text-annotations-extra-styles/true", on2)
+        self.assertIn("PdfInk2", off2)
 
     def test_side_tabs_do_not_expand_on_hover(self):
         text = added(patch_file("shell-defaults.patch"))

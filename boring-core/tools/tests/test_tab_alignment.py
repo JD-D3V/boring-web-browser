@@ -22,8 +22,8 @@ import strip_checks as sc  # noqa: E402
 from newest_set import patch as patch_file  # noqa: E402
 
 VIEWS = CORE / "chromium_src/chrome/browser/ui/views"
-# Chromium's layout constants (layout_constants.cc, tab_style.cc, as
-# tab-chrome-sizes.patch leaves them).
+# Chromium's layout constants (layout_constants.cc, tab_style.cc, kept stock
+# after collapsing the tab stack into tab-center-content.patch).
 STRIP_PADDING = 6
 OVERLAP = 1
 TAB_HEIGHT = 34 + OVERLAP
@@ -164,7 +164,7 @@ class RowNumbers(unittest.TestCase):
         self.assertEqual(y + icon / 2, sc.MIDDLE)
 
     def test_lines_between_tabs(self):
-        text = added(patch("tab-chrome-sizes.patch"))
+        text = added(patch("tab-center-content.patch"))
         self.assertIn(
             "kSeparatorHorizontalMargin, 0, ",
             text,

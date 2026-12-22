@@ -1,7 +1,18 @@
+diff --git a/chrome/browser/metrics/BUILD.gn b/chrome/browser/metrics/BUILD.gn
+--- a/chrome/browser/metrics/BUILD.gn
++++ b/chrome/browser/metrics/BUILD.gn
+@@ -311,6 +311,7 @@ source_set("impl") {
+     "//chrome/browser/ui:ui_features",
+     "//chrome/browser/ui/tab_contents",
+     "//chrome/browser/upgrade_detector",
++    "//components/boring/core",
+     "//components/crash/core/app",
+     "//components/metrics:component_metrics",
+     "//components/metrics:system_profile_user_stream",
 diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/browser/metrics/chrome_feature_list_creator.cc
 --- a/chrome/browser/metrics/chrome_feature_list_creator.cc
 +++ b/chrome/browser/metrics/chrome_feature_list_creator.cc
-@@ -58,6 +58,148 @@
+@@ -58,6 +58,183 @@
  #include "chromeos/ash/components/dbus/dbus_thread_manager.h"
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
@@ -15,6 +26,8 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
 +#include "base/feature_list.h"
 +#include "base/strings/string_split.h"
 +#include "base/strings/string_util.h"
++#include "components/boring/core/boring_prefs.h"
++#include "components/prefs/pref_service.h"
 +
 +namespace {
 +
@@ -69,6 +82,14 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
 +    "AimEnabled",
 +};
 +
++// Subset of kBoringDefaultOffFeatures opted back in when Local State pref
++// boring.features.web_app_install_apis is enabled (takes effect on restart;
++// explicit --disable-features still wins).
++constexpr const char* kBoringWebAppInstallFeatures[] = {
++    "InstallElement",
++    "WebAppInstallation",
++};
++
 +// On unless someone turns them off, as on 158.0.8127.88: a press and release
 +// with the mouse held still stays a click, even when the page scrolls or moves
 +// the window in between, so a page cannot turn it into a drag of something it
@@ -76,6 +97,15 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
 +// lost clicks.
 +constexpr const char* kBoringDefaultOnFeatures[] = {
 +    "DragThresholdRequiresMouseMovement",
++};
++
++// Non-Blink base::Feature parameter overrides enabled by default unless the
++// user already named the feature on the command line or in chrome://flags.
++// PdfInk2:text-annotations-extra-styles/true adds local Underline and
++// Strikethrough controls to PDF text annotations. PdfInk2:signatures stays off
++// on Chromium 159 because upstream's signature side panel is an empty stub.
++constexpr const char* kBoringDefaultFeatureParams[] = {
++    "PdfInk2:text-annotations-extra-styles/true",
 +};
 +
 +// "*Name<Trial:param/value" -> "Name".
@@ -86,7 +116,12 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
 +  return std::string(entry.substr(0, entry.find_first_of("<:")));
 +}
 +
-+void BoringKeepFeaturesOff(base::CommandLine* command_line) {
++void BoringKeepFeaturesOff(base::CommandLine* command_line,
++                           const PrefService* local_state) {
++  const bool allow_web_app_install_apis =
++      local_state &&
++      local_state->FindPreference(boring::prefs::kBoringWebAppInstallApis) &&
++      local_state->GetBoolean(boring::prefs::kBoringWebAppInstallApis);
 +  std::vector<std::string> enabled = base::SplitString(
 +      command_line->GetSwitchValueASCII(switches::kEnableFeatures), ",",
 +      base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
@@ -115,6 +150,12 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
 +    disabled.push_back(name);
 +  }
 +  for (const char* name : kBoringDefaultOffFeatures) {
++    if (allow_web_app_install_apis &&
++        std::ranges::any_of(kBoringWebAppInstallFeatures, [&](const char* api) {
++          return std::string_view(name) == api;
++        })) {
++      continue;
++    }
 +    if (!named.contains(name)) {
 +      disabled.push_back(name);
 +    }
@@ -122,6 +163,11 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
 +  for (const char* name : kBoringDefaultOnFeatures) {
 +    if (!named.contains(name)) {
 +      enabled.push_back(name);
++    }
++  }
++  for (const char* entry : kBoringDefaultFeatureParams) {
++    if (!named.contains(BoringFeatureName(entry))) {
++      enabled.push_back(entry);
 +    }
 +  }
 +  command_line->RemoveSwitch(switches::kEnableFeatures);
@@ -150,15 +196,16 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
  // static
  ChromeFeatureListCreator* ChromeFeatureListCreator::GetInstance() {
    static base::NoDestructor<ChromeFeatureListCreator> instance;
-@@ -219,6 +361,7 @@ void ChromeFeatureListCreator::ConvertFlagsToSwitches() {
+@@ -219,6 +396,8 @@ void ChromeFeatureListCreator::ConvertFlagsToSwitches() {
    about_flags::ConvertFlagsToSwitches(&flags_storage,
                                        base::CommandLine::ForCurrentProcess(),
                                        flags_ui::kAddSentinels);
-+  BoringKeepFeaturesOff(base::CommandLine::ForCurrentProcess());
++  BoringKeepFeaturesOff(base::CommandLine::ForCurrentProcess(),
++                        local_state_.get());
  }
  
  void ChromeFeatureListCreator::CreateNetworkTimeTracker() {
-@@ -248,6 +391,10 @@ void ChromeFeatureListCreator::SetUpFieldTrials() {
+@@ -248,6 +427,10 @@ void ChromeFeatureListCreator::SetUpFieldTrials() {
    cros_feature_list_accessor_ = feature_list->ConstructAccessor();
  #endif  // BUILDFLAG(IS_CHROMEOS)
  

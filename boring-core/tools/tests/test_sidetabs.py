@@ -252,7 +252,7 @@ class SheetTests(unittest.TestCase):
     def test_expected_follows_the_series(self):
         self.assertEqual(smoke_sidetabs.sheet_expected(), "cui-sheet.patch" in series())
 
-    def test_own_patch_last_and_one_file(self):
+    def test_own_patch_last_and_scoped_to_frame_files(self):
         names = series()
         if "cui-sheet.patch" not in names:
             self.skipTest("cui-sheet.patch taken out of the series")
@@ -266,7 +266,10 @@ class SheetTests(unittest.TestCase):
         files = re.findall(r"^\+\+\+ b/(\S+)", text, re.M)
         self.assertEqual(
             files,
-            ["chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc"],
+            [
+                "chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc",
+                "chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc",
+            ],
         )
         added = "\n".join(added_lines(text))
         # Top tabs, app and pop-up windows untouched: every look change sits

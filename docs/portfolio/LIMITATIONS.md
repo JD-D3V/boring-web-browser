@@ -72,6 +72,10 @@ binary, or a clean Windows Sandbox install/upgrade test:**
 - Built-in screenshot and page capture tool (`components/boring/screenshot/`).
 - Public scorecard generator (`make_scorecard.py`) and read-only release
   verification workflow (`.github/workflows/signpath-verify.yml`).
+- Opt-in site-driven Web App Install APIs toggle (`InstallElement` and
+  `WebAppInstallation`, default off in Settings, System with restart prompt),
+  local PDF Ink2 extra text styles (underline and strikethrough), and the
+  split-view side-tab mini-toolbar and Acrylic backing corner fix.
 
 Until Chromium `159.0.8154.112` compiles with these modules linked and
 passes the full headless, headful real-window, network audit, and Windows
@@ -148,6 +152,19 @@ an independent third-party security audit.
 - Real Bergamot WASM execution inside a compiled Chromium `159.0.8154.112`
   binary has not been end-to-end tested yet (only offline C++20 and
   Node.js bridge tests have run).
+
+### PDF viewer limits
+
+- Local Ink2 text annotations include extra styles (underline and
+  strikethrough, enabled via `PdfInk2:text-annotations-extra-styles/true`)
+  with zero network calls.
+- PDF Ink2 handwritten signatures (`kPdfInk2Signatures`) stay disabled on
+  Chromium `159.0.8154.112` because Chromium's upstream
+  `viewer_signature_side_panel.html.ts` is still an empty `<div></div>` stub;
+  support is deferred until Chromium 160+ ships a complete side panel.
+- Legacy Adobe XFA forms (`pdf_enable_xfa=false`, matching upstream Chrome's
+  default `kPdfXfaSupport=disabled`) remain off to avoid PDFium's legacy
+  XML/JavaScript parser attack surface and binary bloat.
 
 ### Updates and blocking lists
 

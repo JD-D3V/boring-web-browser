@@ -682,7 +682,28 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
        if (bookmarks->background()) {
          bookmarks->SetBackground(nullptr);
        }
-@@ -2075,13 +2162,16 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -2060,11 +2147,16 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+-  // boring: in split view on the frame row Chromium's light backing behind
+-  // the two pages lets the frame-coloured main background show instead, so
+-  // the gaps are the frame colour like the rest of the row (no white strip).
++  // boring: in split view on the frame row or under Win11 Acrylic, hide
++  // Chromium's opaque toolbar-coloured backing behind the two pages so the
++  // frame surround or Acrylic backdrop shows cleanly without corner artifacts,
++  // and clear any leftover sheet radii before split-view corners apply.
++  if (boring_mica && layout_data_->horizontal_layout.is_split_view &&
++      !views().multi_contents_view->GetBackgroundRadii().IsEmpty()) {
++    views().multi_contents_view->SetBackgroundRadii(gfx::RoundedCornersF());
++  }
+   for (views::View* const child : views().multi_contents_view->children()) {
+     if (views::IsViewClass<MultiContentsBackgroundView>(child) &&
+         child->layer()) {
+       const float opacity =
+-          layout_data_->boring_frame_row &&
++          (layout_data_->boring_frame_row || boring_mica) &&
+                   layout_data_->horizontal_layout.is_split_view
+               ? 0.0f
+               : 1.0f;
+@@ -2075,13 +2167,16 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
  
    // Set up top container cutouts. These need to be updated whether or not glass
    // is active for the current window.
@@ -701,7 +722,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
        }
        top_container_background->SetCutoutFrom(top_container_cutout_views);
      } else {
-@@ -2090,6 +2180,9 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -2090,6 +2185,9 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      }
      toolbar_background->SetCornerColor(frame_color);
      top_container_background->SetCornerColor(frame_color);
@@ -711,7 +732,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
    }
  
    views().side_panel_content_transition_scrim->layer()->SetOpacity(
-@@ -2160,9 +2253,20 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -2160,9 +2258,20 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
  
      // Do the main area cutouts. These adjustments need to be made regardless of
      // whether the current window is in glass mode.
@@ -733,7 +754,7 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
      }
  
      CustomCornersBackground::Corners main_background_corners;
-@@ -2199,10 +2303,34 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -2199,10 +2308,34 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      // boring: on the frame row the room around the page is the frame colour
      // (the sheet's margin, a side panel's gaps, split view's gaps); otherwise
      // Chromium's toolbar colour, as the view is made.

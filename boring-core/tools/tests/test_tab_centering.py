@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""The favicon, title and close button sit on the centre of the tab body.
+"""The favicon, title, close button and separator sit on the centre of the tab body.
 
 Chromium puts the favicon at the top of the tab's content area and centres
 the title in the whole view, which only lines up when the tab is exactly as
-tall as the icon needs. Our tab is taller (36 DIP body), so the icon rode
-high. The patch makes the content area symmetrical about the visible tab
-body and centres the icon and title in it.
+tall as the icon needs. tab-center-content.patch makes the content area
+symmetrical about the visible 34 DIP tab body, centres the icon, title,
+highlight shape and tab separator on it, and gives the active tab a semibold
+title.
 
 Usage:
   python -m unittest boring-core/tools/tests/test_tab_centering.py -v
 """
 
-import re
 import unittest
 from pathlib import Path
 
@@ -20,12 +20,12 @@ from newest_set import patch as patch_file
 CORE = Path(__file__).resolve().parents[2]
 PATCH = patch_file("tab-center-content.patch")
 SERIES = CORE / "patches" / "series"
-METRICS = patch_file("tab-mock-metrics.patch")
 
 # Chromium's own layout constants for the tab strip (layout_constants.cc).
 STRIP_PADDING = 6
 OVERLAP = 1
 VERTICAL_PADDING = 6
+TAB_BODY_HEIGHT = 34
 
 
 def patch_text():
@@ -33,21 +33,19 @@ def patch_text():
 
 
 def tab_view_height():
-    m = re.search(
-        r"\+\s*return (\d+) \+\s*GetLayoutConstant\(LayoutConstant::kTabstripToolbarOverlap\)",
-        METRICS.read_text(encoding="utf-8"),
-    )
-    return int(m.group(1)) + OVERLAP
+    return TAB_BODY_HEIGHT + STRIP_PADDING + OVERLAP
 
 
 class TabCenteringTest(unittest.TestCase):
-    def test_patch_is_in_the_series_after_the_metrics_patch(self):
-        names = [ln.strip() for ln in SERIES.read_text().splitlines()]
+    def test_patch_is_in_the_series_and_retired_metrics_patch_is_gone(self):
+        names = [
+            ln.strip()
+            for ln in SERIES.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.startswith("#")
+        ]
         self.assertIn("tab-center-content.patch", names)
-        self.assertLess(
-            names.index("tab-mock-metrics.patch"),
-            names.index("tab-center-content.patch"),
-        )
+        self.assertNotIn("tab-mock-metrics.patch", names)
+        self.assertNotIn("tab-chrome-sizes.patch", names)
 
     def test_content_area_is_centred_on_the_visible_tab_body(self):
         # The patch sets the bottom inset to the vertical padding; the
@@ -76,13 +74,16 @@ class TabCenteringTest(unittest.TestCase):
             "+    const gfx::Rect title_bounds(title_left, GetLocalBounds().y()", text
         )
 
-    def test_only_the_two_tab_files_change(self):
+    def test_touches_only_the_three_tab_files(self):
         files = sorted(
             ln.rsplit("/", 1)[1]
             for ln in patch_text().splitlines()
             if ln.startswith("+++ ")
         )
-        self.assertEqual(files, ["horizontal_tab_style_views.cc", "tab.cc"])
+        self.assertEqual(
+            files,
+            ["horizontal_tab_style_views.cc", "tab.cc", "tab_style.cc"],
+        )
 
 
 if __name__ == "__main__":

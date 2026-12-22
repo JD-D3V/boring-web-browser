@@ -49,7 +49,7 @@
     <ul>
       <li>Live Desktop Acrylic translucency requires Windows 11 with Windows Transparency Effects enabled. On systems with transparency disabled, or when Translucent surfaces is turned off in Settings, Appearance, the window uses clean solid colors or solid top-bar gradients instead.</li>
       <li>Menus, popups, tooltips, and dialogs are intentionally kept 100% solid opaque with 16 px rounded corners so text remains easy to read over busy web pages.</li>
-      <li>In split view with side tabs, small corner artifacts can occasionally appear near pane edges.</li>
+      <li>Split view with side tabs and Win11 Acrylic previously showed minor corner artifacts near pane edges in Release 5; fixed in Release 6 source by matching the split-view mini-toolbar and backing layer to the side-tab frame surface.</li>
     </ul>
 
     <h2>Blocking &amp; scam guards</h2>
@@ -67,6 +67,8 @@
       <li>Fingerprint noise can affect canvas-heavy sites such as image editors or captchas. Toggle it on the Protection page.</li>
       <li>The common screen size is reported to scripts only; CSS media queries can still read the real viewport size.</li>
       <li>Clicking AI Mode on the New Tab page or using <code>@gemini</code> / <code>@aimode</code> in the address bar opens a search on Google/Gemini only when you explicitly submit it. Page summaries send page text to a remote provider only when you click summarize and have chosen a remote provider.</li>
+      <li>User-initiated web app installs (Save and share, Install page as app) work out of the box. Site-driven web app install prompts (<code>&lt;install&gt;</code> and <code>navigator.install()</code>) stay off by default and can be enabled in Settings, System (requires a restart).</li>
+      <li>The built-in PDF viewer supports local Ink2 text annotations (including underline and strikethrough in Release 6 source). PDF Ink2 signatures remain off on Chromium 159 because upstream's signature side panel is an empty stub (deferred to Chromium 160+), and legacy Adobe XFA forms (<code>pdf_enable_xfa</code>) remain disabled to avoid legacy XML/JS parser attack surface.</li>
     </ul>
 
     <h2>Passport, Accounts, Shelf &amp; Earlier tabs</h2>

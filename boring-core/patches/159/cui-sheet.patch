@@ -262,3 +262,92 @@ diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_imp
    }
  }
  
+diff --git a/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc b/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc
+--- a/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc
+@@ -32,6 +32,7 @@
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/models/image_model.h"
+ #include "ui/base/ui_base_features.h"
++#include "ui/color/color_id.h"
+ #include "ui/color/color_provider.h"
+ #include "ui/compositor/layer.h"
+ #include "ui/gfx/geometry/insets.h"
+@@ -45,6 +46,7 @@
+ #include "ui/views/layout/flex_layout.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_utils.h"
++#include "ui/views/widget/widget.h"
+ #include "url/url_constants.h"
+ 
+ namespace {
+@@ -66,6 +68,26 @@ void SetAccessibleNameAndTooltip(views::View* view, int string_id) {
+   view->SetAccessibleName(string);
+   view->SetTooltipText(string);
+ }
++
++// boring: on the side-tab frame row (cui-sheet), match main_background_region's
++// frame colour instead of kColorToolbar so the notched split-view mini-toolbar
++// corner blends seamlessly into the surround with no toolbar-coloured wedge.
++bool UseBoringFrameBackground(const BrowserView* browser_view) {
++  return browser_view && browser_view->ShouldDrawVerticalTabStrip() &&
++         !browser_view->IsFullscreen() && !features::IsGlassFrameEnabled();
++}
++
++ui::ColorId GetBoringMiniToolbarBackgroundColor(
++    const views::View* view,
++    const BrowserView* browser_view) {
++  if (!UseBoringFrameBackground(browser_view)) {
++    return kColorToolbar;
++  }
++  const bool active =
++      view->GetWidget() ? view->GetWidget()->ShouldPaintAsActive() : true;
++  return active ? ui::kColorFrameActive : ui::kColorFrameInactive;
++}
++
+ }  // namespace
+ 
+ MultiContentsViewMiniToolbar::MultiContentsViewMiniToolbar(
+@@ -102,7 +124,8 @@ MultiContentsViewMiniToolbar::MultiContentsViewMiniToolbar(
+   domain_label_->SetElideBehavior(gfx::ELIDE_HEAD);
+   domain_label_->SetSubpixelRenderingEnabled(false);
+   domain_label_->SetEnabledColor(kColorMultiContentsViewMiniToolbarForeground);
+-  domain_label_->SetBackgroundColor(kColorToolbar);
++  domain_label_->SetBackgroundColor(
++      GetBoringMiniToolbarBackgroundColor(this, browser_view_));
+   alert_state_indicator_ = AddChildView(std::make_unique<views::ImageView>());
+   alert_state_indicator_->SetProperty(views::kFlexBehaviorKey,
+                                       icon_flex_spec.WithOrder(2));
+@@ -163,6 +186,8 @@ void MultiContentsViewMiniToolbar::UpdateState(bool is_active,
+   favicon_->SetVisible(!is_active);
+   domain_label_->SetVisible(!is_active);
+   alert_state_indicator_->SetVisible(!is_active);
++  domain_label_->SetBackgroundColor(
++      GetBoringMiniToolbarBackgroundColor(this, browser_view_));
+ }
+ 
+ void MultiContentsViewMiniToolbar::UpdateContents() {
+@@ -224,12 +249,21 @@ void MultiContentsViewMiniToolbar::ClearWebContents(views::WebView*) {
+ }
+ 
+ void MultiContentsViewMiniToolbar::OnPaint(gfx::Canvas* canvas) {
+-  // Paint the mini toolbar background to match the toolbar.
+-  ThemedBackground::PaintBackground(canvas, this, browser_view_);
++  // boring: paint with the frame colour on the side-tab frame row, or match
++  // the toolbar otherwise.
++  const bool use_frame_bg = UseBoringFrameBackground(browser_view_);
++  domain_label_->SetBackgroundColor(
++      GetBoringMiniToolbarBackgroundColor(this, browser_view_));
++  ThemedBackground::PaintBackground(
++      canvas, this, browser_view_,
++      use_frame_bg ? ThemedBackground::ThemeChoice::kFrameTheme
++                   : ThemedBackground::ThemeChoice::kToolbarTheme);
+ }
+ 
+ void MultiContentsViewMiniToolbar::OnThemeChanged() {
+   views::View::OnThemeChanged();
++  domain_label_->SetBackgroundColor(
++      GetBoringMiniToolbarBackgroundColor(this, browser_view_));
+   if (auto* interface = GetTabInterface(web_contents_)) {
+     auto* tab_alert_controller = tabs::TabAlertController::From(interface);
+     if (tab_alert_controller) {

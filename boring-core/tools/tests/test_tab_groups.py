@@ -49,10 +49,8 @@ class Patch(unittest.TestCase):
         names = series()
         self.assertIn("tab-groups.patch", names)
         for older in (
-            "tab-underline.patch",
-            "tab-connected.patch",
-            "tab-mock-metrics.patch",
-            "tab-chrome-sizes.patch",
+            "tab-sleep-dim.patch",
+            "tab-center-content.patch",
         ):
             self.assertLess(names.index(older), names.index("tab-groups.patch"))
 

@@ -21,16 +21,12 @@ welcome-first-run.patch
 settings-menu-links.patch
 settings-boring-pages.patch
 package-boring-files.patch
-tab-shape.patch
 omnibox-shape.patch
 settings-drop-google.patch
 webui-palette.patch
 toolbar-buttons.patch
 search-engine-menu.patch
 tab-sleep-dim.patch
-tab-underline.patch
-tab-mock-metrics.patch
-tab-connected.patch
 tab-center-content.patch
 bookmark-bar.patch
 bookmark-bar-hint.patch
@@ -56,8 +52,6 @@ performance-tab-sleeping.patch
 background-mode-keep-running.patch
 menu-icon-hover.patch
 toolbar-press-scale.patch
-tab-separator-pinned.patch
-tab-chrome-sizes.patch
 takeover-keyboard-lock.patch
 takeover-dialogs.patch
 scam-guards-download.patch

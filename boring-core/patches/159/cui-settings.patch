@@ -1,7 +1,7 @@
 diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
 --- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
 +++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
-@@ -241,6 +241,14 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+@@ -241,6 +241,18 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
        settings_api::PrefType::kBoolean;
    (*s_allowlist)["boring.list_updates"] = settings_api::PrefType::kBoolean;
    (*s_allowlist)["boring.ai.provider"] = settings_api::PrefType::kString;
@@ -9,6 +9,10 @@ diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chro
 +  // "slate" or "dusk"). components/boring/core/boring_prefs.h's
 +  // kAppearanceLook registers it; the literal must stay in sync.
 +  (*s_allowlist)["boring.appearance.look"] = settings_api::PrefType::kString;
++  // boring: opt-in site-driven web app install APIs (Local State pref
++  // boring_prefs.h kBoringWebAppInstallApis; takes effect on restart).
++  (*s_allowlist)["boring.features.web_app_install_apis"] =
++      settings_api::PrefType::kBoolean;
 +  // boring: cui-settings, the Accent: "#rrggbb", lower case. Registered by
 +  // the Accent work on feat/cui-colours; the literal must match it.
 +  (*s_allowlist)["boring.appearance.accent"] =
@@ -818,3 +822,90 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +  background: var(--color-new-tab-page-background, var(--boring-surface));
 +}
 +/* stylelint-enable no-duplicate-selectors */
+diff --git a/chrome/browser/resources/settings/system_page/system_page.html.ts b/chrome/browser/resources/settings/system_page/system_page.html.ts
+--- a/chrome/browser/resources/settings/system_page/system_page.html.ts
++++ b/chrome/browser/resources/settings/system_page/system_page.html.ts
+@@ -55,6 +55,20 @@ export function getHtml(this: SettingsSystemPageElement) {
+   ` : ''}
+ </if>
+ 
++  <!-- boring: opt-in site-driven web app install APIs (InstallElement,
++       WebAppInstallation). Local State pref; takes effect after restart. -->
++  <settings-toggle-button id="boringWebAppInstallApis" class="hr"
++      pref-key="boring.features.web_app_install_apis"
++      label="Allow sites to offer web app installation"
++      sub-label="Lets websites use in-page install prompts. Installing from the menu still works when off. Requires a restart.">
++    ${this.shouldShowWebAppInstallRestart_() ? html`
++      <cr-button id="boringWebAppInstallApisRestart"
++          @click="${this.onRestartClick_}" slot="more-actions">
++        $i18n{restart}
++      </cr-button>
++    ` : ''}
++  </settings-toggle-button>
++
+   <div id="proxy" class="cr-row" @click="${this.onProxyClick_}"
+       ?actionable="${this.isProxyDefault_}">
+     <div id="proxy-single-source-container"
+diff --git a/chrome/browser/resources/settings/system_page/system_page.ts b/chrome/browser/resources/settings/system_page/system_page.ts
+--- a/chrome/browser/resources/settings/system_page/system_page.ts
++++ b/chrome/browser/resources/settings/system_page/system_page.ts
+@@ -91,6 +91,8 @@ export class SettingsSystemPageElement extends SettingsSystemPageElementBase
+       // <if expr="is_win">
+       isolationStateEnabledPref_: {type: Object},
+       // </if>
++      // boring: opt-in site-driven web app install APIs (Local State pref).
++      boringWebAppInstallApisPref_: {type: Object},
+     };
+   }
+ 
+@@ -118,6 +120,10 @@ export class SettingsSystemPageElement extends SettingsSystemPageElementBase
+   private accessor isolationStateEnabledPref_:
+       chrome.settingsPrivate.PrefObject<boolean>|undefined;
+   // </if>
++  // boring: opt-in site-driven web app install APIs (Local State pref).
++  private accessor boringWebAppInstallApisPref_:
++      chrome.settingsPrivate.PrefObject<boolean>|undefined;
++  private webAppInstallApisEnabledAtStartup_: boolean|undefined;
+ 
+   override connectedCallback() {
+     super.connectedCallback();
+@@ -130,6 +136,8 @@ export class SettingsSystemPageElement extends SettingsSystemPageElementBase
+       // <if expr="is_win">
+       'isolation_state.enabled': 'isolationStateEnabledPref_',
+       // </if>
++      // boring: Local State pref, routed by PrefsUtil::FindServiceForPref().
++      'boring.features.web_app_install_apis': 'boringWebAppInstallApisPref_',
+     });
+ 
+     // <if expr="is_win">
+@@ -145,6 +153,12 @@ export class SettingsSystemPageElement extends SettingsSystemPageElementBase
+   override willUpdate(changedProperties: PropertyValues<this>) {
+     super.willUpdate(changedProperties);
+ 
++    // boring: capture initial startup value once the Local State pref arrives.
++    if (this.webAppInstallApisEnabledAtStartup_ === undefined &&
++        this.boringWebAppInstallApisPref_ !== undefined) {
++      this.webAppInstallApisEnabledAtStartup_ =
++          this.boringWebAppInstallApisPref_.value;
++    }
+     const changedPrivateProperties =
+         changedProperties as Map<PropertyKey, unknown>;
+     if (changedPrivateProperties.has('proxyPref_') ||
+@@ -249,6 +263,17 @@ export class SettingsSystemPageElement extends SettingsSystemPageElementBase
+   }
+   // </if>
+ 
++  // boring: show the Restart action whenever the Local State pref differs
++  // from its startup value.
++  protected shouldShowWebAppInstallRestart_(): boolean {
++    if (this.webAppInstallApisEnabledAtStartup_ === undefined ||
++        !this.boringWebAppInstallApisPref_) {
++      return false;
++    }
++    return this.boringWebAppInstallApisPref_.value !==
++        this.webAppInstallApisEnabledAtStartup_;
++  }
++
+   // <if expr="_google_chrome and is_win">
+   protected onFeatureNotificationsSettingsBooleanControlChange_(e: Event) {
+     const enabled = (e.target as SettingsToggleButtonElement).checked;
