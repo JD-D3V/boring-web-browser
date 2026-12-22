@@ -1,0 +1,24 @@
+# Copyright 2026 boring. BSD style license.
+
+# Pure C++20 Download Safety and Privacy Hygiene core:
+#   - Windows Mark-of-the-Web (MotW) :Zone.Identifier privacy sanitizer
+#   - Offline ZIP Central Directory security inspector (header-only parsing,
+#     zero payload decompression, strictly immune to zip bombs)
+#
+# Kept free of Chromium headers and external dependencies so offline unit
+# probes and Chromium 159 builds compile and exercise the exact same
+# production sources directly.
+source_set("downloads_core") {
+  sources = [
+    "archive_inspector.cc",
+    "archive_inspector.h",
+    "download_hygiene.cc",
+    "download_hygiene.h",
+  ]
+}
+
+# Chromium 159 component target for Download Safety and Privacy Hygiene.
+# Zero Chromium patches required.
+source_set("downloads") {
+  public_deps = [ ":downloads_core" ]
+}
