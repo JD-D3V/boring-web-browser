@@ -76,6 +76,8 @@ folder_copy::FolderSyncService* EnsureFolderSyncService(
     return nullptr;
   }
   PrefService* prefs = profile->GetPrefs();
+  sync->SetAutoSyncEnabled(
+      prefs->GetBoolean(prefs::kBoringFolderSyncAutoSync));
   if (sync->SyncDir().empty() &&
       prefs->GetBoolean(prefs::kBoringFolderSyncEnabled)) {
     const base::FilePath saved_dir =
@@ -536,8 +538,12 @@ void SiteRulesHandler::HandleFolderSyncSetAutoSync(
   }
   AllowJavascript();
   EnsureSyncSubscription();
+  const bool enabled = args[1].GetBool();
   if (PrefService* prefs = GetPrefs()) {
-    prefs->SetBoolean(prefs::kBoringFolderSyncAutoSync, args[1].GetBool());
+    prefs->SetBoolean(prefs::kBoringFolderSyncAutoSync, enabled);
+  }
+  if (folder_copy::FolderSyncService* sync = GetFolderSync()) {
+    sync->SetAutoSyncEnabled(enabled);
   }
   ResolveJavascriptCallback(args[0], GetFolderSyncStatusDict());
 }

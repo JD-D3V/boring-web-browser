@@ -1840,7 +1840,17 @@ void FolderSyncService::Init() {
                        weak_factory_.GetWeakPtr()));
   }
   if (prefs_) {
+    if (prefs_->FindPreference(boring::prefs::kBoringFolderSyncAutoSync)) {
+      auto_sync_enabled_ =
+          prefs_->GetBoolean(boring::prefs::kBoringFolderSyncAutoSync);
+    }
     pref_registrar_.Init(prefs_);
+    if (prefs_->FindPreference(boring::prefs::kBoringFolderSyncAutoSync)) {
+      pref_registrar_.Add(
+          boring::prefs::kBoringFolderSyncAutoSync,
+          base::BindRepeating(&FolderSyncService::OnAutoSyncPrefChanged,
+                              base::Unretained(this)));
+    }
     for (const std::string& name : SettingNames()) {
       pref_registrar_.Add(
           name, base::BindRepeating(&FolderSyncService::OnLocalPrefChanged,
@@ -1864,6 +1874,7 @@ base::DictValue FolderSyncService::UiState() const {
   state.Set("available", true);
   state.Set("dir", sync_dir_.AsUTF8Unsafe());
   state.Set("enabled", !sync_dir_.empty());
+  state.Set("autoSync", auto_sync_enabled_);
   state.Set("unlocked", unlocked_);
   state.Set("syncing", syncing_);
   state.Set("state", SyncStateToString(last_status_.state));
@@ -1919,10 +1930,30 @@ void FolderSyncService::SetSyncDir(const base::FilePath& dir) {
   } else {
     last_status_.state = SyncState::kSynced;
     last_status_.message = "Sync folder selected and ready to sync.";
+    if (auto_sync_enabled_) {
+      poll_timer_.Start(FROM_HERE, kSyncPollInterval,
+                        base::BindRepeating(&FolderSyncService::OnPollTimer,
+                                            base::Unretained(this)));
+      ScheduleSync(kSyncDebounce);
+    }
+  }
+  Notify();
+}
+
+void FolderSyncService::SetAutoSyncEnabled(bool enabled) {
+  if (auto_sync_enabled_ == enabled) {
+    return;
+  }
+  auto_sync_enabled_ = enabled;
+  if (!auto_sync_enabled_) {
+    debounce_timer_.Stop();
+    poll_timer_.Stop();
+    sync_again_ = false;
+    sync_again_force_wipe_ = false;
+  } else if (!sync_dir_.empty() && unlocked_ && !poll_timer_.IsRunning()) {
     poll_timer_.Start(FROM_HERE, kSyncPollInterval,
                       base::BindRepeating(&FolderSyncService::OnPollTimer,
                                           base::Unretained(this)));
-    ScheduleSync(kSyncDebounce);
   }
   Notify();
 }
@@ -1943,7 +1974,7 @@ bool FolderSyncService::SetPassphrase(std::string_view passphrase) {
   if (!sync_dir_.empty()) {
     last_status_.state = SyncState::kSynced;
     last_status_.message = "Sync passphrase unlocked. Ready to sync.";
-    if (!poll_timer_.IsRunning()) {
+    if (auto_sync_enabled_ && !poll_timer_.IsRunning()) {
       poll_timer_.Start(FROM_HERE, kSyncPollInterval,
                         base::BindRepeating(&FolderSyncService::OnPollTimer,
                                             base::Unretained(this)));
@@ -2089,7 +2120,8 @@ void FolderSyncService::Notify() {
 }
 
 void FolderSyncService::ScheduleSync(base::TimeDelta delay) {
-  if (sync_dir_.empty() || !unlocked_ || applying_remote_changes_) {
+  if (!auto_sync_enabled_ || sync_dir_.empty() || !unlocked_ ||
+      applying_remote_changes_) {
     return;
   }
   debounce_timer_.Start(
@@ -2097,6 +2129,14 @@ void FolderSyncService::ScheduleSync(base::TimeDelta delay) {
       base::BindOnce(&FolderSyncService::SyncNow, base::Unretained(this),
                      /*force_allow_wipe=*/false,
                      base::OnceCallback<void(SyncStatus)>()));
+}
+
+void FolderSyncService::OnAutoSyncPrefChanged() {
+  if (prefs_ &&
+      prefs_->FindPreference(boring::prefs::kBoringFolderSyncAutoSync)) {
+    SetAutoSyncEnabled(
+        prefs_->GetBoolean(boring::prefs::kBoringFolderSyncAutoSync));
+  }
 }
 
 void FolderSyncService::OnLocalPrefChanged() {
@@ -2107,7 +2147,7 @@ void FolderSyncService::OnLocalPrefChanged() {
 }
 
 void FolderSyncService::OnPollTimer() {
-  if (!sync_dir_.empty() && unlocked_ && !syncing_) {
+  if (auto_sync_enabled_ && !sync_dir_.empty() && unlocked_ && !syncing_) {
     SyncNow(/*force_allow_wipe=*/false);
   }
 }
@@ -2460,7 +2500,7 @@ void FolderSyncService::OnSyncCycleDone(
     sync_again_force_wipe_ = false;
     if (force_wipe) {
       SyncNow(/*force_allow_wipe=*/true);
-    } else {
+    } else if (auto_sync_enabled_) {
       ScheduleSync(kSyncDebounce);
     }
   }

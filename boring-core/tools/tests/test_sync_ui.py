@@ -46,6 +46,8 @@ SITE_RULES_H = BORING / "protection" / "site_rules_handler.h"
 SITE_RULES_CC = BORING / "protection" / "site_rules_handler.cc"
 PROTECTION_GN = BORING / "protection" / "BUILD.gn"
 FOLDER_SETTINGS_CC = BORING / "folder_copy" / "folder_copy_settings.cc"
+FOLDER_SYNC_SERVICE_H = BORING / "folder_copy" / "folder_sync_service.h"
+FOLDER_SYNC_SERVICE_CC = BORING / "folder_copy" / "folder_sync_service.cc"
 
 CHROMIUM_SRC = Path(r"E:\ung-159-112\build\src")
 
@@ -381,6 +383,7 @@ class BuildGnAndChromium159ContractTest(unittest.TestCase):
         group_block = cpp_function_body(core_gn, 'group("wave4_modules")')
         for target in (
             '"//components/boring/drm_handoff"',
+            '"//components/boring/screenshot"',
             '"//components/boring/translate"',
             '"//components/boring/workspaces"',
         ):
@@ -392,6 +395,7 @@ class BuildGnAndChromium159ContractTest(unittest.TestCase):
         self.assertNotIn("wave4_modules", core_lib)
         self.assertNotIn("//components/boring/translate", core_lib)
         self.assertNotIn("//components/boring/drm_handoff", core_lib)
+        self.assertNotIn("//components/boring/screenshot", core_lib)
         self.assertNotIn("//components/boring/workspaces", core_lib)
 
         # //components/boring/protection (reached from chrome/browser/ui) pulls
@@ -413,9 +417,58 @@ class BuildGnAndChromium159ContractTest(unittest.TestCase):
         ):
             self.assertIn(src, prot_gn, src)
 
-        # All three Wave 4 BUILD.gn targets exist on disk.
-        for mod in ("drm_handoff", "translate", "workspaces"):
+        # All four Wave 4/5 BUILD.gn targets exist on disk.
+        for mod in ("drm_handoff", "screenshot", "translate", "workspaces"):
             self.assertTrue((BORING / mod / "BUILD.gn").is_file(), mod)
+
+    def test_folder_sync_service_honors_auto_sync_toggle_and_preserves_manual_sync(
+        self,
+    ) -> None:
+        svc_h = read(FOLDER_SYNC_SERVICE_H)
+        svc_cc = read(FOLDER_SYNC_SERVICE_CC)
+        self.assertIn("void SetAutoSyncEnabled(bool enabled);", svc_h)
+        self.assertIn("bool IsAutoSyncEnabled() const", svc_h)
+        self.assertIn("bool auto_sync_enabled_ = true;", svc_h)
+
+        init_body = cpp_function_body(svc_cc, "void FolderSyncService::Init(")
+        self.assertIn("kBoringFolderSyncAutoSync", init_body)
+        self.assertIn("OnAutoSyncPrefChanged", init_body)
+
+        set_auto_body = cpp_function_body(
+            svc_cc, "void FolderSyncService::SetAutoSyncEnabled("
+        )
+        self.assertIn("debounce_timer_.Stop();", set_auto_body)
+        self.assertIn("poll_timer_.Stop();", set_auto_body)
+        self.assertIn("poll_timer_.Start(", set_auto_body)
+
+        sched_body = cpp_function_body(svc_cc, "void FolderSyncService::ScheduleSync(")
+        self.assertIn("!auto_sync_enabled_", sched_body)
+
+        poll_body = cpp_function_body(svc_cc, "void FolderSyncService::OnPollTimer(")
+        self.assertIn("auto_sync_enabled_", poll_body)
+
+        # Manual SyncNow() must NOT be blocked when auto-sync is turned off.
+        sync_now_body = cpp_function_body(svc_cc, "void FolderSyncService::SyncNow(")
+        self.assertNotIn("auto_sync_enabled_", sync_now_body)
+
+        # Both EnsureFolderSyncService and WebUI handlers propagate SetAutoSyncEnabled.
+        site_cc = read(SITE_RULES_CC)
+        self.assertIn(
+            "sync->SetAutoSyncEnabled(",
+            cpp_function_body(
+                site_cc, "folder_copy::FolderSyncService* EnsureFolderSyncService("
+            ),
+        )
+        self.assertIn(
+            "sync->SetAutoSyncEnabled(enabled);",
+            cpp_function_body(
+                site_cc, "void SiteRulesHandler::HandleFolderSyncSetAutoSync("
+            ),
+        )
+        self.assertIn(
+            "sync->SetAutoSyncEnabled(enabled);",
+            cpp_function_body(read(PROTECTION_CC), "void HandleSetFolderSyncAutoSync("),
+        )
 
     @unittest.skipUnless(
         CHROMIUM_SRC.is_dir(), "Chromium 159 source tree not present on this machine"

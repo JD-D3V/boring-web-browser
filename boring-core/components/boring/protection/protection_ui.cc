@@ -2957,9 +2957,14 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleSetFolderSyncAutoSync(const base::ListValue& args) {
-    PrefService* prefs = GetPrefs();
-    if (prefs && args.size() == 1 && args[0].is_bool()) {
-      prefs->SetBoolean(prefs::kBoringFolderSyncAutoSync, args[0].GetBool());
+    if (args.size() == 1 && args[0].is_bool()) {
+      const bool enabled = args[0].GetBool();
+      if (PrefService* prefs = GetPrefs()) {
+        prefs->SetBoolean(prefs::kBoringFolderSyncAutoSync, enabled);
+      }
+      if (folder_copy::FolderSyncService* sync = FolderSync()) {
+        sync->SetAutoSyncEnabled(enabled);
+      }
     }
     SendFolderSync();
   }

@@ -16,8 +16,6 @@
 #include "components/boring/guards/guards_policy.h"
 #include "components/boring/scam/takeover/takeover_policy.h"
 #include "components/boring/scam/takeover/takeover_tab_helper.h"
-#include "components/prefs/pref_service.h"
-#include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
@@ -382,16 +380,10 @@ SiteFamiliarity NotificationGuardTabHelper::DetermineSiteFamiliarity(
     return SiteFamiliarity::kUnknown;
   }
 
-  content::WebContents* contents = web_contents();
-  content::BrowserContext* context =
-      contents ? contents->GetBrowserContext() : nullptr;
-  PrefService* prefs = context ? user_prefs::UserPrefs::Get(context) : nullptr;
-  if (prefs && prefs->FindPreference(prefs::kPassportKnownSites)) {
-    const std::string site = boring::GetBlockingSite(url);
-    if (!site.empty() &&
-        prefs->GetList(prefs::kPassportKnownSites).contains(site)) {
-      return SiteFamiliarity::kKnown;
-    }
+  // Passport's "I know this site" mark only changes the Passport chip/layout
+  // and must never weaken or bypass any guard.
+  if (IsLegitimateNotificationOrigin(url.HostNoBrackets())) {
+    return SiteFamiliarity::kKnown;
   }
   return SiteFamiliarity::kNewToYou;
 }

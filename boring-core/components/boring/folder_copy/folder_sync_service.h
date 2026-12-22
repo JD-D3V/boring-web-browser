@@ -286,6 +286,11 @@ class FolderSyncService : public base::SupportsUserData::Data,
   // Empty path disables encrypted folder sync.
   void SetSyncDir(const base::FilePath& dir);
 
+  // Controls whether background debounce and poll timers run while unlocked.
+  // Turning auto-sync off stops background timers; manual SyncNow() still runs.
+  void SetAutoSyncEnabled(bool enabled);
+  bool IsAutoSyncEnabled() const { return auto_sync_enabled_; }
+
   // Passphrase lifecycle (never written to prefs, disk, or logs).
   bool SetPassphrase(std::string_view passphrase);
   void Lock();
@@ -340,6 +345,7 @@ class FolderSyncService : public base::SupportsUserData::Data,
   void OnLocalStateLoaded(SyncAuditMetadata loaded_audit);
   void Notify();
   void ScheduleSync(base::TimeDelta delay);
+  void OnAutoSyncPrefChanged();
   void OnLocalPrefChanged();
   void OnPollTimer();
   LocalBrowserSnapshot CaptureLocalBrowserSnapshot() const;
@@ -378,6 +384,7 @@ class FolderSyncService : public base::SupportsUserData::Data,
   std::unique_ptr<FolderSyncEngine, base::OnTaskRunnerDeleter> engine_;
 
   base::FilePath sync_dir_;
+  bool auto_sync_enabled_ = true;
   bool unlocked_ = false;
   bool syncing_ = false;
   bool sync_again_ = false;
