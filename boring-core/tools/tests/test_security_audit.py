@@ -19,6 +19,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from typing import Any
@@ -957,6 +958,45 @@ class TestLiveRepoAndCLI(unittest.TestCase):
                 )
             self.assertEqual(rc_signed_strict, 0)
             self.assertIn("Overall Verdict:** `PASS`", stdout_md.getvalue())
+
+    def test_rust_cargo_config_enables_windows_pe_hardening(self) -> None:
+        cfg_path = REPO / "boring-core" / "rust" / ".cargo" / "config.toml"
+        raw_text = cfg_path.read_text(encoding="utf-8")
+        self.assertNotRegex(raw_text, EM_DASH_RE)
+
+        parsed = tomllib.loads(raw_text)
+        targets = parsed.get("target", {})
+
+        def _c_flags(triple: str) -> list[str]:
+            flags = targets.get(triple, {}).get("rustflags", [])
+            self.assertIsInstance(flags, list, triple)
+            collected: list[str] = []
+            idx = 0
+            while idx < len(flags):
+                tok = str(flags[idx])
+                if tok == "-C" and idx + 1 < len(flags):
+                    collected.append(str(flags[idx + 1]))
+                    idx += 2
+                elif tok.startswith("-C"):
+                    collected.append(tok[2:].lstrip("="))
+                    idx += 1
+                else:
+                    collected.append(tok)
+                    idx += 1
+            return collected
+
+        x64_flags = _c_flags("x86_64-pc-windows-msvc")
+        self.assertIn("target-feature=+crt-static", x64_flags)
+        self.assertIn("control-flow-guard=checks", x64_flags)
+        self.assertIn("link-arg=/CETCOMPAT", x64_flags)
+
+        arm64_flags = _c_flags("aarch64-pc-windows-msvc")
+        self.assertIn("target-feature=+crt-static", arm64_flags)
+        self.assertIn("control-flow-guard=checks", arm64_flags)
+        self.assertFalse(
+            any("cetcompat" in flag.lower() for flag in arm64_flags),
+            f"/CETCOMPAT is x86/x64-only and must not be set on ARM64: {arm64_flags}",
+        )
 
     def test_cli_returns_exit_2_on_missing_paths(self) -> None:
         stderr_buf = io.StringIO()

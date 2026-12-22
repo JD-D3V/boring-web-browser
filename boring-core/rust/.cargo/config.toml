@@ -2,5 +2,24 @@
 # imports VCRUNTIME140.dll, which a clean Windows does not have, and on
 # such a PC the browser cannot load it and ad blocking is silently off.
 # Chromium itself is built the same way.
+#
+# Match Chromium's Windows binary hardening posture: enable Control Flow Guard
+# (`control-flow-guard=checks`) on both x64 and ARM64 MSVC targets, plus
+# Intel/AMD CET Shadow Stack (`/CETCOMPAT`) on x64 (x86/x64 linker flag only).
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = [
+    "-C",
+    "target-feature=+crt-static",
+    "-C",
+    "control-flow-guard=checks",
+    "-C",
+    "link-arg=/CETCOMPAT",
+]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = [
+    "-C",
+    "target-feature=+crt-static",
+    "-C",
+    "control-flow-guard=checks",
+]
