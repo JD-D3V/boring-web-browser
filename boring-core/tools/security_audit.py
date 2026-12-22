@@ -264,6 +264,11 @@ USER_ACTION_URL_ALLOWLIST: dict[str, frozenset[str]] = {
             "www.wikipedia.org",
         }
     ),
+    "password_hygiene/hibp_k_anon.h": frozenset(
+        {
+            "api.pwnedpasswords.com",
+        }
+    ),
 }
 
 HTTPS_URL_RE = re.compile(

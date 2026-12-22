@@ -1,0 +1,16 @@
+# Copyright 2026 boring. BSD style license.
+
+# Pure C++20 Offline Password Hygiene auditor and Opt-In k-Anonymity SHA-1
+# Range Breach Checker. Compiles standalone without Chromium headers and inside
+# Chromium 159 with BoringSSL (OPENSSL_cleanse, CRYPTO_memcmp, SHA-1, SHA-256,
+# RAND_bytes). Zero Chromium patches and zero automatic network calls.
+source_set("password_hygiene") {
+  sources = [
+    "hibp_k_anon.cc",
+    "hibp_k_anon.h",
+    "password_strength.cc",
+    "password_strength.h",
+  ]
+
+  deps = [ "//third_party/boringssl" ]
+}
