@@ -14,6 +14,7 @@
 #include "base/values.h"
 #include "components/boring/core/native_hosts.h"
 #include "components/pref_registry/pref_registry_syncable.h"
+#include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "net/base/ip_address.h"
@@ -92,6 +93,10 @@ void ResetRetiredColourPrefs(PrefService* prefs) {
   }
 }
 }  // namespace
+
+void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
+  registry->RegisterBooleanPref(prefs::kBoringWebAppInstallApis, false);
+}
 
 void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   registry->RegisterBooleanPref(kObsoleteModePref, false);

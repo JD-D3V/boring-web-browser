@@ -131,11 +131,14 @@ class EveryPrefHasASwitchTest(unittest.TestCase):
     # first-run page, not from Protection.
     # kAppearanceGlass (cui-glass) is set from Settings, Appearance, not from
     # Protection.
+    # kBoringWebAppInstallApis is a Local State pref (takes effect on restart),
+    # not a profile-scoped Protection switch.
     INTERNAL = {
         "kNativeHostsDecided",
         "kBoringFolderCopyArmed",
         "kEarlierEnabled",
         "kAppearanceGlass",
+        "kBoringWebAppInstallApis",
     }
 
     def test_every_yes_or_no_pref_is_set_from_the_protection_page(self):

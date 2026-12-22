@@ -239,6 +239,11 @@ inline constexpr char kBoringFingerprintAllowlist[] =
 inline constexpr char kBoringDohCaptivePortalBanner[] =
     "boring.privacy.doh_captive_portal_banner";
 
+// Local State pref: opt-in toggle for Chromium's Web App Install APIs
+// (disabled by default; takes effect after restart).
+inline constexpr char kBoringWebAppInstallApis[] =
+    "boring.features.web_app_install_apis";
+
 }  // namespace prefs
 
 // Maximum entries stored in each per-site privacy allowlist pref.
@@ -287,6 +292,7 @@ bool IsHostInPrivacyAllowlist(const PrefService* prefs,
                               const char* pref_name,
                               std::string_view host);
 
+void RegisterLocalStatePrefs(PrefRegistrySimple* registry);
 void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
 
 // Run once for each profile as it loads, from Chromium's

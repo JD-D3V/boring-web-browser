@@ -13,7 +13,15 @@ diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browse
  #include "components/breadcrumbs/core/breadcrumbs_status.h"
  #include "components/browsing_data/core/pref_names.h"
  #include "components/certificate_transparency/pref_names.h"
-@@ -2053,6 +2058,11 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+@@ -1787,6 +1792,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+       registry);
+ #endif
+   autofill::prefs::RegisterLocalStatePrefs(registry);
++  boring::RegisterLocalStatePrefs(registry);
+   breadcrumbs::RegisterPrefs(registry);
+   browser_shutdown::RegisterPrefs(registry);
+   BrowserProcessImpl::RegisterPrefs(registry);
+@@ -2053,6 +2059,11 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
    AimEligibilityService::RegisterProfilePrefs(registry);
    AnnouncementNotificationService::RegisterProfilePrefs(registry);
    autofill::prefs::RegisterProfilePrefs(registry);
@@ -25,7 +33,7 @@ diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browse
    browsing_data::prefs::RegisterBrowserUserPrefs(registry);
    capture_policy::RegisterProfilePrefs(registry);
    certificate_transparency::prefs::RegisterPrefs(registry);
-@@ -2765,6 +2775,9 @@ void MigrateObsoleteProfilePrefs(PrefService* profile_prefs,
+@@ -2765,6 +2776,9 @@ void MigrateObsoleteProfilePrefs(PrefService* profile_prefs,
    // BEGIN_MIGRATE_OBSOLETE_PROFILE_PREFS
    // Please don't delete the preceding line. It is used by PRESUBMIT.py.
  

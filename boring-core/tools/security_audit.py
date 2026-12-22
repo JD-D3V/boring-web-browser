@@ -1410,10 +1410,16 @@ def _load_connections_manifest(
         if not isinstance(entry, dict):
             continue
         eid = str(entry.get("id", "?"))
+        entry_hosts = {str(h).lower() for h in entry.get("hosts", []) if h}
         for code_rel in entry.get("code", []):
             norm = str(code_rel).replace("\\", "/")
             if norm.startswith(prefix):
-                file_owners[norm[len(prefix) :]] = (eid, set())
+                rel_key = norm[len(prefix) :]
+                if rel_key in file_owners:
+                    prev_id, prev_hosts = file_owners[rel_key]
+                    file_owners[rel_key] = (prev_id, prev_hosts | entry_hosts)
+                else:
+                    file_owners[rel_key] = (eid, entry_hosts)
         hosts_file_rel = entry.get("hosts_file")
         if hosts_file_rel:
             hf_path = boring_core / str(hosts_file_rel)

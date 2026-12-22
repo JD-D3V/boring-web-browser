@@ -36,8 +36,12 @@ COPIED = [
     "components/boring/passport/rdap_bootstrap.inc",
     "components/boring/passport/registry_check.cc",
     "components/boring/passport/registry_check.h",
+    "components/boring/password_hygiene/hibp_client.cc",
+    "components/boring/password_hygiene/hibp_client.h",
     "components/boring/translate/model_store.cc",
     "components/boring/translate/model_store.h",
+    "components/boring/translate/pack_downloader.cc",
+    "components/boring/translate/pack_downloader.h",
     "components/boring/translate/translate_tab_helper.cc",
     "components/boring/translate/translate_tab_helper.h",
     "chromium_src/chrome/browser/boring/privacy_bridge.cc",
@@ -233,6 +237,44 @@ class ConnectionsCheck(unittest.TestCase):
         )
         errors = check_connections.check(self.tmp)
         self.assertTrue(any("models.unlisted.example.net" in e for e in errors), errors)
+
+    def test_spellcheck_packs_and_hibp_are_opt_in_user_connections_only(self):
+        data = json.loads((CORE / JSON_REL).read_text(encoding="utf-8"))
+        auto_ids = {e["id"] for e in data["connections"]}
+        user_by_id = {e["id"]: e for e in data["user_connections"]}
+
+        expected_github_hosts = [
+            "github.com",
+            "release-assets.githubusercontent.com",
+            "objects.githubusercontent.com",
+        ]
+        for eid in ("translate_models", "spellcheck_packs"):
+            self.assertNotIn(eid, auto_ids)
+            entry = user_by_id[eid]
+            self.assertEqual(entry.get("hosts"), expected_github_hosts)
+            self.assertIn("components/boring/translate/pack_downloader.h", entry["code"])
+            self.assertIn("components/boring/translate/pack_downloader.cc", entry["code"])
+            self.assertNotIn("\u2014", entry["why"])
+
+        self.assertNotIn("hibp_breach_check", auto_ids)
+        hibp = user_by_id["hibp_breach_check"]
+        self.assertEqual(hibp.get("hosts"), ["api.pwnedpasswords.com"])
+        self.assertEqual(
+            sorted(hibp["code"]),
+            [
+                "components/boring/password_hygiene/hibp_client.cc",
+                "components/boring/password_hygiene/hibp_client.h",
+            ],
+        )
+        self.assertNotIn("\u2014", hibp["why"])
+
+        # Claimed opt-in files still reject unlisted remote hosts.
+        self.append(
+            "components/boring/password_hygiene/hibp_client.cc",
+            '\nconstexpr char kBad[] = "https://evil.unlisted.example.net/range/";\n',
+        )
+        errors = check_connections.check(self.tmp)
+        self.assertTrue(any("evil.unlisted.example.net" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

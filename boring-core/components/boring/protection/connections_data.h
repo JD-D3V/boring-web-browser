@@ -103,12 +103,43 @@ inline constexpr char kConnectionsJson[] = R"json({
     {
       "id": "translate_models",
       "label": "On-device translation models",
+      "hosts": [
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com"
+      ],
       "why": "Only when you press Translate on a page whose language files are not yet on this device. Downloads the verified Bergamot/Opus-MT language files over HTTPS and checks their SHA-256 hashes before saving them locally. Pages are always translated on your device; no page text is ever sent. No account, no cookie.",
       "code": [
         "components/boring/translate/model_store.cc",
         "components/boring/translate/model_store.h",
+        "components/boring/translate/pack_downloader.cc",
+        "components/boring/translate/pack_downloader.h",
         "components/boring/translate/translate_tab_helper.cc",
         "components/boring/translate/translate_tab_helper.h"
+      ]
+    },
+    {
+      "id": "spellcheck_packs",
+      "label": "Additional spellcheck dictionaries",
+      "hosts": [
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com"
+      ],
+      "why": "Only when you choose to add a spellcheck language beyond English. Downloads the signed dictionary pack from the GitHub Release packs tag over HTTPS and verifies its signature and SHA-256 hash before saving it locally. Spellchecking always runs on your device; no typed text is ever sent. No account, no cookie.",
+      "code": [
+        "components/boring/translate/pack_downloader.cc",
+        "components/boring/translate/pack_downloader.h"
+      ]
+    },
+    {
+      "id": "hibp_breach_check",
+      "label": "Password breach check (Have I Been Pwned)",
+      "hosts": ["api.pwnedpasswords.com"],
+      "why": "Only when you click Check for breaches on a password. Computes the SHA-1 hash on your device and sends only the first 5 characters to Have I Been Pwned using k-Anonymity with response padding, then checks the rest locally. Your password and full hash never leave this device. No account, no cookie.",
+      "code": [
+        "components/boring/password_hygiene/hibp_client.cc",
+        "components/boring/password_hygiene/hibp_client.h"
       ]
     }
   ]
