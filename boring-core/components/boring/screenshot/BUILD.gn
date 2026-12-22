@@ -1,0 +1,27 @@
+# Copyright 2026 boring. BSD style license.
+
+# Built-in page capture / screenshot tool (visible viewport, region, and
+# bounded full-page scrolling capture) with zero Chromium patches.
+source_set("screenshot") {
+  sources = [
+    "screenshot_geometry.cc",
+    "screenshot_geometry.h",
+    "screenshot_service.cc",
+    "screenshot_service.h",
+  ]
+
+  public_deps = [
+    "//base",
+    "//content/public/browser",
+    "//url",
+  ]
+
+  deps = [
+    "//components/viz/common",
+    "//content/public/common",
+    "//skia",
+    "//ui/base/clipboard",
+    "//ui/gfx/codec",
+    "//ui/gfx/geometry",
+  ]
+}

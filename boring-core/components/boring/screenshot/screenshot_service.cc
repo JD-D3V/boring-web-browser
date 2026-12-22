@@ -1,0 +1,879 @@
+// Copyright 2026 boring. BSD style license.
+
+#include "components/boring/screenshot/screenshot_service.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "base/containers/span.h"
+#include "base/files/file_util.h"
+#include "base/files/important_file_writer.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_view_util.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/task/bind_post_task.h"
+#include "base/task/task_traits.h"
+#include "base/task/thread_pool.h"
+#include "base/values.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/browser_thread.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/common/isolated_world_ids.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkImage.h"
+#include "third_party/skia/include/core/SkRect.h"
+#include "third_party/skia/include/core/SkSamplingOptions.h"
+#include "ui/base/clipboard/clipboard_buffer.h"
+#include "ui/base/clipboard/scoped_clipboard_writer.h"
+#include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
+
+namespace boring::screenshot {
+
+namespace {
+
+// Isolated world shared by Boring Browser helper scripts so page scripts never
+// observe or tamper with capture measurements or scroll restoration.
+constexpr int32_t kBoringScreenshotWorldId =
+    content::ISOLATED_WORLD_ID_CONTENT_END + 3;
+
+constexpr base::TimeDelta kSurfaceCopyTimeout = base::Seconds(10);
+
+// Pure DOM metric reader for full-page scrolling capture. Makes zero network
+// calls and touches no global window properties.
+constexpr char16_t kMeasureFullPageScript[] = uR"((function() {
+  var docEl = document.documentElement;
+  var body = document.body;
+  var viewW = Math.max(0, Math.round(window.innerWidth || 0));
+  var viewH = Math.max(0, Math.round(window.innerHeight || 0));
+  var docW = Math.max(
+    viewW,
+    docEl ? Math.round(docEl.scrollWidth || 0) : 0,
+    body ? Math.round(body.scrollWidth || 0) : 0
+  );
+  var docH = Math.max(
+    viewH,
+    docEl ? Math.round(docEl.scrollHeight || 0) : 0,
+    body ? Math.round(body.scrollHeight || 0) : 0
+  );
+  return {
+    docWidth: docW,
+    docHeight: docH,
+    viewWidth: viewW,
+    viewHeight: viewH,
+    scrollX: Math.max(0, Math.round(window.scrollX || 0)),
+    scrollY: Math.max(0, Math.round(window.scrollY || 0))
+  };
+})())";
+
+struct EncodeAndSaveOutcome {
+  CaptureStatus status = CaptureStatus::kFileWriteFailed;
+  size_t encoded_bytes = 0;
+  std::string error_detail;
+};
+
+bool NeedsFileSave(CaptureDestination destination) {
+  return destination == CaptureDestination::kSavePng ||
+         destination == CaptureDestination::kClipboardAndSavePng;
+}
+
+bool NeedsClipboard(CaptureDestination destination) {
+  return destination == CaptureDestination::kClipboard ||
+         destination == CaptureDestination::kClipboardAndSavePng;
+}
+
+int32_t ClampPositiveMetric(std::optional<double> value) {
+  if (!value.has_value() || !std::isfinite(*value) || *value <= 0.0) {
+    return 0;
+  }
+  const double capped = std::min(
+      *value, static_cast<double>(std::numeric_limits<int32_t>::max()));
+  return static_cast<int32_t>(std::llround(capped));
+}
+
+int32_t ClampNonNegativeMetric(std::optional<double> value) {
+  if (!value.has_value() || !std::isfinite(*value) || *value < 0.0) {
+    return 0;
+  }
+  const double capped = std::min(
+      *value, static_cast<double>(std::numeric_limits<int32_t>::max()));
+  return static_cast<int32_t>(std::llround(capped));
+}
+
+std::string CopyErrorToString(content::CopyFromSurfaceError error) {
+  switch (error) {
+    case content::CopyFromSurfaceError::kUnknown:
+      return "unknown_surface_copy_error";
+    case content::CopyFromSurfaceError::kNotImplemented:
+      return "surface_copy_not_implemented";
+    case content::CopyFromSurfaceError::kFrameGone:
+      return "frame_gone";
+    case content::CopyFromSurfaceError::kTimeout:
+      return "surface_copy_timeout";
+    case content::CopyFromSurfaceError::kEmbeddingTokenChanged:
+      return "embedding_token_changed";
+    case content::CopyFromSurfaceError::kVizSentEmptyBitmap:
+      return "viz_sent_empty_bitmap";
+    case content::CopyFromSurfaceError::kUnknownVizError:
+      return "unknown_viz_error";
+  }
+  return "surface_copy_failed";
+}
+
+// Validates and resolves the target PNG file path on the UI thread without
+// performing any filesystem I/O.
+base::FilePath ResolveValidatedOutputPath(const CaptureRequest& request,
+                                          const GURL& page_url) {
+  if (!request.output_path.empty()) {
+    if (request.output_path.ReferencesParent() ||
+        request.output_path.EndsWithSeparator()) {
+      return base::FilePath();
+    }
+    const std::string base_name =
+        request.output_path.BaseName().AsUTF8Unsafe();
+    if (!IsSafeScreenshotFilename(base_name)) {
+      return base::FilePath();
+    }
+    return request.output_path;
+  }
+  return ScreenshotService::BuildDefaultOutputPath(request.output_directory,
+                                                   page_url, base::Time::Now());
+}
+
+// Executes exclusively on a base::ThreadPool worker with base::MayBlock().
+// Encodes the captured SkBitmap as PNG and writes it via an atomic sibling
+// temporary file rename using base::ImportantFileWriter::WriteFileAtomically().
+EncodeAndSaveOutcome EncodePngAndSaveAtomicallyOnWorker(
+    SkBitmap bitmap,
+    base::FilePath target_path,
+    bool discard_transparency) {
+  EncodeAndSaveOutcome outcome;
+  if (bitmap.drawsNothing()) {
+    outcome.status = CaptureStatus::kCopyFailed;
+    outcome.error_detail = "captured_bitmap_empty";
+    return outcome;
+  }
+  if (target_path.empty() || target_path.ReferencesParent()) {
+    outcome.status = CaptureStatus::kInvalidRequest;
+    outcome.error_detail = "invalid_output_path";
+    return outcome;
+  }
+
+  std::optional<std::vector<uint8_t>> png_bytes =
+      gfx::PNGCodec::EncodeBGRASkBitmap(bitmap, discard_transparency);
+  if (!png_bytes.has_value() || png_bytes->empty()) {
+    outcome.status = CaptureStatus::kEncodingFailed;
+    outcome.error_detail = "png_encoding_failed";
+    return outcome;
+  }
+
+  const base::FilePath parent_dir = target_path.DirName();
+  if (!parent_dir.empty() && !base::CreateDirectory(parent_dir)) {
+    outcome.status = CaptureStatus::kFileWriteFailed;
+    outcome.error_detail = "create_directory_failed";
+    return outcome;
+  }
+
+  const std::string_view png_view =
+      base::as_string_view(base::span<const uint8_t>(*png_bytes));
+  if (!base::ImportantFileWriter::WriteFileAtomically(target_path, png_view)) {
+    outcome.status = CaptureStatus::kFileWriteFailed;
+    outcome.error_detail = "atomic_file_write_failed";
+    return outcome;
+  }
+
+  outcome.status = CaptureStatus::kOk;
+  outcome.encoded_bytes = png_bytes->size();
+  return outcome;
+}
+
+std::u16string BuildScrollToScript(int32_t scroll_x_dip, int32_t scroll_y_dip) {
+  const int32_t safe_x = std::max<int32_t>(0, scroll_x_dip);
+  const int32_t safe_y = std::max<int32_t>(0, scroll_y_dip);
+  std::string script = "(function(){window.scrollTo({left:";
+  script += base::NumberToString(safe_x);
+  script += ",top:";
+  script += base::NumberToString(safe_y);
+  script += ",behavior:'instant'});return true;})()";
+  return base::UTF8ToUTF16(script);
+}
+
+}  // namespace
+
+struct ScreenshotService::ActiveCapture {
+  uint64_t id = 0;
+  CaptureRequest request;
+  CaptureCallback callback;
+  base::FilePath resolved_output_path;
+
+  // Full-page state.
+  FullPagePlan full_page_plan;
+  int32_t original_scroll_x_dip = 0;
+  int32_t original_scroll_y_dip = 0;
+  bool should_restore_scroll = false;
+  uint32_t next_tile_index = 0;
+  uint32_t tiles_captured = 0;
+  SkBitmap stitched_bitmap;
+
+  // Output metadata carried across async background save.
+  Size captured_size_px;
+  bool copied_to_clipboard = false;
+};
+
+ScreenshotService::ScreenshotService(content::WebContents* web_contents)
+    : content::WebContentsObserver(web_contents),
+      content::WebContentsUserData<ScreenshotService>(*web_contents) {}
+
+ScreenshotService::~ScreenshotService() {
+  CancelActiveCapture();
+}
+
+// static
+base::FilePath ScreenshotService::BuildDefaultOutputPath(
+    const base::FilePath& output_directory,
+    const GURL& page_url,
+    base::Time now) {
+  if (output_directory.empty() || output_directory.ReferencesParent()) {
+    return base::FilePath();
+  }
+  base::Time::Exploded exploded = {};
+  now.LocalExplode(&exploded);
+
+  Timestamp ts;
+  if (exploded.HasValidValues()) {
+    ts.year = exploded.year;
+    ts.month = exploded.month;
+    ts.day = exploded.day_of_month;
+    ts.hour = exploded.hour;
+    ts.minute = exploded.minute;
+    ts.second = exploded.second;
+  }
+
+  const std::string raw_host =
+      page_url.is_valid() ? page_url.spec() : std::string();
+  const std::string filename = BuildDefaultScreenshotFilename(ts, raw_host);
+  if (!IsSafeScreenshotFilename(filename)) {
+    return base::FilePath();
+  }
+  return output_directory.AppendASCII(filename);
+}
+
+void ScreenshotService::Capture(CaptureRequest request,
+                                CaptureCallback callback) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!callback) {
+    return;
+  }
+
+  if (active_capture_) {
+    CaptureResult busy;
+    busy.status = CaptureStatus::kCaptureInProgress;
+    busy.mode = request.mode;
+    busy.error_detail = "capture_already_in_progress";
+    std::move(callback).Run(std::move(busy));
+    return;
+  }
+
+  content::WebContents* contents = web_contents();
+  if (!contents || contents->IsBeingDestroyed()) {
+    CaptureResult invalid;
+    invalid.status = CaptureStatus::kInvalidWebContents;
+    invalid.mode = request.mode;
+    invalid.error_detail = "web_contents_unavailable";
+    std::move(callback).Run(std::move(invalid));
+    return;
+  }
+
+  base::FilePath resolved_path;
+  if (NeedsFileSave(request.destination)) {
+    resolved_path =
+        ResolveValidatedOutputPath(request, contents->GetLastCommittedURL());
+    if (resolved_path.empty()) {
+      CaptureResult bad_path;
+      bad_path.status = CaptureStatus::kInvalidRequest;
+      bad_path.mode = request.mode;
+      bad_path.error_detail = "invalid_output_path";
+      std::move(callback).Run(std::move(bad_path));
+      return;
+    }
+  }
+
+  auto state = std::make_unique<ActiveCapture>();
+  state->id = next_capture_id_++;
+  state->request = std::move(request);
+  state->callback = std::move(callback);
+  state->resolved_output_path = std::move(resolved_path);
+  active_capture_ = std::move(state);
+
+  switch (active_capture_->request.mode) {
+    case CaptureMode::kVisibleViewport:
+    case CaptureMode::kRegion:
+      StartSingleSurfaceCapture();
+      break;
+    case CaptureMode::kFullPage:
+      StartFullPageCapture();
+      break;
+  }
+}
+
+void ScreenshotService::CancelActiveCapture() {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!active_capture_) {
+    return;
+  }
+  if (active_capture_->should_restore_scroll) {
+    const int32_t restore_x = active_capture_->original_scroll_x_dip;
+    const int32_t restore_y = active_capture_->original_scroll_y_dip;
+    active_capture_->should_restore_scroll = false;
+    RestorePageScrollOffset(restore_x, restore_y);
+  }
+  FailActiveCapture(CaptureStatus::kCancelled, "capture_cancelled");
+}
+
+void ScreenshotService::PrimaryPageChanged(content::Page& page) {
+  if (active_capture_) {
+    // Do not try to restore scroll on the new document after navigation.
+    active_capture_->should_restore_scroll = false;
+    CancelActiveCapture();
+  }
+}
+
+void ScreenshotService::PrimaryMainFrameRenderProcessGone(
+    base::TerminationStatus status) {
+  if (active_capture_) {
+    // The renderer process terminated, so pending isolated-world JS callbacks
+    // will never arrive and scroll restoration is impossible.
+    active_capture_->should_restore_scroll = false;
+    FailActiveCapture(CaptureStatus::kSurfaceUnavailable,
+                      "render_process_gone");
+  }
+}
+
+void ScreenshotService::WebContentsDestroyed() {
+  if (active_capture_) {
+    active_capture_->should_restore_scroll = false;
+    CancelActiveCapture();
+  }
+}
+
+void ScreenshotService::StartSingleSurfaceCapture() {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!active_capture_) {
+    return;
+  }
+  content::WebContents* contents = web_contents();
+  content::RenderWidgetHostView* view =
+      contents ? contents->GetRenderWidgetHostView() : nullptr;
+  if (!view || !view->IsSurfaceAvailableForCopy()) {
+    FailActiveCapture(CaptureStatus::kSurfaceUnavailable,
+                      "surface_unavailable");
+    return;
+  }
+
+  gfx::Size view_size_dip = view->GetVisibleViewportSize();
+  if (view_size_dip.IsEmpty()) {
+    view_size_dip = view->GetViewBounds().size();
+  }
+  const Size viewport_dip{view_size_dip.width(), view_size_dip.height()};
+  if (viewport_dip.IsEmpty()) {
+    FailActiveCapture(CaptureStatus::kSurfaceUnavailable,
+                      "empty_viewport_bounds");
+    return;
+  }
+
+  const double scale = SanitizeDeviceScaleFactor(view->GetDeviceScaleFactor());
+  gfx::Rect src_rect;
+  Size expected_px;
+
+  if (active_capture_->request.mode == CaptureMode::kRegion) {
+    const Rect clamped_dip =
+        ClampRectToBounds(active_capture_->request.region_dip, viewport_dip);
+    if (clamped_dip.IsEmpty()) {
+      FailActiveCapture(CaptureStatus::kInvalidRequest,
+                        "empty_or_out_of_bounds_region");
+      return;
+    }
+    const Rect scaled_px = DipRectToPhysicalPx(clamped_dip, scale);
+    expected_px = Size{scaled_px.width, scaled_px.height};
+    src_rect = gfx::Rect(clamped_dip.x, clamped_dip.y, clamped_dip.width,
+                         clamped_dip.height);
+  } else {
+    expected_px = DipSizeToPhysicalPx(viewport_dip, scale);
+    src_rect = gfx::Rect();
+  }
+
+  if (ExceedsCaptureLimits(expected_px, active_capture_->request.limits)) {
+    FailActiveCapture(CaptureStatus::kMemoryLimitExceeded,
+                      "capture_exceeds_memory_or_dimension_limit");
+    return;
+  }
+
+  const uint64_t capture_id = active_capture_->id;
+  view->CopyFromSurface(
+      src_rect,
+      gfx::Size(),  // Preserve native physical DPI pixel resolution.
+      kSurfaceCopyTimeout,
+      base::BindPostTask(
+          content::GetUIThreadTaskRunner({}),
+          base::BindOnce(&ScreenshotService::OnSingleSurfaceCopied,
+                         weak_factory_.GetWeakPtr(), capture_id)));
+}
+
+void ScreenshotService::StartFullPageCapture() {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!active_capture_) {
+    return;
+  }
+  content::WebContents* contents = web_contents();
+  content::RenderFrameHost* rfh =
+      contents ? contents->GetPrimaryMainFrame() : nullptr;
+  content::RenderWidgetHostView* view =
+      contents ? contents->GetRenderWidgetHostView() : nullptr;
+  if (!rfh || !rfh->IsRenderFrameLive() || !view ||
+      !view->IsSurfaceAvailableForCopy()) {
+    FailActiveCapture(CaptureStatus::kSurfaceUnavailable,
+                      "surface_or_frame_unavailable");
+    return;
+  }
+
+  const uint64_t capture_id = active_capture_->id;
+  rfh->ExecuteJavaScriptInIsolatedWorld(
+      std::u16string(kMeasureFullPageScript),
+      base::BindOnce(&ScreenshotService::OnFullPageMetricsReceived,
+                     weak_factory_.GetWeakPtr(), capture_id),
+      kBoringScreenshotWorldId);
+}
+
+void ScreenshotService::OnFullPageMetricsReceived(uint64_t capture_id,
+                                                  base::Value value) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!active_capture_ || active_capture_->id != capture_id) {
+    return;
+  }
+  content::WebContents* contents = web_contents();
+  content::RenderWidgetHostView* view =
+      contents ? contents->GetRenderWidgetHostView() : nullptr;
+  if (!view || !view->IsSurfaceAvailableForCopy()) {
+    FailActiveCapture(CaptureStatus::kSurfaceUnavailable,
+                      "surface_unavailable");
+    return;
+  }
+
+  if (!value.is_dict()) {
+    FailActiveCapture(CaptureStatus::kCopyFailed, "page_metrics_unavailable");
+    return;
+  }
+  const base::DictValue& metrics = value.GetDict();
+
+  Size viewport_dip{
+      ClampPositiveMetric(metrics.FindDouble("viewWidth")),
+      ClampPositiveMetric(metrics.FindDouble("viewHeight")),
+  };
+  if (viewport_dip.IsEmpty()) {
+    const gfx::Size fallback = view->GetVisibleViewportSize();
+    viewport_dip = Size{fallback.width(), fallback.height()};
+  }
+  const Size document_dip{
+      std::max(viewport_dip.width,
+               ClampPositiveMetric(metrics.FindDouble("docWidth"))),
+      std::max(viewport_dip.height,
+               ClampPositiveMetric(metrics.FindDouble("docHeight"))),
+  };
+
+  active_capture_->original_scroll_x_dip =
+      ClampNonNegativeMetric(metrics.FindDouble("scrollX"));
+  active_capture_->original_scroll_y_dip =
+      ClampNonNegativeMetric(metrics.FindDouble("scrollY"));
+
+  const double scale = SanitizeDeviceScaleFactor(view->GetDeviceScaleFactor());
+  FullPagePlan plan = PlanFullPageCapture(document_dip, viewport_dip, scale,
+                                          active_capture_->request.limits);
+  if (!plan.ok ||
+      ExceedsCaptureLimits(plan.output_px, active_capture_->request.limits)) {
+    FailActiveCapture(CaptureStatus::kMemoryLimitExceeded,
+                      "full_page_plan_invalid_or_over_limit");
+    return;
+  }
+
+  SkBitmap stitched;
+  if (!stitched.tryAllocN32Pixels(plan.output_px.width,
+                                  plan.output_px.height)) {
+    FailActiveCapture(CaptureStatus::kMemoryLimitExceeded,
+                      "stitched_bitmap_allocation_failed");
+    return;
+  }
+  stitched.eraseColor(SK_ColorTRANSPARENT);
+
+  active_capture_->full_page_plan = std::move(plan);
+  active_capture_->stitched_bitmap = std::move(stitched);
+  active_capture_->should_restore_scroll = true;
+  active_capture_->next_tile_index = 0;
+  active_capture_->tiles_captured = 0;
+
+  CaptureNextFullPageTile(capture_id);
+}
+
+void ScreenshotService::CaptureNextFullPageTile(uint64_t capture_id) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!active_capture_ || active_capture_->id != capture_id) {
+    return;
+  }
+
+  const FullPagePlan& plan = active_capture_->full_page_plan;
+  if (active_capture_->next_tile_index >= plan.tiles.size()) {
+    if (active_capture_->should_restore_scroll) {
+      const int32_t restore_x = active_capture_->original_scroll_x_dip;
+      const int32_t restore_y = active_capture_->original_scroll_y_dip;
+      active_capture_->should_restore_scroll = false;
+      RestorePageScrollOffset(restore_x, restore_y);
+    }
+    SkBitmap completed = std::move(active_capture_->stitched_bitmap);
+    FinalizeCapturedBitmap(capture_id, std::move(completed));
+    return;
+  }
+
+  content::WebContents* contents = web_contents();
+  content::RenderFrameHost* rfh =
+      contents ? contents->GetPrimaryMainFrame() : nullptr;
+  if (!rfh || !rfh->IsRenderFrameLive()) {
+    active_capture_->should_restore_scroll = false;
+    FailActiveCapture(CaptureStatus::kSurfaceUnavailable, "frame_unavailable");
+    return;
+  }
+
+  const uint32_t tile_index = active_capture_->next_tile_index;
+  const CaptureTile& tile = plan.tiles[tile_index];
+
+  // Execute window.scrollTo() and wait for its isolated-world callback BEFORE
+  // issuing InsertVisualStateCallback(), because local-frame JS execution and
+  // widget compositor VisualStateRequest travel on separate non-associated
+  // Mojo pipes.
+  rfh->ExecuteJavaScriptInIsolatedWorld(
+      BuildScrollToScript(tile.scroll_x_dip, tile.scroll_y_dip),
+      base::BindOnce(&ScreenshotService::OnFullPageScrollExecuted,
+                     weak_factory_.GetWeakPtr(), capture_id, tile_index),
+      kBoringScreenshotWorldId);
+}
+
+void ScreenshotService::OnFullPageScrollExecuted(uint64_t capture_id,
+                                                 uint32_t tile_index,
+                                                 base::Value value) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!active_capture_ || active_capture_->id != capture_id) {
+    return;
+  }
+
+  content::WebContents* contents = web_contents();
+  content::RenderFrameHost* rfh =
+      contents ? contents->GetPrimaryMainFrame() : nullptr;
+  if (!rfh || !rfh->IsRenderFrameLive()) {
+    active_capture_->should_restore_scroll = false;
+    FailActiveCapture(CaptureStatus::kSurfaceUnavailable,
+                      "frame_unavailable_after_scroll");
+    return;
+  }
+  if (tile_index >= active_capture_->full_page_plan.tiles.size() ||
+      !value.GetIfBool().value_or(false)) {
+    if (active_capture_->should_restore_scroll) {
+      const int32_t rx = active_capture_->original_scroll_x_dip;
+      const int32_t ry = active_capture_->original_scroll_y_dip;
+      active_capture_->should_restore_scroll = false;
+      RestorePageScrollOffset(rx, ry);
+    }
+    FailActiveCapture(CaptureStatus::kCopyFailed, "scroll_script_failed");
+    return;
+  }
+
+  rfh->InsertVisualStateCallback(base::BindOnce(
+      &ScreenshotService::OnFullPageScrollCommitted, weak_factory_.GetWeakPtr(),
+      capture_id, tile_index));
+}
+
+void ScreenshotService::OnFullPageScrollCommitted(uint64_t capture_id,
+                                                  uint32_t tile_index,
+                                                  bool visual_state_ok) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!active_capture_ || active_capture_->id != capture_id) {
+    return;
+  }
+  if (!visual_state_ok) {
+    if (active_capture_->should_restore_scroll) {
+      active_capture_->should_restore_scroll = false;
+      RestorePageScrollOffset(active_capture_->original_scroll_x_dip,
+                              active_capture_->original_scroll_y_dip);
+    }
+    FailActiveCapture(CaptureStatus::kCopyFailed,
+                      "visual_state_commit_failed");
+    return;
+  }
+
+  content::WebContents* contents = web_contents();
+  content::RenderWidgetHostView* view =
+      contents ? contents->GetRenderWidgetHostView() : nullptr;
+  if (!view || !view->IsSurfaceAvailableForCopy() ||
+      tile_index >= active_capture_->full_page_plan.tiles.size()) {
+    if (active_capture_->should_restore_scroll) {
+      active_capture_->should_restore_scroll = false;
+      RestorePageScrollOffset(active_capture_->original_scroll_x_dip,
+                              active_capture_->original_scroll_y_dip);
+    }
+    FailActiveCapture(CaptureStatus::kSurfaceUnavailable,
+                      "surface_unavailable_during_scroll");
+    return;
+  }
+
+  const CaptureTile& tile = active_capture_->full_page_plan.tiles[tile_index];
+  const gfx::Rect src_rect(tile.src_rect_dip.x, tile.src_rect_dip.y,
+                           tile.src_rect_dip.width, tile.src_rect_dip.height);
+  const gfx::Size output_size(tile.dst_size_px.width, tile.dst_size_px.height);
+
+  view->CopyFromSurface(
+      src_rect, output_size, kSurfaceCopyTimeout,
+      base::BindPostTask(
+          content::GetUIThreadTaskRunner({}),
+          base::BindOnce(&ScreenshotService::OnFullPageTileCopied,
+                         weak_factory_.GetWeakPtr(), capture_id, tile_index)));
+}
+
+void ScreenshotService::OnSingleSurfaceCopied(
+    uint64_t capture_id,
+    const content::CopyFromSurfaceResult& result) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!active_capture_ || active_capture_->id != capture_id) {
+    return;
+  }
+  if (!result.has_value()) {
+    FailActiveCapture(CaptureStatus::kCopyFailed,
+                      CopyErrorToString(result.error()));
+    return;
+  }
+  const SkBitmap& bitmap = result->bitmap;
+  if (bitmap.drawsNothing()) {
+    FailActiveCapture(CaptureStatus::kCopyFailed, "empty_bitmap_returned");
+    return;
+  }
+  if (ExceedsCaptureLimits(Size{bitmap.width(), bitmap.height()},
+                           active_capture_->request.limits)) {
+    FailActiveCapture(CaptureStatus::kMemoryLimitExceeded,
+                      "returned_bitmap_exceeds_limit");
+    return;
+  }
+
+  active_capture_->tiles_captured = 1;
+  FinalizeCapturedBitmap(capture_id, bitmap);
+}
+
+void ScreenshotService::OnFullPageTileCopied(
+    uint64_t capture_id,
+    uint32_t tile_index,
+    const content::CopyFromSurfaceResult& result) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!active_capture_ || active_capture_->id != capture_id) {
+    return;
+  }
+
+  auto restore_scroll_on_error = [this]() {
+    if (active_capture_ && active_capture_->should_restore_scroll) {
+      const int32_t rx = active_capture_->original_scroll_x_dip;
+      const int32_t ry = active_capture_->original_scroll_y_dip;
+      active_capture_->should_restore_scroll = false;
+      RestorePageScrollOffset(rx, ry);
+    }
+  };
+
+  if (!result.has_value()) {
+    restore_scroll_on_error();
+    FailActiveCapture(CaptureStatus::kCopyFailed,
+                      CopyErrorToString(result.error()));
+    return;
+  }
+  const SkBitmap& tile_bitmap = result->bitmap;
+  if (tile_bitmap.drawsNothing() ||
+      tile_index >= active_capture_->full_page_plan.tiles.size()) {
+    restore_scroll_on_error();
+    FailActiveCapture(CaptureStatus::kCopyFailed, "tile_bitmap_empty");
+    return;
+  }
+
+  const CaptureTile& tile = active_capture_->full_page_plan.tiles[tile_index];
+  sk_sp<SkImage> tile_image = SkImages::RasterFromBitmap(tile_bitmap);
+  if (!tile_image) {
+    restore_scroll_on_error();
+    FailActiveCapture(CaptureStatus::kCopyFailed, "tile_image_creation_failed");
+    return;
+  }
+
+  SkCanvas canvas(active_capture_->stitched_bitmap);
+  const SkRect src = SkRect::MakeWH(static_cast<SkScalar>(tile_bitmap.width()),
+                                    static_cast<SkScalar>(tile_bitmap.height()));
+  const SkRect dst =
+      SkRect::MakeXYWH(static_cast<SkScalar>(tile.dst_origin_px.x),
+                       static_cast<SkScalar>(tile.dst_origin_px.y),
+                       static_cast<SkScalar>(tile.dst_size_px.width),
+                       static_cast<SkScalar>(tile.dst_size_px.height));
+  canvas.drawImageRect(tile_image, src, dst,
+                       SkSamplingOptions(SkFilterMode::kLinear), nullptr,
+                       SkCanvas::kStrict_SrcRectConstraint);
+
+  active_capture_->tiles_captured += 1;
+  active_capture_->next_tile_index = tile_index + 1;
+  CaptureNextFullPageTile(capture_id);
+}
+
+void ScreenshotService::RestorePageScrollOffset(int32_t scroll_x_dip,
+                                                int32_t scroll_y_dip) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  content::WebContents* contents = web_contents();
+  if (!contents || contents->IsBeingDestroyed()) {
+    return;
+  }
+  content::RenderFrameHost* rfh = contents->GetPrimaryMainFrame();
+  if (!rfh || !rfh->IsRenderFrameLive()) {
+    return;
+  }
+  rfh->ExecuteJavaScriptInIsolatedWorld(
+      BuildScrollToScript(scroll_x_dip, scroll_y_dip), base::NullCallback(),
+      kBoringScreenshotWorldId);
+}
+
+void ScreenshotService::FinalizeCapturedBitmap(uint64_t capture_id,
+                                               SkBitmap bitmap) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!active_capture_ || active_capture_->id != capture_id) {
+    return;
+  }
+  if (bitmap.drawsNothing()) {
+    FailActiveCapture(CaptureStatus::kCopyFailed, "final_bitmap_empty");
+    return;
+  }
+
+  const Size final_px{bitmap.width(), bitmap.height()};
+  if (ExceedsCaptureLimits(final_px, active_capture_->request.limits)) {
+    FailActiveCapture(CaptureStatus::kMemoryLimitExceeded,
+                      "final_bitmap_exceeds_limit");
+    return;
+  }
+
+  active_capture_->captured_size_px = final_px;
+
+  if (NeedsClipboard(active_capture_->request.destination)) {
+    ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+    content::WebContents* contents = web_contents();
+    content::BrowserContext* browser_context =
+        contents ? contents->GetBrowserContext() : nullptr;
+    if (browser_context && browser_context->IsOffTheRecord()) {
+      writer.MarkAsOffTheRecord();
+    }
+    writer.WriteImage(bitmap);
+    active_capture_->copied_to_clipboard = true;
+  }
+
+  if (!NeedsFileSave(active_capture_->request.destination)) {
+    CaptureResult done;
+    done.status = CaptureStatus::kOk;
+    done.mode = active_capture_->request.mode;
+    done.captured_size_px = active_capture_->captured_size_px;
+    done.copied_to_clipboard = active_capture_->copied_to_clipboard;
+    done.truncated = active_capture_->full_page_plan.truncated;
+    done.truncation_reason = active_capture_->full_page_plan.truncation_reason;
+    done.tiles_captured = active_capture_->tiles_captured;
+    FinishActiveCapture(std::move(done));
+    return;
+  }
+
+  const base::FilePath target_path = active_capture_->resolved_output_path;
+  const bool discard_transparency =
+      active_capture_->request.discard_transparency;
+
+  // Offload both PNG encoding and atomic file write to ThreadPool (never UI).
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+      base::BindOnce(&EncodePngAndSaveAtomicallyOnWorker, std::move(bitmap),
+                     target_path, discard_transparency),
+      base::BindOnce(
+          [](base::WeakPtr<ScreenshotService> self, uint64_t id,
+             base::FilePath saved_path, EncodeAndSaveOutcome outcome) {
+            if (!self) {
+              return;
+            }
+            self->OnPngEncodedAndSaved(id, std::move(saved_path),
+                                       outcome.status, outcome.encoded_bytes,
+                                       std::move(outcome.error_detail));
+          },
+          weak_factory_.GetWeakPtr(), capture_id, target_path));
+}
+
+void ScreenshotService::OnPngEncodedAndSaved(uint64_t capture_id,
+                                             base::FilePath target_path,
+                                             CaptureStatus io_status,
+                                             size_t encoded_bytes,
+                                             std::string error_detail) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!active_capture_ || active_capture_->id != capture_id) {
+    return;
+  }
+
+  CaptureResult done;
+  done.status = io_status;
+  done.mode = active_capture_->request.mode;
+  done.captured_size_px = active_capture_->captured_size_px;
+  done.copied_to_clipboard = active_capture_->copied_to_clipboard;
+  done.truncated = active_capture_->full_page_plan.truncated;
+  done.truncation_reason = active_capture_->full_page_plan.truncation_reason;
+  done.tiles_captured = active_capture_->tiles_captured;
+  if (io_status == CaptureStatus::kOk) {
+    done.saved_file_path = std::move(target_path);
+    done.encoded_png_bytes = encoded_bytes;
+  } else {
+    done.error_detail = std::move(error_detail);
+  }
+  FinishActiveCapture(std::move(done));
+}
+
+void ScreenshotService::FinishActiveCapture(CaptureResult result) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!active_capture_) {
+    return;
+  }
+  std::unique_ptr<ActiveCapture> finished = std::move(active_capture_);
+  if (finished->callback) {
+    std::move(finished->callback).Run(std::move(result));
+  }
+}
+
+void ScreenshotService::FailActiveCapture(CaptureStatus status,
+                                          std::string error_detail) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!active_capture_) {
+    return;
+  }
+  CaptureResult failed;
+  failed.status = status;
+  failed.mode = active_capture_->request.mode;
+  failed.captured_size_px = active_capture_->captured_size_px;
+  failed.copied_to_clipboard = active_capture_->copied_to_clipboard;
+  failed.truncated = active_capture_->full_page_plan.truncated;
+  failed.truncation_reason = active_capture_->full_page_plan.truncation_reason;
+  failed.tiles_captured = active_capture_->tiles_captured;
+  failed.error_detail = std::move(error_detail);
+  FinishActiveCapture(std::move(failed));
+}
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(ScreenshotService);
+
+}  // namespace boring::screenshot
