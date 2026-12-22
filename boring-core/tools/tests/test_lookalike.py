@@ -907,6 +907,9 @@ class SubdomainCopiesInTheBrowser(unittest.TestCase):
         cc = source(SCAM, "lookalike_navigation_throttle.cc")
         self.assertIn("LookalikeUrlServiceFactory::GetForProfile(profile)", cc)
         self.assertIn("service->GetLatestEngagedSites()", cc)
+        # DomainInfo has const fields (deleted copy assignment), so never
+        # assign GetLatestEngagedSites() into an existing std::vector.
+        self.assertNotIn("engaged_sites = service->GetLatestEngagedSites()", cc)
         self.assertIn("LookalikeUrlMatchType::kSkeletonMatchSiteEngagement", cc)
         # Excludes same eTLD+1 before GetMatchingDomain so Chromium's DCHECK_NE
         # never triggers and an already-engaged site never blocks itself.

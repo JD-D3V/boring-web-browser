@@ -195,20 +195,22 @@ LookalikeNavigationThrottle::Check() {
     return content::NavigationThrottle::PROCEED;
   }
   const GURL& url = handle->GetURL();
-  std::vector<lookalikes::DomainInfo> engaged_sites;
+  LookalikeUrlService* service = nullptr;
   if (Profile* profile =
           context ? Profile::FromBrowserContext(context) : nullptr) {
-    if (LookalikeUrlService* service =
-            LookalikeUrlServiceFactory::GetForProfile(profile)) {
-      if (service->EngagedSitesNeedUpdating()) {
-        // Refresh the local engagement cache in the background without
-        // blocking or delaying this navigation.
-        service->ForceUpdateEngagedSites(base::DoNothing());
-      }
-      engaged_sites = service->GetLatestEngagedSites();
-    }
+    service = LookalikeUrlServiceFactory::GetForProfile(profile);
   }
-  std::optional<Lookalike> found = FindLookalike(url, engaged_sites);
+  std::optional<Lookalike> found;
+  if (service) {
+    if (service->EngagedSitesNeedUpdating()) {
+      // Refresh the local engagement cache in the background without
+      // blocking or delaying this navigation.
+      service->ForceUpdateEngagedSites(base::DoNothing());
+    }
+    found = FindLookalike(url, service->GetLatestEngagedSites());
+  } else {
+    found = FindLookalike(url, {});
+  }
   if (!found || IsLookalikeAllowed(context, found->site)) {
     return content::NavigationThrottle::PROCEED;
   }
