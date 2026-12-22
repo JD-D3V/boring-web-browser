@@ -1,5 +1,20 @@
 # Copyright 2026 boring. BSD style license.
 
+# Pure C++20 Privacy Shields v2 core:
+#   - Local-Network / Private-IP port-scan blocker
+#   - Cross-Site Referer privacy trimmer
+#   - Stateful Bounce-Tracker storage purge planner
+#
+# Kept free of Chromium headers and external dependencies so offline unit
+# probes and Chromium 159 builds compile and exercise the exact same
+# production sources directly.
+source_set("privacy_shields_v2") {
+  sources = [
+    "privacy_shields_v2.cc",
+    "privacy_shields_v2.h",
+  ]
+}
+
 # GetPrivacyState() is declared here and defined in
 # chrome/browser/boring/privacy_bridge.cc. See privacy_state.h.
 #
@@ -20,6 +35,7 @@ static_library("privacy") {
     "tracking_params.cc",
     "tracking_params.h",
   ]
+  public_deps = [ ":privacy_shields_v2" ]
   deps = [
     "//base",
     "//components/boring/core",
