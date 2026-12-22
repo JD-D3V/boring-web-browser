@@ -1,0 +1,554 @@
+// Copyright 2026 boring. BSD style license.
+
+#include "chrome/browser/ui/views/boring/boring_media_popup.h"
+
+#include <utility>
+#include <vector>
+
+#include "base/functional/bind.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/task/single_thread_task_runner.h"
+#include "chrome/app/vector_icons/vector_icons.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+#include "chrome/browser/ui/views/boring/boring_popup.h"
+#include "components/tabs/public/tab_interface.h"
+#include "components/vector_icons/vector_icons.h"
+#include "content/public/browser/web_contents.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "ui/accessibility/ax_enums.mojom.h"
+#include "ui/base/base_window.h"
+#include "ui/base/models/image_model.h"
+#include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/base/ui_base_types.h"
+#include "ui/gfx/font.h"
+#include "ui/gfx/font_list.h"
+#include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/vector_icon_types.h"
+#include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/background.h"
+#include "ui/views/border.h"
+#include "ui/views/bubble/bubble_border.h"
+#include "ui/views/controls/button/md_text_button.h"
+#include "ui/views/controls/image_view.h"
+#include "ui/views/controls/label.h"
+#include "ui/views/controls/scroll_view.h"
+#include "ui/views/controls/separator.h"
+#include "ui/views/layout/box_layout.h"
+#include "ui/views/layout/box_layout_view.h"
+#include "ui/views/view.h"
+
+namespace {
+
+constexpr int kPopupWidth = 368;
+constexpr int kPopupMargin = 10;
+constexpr int kMaxListHeight = 380;
+constexpr int kCardPadding = 10;
+constexpr int kBadgeIconSize = 13;
+
+void SetLabelFont(views::Label* label, int size, gfx::Font::Weight weight) {
+  const gfx::FontList base = label->font_list();
+  label->SetFontList(
+      base.DeriveWithSizeDelta(size - base.GetFontSize())
+          .DeriveWithWeight(weight));
+}
+
+boring::media::TabId TabIdFromInterface(const tabs::TabInterface* tab) {
+  if (!tab) {
+    return boring::media::kInvalidTabId;
+  }
+  const int32_t raw = tab->GetHandle().raw_value();
+  return raw > 0 ? static_cast<boring::media::TabId>(raw)
+                 : boring::media::kInvalidTabId;
+}
+
+std::u16string FormatCountSubtitle(size_t total) {
+  if (total == 0) {
+    return u"No active media";
+  }
+  return base::NumberToString16(total) +
+         (total == 1 ? u" active tab" : u" active tabs");
+}
+
+std::u16string FormatAutoplayButtonText(boring::media::AutoplayPolicy policy) {
+  switch (policy) {
+    case boring::media::AutoplayPolicy::kAllow:
+      return u"Autoplay: Allow";
+    case boring::media::AutoplayPolicy::kMuteAutoplay:
+      return u"Autoplay: Mute";
+    case boring::media::AutoplayPolicy::kBlockAutoplay:
+      return u"Autoplay: Block";
+  }
+  return u"Autoplay: Allow";
+}
+
+struct StatusBadgeSpec {
+  std::u16string text;
+  const gfx::VectorIcon* icon;
+  ui::ColorId fg_color;
+};
+
+StatusBadgeSpec BuildStatusBadgeSpec(
+    const boring::media::MediaTabRowSummary& row) {
+  if (row.muted) {
+    return {u"Muted", &vector_icons::kVolumeOffIcon, kColorBoringShelfHeading};
+  }
+  if (row.in_pip && row.is_playing()) {
+    return {u"PiP", &kPictureInPictureAltIcon, kColorBoringOk};
+  }
+  if (row.is_playing()) {
+    return {u"Playing", &kPlayCircleIcon, kColorBoringOk};
+  }
+  if (row.is_paused()) {
+    return {u"Paused", &kPauseCircleIcon, kColorBoringShelfHeading};
+  }
+  return {u"Stopped", &vector_icons::kVolumeUpIcon, kColorBoringShelfHeading};
+}
+
+std::unique_ptr<views::MdTextButton> MakeActionPillButton(
+    views::Button::PressedCallback callback,
+    const std::u16string& label,
+    const std::u16string& accessible_name,
+    const std::u16string& tooltip) {
+  auto button = std::make_unique<views::MdTextButton>(std::move(callback),
+                                                      label);
+  button->SetCornerRadius(boring_ui::kPopupRowRadius);
+  button->SetStyle(ui::ButtonStyle::kTonal);
+  button->GetViewAccessibility().SetName(accessible_name);
+  if (!tooltip.empty()) {
+    button->SetTooltipText(tooltip);
+  }
+  return button;
+}
+
+}  // namespace
+
+BoringMediaPopup::BoringMediaPopup(views::View* anchor,
+                                   BrowserWindowInterface* browser,
+                                   base::OnceClosure closed,
+                                   ActionDelegate* action_delegate)
+    : browser_(browser),
+      action_delegate_(action_delegate),
+      controller_(
+          browser_ ? boring::media::MediaHubController::GetForProfile(
+                         browser_->GetProfile())
+                   : nullptr),
+      owner_widget_(anchor ? anchor->GetWidget() : nullptr),
+      closed_(std::move(closed)) {
+  delegate_ = std::make_unique<views::BubbleDialogDelegate>(
+      anchor, views::BubbleBorder::TOP_RIGHT);
+  delegate_->SetAccessibleTitle(u"Media controls");
+  delegate_->SetShowTitle(false);
+  delegate_->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
+  delegate_->SetEnableArrowKeyTraversal(true);
+  delegate_->set_margins(gfx::Insets());
+  delegate_->set_corner_radius(boring_ui::kPopupCornerRadius);
+  delegate_->set_fixed_width(kPopupWidth);
+
+  auto contents = std::make_unique<views::View>();
+  contents->SetBackground(boring_ui::CreateSatinPopupBackground(
+      owner_widget_, ui::kColorBubbleBackground));
+  auto* layout = contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
+      views::BoxLayout::Orientation::kVertical, gfx::Insets(kPopupMargin), 8));
+  layout->set_cross_axis_alignment(
+      views::BoxLayout::CrossAxisAlignment::kStretch);
+  contents_ = contents.get();
+  delegate_->SetContentsView(std::move(contents));
+
+  if (controller_) {
+    controller_observation_.Observe(controller_.get());
+  }
+  Rebuild();
+}
+
+BoringMediaPopup::~BoringMediaPopup() {
+  weak_factory_.InvalidateWeakPtrs();
+  controller_observation_.Reset();
+  contents_ = nullptr;
+  widget_.reset();
+}
+
+void BoringMediaPopup::Show() {
+  if (widget_) {
+    widget_->Show();
+    return;
+  }
+  widget_ = views::BubbleDialogDelegate::CreateBubble(
+      delegate_.get(),
+      base::BindOnce(&BoringMediaPopup::OnCloseRequested,
+                     weak_factory_.GetWeakPtr()));
+  widget_->Show();
+}
+
+void BoringMediaPopup::Close() {
+  if (widget_) {
+    widget_->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
+  }
+}
+
+bool BoringMediaPopup::IsShowing() const {
+  return widget_ && widget_->IsVisible();
+}
+
+void BoringMediaPopup::OnMediaHubChanged() {
+  ScheduleRebuild();
+}
+
+void BoringMediaPopup::ScheduleRebuild() {
+  if (rebuild_pending_) {
+    return;
+  }
+  rebuild_pending_ = true;
+  // Defer rebuild so clicking a button inside the popup never destroys the
+  // invoking button synchronously inside its own event handler.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](base::WeakPtr<BoringMediaPopup> self) {
+                       if (self) {
+                         self->rebuild_pending_ = false;
+                         self->Rebuild();
+                       }
+                     },
+                     weak_factory_.GetWeakPtr()));
+}
+
+void BoringMediaPopup::Rebuild() {
+  if (!contents_) {
+    return;
+  }
+  contents_->RemoveAllChildViews();
+
+  const std::vector<boring::media::MediaTabRowSummary> rows =
+      controller_ ? controller_->GetOrderedTabSummaries()
+                  : std::vector<boring::media::MediaTabRowSummary>();
+
+  // Header row: title + active media count.
+  auto* header =
+      contents_->AddChildView(std::make_unique<views::BoxLayoutView>());
+  header->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  header->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
+  header->SetBetweenChildSpacing(8);
+  header->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(2, 4)));
+
+  auto* title = header->AddChildView(std::make_unique<views::Label>(u"Media"));
+  title->SetEnabledColor(kColorBoringShelfText);
+  title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  SetLabelFont(title, 14, gfx::Font::Weight::SEMIBOLD);
+  header->SetFlexForView(title, 1);
+
+  auto* count_label = header->AddChildView(
+      std::make_unique<views::Label>(FormatCountSubtitle(rows.size())));
+  count_label->SetEnabledColor(kColorBoringShelfHeading);
+  count_label->SetHorizontalAlignment(gfx::ALIGN_RIGHT);
+  SetLabelFont(count_label, 12, gfx::Font::Weight::NORMAL);
+
+  if (rows.empty()) {
+    auto* empty = contents_->AddChildView(std::make_unique<views::Label>(
+        u"No tabs are playing media right now."));
+    empty->SetEnabledColor(kColorBoringShelfHeading);
+    empty->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    empty->SetMultiLine(true);
+    empty->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(10, 4)));
+    SetLabelFont(empty, 13, gfx::Font::Weight::NORMAL);
+  } else {
+    auto* scroll_view =
+        contents_->AddChildView(std::make_unique<views::ScrollView>());
+    scroll_view->ClipHeightTo(0, kMaxListHeight);
+    scroll_view->SetBackgroundColor(std::nullopt);
+    scroll_view->SetDrawOverflowIndicator(false);
+
+    auto list_container = std::make_unique<views::BoxLayoutView>();
+    list_container->SetOrientation(views::BoxLayout::Orientation::kVertical);
+    list_container->SetCrossAxisAlignment(
+        views::BoxLayout::CrossAxisAlignment::kStretch);
+    list_container->SetBetweenChildSpacing(8);
+
+    for (const boring::media::MediaTabRowSummary& row : rows) {
+      list_container->AddChildView(BuildMediaTabCard(row, rows.size()));
+    }
+    scroll_view->SetContents(std::move(list_container));
+  }
+
+  // Footer controls: Mute all + Restore mutes.
+  auto* separator =
+      contents_->AddChildView(std::make_unique<views::Separator>());
+  separator->SetColorId(kColorBoringShelfEdge);
+
+  auto* footer =
+      contents_->AddChildView(std::make_unique<views::BoxLayoutView>());
+  footer->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  footer->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
+  footer->SetBetweenChildSpacing(8);
+
+  bool any_unmuted = false;
+  for (const boring::media::MediaTabRowSummary& row : rows) {
+    if (!row.muted) {
+      any_unmuted = true;
+      break;
+    }
+  }
+
+  auto* mute_all_btn = footer->AddChildView(MakeActionPillButton(
+      base::BindRepeating(&BoringMediaPopup::OnMuteAllPressed,
+                          weak_factory_.GetWeakPtr()),
+      u"Mute all", u"Mute all media tabs", u"Mute every active media tab"));
+  mute_all_btn->SetEnabled(controller_ != nullptr && any_unmuted);
+
+  auto* spacer = footer->AddChildView(std::make_unique<views::View>());
+  footer->SetFlexForView(spacer, 1);
+
+  const bool can_restore =
+      controller_ != nullptr && controller_->CanRestorePreviousMuteState();
+  auto* restore_btn = footer->AddChildView(MakeActionPillButton(
+      base::BindRepeating(&BoringMediaPopup::OnRestoreMutesPressed,
+                          weak_factory_.GetWeakPtr()),
+      u"Restore mutes", u"Restore mutes",
+      u"Restore previous tab mute states"));
+  restore_btn->SetEnabled(can_restore);
+
+  contents_->InvalidateLayout();
+  if (widget_) {
+    delegate_->SizeToContents();
+  }
+}
+
+std::unique_ptr<views::View> BoringMediaPopup::BuildMediaTabCard(
+    const boring::media::MediaTabRowSummary& row,
+    size_t total_tabs) {
+  auto card = std::make_unique<views::BoxLayoutView>();
+  card->SetOrientation(views::BoxLayout::Orientation::kVertical);
+  card->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kStretch);
+  card->SetBetweenChildSpacing(8);
+  card->SetInsideBorderInsets(gfx::Insets(kCardPadding));
+  card->SetBackground(boring_ui::CreateTonalChipBackground(
+      owner_widget_, static_cast<float>(boring_ui::kPopupCardRadius)));
+
+  const std::u16string display_title =
+      !row.title.empty()
+          ? base::UTF8ToUTF16(row.title)
+          : (!row.host.empty() ? base::UTF8ToUTF16(row.host) : u"Untitled tab");
+  const std::u16string display_origin =
+      !row.host.empty() ? base::UTF8ToUTF16(row.host)
+                        : base::UTF8ToUTF16(row.origin);
+
+  // Top row: title/origin column + play/mute status badge.
+  auto* top_row = card->AddChildView(std::make_unique<views::BoxLayoutView>());
+  top_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  top_row->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kStart);
+  top_row->SetBetweenChildSpacing(8);
+
+  auto* meta_col =
+      top_row->AddChildView(std::make_unique<views::BoxLayoutView>());
+  meta_col->SetOrientation(views::BoxLayout::Orientation::kVertical);
+  meta_col->SetCrossAxisAlignment(
+      views::BoxLayout::CrossAxisAlignment::kStretch);
+  meta_col->SetBetweenChildSpacing(2);
+  top_row->SetFlexForView(meta_col, 1);
+
+  auto* title_label =
+      meta_col->AddChildView(std::make_unique<views::Label>(display_title));
+  title_label->SetEnabledColor(kColorBoringShelfText);
+  title_label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  title_label->SetElideBehavior(gfx::ELIDE_TAIL);
+  title_label->SetMultiLine(false);
+  SetLabelFont(title_label, 13, gfx::Font::Weight::SEMIBOLD);
+
+  if (!display_origin.empty()) {
+    auto* origin_label =
+        meta_col->AddChildView(std::make_unique<views::Label>(display_origin));
+    origin_label->SetEnabledColor(kColorBoringShelfHeading);
+    origin_label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    origin_label->SetElideBehavior(gfx::ELIDE_TAIL);
+    origin_label->SetMultiLine(false);
+    SetLabelFont(origin_label, 12, gfx::Font::Weight::NORMAL);
+  }
+
+  const StatusBadgeSpec badge_spec = BuildStatusBadgeSpec(row);
+  auto* status_badge =
+      top_row->AddChildView(std::make_unique<views::BoxLayoutView>());
+  status_badge->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  status_badge->SetCrossAxisAlignment(
+      views::BoxLayout::CrossAxisAlignment::kCenter);
+  status_badge->SetBetweenChildSpacing(4);
+  status_badge->SetInsideBorderInsets(gfx::Insets::VH(2, 7));
+  status_badge->SetBackground(
+      boring_ui::CreateTonalChipBackground(owner_widget_, -1.0f, 0x20));
+
+  auto* badge_icon =
+      status_badge->AddChildView(std::make_unique<views::ImageView>());
+  badge_icon->SetImage(ui::ImageModel::FromVectorIcon(
+      *badge_spec.icon, badge_spec.fg_color, kBadgeIconSize));
+  badge_icon->SetCanProcessEventsWithinSubtree(false);
+
+  auto* badge_text = status_badge->AddChildView(
+      std::make_unique<views::Label>(badge_spec.text));
+  badge_text->SetEnabledColor(badge_spec.fg_color);
+  badge_text->SetCanProcessEventsWithinSubtree(false);
+  SetLabelFont(badge_text, 11, gfx::Font::Weight::SEMIBOLD);
+
+  // Primary action row: Focus tab, Mute / Unmute, Mute all others.
+  auto* primary_actions =
+      card->AddChildView(std::make_unique<views::BoxLayoutView>());
+  primary_actions->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  primary_actions->SetCrossAxisAlignment(
+      views::BoxLayout::CrossAxisAlignment::kCenter);
+  primary_actions->SetBetweenChildSpacing(6);
+
+  primary_actions->AddChildView(MakeActionPillButton(
+      base::BindRepeating(&BoringMediaPopup::OnFocusTabPressed,
+                          weak_factory_.GetWeakPtr(), row.tab_id),
+      u"Focus tab", u"Focus tab " + display_title,
+      u"Switch to " + display_title));
+
+  const std::u16string mute_label = row.muted ? u"Unmute" : u"Mute";
+  primary_actions->AddChildView(MakeActionPillButton(
+      base::BindRepeating(&BoringMediaPopup::OnToggleMutePressed,
+                          weak_factory_.GetWeakPtr(), row.tab_id),
+      mute_label, mute_label + u" " + display_title,
+      mute_label + u" audio for this tab"));
+
+  auto* mute_others_btn = primary_actions->AddChildView(MakeActionPillButton(
+      base::BindRepeating(&BoringMediaPopup::OnMuteAllOthersPressed,
+                          weak_factory_.GetWeakPtr(), row.tab_id),
+      u"Mute all others", u"Mute all tabs except " + display_title,
+      u"Mute every other media tab and keep this tab audible"));
+  mute_others_btn->SetEnabled(total_tabs > 1);
+
+  // Secondary row: per-site autoplay policy toggle.
+  if (!row.host.empty()) {
+    auto* site_row =
+        card->AddChildView(std::make_unique<views::BoxLayoutView>());
+    site_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+    site_row->SetCrossAxisAlignment(
+        views::BoxLayout::CrossAxisAlignment::kCenter);
+    site_row->SetBetweenChildSpacing(6);
+
+    const std::u16string autoplay_text =
+        FormatAutoplayButtonText(row.effective_autoplay_policy);
+    const std::u16string host_u16 = base::UTF8ToUTF16(row.host);
+    site_row->AddChildView(MakeActionPillButton(
+        base::BindRepeating(&BoringMediaPopup::OnCycleAutoplayPressed,
+                            weak_factory_.GetWeakPtr(), row.host),
+        autoplay_text, autoplay_text + u" for " + host_u16,
+        u"Cycle autoplay policy for " + host_u16 + u" (Allow, Mute, Block)"));
+  }
+
+  return card;
+}
+
+void BoringMediaPopup::OnFocusTabPressed(boring::media::TabId tab_id) {
+  if (action_delegate_) {
+    action_delegate_->OnFocusMediaTab(tab_id);
+    Close();
+    return;
+  }
+  if (browser_) {
+    if (TabStripModel* model = browser_->GetTabStripModel()) {
+      for (int i = 0; i < model->count(); ++i) {
+        tabs::TabInterface* tab = model->GetTabAtIndex(i);
+        if (TabIdFromInterface(tab) == tab_id) {
+          model->ActivateTabAt(
+              i, TabStripUserGestureDetails(
+                     TabStripUserGestureDetails::GestureType::kOther));
+          if (ui::BaseWindow* window = browser_->GetWindow()) {
+            window->Activate();
+          }
+          break;
+        }
+      }
+    }
+  }
+  Close();
+}
+
+void BoringMediaPopup::OnToggleMutePressed(boring::media::TabId tab_id) {
+  if (!controller_) {
+    return;
+  }
+  if (controller_->ToggleTabMuted(tab_id) == boring::media::MediaHubStatus::kOk) {
+    if (const boring::media::MediaTabSession* tab =
+            controller_->model().FindMediaTab(tab_id)) {
+      SyncTabMuteToStrip(tab_id, tab->muted);
+    }
+  }
+}
+
+void BoringMediaPopup::OnMuteAllOthersPressed(boring::media::TabId tab_id) {
+  if (!controller_) {
+    return;
+  }
+  if (controller_->MuteAllExcept(tab_id).ok()) {
+    SyncAllTabsMuteStateToStrip();
+  }
+}
+
+void BoringMediaPopup::OnMuteAllPressed() {
+  if (!controller_) {
+    return;
+  }
+  if (controller_->MuteAll().ok()) {
+    SyncAllTabsMuteStateToStrip();
+  }
+}
+
+void BoringMediaPopup::OnRestoreMutesPressed() {
+  if (!controller_) {
+    return;
+  }
+  if (controller_->RestorePreviousMuteState().ok()) {
+    SyncAllTabsMuteStateToStrip();
+  }
+}
+
+void BoringMediaPopup::OnCycleAutoplayPressed(const std::string& host) {
+  if (!controller_ || host.empty()) {
+    return;
+  }
+  controller_->CycleSiteAutoplayPolicy(host);
+}
+
+void BoringMediaPopup::SyncTabMuteToStrip(boring::media::TabId tab_id,
+                                          bool muted) {
+  if (action_delegate_) {
+    action_delegate_->OnApplyTabMuted(tab_id, muted);
+    return;
+  }
+  if (!browser_) {
+    return;
+  }
+  TabStripModel* model = browser_->GetTabStripModel();
+  if (!model) {
+    return;
+  }
+  for (int i = 0; i < model->count(); ++i) {
+    tabs::TabInterface* tab = model->GetTabAtIndex(i);
+    if (TabIdFromInterface(tab) == tab_id) {
+      if (content::WebContents* contents = tab->GetContents()) {
+        contents->SetAudioMuted(muted);
+      }
+      return;
+    }
+  }
+}
+
+void BoringMediaPopup::SyncAllTabsMuteStateToStrip() {
+  if (!controller_) {
+    return;
+  }
+  for (const auto& [tab_id, session] : controller_->model().tabs()) {
+    SyncTabMuteToStrip(tab_id, session.muted);
+  }
+}
+
+void BoringMediaPopup::OnCloseRequested(
+    views::Widget::ClosedReason /*reason*/) {
+  if (closed_) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(closed_));
+  }
+}

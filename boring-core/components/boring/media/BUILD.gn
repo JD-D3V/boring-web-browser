@@ -1,12 +1,28 @@
 # Copyright 2026 boring. BSD style license.
 
-# Enhanced Media Hub state model and Picture-in-Picture controls helper.
-# Pure standard C++20 core (zero Chromium patches) so offline C++20 probes and
-# Chromium 159 builds compile the exact same production sources.
+# Enhanced Media Hub state model, Chromium 159 ProfileKeyedService controller,
+# and Picture-in-Picture controls helper.
+#
+# media_hub_model.{h,cc} and MediaHubCoordinator in media_hub_controller.{h,cc}
+# are pure standard C++20 (when built with BORING_MEDIA_STANDALONE) so offline
+# unit probes compile and exercise the exact production sources directly.
 source_set("media") {
   sources = [
+    "media_hub_controller.cc",
+    "media_hub_controller.h",
     "media_hub_model.cc",
     "media_hub_model.h",
+  ]
+
+  public_deps = [
+    "//base",
+    "//chrome/browser/profiles:profile",
+    "//components/keyed_service/core",
+  ]
+
+  deps = [
+    "//components/keyed_service/content",
+    "//content/public/browser",
   ]
 
   data = [ "pip_controls.js" ]
