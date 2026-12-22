@@ -1022,6 +1022,48 @@ class ArchiveInspectorTest(DownloadHygieneProbeBase):
         self.assertTrue(diff_res["threat_flags"] & THREAT_HIDDEN_EXECUTABLE)
         self.assertEqual(diff_res["findings"][0]["display_name"], "invoice.pdf.exe")
 
+        # 5. Regression: duplicate 0x7075 Unicode Path Extra Field overwrite bypass
+        #    (benign CDFH "readme.txt" + 0x7075 "evil.exe" + trailing 0x7075 "readme.txt").
+        crc_raw = zlib.crc32(raw_name) & 0xFFFFFFFF
+        evil_u = b"evil.exe"
+        benign_u = b"readme.txt"
+        dup_unicode_extra = (
+            struct.pack("<HHBI", 0x7075, 5 + len(evil_u), 1, crc_raw)
+            + evil_u
+            + struct.pack("<HHBI", 0x7075, 5 + len(benign_u), 1, crc_raw)
+            + benign_u
+        )
+        dup_u_zip = build_raw_zip(
+            [{"name": raw_name, "data": b"MZ", "cd_extra": dup_unicode_extra}]
+        )
+        dup_u_res = self.inspect_bytes(dup_u_zip)
+        self.assertEqual(dup_u_res["verdict"], "dangerous")
+        self.assertTrue(dup_u_res["threat_flags"] & THREAT_HIDDEN_EXECUTABLE)
+        self.assertEqual(dup_u_res["findings"][0]["display_name"], "evil.exe")
+        self.assertEqual(dup_u_res["findings"][0]["detected_extension"], ".exe")
+
+        # 6. Multiple 0x7075 blocks accumulate ALL threats (traversal + double-ext).
+        trav_u = b"../escape.txt"
+        lure_u = b"Q4.invoice.lnk"
+        multi_unicode_extra = (
+            struct.pack("<HHBI", 0x7075, 5 + len(trav_u), 1, crc_raw)
+            + trav_u
+            + struct.pack("<HHBI", 0x7075, 5 + len(lure_u), 1, crc_raw)
+            + lure_u
+            + struct.pack("<HHBI", 0x7075, 5 + len(benign_u), 1, crc_raw)
+            + benign_u
+        )
+        multi_u_zip = build_raw_zip(
+            [{"name": raw_name, "data": b"LNK", "cd_extra": multi_unicode_extra}]
+        )
+        multi_u_res = self.inspect_bytes(multi_u_zip)
+        self.assertEqual(multi_u_res["verdict"], "dangerous")
+        self.assertTrue(multi_u_res["threat_flags"] & THREAT_PATH_TRAVERSAL)
+        self.assertTrue(multi_u_res["threat_flags"] & THREAT_DOUBLE_EXTENSION)
+        self.assertTrue(multi_u_res["threat_flags"] & THREAT_HIDDEN_EXECUTABLE)
+        self.assertEqual(multi_u_res["findings"][0]["display_name"], "../escape.txt")
+        self.assertEqual(multi_u_res["findings"][0]["detected_extension"], ".lnk")
+
     def test_zipslip_path_traversal_entries(self) -> None:
         traversal_names = (
             "../evil.exe",
@@ -1216,6 +1258,129 @@ class ArchiveInspectorTest(DownloadHygieneProbeBase):
         self.assertTrue(poly_res["threat_flags"] & THREAT_HIDDEN_EXECUTABLE)
         self.assertEqual(self.inspect_bytes(polyglot_outer)["verdict"], "safe")
 
+        # Regression: 4+ nested 22-byte empty decoy EOCDs inside the outer ZIP
+        # comment (comment_len = 66, 44, 22, 0 ... up to 10 decoys) MUST NOT
+        # exhaust the EOCD candidate cap or hide outer "hidden.exe".
+        for decoy_count in (4, 10):
+            nested_empty_decoys = b"".join(
+                struct.pack(
+                    "<IHHHHIIH",
+                    0x06054B50,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    22 * (decoy_count - 1 - i),
+                )
+                for i in range(decoy_count)
+            )
+            nested_zip = make_python_zip(
+                [("hidden.exe", b"MZ")], comment=nested_empty_decoys
+            )
+            nested_res = self.inspect_bytes(nested_zip)
+            self.assertEqual(nested_res["verdict"], "dangerous", f"n={decoy_count}")
+            self.assertTrue(
+                nested_res["threat_flags"] & THREAT_HIDDEN_EXECUTABLE,
+                f"n={decoy_count}",
+            )
+            self.assertEqual(nested_res["declared_entry_count"], 1, f"n={decoy_count}")
+
+        # Regression: 10 DISTINCT non-empty benign decoy EOCDs appended in the
+        # outer comment (exceeding kMaxUniqueEocdCandidates = 8):
+        # (a) When outer archive contains hidden.exe, outermost EOCD still runs
+        #     and flags kDangerous.
+        # (b) When outer archive is benign, overflow ambiguity NEVER returns
+        #     kSafe (returns kCaution with THREAT_ENTRY_LIMIT_EXCEEDED).
+        def build_distinct_decoy_chain(outer_entries: list[tuple[str, bytes]]) -> bytes:
+            base = make_python_zip(outer_entries)
+            # Strip trailing 2-byte comment_len (which is 0) and build 10
+            # distinct valid non-empty benign archives chained inside the comment.
+            chain = bytearray()
+            base_offset = len(base)
+            decoy_total = 10
+            # Build local+CD entries first, then trailing nested EOCDs pointing
+            # to distinct (cd_offset, cd_size, 1) blocks.
+            decoy_cds: list[tuple[int, int]] = []
+            for idx in range(decoy_total):
+                dname = f"decoy_{idx}.txt".encode("ascii")
+                loc_off = base_offset + len(chain)
+                chain.extend(
+                    struct.pack(
+                        "<IHHHHHIIIHH",
+                        0x04034B50,
+                        20,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                        1,
+                        len(dname),
+                        0,
+                    )
+                    + dname
+                    + b"x"
+                )
+                cd_off = base_offset + len(chain)
+                cd_rec = (
+                    struct.pack(
+                        "<IHHHHHHIIIHHHHHII",
+                        0x02014B50,
+                        20,
+                        20,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                        1,
+                        len(dname),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        loc_off,
+                    )
+                    + dname
+                )
+                chain.extend(cd_rec)
+                decoy_cds.append((cd_off, len(cd_rec)))
+            for idx, (cd_off, cd_sz) in enumerate(decoy_cds):
+                rem_comment = 22 * (decoy_total - 1 - idx)
+                chain.extend(
+                    struct.pack(
+                        "<IHHHHIIH",
+                        0x06054B50,
+                        0,
+                        0,
+                        1,
+                        1,
+                        cd_sz,
+                        cd_off,
+                        rem_comment,
+                    )
+                )
+            return base[:-2] + struct.pack("<H", len(chain)) + bytes(chain)
+
+        evil_overflow_res = self.inspect_bytes(
+            build_distinct_decoy_chain([("hidden.exe", b"MZ")])
+        )
+        self.assertEqual(evil_overflow_res["verdict"], "dangerous")
+        self.assertTrue(evil_overflow_res["threat_flags"] & THREAT_HIDDEN_EXECUTABLE)
+
+        benign_overflow_res = self.inspect_bytes(
+            build_distinct_decoy_chain([("readme.txt", b"ok")])
+        )
+        self.assertEqual(benign_overflow_res["verdict"], "caution")
+        self.assertTrue(
+            benign_overflow_res["threat_flags"] & THREAT_ENTRY_LIMIT_EXCEEDED
+        )
+
         fuzz_corrupt: list[tuple[str, bytes]] = [
             ("empty_bytes", b""),
             ("too_short", b"PK\x05\x06\x00\x00"),
@@ -1303,6 +1468,27 @@ class ArchiveInspectorTest(DownloadHygieneProbeBase):
                 "truncated_extra_field",
                 build_raw_zip(
                     [{"name": "a.txt", "data": b"hi", "cd_extra": bad_extra}]
+                ),
+            )
+        )
+
+        # Crafted duplicate 0x0001 ZIP64 extra field inside CDFH
+        dup_z64_extra = struct.pack("<HHQQQ", 0x0001, 24, 2, 2, 0) + struct.pack(
+            "<HHQQQ", 0x0001, 24, 2, 2, 0
+        )
+        fuzz_corrupt.append(
+            (
+                "duplicate_zip64_extra",
+                build_raw_zip(
+                    [
+                        {
+                            "name": "a.txt",
+                            "data": b"hi",
+                            "cd_extra": dup_z64_extra,
+                            "force_z64_extra": True,
+                        }
+                    ],
+                    zip64_eocd=True,
                 ),
             )
         )

@@ -668,7 +668,8 @@ ArchiveInspectionResult InspectCentralDirectory(
         need_z64_uncomp || need_z64_comp || need_z64_offset || need_z64_disk;
 
     bool parsed_z64_extra = false;
-    std::string_view unicode_extra_name;
+    NameThreatAnalysis unicode_analysis;
+    std::string_view first_flagged_unicode_name;
 
     // Walk extra field sub-blocks strictly within extra_len.
     size_t ex_pos = 0u;
@@ -682,6 +683,9 @@ ArchiveInspectionResult InspectCentralDirectory(
       const uint8_t* data = extra_ptr + ex_pos;
 
       if (tag == kExtraTagZip64 && need_z64_extra) {
+        if (parsed_z64_extra) {
+          return MakeCorruptResult(file_size, "duplicate_zip64_extra_field");
+        }
         size_t z_off = 0u;
         if (need_z64_uncomp) {
           if (data_size - z_off < 8u) {
@@ -718,8 +722,26 @@ ArchiveInspectionResult InspectCentralDirectory(
       } else if (tag == kExtraTagUnicodePath && data_size > 5u &&
                  data[0] == 1u) {
         // Info-ZIP Unicode Path Extra Field (version 1 + 4-byte CRC + UTF-8).
-        unicode_extra_name = std::string_view(
+        // Inspect EVERY 0x7075 sub-block so a trailing benign duplicate cannot
+        // mask an earlier malicious Unicode path honored by some extractors.
+        const std::string_view uname(
             reinterpret_cast<const char*>(data + 5u), data_size - 5u);
+        const bool unicode_is_dir =
+            (uname.back() == '/' || uname.back() == '\\') &&
+            compressed_size == 0u && uncompressed_size == 0u;
+        NameThreatAnalysis block_analysis;
+        AnalyzeSinglePathName(uname, unicode_is_dir, &block_analysis);
+        if (block_analysis.flags != kThreatNone) {
+          if (first_flagged_unicode_name.empty()) {
+            first_flagged_unicode_name = uname;
+          }
+          unicode_analysis.flags |= block_analysis.flags;
+          if (unicode_analysis.detected_extension.empty() &&
+              !block_analysis.detected_extension.empty()) {
+            unicode_analysis.detected_extension =
+                std::move(block_analysis.detected_extension);
+          }
+        }
       }
 
       ex_pos += data_size;
@@ -760,15 +782,6 @@ ArchiveInspectionResult InspectCentralDirectory(
 
     NameThreatAnalysis raw_analysis;
     AnalyzeSinglePathName(raw_name, is_directory, &raw_analysis);
-    NameThreatAnalysis unicode_analysis;
-    if (!unicode_extra_name.empty()) {
-      const bool unicode_is_dir =
-          (unicode_extra_name.back() == '/' ||
-           unicode_extra_name.back() == '\\') &&
-          compressed_size == 0u && uncompressed_size == 0u;
-      AnalyzeSinglePathName(unicode_extra_name, unicode_is_dir,
-                            &unicode_analysis);
-    }
 
     uint32_t entry_flags = raw_analysis.flags | unicode_analysis.flags;
     std::string detected_ext = !raw_analysis.detected_extension.empty()
@@ -791,9 +804,9 @@ ArchiveInspectionResult InspectCentralDirectory(
     if (entry_flags != kThreatNone && out.findings.size() < kMaxFindings) {
       ArchiveEntryFinding finding;
       const std::string_view chosen_name =
-          (!unicode_extra_name.empty() && unicode_analysis.flags != kThreatNone &&
+          (!first_flagged_unicode_name.empty() &&
            raw_analysis.flags == kThreatNone)
-              ? unicode_extra_name
+              ? first_flagged_unicode_name
               : raw_name;
       finding.display_name = SanitizeEntryDisplayName(chosen_name);
       finding.detected_extension = std::move(detected_ext);
@@ -883,15 +896,27 @@ ArchiveInspectionResult InspectZipReader(RandomAccessReader* reader,
     return MakeCorruptResult(file_size, "tail_read_failed");
   }
 
-  // Collect all structurally plausible EOCD candidates (capped at 4) so a
-  // decoy EOCD smuggled inside a ZIP comment cannot shadow the real archive.
-  constexpr size_t kMaxEocdCandidates = 4u;
+  // Scan the entire bounded tail window and deduplicate structurally valid
+  // EOCD candidates by (cd_offset, cd_size, total_entries, is_zip64) so
+  // nested decoy EOCDs inside a ZIP comment cannot exhaust slots and shadow
+  // the real outer archive. If distinct valid EOCDs still exceed the cap, we
+  // still inspect the outermost (earliest) valid EOCD and never return kSafe.
+  constexpr size_t kMaxUniqueEocdCandidates = 8u;
   std::vector<ResolvedCentralDirectory> candidates;
+  bool eocd_candidate_overflow = false;
+  bool has_earliest_candidate = false;
+  ResolvedCentralDirectory earliest_candidate;
   std::string first_eocd_error;
   bool found_any_eocd = false;
 
+  auto same_cd_key = [](const ResolvedCentralDirectory& a,
+                        const ResolvedCentralDirectory& b) {
+    return a.cd_offset == b.cd_offset && a.cd_size == b.cd_size &&
+           a.total_entries == b.total_entries && a.is_zip64 == b.is_zip64;
+  };
+
   for (size_t pos = tail_len - static_cast<size_t>(kEocdMinSize) + 1u;
-       pos-- > 0 && candidates.size() < kMaxEocdCandidates;) {
+       pos-- > 0;) {
     const uint8_t* cand = tail.data() + pos;
     if (ReadLe32(cand) != kSigEocd) {
       continue;
@@ -914,12 +939,40 @@ ArchiveInspectionResult InspectZipReader(RandomAccessReader* reader,
         }
       }
       if (sig_ok) {
-        candidates.push_back(std::move(attempt));
+        bool duplicate = false;
+        for (const auto& existing : candidates) {
+          if (same_cd_key(existing, attempt)) {
+            duplicate = true;
+            break;
+          }
+        }
+        if (!duplicate) {
+          if (candidates.size() < kMaxUniqueEocdCandidates) {
+            candidates.push_back(std::move(attempt));
+          } else {
+            eocd_candidate_overflow = true;
+            earliest_candidate = std::move(attempt);
+            has_earliest_candidate = true;
+          }
+        }
       } else if (first_eocd_error.empty()) {
         first_eocd_error = "invalid_central_directory_signature";
       }
     } else if (first_eocd_error.empty()) {
       first_eocd_error = attempt.error;
+    }
+  }
+
+  if (has_earliest_candidate) {
+    bool already_in = false;
+    for (const auto& existing : candidates) {
+      if (same_cd_key(existing, earliest_candidate)) {
+        already_in = true;
+        break;
+      }
+    }
+    if (!already_in) {
+      candidates.push_back(std::move(earliest_candidate));
     }
   }
 
@@ -982,6 +1035,15 @@ ArchiveInspectionResult InspectZipReader(RandomAccessReader* reader,
     if (prefer_current) {
       best = std::move(current);
     }
+  }
+
+  if (has_valid && eocd_candidate_overflow) {
+    // Ambiguous polyglot archive with more distinct valid EOCDs than cap:
+    // never return kSafe even if all inspected candidates looked benign.
+    best.truncated_by_entry_limit = true;
+    best.threat_flags |= kThreatEntryLimitExceeded;
+    best.warnings.clear();
+    PopulateWarningsAndVerdict(&best);
   }
 
   return has_valid ? best : first_corrupt;
