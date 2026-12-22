@@ -4,12 +4,14 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
 #include "base/functional/bind.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/boring/accessibility/a11y_prefs.h"
 #include "components/boring/adblock/blocking_off_sites.h"
 #include "components/boring/adblock/custom_rules.h"
 #include "components/boring/core/boring_capabilities.h"
@@ -18,6 +20,7 @@
 #include "components/boring/folder_copy/folder_sync_crypto.h"
 #include "components/boring/folder_copy/folder_sync_service.h"
 #include "components/boring/performance/never_sleep_sites.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
@@ -46,6 +49,32 @@ constexpr char kSyncDisableMessage[] = "boringFolderSyncDisable";
 constexpr char kSyncSetAutoSyncMessage[] = "boringFolderSyncSetAutoSync";
 constexpr char kSyncChangedEvent[] = "boring-folder-sync-changed";
 
+constexpr char kReadingComfortGetStateMessage[] =
+    "boringReadingComfortGetState";
+constexpr char kReadingComfortApplyPresetMessage[] =
+    "boringReadingComfortApplyPreset";
+constexpr char kReadingComfortResetMessage[] = "boringReadingComfortReset";
+constexpr char kReadingComfortUpdateMessage[] = "boringReadingComfortUpdate";
+constexpr char kReadingComfortChangedEvent[] =
+    "boring-reading-comfort-changed";
+
+base::DictValue BuildPresetEntry(accessibility::ComfortPreset preset) {
+  const accessibility::A11yPrefs values =
+      accessibility::MakePresetPrefs(preset);
+  base::DictValue entry;
+  entry.Set("id", std::string(accessibility::PresetToString(preset)));
+  entry.Set("label", std::string(accessibility::PresetDisplayLabel(preset)));
+  entry.Set("description",
+            std::string(accessibility::PresetDescription(preset)));
+  entry.Set("defaultZoomPct", values.default_zoom_pct);
+  entry.Set("minFontSizePx", values.min_font_size_px);
+  entry.Set("alwaysShowFocusRing", values.always_show_focus_ring);
+  entry.Set("forceReducedMotion", values.force_reduced_motion);
+  entry.Set("highLegibilityFont", values.high_legibility_font);
+  entry.Set("underlineAllLinks", values.underline_all_links);
+  return entry;
+}
+
 }  // namespace
 
 void CleanseSecretBuffer(std::string* secret) {
@@ -57,6 +86,122 @@ void CleanseSecretBuffer(std::string* secret) {
   }
   secret->clear();
   secret->shrink_to_fit();
+}
+
+accessibility::A11yPrefs ReadAccessibilityPrefs(const PrefService* prefs) {
+  accessibility::A11yPrefs out;
+  if (!prefs) {
+    return out;
+  }
+  if (prefs->FindPreference(prefs::kBoringA11yDefaultZoomPct)) {
+    out.default_zoom_pct = prefs->GetInteger(prefs::kBoringA11yDefaultZoomPct);
+  }
+  if (prefs->FindPreference(prefs::kBoringA11yMinFontSizePx)) {
+    out.min_font_size_px = prefs->GetInteger(prefs::kBoringA11yMinFontSizePx);
+  }
+  if (prefs->FindPreference(prefs::kBoringA11yAlwaysShowFocusRing)) {
+    out.always_show_focus_ring =
+        prefs->GetBoolean(prefs::kBoringA11yAlwaysShowFocusRing);
+  }
+  if (prefs->FindPreference(prefs::kBoringA11yForceReducedMotion)) {
+    out.force_reduced_motion =
+        prefs->GetBoolean(prefs::kBoringA11yForceReducedMotion);
+  }
+  if (prefs->FindPreference(prefs::kBoringA11yHighLegibilityFont)) {
+    out.high_legibility_font =
+        prefs->GetBoolean(prefs::kBoringA11yHighLegibilityFont);
+  }
+  if (prefs->FindPreference(prefs::kBoringA11yUnderlineAllLinks)) {
+    out.underline_all_links =
+        prefs->GetBoolean(prefs::kBoringA11yUnderlineAllLinks);
+  }
+  return accessibility::SanitizeA11yPrefs(std::move(out));
+}
+
+void WriteAccessibilityPrefs(PrefService* prefs,
+                             const accessibility::A11yPrefs& values) {
+  if (!prefs) {
+    return;
+  }
+  const accessibility::A11yPrefs safe =
+      accessibility::SanitizeA11yPrefs(values);
+  if (prefs->FindPreference(prefs::kBoringA11yDefaultZoomPct) &&
+      prefs->GetInteger(prefs::kBoringA11yDefaultZoomPct) !=
+          safe.default_zoom_pct) {
+    prefs->SetInteger(prefs::kBoringA11yDefaultZoomPct, safe.default_zoom_pct);
+  }
+  if (prefs->FindPreference(prefs::kBoringA11yMinFontSizePx) &&
+      prefs->GetInteger(prefs::kBoringA11yMinFontSizePx) !=
+          safe.min_font_size_px) {
+    prefs->SetInteger(prefs::kBoringA11yMinFontSizePx, safe.min_font_size_px);
+  }
+  if (prefs->FindPreference(prefs::kBoringA11yAlwaysShowFocusRing) &&
+      prefs->GetBoolean(prefs::kBoringA11yAlwaysShowFocusRing) !=
+          safe.always_show_focus_ring) {
+    prefs->SetBoolean(prefs::kBoringA11yAlwaysShowFocusRing,
+                      safe.always_show_focus_ring);
+  }
+  if (prefs->FindPreference(prefs::kBoringA11yForceReducedMotion) &&
+      prefs->GetBoolean(prefs::kBoringA11yForceReducedMotion) !=
+          safe.force_reduced_motion) {
+    prefs->SetBoolean(prefs::kBoringA11yForceReducedMotion,
+                      safe.force_reduced_motion);
+  }
+  if (prefs->FindPreference(prefs::kBoringA11yHighLegibilityFont) &&
+      prefs->GetBoolean(prefs::kBoringA11yHighLegibilityFont) !=
+          safe.high_legibility_font) {
+    prefs->SetBoolean(prefs::kBoringA11yHighLegibilityFont,
+                      safe.high_legibility_font);
+  }
+  if (prefs->FindPreference(prefs::kBoringA11yUnderlineAllLinks) &&
+      prefs->GetBoolean(prefs::kBoringA11yUnderlineAllLinks) !=
+          safe.underline_all_links) {
+    prefs->SetBoolean(prefs::kBoringA11yUnderlineAllLinks,
+                      safe.underline_all_links);
+  }
+}
+
+base::DictValue BuildReadingComfortDict(const PrefService* prefs) {
+  const accessibility::A11yPrefs current = ReadAccessibilityPrefs(prefs);
+  const std::optional<accessibility::ComfortPreset> detected =
+      accessibility::DetectComfortPreset(current);
+
+  base::DictValue out;
+  if (detected.has_value()) {
+    out.Set("preset", std::string(accessibility::PresetToString(*detected)));
+    out.Set("presetLabel",
+            std::string(accessibility::PresetDisplayLabel(*detected)));
+    out.Set("presetDescription",
+            std::string(accessibility::PresetDescription(*detected)));
+  } else {
+    out.Set("preset", "custom");
+    out.Set("presetLabel", "Custom");
+    out.Set("presetDescription", "Custom reading comfort settings.");
+  }
+
+  out.Set("defaultZoomPct", current.default_zoom_pct);
+  out.Set("minFontSizePx", current.min_font_size_px);
+  out.Set("alwaysShowFocusRing", current.always_show_focus_ring);
+  out.Set("forceReducedMotion", current.force_reduced_motion);
+  out.Set("highLegibilityFont", current.high_legibility_font);
+  out.Set("underlineAllLinks", current.underline_all_links);
+  out.Set("minZoomPct", accessibility::kMinZoomPct);
+  out.Set("maxZoomPct", accessibility::kMaxZoomPct);
+  out.Set("minFontSizePxMin", accessibility::kMinFontSizePxMin);
+  out.Set("minFontSizePxMax", accessibility::kMinFontSizePxMax);
+  out.Set("hasActiveStylesheet",
+          !accessibility::GenerateA11yStylesheet(current).empty());
+
+  base::ListValue presets;
+  for (accessibility::ComfortPreset preset :
+       {accessibility::ComfortPreset::kStandard,
+        accessibility::ComfortPreset::kLargePrint,
+        accessibility::ComfortPreset::kCalmMotion,
+        accessibility::ComfortPreset::kHighContrastFocus}) {
+    presets.Append(BuildPresetEntry(preset));
+  }
+  out.Set("presets", std::move(presets));
+  return out;
 }
 
 folder_copy::FolderSyncService* EnsureFolderSyncService(
@@ -261,12 +406,45 @@ void SiteRulesHandler::RegisterMessages() {
       kSyncSetAutoSyncMessage,
       base::BindRepeating(&SiteRulesHandler::HandleFolderSyncSetAutoSync,
                           base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kReadingComfortGetStateMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleReadingComfortGetState,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kReadingComfortApplyPresetMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleReadingComfortApplyPreset,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kReadingComfortResetMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleReadingComfortReset,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kReadingComfortUpdateMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleReadingComfortUpdate,
+                          base::Unretained(this)));
 }
 
 void SiteRulesHandler::OnJavascriptAllowed() {
   content::BrowserContext* context =
       web_ui()->GetWebContents()->GetBrowserContext();
   PrefService* prefs = GetPrefs();
+  if (prefs) {
+    a11y_registrar_ = std::make_unique<PrefChangeRegistrar>();
+    a11y_registrar_->Init(prefs);
+    for (const char* pref : {prefs::kBoringA11yDefaultZoomPct,
+                             prefs::kBoringA11yMinFontSizePx,
+                             prefs::kBoringA11yAlwaysShowFocusRing,
+                             prefs::kBoringA11yForceReducedMotion,
+                             prefs::kBoringA11yHighLegibilityFont,
+                             prefs::kBoringA11yUnderlineAllLinks}) {
+      if (prefs->FindPreference(pref)) {
+        a11y_registrar_->Add(
+            pref,
+            base::BindRepeating(&SiteRulesHandler::OnReadingComfortChanged,
+                                base::Unretained(this)));
+      }
+    }
+  }
   if (folder_copy::FolderSyncService::GetForBrowserContext(context) ||
       (prefs && prefs->GetBoolean(prefs::kBoringFolderSyncEnabled))) {
     EnsureSyncSubscription();
@@ -274,6 +452,7 @@ void SiteRulesHandler::OnJavascriptAllowed() {
 }
 
 void SiteRulesHandler::OnJavascriptDisallowed() {
+  a11y_registrar_.reset();
   sync_subscription_ = {};
   sync_folder_picker_.reset();
   weak_factory_.InvalidateWeakPtrs();
@@ -348,6 +527,13 @@ void SiteRulesHandler::OnFolderSyncChanged() {
   MirrorFolderSyncMetadataToPrefs(GetPrefs(), GetFolderSync());
   if (IsJavascriptAllowed()) {
     FireWebUIListener(kSyncChangedEvent, GetFolderSyncStatusDict());
+  }
+}
+
+void SiteRulesHandler::OnReadingComfortChanged() {
+  if (IsJavascriptAllowed()) {
+    FireWebUIListener(kReadingComfortChangedEvent,
+                      BuildReadingComfortDict(GetPrefs()));
   }
 }
 
@@ -546,6 +732,83 @@ void SiteRulesHandler::HandleFolderSyncSetAutoSync(
     sync->SetAutoSyncEnabled(enabled);
   }
   ResolveJavascriptCallback(args[0], GetFolderSyncStatusDict());
+}
+
+// [callback id]
+void SiteRulesHandler::HandleReadingComfortGetState(
+    const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  ResolveJavascriptCallback(args[0], BuildReadingComfortDict(GetPrefs()));
+}
+
+// [callback id, preset id]
+void SiteRulesHandler::HandleReadingComfortApplyPreset(
+    const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  PrefService* prefs = GetPrefs();
+  if (prefs) {
+    if (const std::optional<accessibility::ComfortPreset> preset =
+            accessibility::PresetFromString(args[1].GetString())) {
+      accessibility::A11yPrefs current = ReadAccessibilityPrefs(prefs);
+      accessibility::ApplyPreset(&current, *preset);
+      WriteAccessibilityPrefs(prefs, current);
+    }
+  }
+  ResolveJavascriptCallback(args[0], BuildReadingComfortDict(prefs));
+}
+
+// [callback id]
+void SiteRulesHandler::HandleReadingComfortReset(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  PrefService* prefs = GetPrefs();
+  if (prefs) {
+    accessibility::A11yPrefs current = ReadAccessibilityPrefs(prefs);
+    accessibility::ResetToStandard(&current);
+    WriteAccessibilityPrefs(prefs, current);
+  }
+  ResolveJavascriptCallback(args[0], BuildReadingComfortDict(prefs));
+}
+
+// [callback id, updates dict]
+void SiteRulesHandler::HandleReadingComfortUpdate(const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_dict()) {
+    return;
+  }
+  AllowJavascript();
+  PrefService* prefs = GetPrefs();
+  if (prefs) {
+    const base::DictValue& updates = args[1].GetDict();
+    accessibility::A11yPrefs current = ReadAccessibilityPrefs(prefs);
+    if (std::optional<int> zoom = updates.FindInt("defaultZoomPct")) {
+      current.default_zoom_pct = accessibility::ClampZoomPct(*zoom);
+    }
+    if (std::optional<int> min_font = updates.FindInt("minFontSizePx")) {
+      current.min_font_size_px = accessibility::ClampMinFontSizePx(*min_font);
+    }
+    if (std::optional<bool> focus = updates.FindBool("alwaysShowFocusRing")) {
+      current.always_show_focus_ring = *focus;
+    }
+    if (std::optional<bool> motion = updates.FindBool("forceReducedMotion")) {
+      current.force_reduced_motion = *motion;
+    }
+    if (std::optional<bool> legible = updates.FindBool("highLegibilityFont")) {
+      current.high_legibility_font = *legible;
+    }
+    if (std::optional<bool> links = updates.FindBool("underlineAllLinks")) {
+      current.underline_all_links = *links;
+    }
+    WriteAccessibilityPrefs(prefs, current);
+  }
+  ResolveJavascriptCallback(args[0], BuildReadingComfortDict(prefs));
 }
 
 void SiteRulesHandler::OnSyncActionDone(std::string callback_id,

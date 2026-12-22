@@ -12,6 +12,7 @@
 #include "base/values.h"
 #include "content/public/browser/web_ui_message_handler.h"
 
+class PrefChangeRegistrar;
 class PrefService;
 
 namespace content {
@@ -19,6 +20,10 @@ class BrowserContext;
 }
 
 namespace boring {
+
+namespace accessibility {
+struct A11yPrefs;
+}  // namespace accessibility
 
 namespace folder_copy {
 class FolderPicker;
@@ -53,9 +58,24 @@ base::DictValue BuildFolderSyncStatusDict(
 // Overwrites and clears a temporary secret string buffer with OPENSSL_cleanse.
 void CleanseSecretBuffer(std::string* secret);
 
+// Reads and sanitizes global reading comfort & accessibility preferences from
+// `prefs` (falling back to Standard defaults when `prefs` is null).
+accessibility::A11yPrefs ReadAccessibilityPrefs(const PrefService* prefs);
+
+// Sanitizes and writes global reading comfort & accessibility preferences to
+// `prefs`.
+void WriteAccessibilityPrefs(PrefService* prefs,
+                             const accessibility::A11yPrefs& values);
+
+// Builds the plain-language WebUI state dictionary for Reading comfort &
+// accessibility (active preset, clamped zoom & min font size, individual
+// comfort switches, bounds, and preset catalog). Zero network calls.
+base::DictValue BuildReadingComfortDict(const PrefService* prefs);
+
 // Answers the rows we add to Chromium's own site details page
-// (chrome://settings/content/siteDetails?site=...) and exposes encrypted
-// BYO-folder sync actions to Settings WebUI surfaces:
+// (chrome://settings/content/siteDetails?site=...), exposes encrypted
+// BYO-folder sync actions, and exposes Reading comfort & accessibility
+// preset controls to Settings WebUI surfaces:
 //
 //   boringGetSiteRules(origin) -> {site, blockingOff, neverSleep}
 //       `site` is empty when the origin is not a web page, and then the
@@ -71,6 +91,11 @@ void CleanseSecretBuffer(std::string* secret);
 //   boringFolderSyncLock() -> FolderSyncStatusDict
 //   boringFolderSyncDisable() -> FolderSyncStatusDict
 //   boringFolderSyncSetAutoSync(enabled) -> FolderSyncStatusDict
+//
+//   boringReadingComfortGetState() -> ReadingComfortDict
+//   boringReadingComfortApplyPreset(preset) -> ReadingComfortDict
+//   boringReadingComfortReset() -> ReadingComfortDict
+//   boringReadingComfortUpdate(updatesDict) -> ReadingComfortDict
 class SiteRulesHandler : public content::WebUIMessageHandler {
  public:
   SiteRulesHandler();
@@ -98,15 +123,22 @@ class SiteRulesHandler : public content::WebUIMessageHandler {
   void HandleFolderSyncDisable(const base::ListValue& args);
   void HandleFolderSyncSetAutoSync(const base::ListValue& args);
 
+  void HandleReadingComfortGetState(const base::ListValue& args);
+  void HandleReadingComfortApplyPreset(const base::ListValue& args);
+  void HandleReadingComfortReset(const base::ListValue& args);
+  void HandleReadingComfortUpdate(const base::ListValue& args);
+
   PrefService* GetPrefs();
   folder_copy::FolderSyncService* GetFolderSync();
   void EnsureSyncSubscription();
   base::DictValue GetFolderSyncStatusDict();
   void OnFolderSyncChanged();
+  void OnReadingComfortChanged();
   void OnSyncFolderPicked(std::string callback_id, const base::FilePath& dir);
   void OnSyncActionDone(std::string callback_id,
                         folder_copy::SyncStatus status);
 
+  std::unique_ptr<PrefChangeRegistrar> a11y_registrar_;
   std::unique_ptr<folder_copy::FolderPicker> sync_folder_picker_;
   base::CallbackListSubscription sync_subscription_;
   base::WeakPtrFactory<SiteRulesHandler> weak_factory_{this};

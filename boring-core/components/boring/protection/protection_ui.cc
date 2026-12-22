@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,6 +22,7 @@
 #include "base/values.h"
 #include "chrome/browser/extensions/extension_uninstall_dialog.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/boring/accessibility/a11y_prefs.h"
 #include "components/boring/adblock/adblock_service.h"
 #include "components/boring/adblock/blocking_off_sites.h"
 #include "components/boring/adblock/custom_rules.h"
@@ -248,6 +250,46 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .sync-wipe { margin: 12px 0 0; }
   .sync-wipe p { margin: 0; color: var(--ink); font-size: 13px; }
   #folder-sync-line { overflow-wrap: anywhere; }
+  .comfort-card { margin: 8px 0 16px; padding: 16px; border-radius: 10px;
+                  border: 1px solid var(--line); background: var(--glass-soft); }
+  .comfort-card-head { display: flex; flex-wrap: wrap; align-items: center;
+                       justify-content: space-between; gap: 10px; }
+  .comfort-card-head strong { font-size: 13px; font-weight: 600; }
+  .comfort-meta { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+  .comfort-meta:empty { margin: 0; }
+  .comfort-presets { display: grid;
+                     grid-template-columns: repeat(2, minmax(0, 1fr));
+                     gap: 10px; margin-top: 12px; }
+  .comfort-preset-btn { text-align: left; display: flex;
+                        flex-direction: column; gap: 3px;
+                        padding: 10px 12px; min-height: 44px;
+                        border-radius: 8px; border: 1px solid var(--line);
+                        background: var(--paper); color: var(--ink);
+                        cursor: pointer; font-family: inherit;
+                        transition: background-color 150ms ease-out,
+                                    border-color 150ms ease-out,
+                                    transform 150ms ease-out; }
+  .comfort-preset-btn strong { font-size: 13px; font-weight: 600; }
+  .comfort-preset-sub { font-size: 12px; color: var(--muted); line-height: 1.4; }
+  .comfort-preset-btn[aria-pressed="true"] { border-color: var(--accent);
+                                             background: var(--soft); }
+  .comfort-preset-btn:active { transform: scale(0.98); }
+  @media (hover: hover) {
+    .comfort-preset-btn:hover { background: var(--soft); }
+  }
+  .comfort-actions { display: flex; flex-wrap: wrap; align-items: center;
+                     justify-content: space-between; gap: 12px;
+                     margin-top: 12px; }
+  .comfort-range-wrap { display: flex; align-items: center; gap: 12px;
+                        flex: none; }
+  .comfort-range { width: 150px; accent-color: var(--accent); cursor: pointer; }
+  .comfort-readout { min-width: 64px; text-align: right; font-size: 13px;
+                     font-weight: 600; font-variant-numeric: tabular-nums; }
+  #reading-comfort-box .setting-row { cursor: auto; }
+  #reading-comfort-box label.setting-row { cursor: pointer; }
+  @media (max-width: 540px) {
+    .comfort-presets { grid-template-columns: 1fr; }
+  }
   .conn-host { font-weight: 400; color: var(--muted); font-size: 12px;
                margin-inline-start: 8px; overflow-wrap: anywhere; }
   .conn-note { font-weight: 550; }
@@ -362,8 +404,9 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
              clip-path: inset(50%); white-space: nowrap; }
   @media (prefers-reduced-motion: reduce) {
     .switch, .switch::before { transition: none; }
-    .primary, .secondary, .text-button { transition: none; }
-    .primary:active, .secondary:active, .text-button:active { transform: none; }
+    .primary, .secondary, .text-button, .comfort-preset-btn { transition: none; }
+    .primary:active, .secondary:active, .text-button:active,
+    .comfort-preset-btn:active { transform: none; }
     .state-value, .site-list li, .problem-list li { animation: none; }
   }
   @media (prefers-reduced-transparency: reduce),
@@ -387,7 +430,8 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   }
   @media (forced-colors: active) {
     .page, button, input, select, textarea { border: 1px solid ButtonText; }
-    .primary { background: Highlight; color: HighlightText; }
+    .primary, .comfort-preset-btn[aria-pressed="true"] {
+      background: Highlight; color: HighlightText; }
     .switch { appearance: auto; width: auto; height: auto; }
     .switch::before { display: none; }
   }
@@ -604,6 +648,12 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     <p>Add a site from the shield in the toolbar.</p>
     <ul class="site-list" id="never-sleep" aria-label="Sites that never sleep"></ul>
   </div>
+
+  <h2 class="section" id="reading-comfort-title">Reading comfort</h2>
+  <p class="muted">Adjust default text size, motion, and keyboard focus for
+  easier reading. Pick a preset or tune individual settings below.</p>
+  <div id="reading-comfort-box" role="region"
+      aria-labelledby="reading-comfort-title"></div>
 
   <div id="status" class="sr-only" role="status"></div>
 </div>
@@ -1759,6 +1809,318 @@ function showNeverSleep(sites) {
   });
 }
 
+// Reading comfort & accessibility presets and controls. Built once and updated
+// in place so keyboard focus and pointer drag never reset on pref updates.
+var DEFAULT_COMFORT_PRESETS = [
+  {
+    id: 'standard',
+    label: 'Standard',
+    description: 'Default zoom, font size, motion, and page styling.',
+  },
+  {
+    id: 'large_print',
+    label: 'Large Print',
+    description: '125% zoom, 16px minimum text size, always-visible focus ' +
+        'rings, and underlined links.',
+  },
+  {
+    id: 'calm_motion',
+    label: 'Calm Motion',
+    description: 'Reduces page animations and keeps keyboard focus rings ' +
+        'clearly visible.',
+  },
+  {
+    id: 'high_contrast_focus',
+    label: 'High-Contrast Focus',
+    description: '125% zoom, high-visibility focus rings, underlined links, ' +
+        'and reduced motion.',
+  },
+];
+
+function clampComfortInt(value, minVal, maxVal, fallback) {
+  var n = Math.round(Number(value));
+  if (!isFinite(n)) { return fallback; }
+  if (n < minVal) { return minVal; }
+  if (n > maxVal) { return maxVal; }
+  return n;
+}
+
+function formatMinFontSize(px) {
+  return px <= 0 ? 'Off (0 px)' : px + ' px';
+}
+
+function buildComfortSwitchRow(id, titleText, descText, message, onSay, offSay) {
+  var label = document.createElement('label');
+  label.className = 'setting-row';
+  label.id = id + '-row';
+  label.htmlFor = id;
+  var text = document.createElement('span');
+  var strong = document.createElement('strong');
+  strong.textContent = titleText;
+  var p = document.createElement('p');
+  p.textContent = descText;
+  text.append(strong, p);
+  var check = document.createElement('input');
+  check.type = 'checkbox';
+  check.className = 'switch';
+  check.id = id;
+  check.addEventListener('change', function(e) {
+    chrome.send(message, [e.target.checked]);
+    say(e.target.checked ? onSay : offSay);
+  });
+  label.append(text, check);
+  return label;
+}
+
+function buildReadingComfort(box, presets) {
+  var catalog = (presets && presets.length) ? presets : DEFAULT_COMFORT_PRESETS;
+
+  var card = document.createElement('div');
+  card.id = 'reading-comfort-card';
+  card.className = 'comfort-card';
+
+  var head = document.createElement('div');
+  head.className = 'comfort-card-head';
+  var cardTitle = document.createElement('strong');
+  cardTitle.id = 'reading-comfort-card-title';
+  cardTitle.textContent = 'Comfort preset';
+  var badge = document.createElement('span');
+  badge.id = 'reading-comfort-badge';
+  badge.className = 'state-value';
+  badge.textContent = 'Standard';
+  head.append(cardTitle, badge);
+
+  var desc = document.createElement('p');
+  desc.id = 'reading-comfort-desc';
+  desc.className = 'comfort-meta';
+
+  var presetGrid = document.createElement('div');
+  presetGrid.id = 'reading-comfort-presets';
+  presetGrid.className = 'comfort-presets';
+  presetGrid.setAttribute('role', 'group');
+  presetGrid.setAttribute('aria-label', 'Reading comfort presets');
+
+  catalog.forEach(function(item) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'comfort-preset-btn';
+    btn.id = 'comfort-preset-' + item.id;
+    btn.dataset.preset = item.id;
+    btn.setAttribute('aria-pressed', 'false');
+    var name = document.createElement('strong');
+    name.id = 'comfort-preset-label-' + item.id;
+    name.textContent = item.label;
+    var sub = document.createElement('span');
+    sub.id = 'comfort-preset-desc-' + item.id;
+    sub.className = 'comfort-preset-sub';
+    sub.textContent = item.description;
+    btn.append(name, sub);
+    btn.addEventListener('click', function() {
+      chrome.send('applyReadingComfortPreset', [item.id]);
+      say(item.label + ' reading comfort preset selected.');
+    });
+    presetGrid.append(btn);
+  });
+
+  var actions = document.createElement('div');
+  actions.className = 'comfort-actions';
+  var statusLine = document.createElement('p');
+  statusLine.id = 'reading-comfort-status';
+  statusLine.className = 'comfort-meta';
+  statusLine.setAttribute('role', 'status');
+  var resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.id = 'reading-comfort-reset';
+  resetBtn.className = 'text-button app-remove';
+  resetBtn.textContent = 'Reset to standard';
+  resetBtn.addEventListener('click', function() {
+    chrome.send('resetReadingComfort', []);
+    say('Reading comfort reset to Standard.');
+  });
+  actions.append(statusLine, resetBtn);
+
+  card.append(head, desc, presetGrid, actions);
+
+  var zoomRow = document.createElement('div');
+  zoomRow.className = 'setting-row';
+  zoomRow.id = 'reading-comfort-zoom-row';
+  var zoomText = document.createElement('span');
+  var zoomLabel = document.createElement('label');
+  zoomLabel.htmlFor = 'reading-comfort-zoom';
+  var zoomStrong = document.createElement('strong');
+  zoomStrong.textContent = 'Default page zoom';
+  zoomLabel.append(zoomStrong);
+  var zoomHelp = document.createElement('p');
+  zoomHelp.id = 'reading-comfort-zoom-desc';
+  zoomHelp.textContent = 'Zoom applied to web pages without a site-specific ' +
+      'override (50% to 300%).';
+  zoomText.append(zoomLabel, zoomHelp);
+  var zoomWrap = document.createElement('span');
+  zoomWrap.className = 'comfort-range-wrap';
+  var zoomInput = document.createElement('input');
+  zoomInput.type = 'range';
+  zoomInput.id = 'reading-comfort-zoom';
+  zoomInput.className = 'comfort-range';
+  zoomInput.setAttribute('min', '50');
+  zoomInput.setAttribute('max', '300');
+  zoomInput.setAttribute('step', '5');
+  zoomInput.value = '100';
+  zoomInput.setAttribute('aria-describedby', 'reading-comfort-zoom-desc');
+  var zoomVal = document.createElement('span');
+  zoomVal.id = 'reading-comfort-zoom-value';
+  zoomVal.className = 'comfort-readout';
+  zoomVal.textContent = '100%';
+  zoomInput.addEventListener('input', function(e) {
+    var clamped = clampComfortInt(e.target.value, 50, 300, 100);
+    zoomVal.textContent = clamped + '%';
+  });
+  zoomInput.addEventListener('change', function(e) {
+    var clamped = clampComfortInt(e.target.value, 50, 300, 100);
+    e.target.value = String(clamped);
+    zoomVal.textContent = clamped + '%';
+    chrome.send('setReadingComfortZoom', [clamped]);
+    say('Default page zoom set to ' + clamped + '%.');
+  });
+  zoomWrap.append(zoomInput, zoomVal);
+  zoomRow.append(zoomText, zoomWrap);
+
+  var fontRow = document.createElement('div');
+  fontRow.className = 'setting-row';
+  fontRow.id = 'reading-comfort-min-font-row';
+  var fontText = document.createElement('span');
+  var fontLabel = document.createElement('label');
+  fontLabel.htmlFor = 'reading-comfort-min-font';
+  var fontStrong = document.createElement('strong');
+  fontStrong.textContent = 'Minimum font size';
+  fontLabel.append(fontStrong);
+  var fontHelp = document.createElement('p');
+  fontHelp.id = 'reading-comfort-min-font-desc';
+  fontHelp.textContent = 'Smallest body text size allowed on web pages ' +
+      '(0 px to 24 px). Set to 0 px to keep each site as designed.';
+  fontText.append(fontLabel, fontHelp);
+  var fontWrap = document.createElement('span');
+  fontWrap.className = 'comfort-range-wrap';
+  var fontInput = document.createElement('input');
+  fontInput.type = 'range';
+  fontInput.id = 'reading-comfort-min-font';
+  fontInput.className = 'comfort-range';
+  fontInput.setAttribute('min', '0');
+  fontInput.setAttribute('max', '24');
+  fontInput.setAttribute('step', '1');
+  fontInput.value = '0';
+  fontInput.setAttribute('aria-describedby', 'reading-comfort-min-font-desc');
+  var fontVal = document.createElement('span');
+  fontVal.id = 'reading-comfort-min-font-value';
+  fontVal.className = 'comfort-readout';
+  fontVal.textContent = 'Off (0 px)';
+  fontInput.addEventListener('input', function(e) {
+    var clamped = clampComfortInt(e.target.value, 0, 24, 0);
+    fontVal.textContent = formatMinFontSize(clamped);
+  });
+  fontInput.addEventListener('change', function(e) {
+    var clamped = clampComfortInt(e.target.value, 0, 24, 0);
+    e.target.value = String(clamped);
+    fontVal.textContent = formatMinFontSize(clamped);
+    chrome.send('setReadingComfortMinFontSize', [clamped]);
+    say(clamped === 0 ? 'Minimum font size off.'
+                      : 'Minimum font size set to ' + clamped + ' px.');
+  });
+  fontWrap.append(fontInput, fontVal);
+  fontRow.append(fontText, fontWrap);
+
+  var focusRow = buildComfortSwitchRow(
+      'reading-comfort-focus-ring',
+      'Always show focus ring',
+      'Draws a clear high-visibility outline around the link, button, or ' +
+          'field that has keyboard focus.',
+      'setReadingComfortFocusRing',
+      'Always show focus ring on.',
+      'Always show focus ring off.');
+  var motionRow = buildComfortSwitchRow(
+      'reading-comfort-reduce-motion',
+      'Reduce motion',
+      'Turns down page animations, transitions, and smooth scrolling.',
+      'setReadingComfortReduceMotion',
+      'Reduce motion on.',
+      'Reduce motion off.');
+  var linksRow = buildComfortSwitchRow(
+      'reading-comfort-underline-links',
+      'Underline links',
+      'Underlines links on pages so they stand out without relying on color ' +
+          'alone.',
+      'setReadingComfortUnderlineLinks',
+      'Underline links on.',
+      'Underline links off.');
+  var fontLegibleRow = buildComfortSwitchRow(
+      'reading-comfort-legible-font',
+      'High-legibility font',
+      'Uses an open sans-serif font stack with slightly wider spacing for ' +
+          'body text.',
+      'setReadingComfortLegibleFont',
+      'High-legibility font on.',
+      'High-legibility font off.');
+
+  box.append(card, zoomRow, fontRow, focusRow, motionRow, linksRow,
+             fontLegibleRow);
+}
+
+function showReadingComfort(c) {
+  if (!c) { return; }
+  var box = el('reading-comfort-box');
+  if (!box) { return; }
+  if (!box.firstChild) { buildReadingComfort(box, c.presets); }
+
+  var activePreset = c.preset || 'standard';
+  var minZoom = clampComfortInt(
+      c.minZoomPct !== undefined ? c.minZoomPct : 50, 50, 300, 50);
+  var maxZoom = clampComfortInt(
+      c.maxZoomPct !== undefined ? c.maxZoomPct : 300, 50, 300, 300);
+  var minFontLow = clampComfortInt(
+      c.minFontSizePxMin !== undefined ? c.minFontSizePxMin : 0, 0, 24, 0);
+  var minFontHigh = clampComfortInt(
+      c.minFontSizePxMax !== undefined ? c.minFontSizePxMax : 24, 0, 24, 24);
+  var zoom = clampComfortInt(c.defaultZoomPct, minZoom, maxZoom, 100);
+  var minFont = clampComfortInt(c.minFontSizePx, minFontLow, minFontHigh, 0);
+
+  el('reading-comfort-badge').textContent = c.presetLabel || 'Standard';
+  el('reading-comfort-desc').textContent = c.presetDescription || '';
+
+  var presets = (c.presets && c.presets.length) ? c.presets
+                                                : DEFAULT_COMFORT_PRESETS;
+  presets.forEach(function(item) {
+    var btn = el('comfort-preset-' + item.id);
+    if (!btn) { return; }
+    var selected = item.id === activePreset;
+    btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    var nameEl = el('comfort-preset-label-' + item.id);
+    if (nameEl && item.label) { nameEl.textContent = item.label; }
+    var subEl = el('comfort-preset-desc-' + item.id);
+    if (subEl && item.description) { subEl.textContent = item.description; }
+  });
+
+  var zoomInput = el('reading-comfort-zoom');
+  zoomInput.setAttribute('min', String(minZoom));
+  zoomInput.setAttribute('max', String(maxZoom));
+  zoomInput.value = String(zoom);
+  el('reading-comfort-zoom-value').textContent = zoom + '%';
+
+  var fontInput = el('reading-comfort-min-font');
+  fontInput.setAttribute('min', String(minFontLow));
+  fontInput.setAttribute('max', String(minFontHigh));
+  fontInput.value = String(minFont);
+  el('reading-comfort-min-font-value').textContent = formatMinFontSize(minFont);
+
+  el('reading-comfort-focus-ring').checked = !!c.alwaysShowFocusRing;
+  el('reading-comfort-reduce-motion').checked = !!c.forceReducedMotion;
+  el('reading-comfort-underline-links').checked = !!c.underlineAllLinks;
+  el('reading-comfort-legible-font').checked = !!c.highLegibilityFont;
+
+  var resetBtn = el('reading-comfort-reset');
+  resetBtn.disabled = activePreset === 'standard';
+  el('reading-comfort-status').textContent =
+      c.hasActiveStylesheet ? 'Page comfort stylesheet active.' : '';
+}
+
 var pollTimer = null;
 
 function load(s) {
@@ -1787,6 +2149,9 @@ function load(s) {
   }
   showMemory(s.memory);
   showNeverSleep(s.neverSleep);
+  if (s.readingComfort) {
+    showReadingComfort(s.readingComfort);
+  }
 
   el('stop-takeovers').checked = s.stopTakeovers;
   el('warn-scam-tricks').checked = s.warnScamTricks;
@@ -1942,6 +2307,7 @@ window.showRegional = showRegional;
 window.showOffSites = showOffSites;
 window.showWebStore = showWebStore;
 window.showFolderSync = showFolderSync;
+window.showReadingComfort = showReadingComfort;
 chrome.send('getProtection');
 )SCRIPT";
 
@@ -2189,6 +2555,50 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         base::BindRepeating(
             &ProtectionMessageHandler::HandleSetFolderSyncAutoSync,
             base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "getReadingComfort",
+        base::BindRepeating(&ProtectionMessageHandler::HandleGetReadingComfort,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "applyReadingComfortPreset",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleApplyReadingComfortPreset,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "resetReadingComfort",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleResetReadingComfort,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "setReadingComfortZoom",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleSetReadingComfortZoom,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "setReadingComfortMinFontSize",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleSetReadingComfortMinFontSize,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "setReadingComfortFocusRing",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleSetReadingComfortFocusRing,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "setReadingComfortReduceMotion",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleSetReadingComfortReduceMotion,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "setReadingComfortLegibleFont",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleSetReadingComfortLegibleFont,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "setReadingComfortUnderlineLinks",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleSetReadingComfortUnderlineLinks,
+            base::Unretained(this)));
   }
 
   // The list of sites can change from the shield while this page is
@@ -2233,6 +2643,19 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         registrar_.Add(
             pref, base::BindRepeating(&ProtectionMessageHandler::SendFolderSync,
                                       base::Unretained(this)));
+      }
+    }
+    for (const char* pref : {prefs::kBoringA11yDefaultZoomPct,
+                             prefs::kBoringA11yMinFontSizePx,
+                             prefs::kBoringA11yAlwaysShowFocusRing,
+                             prefs::kBoringA11yForceReducedMotion,
+                             prefs::kBoringA11yHighLegibilityFont,
+                             prefs::kBoringA11yUnderlineAllLinks}) {
+      if (prefs->FindPreference(pref)) {
+        registrar_.Add(
+            pref,
+            base::BindRepeating(&ProtectionMessageHandler::SendReadingComfort,
+                                base::Unretained(this)));
       }
     }
     if (extensions::ExtensionRegistry* registry = GetExtensionRegistry()) {
@@ -3319,6 +3742,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
                                  : std::string());
     out.Set("memory", MemoryDict());
     out.Set("neverSleep", NeverSleepSites());
+    out.Set("readingComfort", ReadingComfortValue());
     AllowJavascript();
     web_ui()->CallJavascriptFunctionUnsafe("loadProtection", out);
     LoadRegionalIndex();
@@ -3521,6 +3945,103 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     // The pref observer repaints; this covers a request that changed
     // nothing.
     SendNeverSleep();
+  }
+
+  base::DictValue ReadingComfortValue() {
+    return BuildReadingComfortDict(GetPrefs());
+  }
+
+  void SendReadingComfort() {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showReadingComfort",
+                                             ReadingComfortValue());
+    }
+  }
+
+  void HandleGetReadingComfort(const base::ListValue& args) {
+    AllowJavascript();
+    SendReadingComfort();
+  }
+
+  void HandleApplyReadingComfortPreset(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs && args.size() == 1 && args[0].is_string()) {
+      if (const std::optional<accessibility::ComfortPreset> preset =
+              accessibility::PresetFromString(args[0].GetString())) {
+        accessibility::A11yPrefs current = ReadAccessibilityPrefs(prefs);
+        accessibility::ApplyPreset(&current, *preset);
+        WriteAccessibilityPrefs(prefs, current);
+      }
+    }
+    SendReadingComfort();
+  }
+
+  void HandleResetReadingComfort(const base::ListValue& args) {
+    if (PrefService* prefs = GetPrefs()) {
+      accessibility::A11yPrefs current = ReadAccessibilityPrefs(prefs);
+      accessibility::ResetToStandard(&current);
+      WriteAccessibilityPrefs(prefs, current);
+    }
+    SendReadingComfort();
+  }
+
+  void HandleSetReadingComfortZoom(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs && args.size() == 1 && args[0].is_int() &&
+        prefs->FindPreference(prefs::kBoringA11yDefaultZoomPct)) {
+      prefs->SetInteger(prefs::kBoringA11yDefaultZoomPct,
+                        accessibility::ClampZoomPct(args[0].GetInt()));
+    }
+    SendReadingComfort();
+  }
+
+  void HandleSetReadingComfortMinFontSize(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs && args.size() == 1 && args[0].is_int() &&
+        prefs->FindPreference(prefs::kBoringA11yMinFontSizePx)) {
+      prefs->SetInteger(prefs::kBoringA11yMinFontSizePx,
+                        accessibility::ClampMinFontSizePx(args[0].GetInt()));
+    }
+    SendReadingComfort();
+  }
+
+  void HandleSetReadingComfortFocusRing(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs && args.size() == 1 && args[0].is_bool() &&
+        prefs->FindPreference(prefs::kBoringA11yAlwaysShowFocusRing)) {
+      prefs->SetBoolean(prefs::kBoringA11yAlwaysShowFocusRing,
+                        args[0].GetBool());
+    }
+    SendReadingComfort();
+  }
+
+  void HandleSetReadingComfortReduceMotion(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs && args.size() == 1 && args[0].is_bool() &&
+        prefs->FindPreference(prefs::kBoringA11yForceReducedMotion)) {
+      prefs->SetBoolean(prefs::kBoringA11yForceReducedMotion,
+                        args[0].GetBool());
+    }
+    SendReadingComfort();
+  }
+
+  void HandleSetReadingComfortLegibleFont(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs && args.size() == 1 && args[0].is_bool() &&
+        prefs->FindPreference(prefs::kBoringA11yHighLegibilityFont)) {
+      prefs->SetBoolean(prefs::kBoringA11yHighLegibilityFont,
+                        args[0].GetBool());
+    }
+    SendReadingComfort();
+  }
+
+  void HandleSetReadingComfortUnderlineLinks(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs && args.size() == 1 && args[0].is_bool() &&
+        prefs->FindPreference(prefs::kBoringA11yUnderlineAllLinks)) {
+      prefs->SetBoolean(prefs::kBoringA11yUnderlineAllLinks, args[0].GetBool());
+    }
+    SendReadingComfort();
   }
 
   PrefChangeRegistrar registrar_;

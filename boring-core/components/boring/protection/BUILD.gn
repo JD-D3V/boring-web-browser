@@ -15,6 +15,10 @@ static_library("protection") {
     "site_rules_handler.cc",
     "site_rules_handler.h",
   ]
+  public_deps = [
+    "//components/boring/accessibility",
+    "//components/boring/session_guard",
+  ]
   deps = [
     "//base",
     "//chrome/browser/extensions",

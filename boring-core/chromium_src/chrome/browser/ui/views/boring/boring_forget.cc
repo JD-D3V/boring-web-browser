@@ -21,6 +21,8 @@
 #include "base/scoped_observation.h"
 #include "base/supports_user_data.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/task_traits.h"
+#include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/uuid.h"
@@ -43,6 +45,7 @@
 #include "components/boring/passport/registry_answers.h"
 #include "components/boring/scam/lookalike_blocking_page.h"
 #include "components/boring/scam/scam_service.h"
+#include "components/boring/session_guard/session_recovery_store.h"
 #include "components/constrained_window/constrained_window_views.h"
 #include "components/content_settings/core/browser/content_settings_info.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
@@ -300,6 +303,42 @@ void DeleteSavedTabs(Profile* profile, base::OnceCallback<void(bool)> done) {
   }
 }
 
+// Unconditionally zero-overwrites and deletes Boring's rolling crash-safe
+// session backup files (boring_session_backup.json, .prev.json, .corrupt.bak,
+// crash-state marker, and any orphaned temp files) on a blocking worker thread.
+bool PurgeSessionRecoveryBackupsOnWorker(base::FilePath profile_path) {
+  const std::string profile_dir_utf8 = profile_path.AsUTF8Unsafe();
+  if (profile_dir_utf8.empty()) {
+    return false;
+  }
+  boring::session_guard::SessionRecoveryStore store(profile_dir_utf8);
+  const boring::session_guard::PurgeResult result =
+      store.PurgeForForgetSession();
+  if (!result.ok) {
+    LOG(ERROR) << "boring_forget: failed to purge session recovery backups ("
+               << result.failed_paths.size() << " failed)";
+  }
+  return result.ok;
+}
+
+void PurgeSessionRecoveryBackups(Profile* profile,
+                                 base::OnceCallback<void(bool)> done) {
+  const base::FilePath profile_path = profile->GetPath();
+  if (profile_path.empty()) {
+    std::move(done).Run(true);
+    return;
+  }
+  const bool posted = base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+       base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+      base::BindOnce(&PurgeSessionRecoveryBackupsOnWorker, profile_path),
+      std::move(done));
+  if (!posted) {
+    LOG(ERROR) << "boring_forget: could not schedule session backup purge";
+  }
+}
+
 // On the profile while a SessionJob runs for it: its address is the key.
 const int kSessionJobKey = 0;
 
@@ -392,9 +431,17 @@ class SessionJob {
     delete_timer_.Start(FROM_HERE, kDeleteTimeout,
                         base::BindOnce(&SessionJob::OnSavedTabsDeleted,
                                        base::Unretained(this), false));
-    DeleteSavedTabs(profile_,
-                    base::BindOnce(&SessionJob::OnSavedTabsDeleted,
-                                   delete_weak_factory_.GetWeakPtr()));
+    const auto all_done = base::BarrierCallback<bool>(
+        2, base::BindOnce(
+               [](base::WeakPtr<SessionJob> job, std::vector<bool> results) {
+                 if (job) {
+                   job->OnSavedTabsDeleted(
+                       std::ranges::find(results, false) == results.end());
+                 }
+               },
+               delete_weak_factory_.GetWeakPtr()));
+    DeleteSavedTabs(profile_, all_done);
+    PurgeSessionRecoveryBackups(profile_, all_done);
   }
 
   void OnSavedTabsDeleted(bool deleted) {

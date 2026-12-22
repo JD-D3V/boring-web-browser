@@ -205,6 +205,21 @@ inline constexpr char kAppearanceGradientColors[] =
 inline constexpr char kAppearanceGradientColorsDefault[] =
     "#38bdf8,#f472b6,#fbbf24";
 
+// Reading comfort & accessibility preferences (components/boring/accessibility/
+// a11y_prefs.{h,cc}). Per profile, non-secret, and never synced.
+inline constexpr char kBoringA11yDefaultZoomPct[] =
+    "boring.accessibility.default_zoom_pct";
+inline constexpr char kBoringA11yMinFontSizePx[] =
+    "boring.accessibility.min_font_size_px";
+inline constexpr char kBoringA11yAlwaysShowFocusRing[] =
+    "boring.accessibility.always_show_focus_ring";
+inline constexpr char kBoringA11yForceReducedMotion[] =
+    "boring.accessibility.force_reduced_motion";
+inline constexpr char kBoringA11yHighLegibilityFont[] =
+    "boring.accessibility.high_legibility_font";
+inline constexpr char kBoringA11yUnderlineAllLinks[] =
+    "boring.accessibility.underline_all_links";
+
 }  // namespace prefs
 
 void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);

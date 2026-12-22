@@ -144,6 +144,13 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
                                prefs::kAppearanceGradientColorsDefault);
   // No sync flag: the migration ran on this profile's own prefs.
   registry->RegisterBooleanPref(kRetiredColoursResetPref, false);
+  // Reading comfort & accessibility defaults: per-profile, never synced.
+  registry->RegisterIntegerPref(prefs::kBoringA11yDefaultZoomPct, 100);
+  registry->RegisterIntegerPref(prefs::kBoringA11yMinFontSizePx, 0);
+  registry->RegisterBooleanPref(prefs::kBoringA11yAlwaysShowFocusRing, false);
+  registry->RegisterBooleanPref(prefs::kBoringA11yForceReducedMotion, false);
+  registry->RegisterBooleanPref(prefs::kBoringA11yHighLegibilityFont, false);
+  registry->RegisterBooleanPref(prefs::kBoringA11yUnderlineAllLinks, false);
 }
 
 void MigrateObsoleteProfilePrefs(PrefService* prefs) {
