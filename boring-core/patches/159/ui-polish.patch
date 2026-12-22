@@ -29,6 +29,76 @@ diff --git a/chrome/browser/resources/settings/about_page/about_page.css b/chrom
  }
  
  .info-section {
+diff --git a/chrome/browser/resources/settings/autofill_page/contact_info/contact_info_page.css b/chrome/browser/resources/settings/autofill_page/contact_info/contact_info_page.css
+--- a/chrome/browser/resources/settings/autofill_page/contact_info/contact_info_page.css
++++ b/chrome/browser/resources/settings/autofill_page/contact_info/contact_info_page.css
+@@ -36,7 +36,8 @@
+ 
+ #autofillEmailVerificationToggle .separator {
+   margin-inline-end: 4px;
+-  margin-inline-start: 0;
++  /* boring: as much room before the line as after it. */
++  margin-inline-start: 20px;
+ }
+ 
+ #autofillEmailVerificationToggle .toggle-actions-container {
+diff --git a/chrome/browser/resources/settings/clear_browsing_data_dialog/clear_browsing_data_time_picker.ts b/chrome/browser/resources/settings/clear_browsing_data_dialog/clear_browsing_data_time_picker.ts
+--- a/chrome/browser/resources/settings/clear_browsing_data_dialog/clear_browsing_data_time_picker.ts
++++ b/chrome/browser/resources/settings/clear_browsing_data_dialog/clear_browsing_data_time_picker.ts
+@@ -159,6 +159,13 @@ export class SettingsClearBrowsingDataTimePickerElement extends
+     }
+   }
+ 
++  override firstUpdated(changedProperties: PropertyValues<this>) {
++    super.firstUpdated(changedProperties);
++    // boring: the window can be made narrower with the dialog open.
++    new ResizeObserver(() => this.dropChipThatDoesNotFit_())
++        .observe(this.$.timePicker);
++  }
++
+   override updated(changedProperties: PropertyValues<this>) {
+     super.updated(changedProperties);
+ 
+@@ -166,13 +173,17 @@ export class SettingsClearBrowsingDataTimePickerElement extends
+         changedProperties as Map<PropertyKey, unknown>;
+ 
+     if (changedPrivateProperties.has('expandedOptionList_')) {
+-      // Decrease the number of visible chips if the current expanded chips'
+-      // width exceeds the maximum width.
+-      const timePicker = this.$.timePicker;
+-      if (timePicker.scrollWidth > timePicker.clientWidth &&
+-          this.maxChipsShown_ > 1) {
+-        this.maxChipsShown_--;
+-      }
++      this.dropChipThatDoesNotFit_();
++    }
++  }
++
++  private dropChipThatDoesNotFit_() {
++    // Decrease the number of visible chips if the current expanded chips'
++    // width exceeds the maximum width.
++    const timePicker = this.$.timePicker;
++    if (timePicker.scrollWidth > timePicker.clientWidth &&
++        this.maxChipsShown_ > 1) {
++      this.maxChipsShown_--;
+     }
+   }
+ 
+diff --git a/chrome/browser/resources/settings/controls/settings_toggle_button.css b/chrome/browser/resources/settings/controls/settings_toggle_button.css
+--- a/chrome/browser/resources/settings/controls/settings_toggle_button.css
++++ b/chrome/browser/resources/settings/controls/settings_toggle_button.css
+@@ -43,8 +43,10 @@ div.flex {
+   min-height: var(--cr-section-min-height);
+ }
+ 
++/* boring: a 20px icon and 16px, so the words start where those beside a 16px
++ * radio button do. */
+ #icon {
+-  margin-inline-end: var(--cr-icon-button-margin-end);
++  margin-inline-end: 16px;
+ }
+ 
+ #labelWrapper {
 diff --git a/chrome/browser/resources/settings/languages_page/languages_page.html.ts b/chrome/browser/resources/settings/languages_page/languages_page.html.ts
 --- a/chrome/browser/resources/settings/languages_page/languages_page.html.ts
 +++ b/chrome/browser/resources/settings/languages_page/languages_page.html.ts
@@ -425,19 +495,39 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.ts b/chro
  
      // TODO(b:578148222): Support the URL `search` param with the search
      // dropdown. Until then, skip the in-page search when it's enabled.
+diff --git a/chrome/browser/resources/side_panel/customize_chrome/app.ts b/chrome/browser/resources/side_panel/customize_chrome/app.ts
+--- a/chrome/browser/resources/side_panel/customize_chrome/app.ts
++++ b/chrome/browser/resources/side_panel/customize_chrome/app.ts
+@@ -352,6 +352,10 @@ export class AppElement extends AppElementBase {
+     const page = this.shadowRoot.querySelector('customize-chrome-toolbar');
+     assert(page);
+     await this.updateComplete;
++    // boring: the page starts at its top. The panel may still have no height
++    // here, and giving the arrow the focus then scrolled the page 26 down for
++    // good, with the arrow's ring cut off.
++    this.shadowRoot.querySelector('#container')!.scrollTop = 0;
+     page.focusOnBackButton();
+   }
+ 
 diff --git a/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.css b/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.css
 --- a/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.css
 +++ b/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.css
-@@ -149,9 +149,24 @@
-  * sizes, 36 high rows and 34 by 20 switches, on in the accent and off in
-  * the edge colour. Look only; rows and behaviour are Chromium's. */
- /* stylelint-disable no-duplicate-selectors */
+@@ -143,3 +143,120 @@
+   margin-bottom: 8px;
+   padding: 16px;
+ }
++
++/* boring: cui-menu. The compiled design's finish (design/v12-compiled,
++ * screen C11): flat on the panel's surface, hairlines, the design's text
++ * sizes, 36 high rows and 34 by 20 switches, on in the accent and off in
++ * the edge colour. Look only; rows and behaviour are Chromium's. */
++/* stylelint-disable no-duplicate-selectors */
 +/* The panel's own title starts 8 in, and everything under it does too. The
 + * end is 8 from the scroll bar's room, so a switch or Reset never stands
 + * against the bar and ends under the cross. A row's wash goes to the edge. */
- .sp-card {
-   background: transparent;
-   border-radius: 0;
++.sp-card {
++  background: transparent;
++  border-radius: 0;
 +  margin-inline-start: 0;
 +  max-width: none;
 +  padding-inline: 8px;
@@ -450,27 +540,25 @@ diff --git a/chrome/browser/resources/side_panel/customize_chrome/customize_tool
 +/* The arrow has 6 of clear space in its button, 4 of it taken back there. */
 +.sp-card sp-heading {
 +  margin-inline-start: -2px;
- }
- 
- .sp-card sp-heading h2 {
-@@ -159,14 +174,31 @@
-   font-weight: 600;
- }
- 
++}
++
++.sp-card sp-heading h2 {
++  font-size: 14px;
++  font-weight: 600;
++}
++
 +/* Not drawn: the toolbar itself is in sight, right above. */
 +#miniToolbarBackground {
 +  display: none;
 +}
 +
- .intro-text {
-   font-size: 13px;
-   line-height: 20px;
--  /* The card around it has 16 of the 18 the rows below start at. */
--  padding: 14px 2px 6px;
++.intro-text {
++  font-size: 13px;
++  line-height: 20px;
 +  padding: 12px 0;
-   text-align: start;
- }
- 
++  text-align: start;
++}
++
 +#resetToDefaultButton {
 +  --cr-button-background-color: transparent;
 +  --cr-button-border: 1px solid var(--color-boring-edge);
@@ -484,61 +572,109 @@ diff --git a/chrome/browser/resources/side_panel/customize_chrome/customize_tool
 +  height: 36px;
 +}
 +
- hr.sp-cards-separator {
-   border: 0;
-   border-top: 1px solid var(--color-side-panel-divider);
-@@ -183,7 +215,7 @@ hr.sp-cards-separator {
-   font-size: 11.5px;
-   font-weight: 600;
-   margin: 0;
--  padding: 12px 18px 4px;
++hr.sp-cards-separator {
++  border: 0;
++  border-top: 1px solid var(--color-side-panel-divider);
++  height: 0;
++  margin: 0;
++}
++
++.sp-hr {
++  display: none;
++}
++
++.category-title {
++  color: var(--color-label-foreground-secondary, var(--cr-secondary-text-color));
++  font-size: 11.5px;
++  font-weight: 600;
++  margin: 0;
 +  padding: 12px 8px 4px;
- }
- 
- .choose-icons-row-container.choose-icons-row {
-@@ -191,7 +223,12 @@ hr.sp-cards-separator {
-   font-size: 13px;
-   font-weight: 400;
-   height: 36px;
--  padding: 0 18px;
++}
++
++.choose-icons-row-container.choose-icons-row {
++  box-sizing: border-box;
++  font-size: 13px;
++  font-weight: 400;
++  height: 36px;
 +  padding: 0 8px;
 +}
 +
 +/* 18 and not 16, or at 125% the words are a pixel under the icon's middle. */
 +.toggle-title {
 +  line-height: 18px;
- }
- 
- .toggle-icon {
-@@ -204,6 +241,7 @@ hr.sp-cards-separator {
-   border: 0;
-   border-radius: 0;
-   color: var(--cr-secondary-text-color);
++}
++
++.toggle-icon {
++  height: 16px;
++  width: 16px;
++}
++
++#tipCard {
++  background-color: transparent;
++  border: 0;
++  border-radius: 0;
++  color: var(--cr-secondary-text-color);
 +  padding-inline: 8px;
- }
++}
++
++cr-toggle {
++  --cr-toggle-track-width: 34px;
++  --cr-toggle-track-height: 20px;
++  --cr-toggle-knob-inset: 10px;
++  --cr-toggle-knob-size: 16px;
++  --cr-toggle-knob-size-active: 16px;
++  --cr-toggle-knob-size-checked: 16px;
++  --cr-toggle-knob-size-checked-active: 16px;
++  --cr-toggle-checked-bar-color: var(--color-sys-primary);
++  --cr-toggle-checked-button-color: #fff;
++  --cr-toggle-unchecked-bar-color: var(--color-boring-edge);
++  --cr-toggle-unchecked-button-color: #fff;
++  --cr-toggle-track-border-color: transparent;
++}
++/* stylelint-enable no-duplicate-selectors */
++/* boring: end cui-menu. */
+diff --git a/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.ts b/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.ts
+--- a/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.ts
++++ b/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.ts
+@@ -84,7 +84,7 @@ export class ToolbarElement extends ToolbarElementBase {
+   }
  
- cr-toggle {
-@@ -220,20 +258,5 @@ cr-toggle {
-   --cr-toggle-unchecked-button-color: #fff;
-   --cr-toggle-track-border-color: transparent;
- }
--/* The preview of the toolbar and the box behind it, in the window's own
-- * colours instead of the seed's tonal palette (pink and purple glyphs). */
--#miniToolbarBackground {
--  background-color: var(--color-frame-active);
--}
--
--#miniToolbar {
--  --color-sys-base: var(--color-toolbar);
--  --color-sys-header: var(--color-frame-active);
--  --color-sys-omnibox-container: var(--color-location-bar-background);
--  --color-sys-on-header-primary: var(--color-toolbar-button-icon);
--  --color-sys-on-surface-secondary: var(--color-toolbar-button-icon);
--  --color-sys-surface-variant: var(--color-toolbar-separator);
--  --color-sys-tertiary: var(--color-toolbar-button-icon);
--}
- /* stylelint-enable no-duplicate-selectors */
- /* boring: end cui-menu. */
+   focusOnBackButton() {
+-    this.$.heading.getBackButton().focus();
++    this.$.heading.getBackButton().focus({preventScroll: true});
+   }
+ 
+   protected onBackButtonClick_() {
+diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_constants.cc
+--- a/chrome/browser/ui/layout_constants.cc
++++ b/chrome/browser/ui/layout_constants.cc
+@@ -89,8 +89,9 @@ int GetLayoutConstant(LayoutConstant constant) {
+       return 3;
+     case LayoutConstant::kLocationBarKeywordInputTextIndent:
+       return -9;
++    // boring: 10 and the 4 in the button, the 14 that 12 and 2 were.
+     case LayoutConstant::kLocationBarTrailingDecorationEdgePadding:
+-      return touch_ui ? 3 : 12;
++      return touch_ui ? 3 : 10;
+     case LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding:
+       return 5;
+     case LayoutConstant::kLocationBarTrailingDecorationInnerPadding:
+@@ -233,11 +234,14 @@ gfx::Insets GetLayoutInsets(LayoutInset inset) {
+     case LOCATION_BAR_PAGE_INFO_ICON_PADDING:
+       return touch_ui ? gfx::Insets::VH(5, 10) : gfx::Insets::VH(4, 4);
+ 
++    // boring: 4, so the button is 28 round, as high as the Passport chip. 4 in
++    // the field, 4 in the button and the icon's 20 are whole pixels at 125%;
++    // 6 and 2 were not, and the star stood a pixel low.
+     case LOCATION_BAR_PAGE_ACTION_ICON_PADDING:
+       return touch_ui ? gfx::Insets::VH(5, 10)
+                       : (features::IsPageActionsElevatedToolbarEnabled()
+                              ? gfx::Insets::VH(3, 3)
+-                             : gfx::Insets::VH(2, 2));
++                             : gfx::Insets::VH(4, 4));
+ 
+     case TOOLBAR_ACTION_VIEW: {
+       // TODO(afakhry): Unify all toolbar button sizes on all platforms.
 diff --git a/chrome/browser/ui/omnibox/chrome_omnibox_client.cc b/chrome/browser/ui/omnibox/chrome_omnibox_client.cc
 --- a/chrome/browser/ui/omnibox/chrome_omnibox_client.cc
 +++ b/chrome/browser/ui/omnibox/chrome_omnibox_client.cc
@@ -594,10 +730,64 @@ diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc b/chrome/
    const bool themify_favicon =
        web_contents->GetURL().SchemeIs(content::kChromeUIScheme);
    if (themify_favicon) {
+diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/ui/views/chrome_layout_provider.cc
+--- a/chrome/browser/ui/views/chrome_layout_provider.cc
++++ b/chrome/browser/ui/views/chrome_layout_provider.cc
+@@ -372,10 +372,16 @@ int ChromeLayoutProvider::GetCornerRadiusMetric(views::ShapeContextToken token,
+   CHECK_GE(token, views::kShapeContextTokenStart, base::NotFatalUntil::M162);
+   CHECK_LT(token, kChromeShapeContextTokenEnd, base::NotFatalUntil::M162);
+ 
++  // boring: generous smooth rounded shells (16 DIP) for all menus, bubbles,
++  // and dialogs, with full-pill buttons inside them.
++  if (token == views::ShapeContextTokens::kDialogRadius ||
++      token == views::ShapeContextTokens::kMenuRadius ||
++      token == views::ShapeContextTokens::kMenuAuxRadius ||
++      token == views::ShapeContextTokens::kMenuTouchRadius) {
++    return 16;
++  }
+   if (token == views::ShapeContextTokens::kButtonRadius) {
+-    // boring: dialog and pop-up buttons have the reference's 8 corners, as on
+-    // our pages, not round ends.
+-    return 8;
++    return size.IsEmpty() ? 16 : LayoutProvider::GetCornerRadiusMetric(token, size);
+   }
+   if (token < views::ShapeContextTokens::kShapeContextTokenEnd) {
+     return LayoutProvider::GetCornerRadiusMetric(token, size);
+diff --git a/chrome/browser/ui/views/extensions/extensions_menu_view.cc b/chrome/browser/ui/views/extensions/extensions_menu_view.cc
+--- a/chrome/browser/ui/views/extensions/extensions_menu_view.cc
++++ b/chrome/browser/ui/views/extensions/extensions_menu_view.cc
+@@ -78,7 +78,11 @@ ExtensionsMenuView::ExtensionsMenuView(
+     : BubbleDialogDelegateView(anchor,
+                                extensions_container_views
+                                    ? extensions_container_views->GetPopupArrow()
+-                                   : views::BubbleBorder::Arrow::TOP_RIGHT),
++                                   : views::BubbleBorder::Arrow::TOP_RIGHT,
++                               // boring: as high as its rows also when one
++                               // comes while it is open, or the last is cut.
++                               views::BubbleBorder::DIALOG_SHADOW,
++                               /*autosize=*/true),
+       browser_(browser),
+       extensions_container_(CHECK_DEREF(extensions_container)),
+       extensions_container_views_(extensions_container_views),
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -960,8 +960,10 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+   toolbar_ = top_container_->AddChildView(
+       std::make_unique<ToolbarView>(browser_.get(), this));
+ 
++  // boring: with a layer, as the one over a page has. Painted with the toolbar
++  // it was two pixels at 125%, and one over a page.
+   top_container_separator_ = top_container_->AddChildView(
+-      ContentsSeparator::CreateContentsSeparator());
++      ContentsSeparator::CreateLayerBasedContentsSeparator());
+   top_container_separator_->SetProperty(views::kElementIdentifierKey,
+                                         kContentsSeparatorTopEdgeElementId);
+ 
 diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
 --- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
 +++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
-@@ -187,7 +187,25 @@ int IncrementalMinimumWidth(const views::View* view) {
+@@ -198,7 +198,25 @@ int IncrementalMinimumWidth(const views::View* view) {
  }
  
  // The padding between the content setting icons and other trailing decorations.
@@ -624,7 +814,22 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  
  // Capsule dimensions and padding for the elevated page action toolbar.
  constexpr int kPageActionCapsuleEdgePadding = 2;
-@@ -525,8 +543,9 @@ void LocationBarView::Init() {
+@@ -283,9 +301,13 @@ LocationBarView::LocationBarView(BrowserWindowInterface* browser,
+               v->omnibox_popup_view_ && v->omnibox_popup_view_->popup_host() &&
+               v->omnibox_popup_view_->popup_host()
+                   ->CompletedFirstVisuallyNonEmptyPaint();
++          // boring: never while the Bar's results are open: the results
++          // card covers the field, and the ring showed as a broken outline
++          // at its corners (screen C06 draws none).
+           return v->GetOmniboxController()->edit_model()->is_caret_visible() &&
+                  !v->ShouldUsePopupOpenAppearance() &&
+-                 !full_popup_completed_first_paint;
++                 !full_popup_completed_first_paint &&
++                 !v->GetOmniboxController()->IsPopupOpen();
+         }));
+     views::FocusRing::Get(this)->SetOutsetFocusRingDisabled(true);
+     // boring: the glow of the approved mock, a 3 DIP soft accent ring just
+@@ -532,8 +554,9 @@ void LocationBarView::Init() {
    std::vector<std::unique_ptr<ContentSettingImageModel>> models =
        ContentSettingImageModel::GenerateContentSettingImageModels();
    for (auto& model : models) {
@@ -635,7 +840,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
      image_view->SetIconColor(kColorOmniboxActionIcon);
      image_view->SetVisible(false);
      content_setting_views_.push_back(AddChildView(std::move(image_view)));
-@@ -537,7 +556,7 @@ void LocationBarView::Init() {
+@@ -544,7 +567,7 @@ void LocationBarView::Init() {
      page_action_items = page_actions::GetActivePageActionItems(*browser_);
    }
  
@@ -644,7 +849,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    const page_actions::PageActionViewParams page_action_params{
        .icon_size =
            GetLayoutConstant(LayoutConstant::kLocationBarTrailingIconSize),
-@@ -991,11 +1010,14 @@ void LocationBarView::Layout(PassKey) {
+@@ -1132,11 +1155,14 @@ void LocationBarView::Layout(PassKey) {
      location_icon_view_->SetVisible(false);
    }
  
@@ -660,7 +865,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
            /*max_fraction=*/0, intra_item_padding, edge_padding, view);
      }
    };
-@@ -1030,10 +1052,11 @@ void LocationBarView::Layout(PassKey) {
+@@ -1171,10 +1197,11 @@ void LocationBarView::Layout(PassKey) {
                    LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding)
              : trailing_decorations_edge_padding);
    }
@@ -676,7 +881,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    if (width() >= 320) {
      constexpr int kAtTheEnd = 10;
      const bool page_icons =
-@@ -1042,7 +1065,7 @@ void LocationBarView::Layout(PassKey) {
+@@ -1183,7 +1210,7 @@ void LocationBarView::Layout(PassKey) {
      trailing_decorations.AddDecoration(
          vertical_padding, location_height, /*auto_collapse=*/true,
          /*max_fraction=*/0, /*intra_item_padding=*/
@@ -685,7 +890,19 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
          /*edge_padding=*/kAtTheEnd, boring_bar_hint_);
    } else {
      boring_bar_hint_->SetVisible(false);
-@@ -1900,6 +1923,17 @@ bool LocationBarView::IsContentSettingImageVisible(size_t index) {
+@@ -1795,6 +1822,11 @@ void LocationBarView::RefreshBackground() {
+         is_caret_visible
+             ? color_provider->GetColor(kColorOmniboxResultsBackground)
+             : color_provider->GetColor(kColorLocationBarBorder);
++  } else if (is_caret_visible && GetOmniboxController()->IsPopupOpen()) {
++    // boring: under the Bar's open results card the edge takes the card's
++    // colour; the accent edge showed through the card's corners as a broken
++    // outline (screen C06 draws none).
++    border_color = color_provider->GetColor(kColorOmniboxResultsBackground);
+   } else if (is_caret_visible) {
+     // boring: a focused field takes the accent on its edge, and the focus
+     // ring adds the soft glow around it.
+@@ -2050,6 +2082,17 @@ bool LocationBarView::IsContentSettingImageVisible(size_t index) {
  void LocationBarView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
    RefreshBackground();
    NotifyBoundsChanged();
@@ -703,6 +920,135 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  bool LocationBarView::GetNeedsNotificationWhenVisibleBoundsChange() const {
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc b/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
+--- a/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
+@@ -106,6 +106,12 @@ bool ShouldShowPlaceholderText(const OmniboxController& controller,
+     }
+   }
+ 
++  // boring: the Bar's line shows whenever the field is empty, focused or
++  // not (screen C01), unless a keyword is selected.
++  if (!controller.edit_model()->is_keyword_selected()) {
++    return true;
++  }
++
+   // If the omnibox is blurred, only show the DSE placeholder if there is no
+   // keyword selected.
+   if (!controller.edit_model()->is_caret_visible()) {
+diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
+--- a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
+@@ -280,7 +280,10 @@ TabGroupHeaderView::TabGroupHeaderView(
+         views::kFlexBehaviorKey,
+         views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
+                                  views::MaximumFlexSizeRule::kPreferred));
+-    collapse_icon_->SetVisible(!delegate_->ShouldUseFocusedHeaderStyle());
++    // boring: no arrow after "N tabs" (screen C09 draws none); pressing the
++    // label still folds the group. UpdateColors() shows it in the narrow
++    // list.
++    collapse_icon_->SetVisible(false);
+   }
+ 
+   // boring: the label is semibold 12, over the page and in side tabs.
+@@ -313,6 +316,9 @@ TabGroupHeaderView::TabGroupHeaderView(
+     boring_count_label_->SetAutoColorReadabilityEnabled(false);
+     boring_count_label_->SetHorizontalAlignment(gfx::ALIGN_RIGHT);
+     boring_count_label_->SetEnabledColor(kColorBoringShelfHeading);
++    // boring: plain antialiasing; LCD text on the tab strip's layer drew
++    // darker and heavier than the quiet ink of the design.
++    boring_count_label_->SetSubpixelRenderingEnabled(false);
+     const gfx::FontList& count_font = boring_count_label_->font_list();
+     boring_count_label_->SetFontList(
+         count_font.DeriveWithSizeDelta(12 - count_font.GetFontSize()));
+diff --git a/chrome/browser/ui/views/tabs/common/tab_view.cc b/chrome/browser/ui/views/tabs/common/tab_view.cc
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -96,6 +96,8 @@
+ #include "ui/views/view.h"
+ #include "ui/views/view_class_properties.h"
+ #include "ui/views/view_utils.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"  // boring: side tabs
++#include "ui/gfx/font_list.h"  // boring: side tabs
+ 
+ namespace {
+ constexpr int kFocusRingInset = 0.0f;
+@@ -366,6 +368,13 @@ TabView::TabView(TabCollectionNode* collection_node)
+   }
+ 
+   title_->SetProperty(views::kElementIdentifierKey, kVerticalTabTitleElementId);
++  // boring: a side tab's title is drawn at 13, as the Shelf's rows (screen
++  // C09).
++  if (orientation_ == TabStripOrientation::kVertical) {
++    const gfx::FontList& title_font = title_->font_list();
++    title_->SetFontList(
++        title_font.DeriveWithSizeDelta(13 - title_font.GetFontSize()));
++  }
+   SetProperty(views::kElementIdentifierKey, kTabElementId);
+   // Layout manager must be set after child views are created because the
+   // vertical layout stores pointers to those children.
+@@ -1301,8 +1310,8 @@ void TabView::UpdateBorder() {
+       SetBorder(views::CreateRoundedRectBorder(
+           GetLayoutConstant(LayoutConstant::kVerticalTabPinnedBorderThickness),
+           GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius) + 1,
+-          IsFrameActive() ? kColorVerticalTabPinnedOutline
+-                          : kColorTabDividerFrameInactive));
++          // boring: and the hairline of the Shelf's tiles (screen C09).
++          kColorBoringShelfTileRing));
+     }
+   } else if (GetBorder()) {
+     SetBorder(nullptr);
+@@ -1316,7 +1325,12 @@ void TabView::UpdateColors() {
+         ThemeProperties::SHOULD_FILL_BACKGROUND_TAB_COLOR);
+   }
+   TabStyle::TabColors colors = tab_styling()->CalculateTargetColors();
+-  title_->SetEnabledColor(colors.foreground_color);
++  // boring: every side tab's title is in the ink, open or not (screen C09).
++  if (orientation_ == TabStripOrientation::kVertical) {
++    title_->SetEnabledColor(kColorBoringShelfText);
++  } else {
++    title_->SetEnabledColor(colors.foreground_color);
++  }
+   close_button_->SetColors(colors);
+   alert_indicator_->OnParentTabButtonColorChanged();
+ 
+diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
+--- a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
++++ b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
+@@ -25,6 +25,8 @@
+ #include "ui/gfx/scoped_canvas.h"
+ #include "ui/views/view_utils.h"
+ #include "ui/views/widget/widget.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"  // boring: pinned tiles
++#include "ui/color/color_provider.h"  // boring: pinned tiles
+ 
+ namespace {
+ // boring: whether a tab's leading edge meets its group's line. The wide
+@@ -175,6 +177,24 @@ void VerticalTabStyleViews::PaintTabBackgroundFill(
+ 
+   canvas->ClipPath(fill_path, true);
+ 
++  // boring: a pinned tile, not open, picked or hovered, sits on the surface
++  // with the Shelf's hairline round it (TabView's border), as the Shelf's own
++  // pinned tiles do (screen C09).
++  if (delegate_->IsPinned() &&
++      selection_state == TabStyle::TabSelectionState::kInactive && !hovered &&
++      !fill_id.has_value()) {
++    if (const ui::ColorProvider* provider =
++            delegate_->GetView()->GetColorProvider()) {
++      cc::PaintFlags tile_flags;
++      tile_flags.setAntiAlias(true);
++      tile_flags.setColor(provider->GetColor(kColorBoringShelfTile));
++      canvas->DrawRect(gfx::ScaleToEnclosingRect(
++                           delegate_->GetView()->GetLocalBounds(), scale),
++                       tile_flags);
++      return;
++    }
++  }
++
+   // boring: a side tab in a group, other than the open or a picked one,
+   // sits on a wash of the group's colour beside the group's line
+   // (compiled design, screen 9). Hovering it still shows the hover colour.
 diff --git a/chrome/browser/ui/views/tabs/tab_strip_control_button.cc b/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
 --- a/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
 +++ b/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
@@ -1007,7 +1353,7 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.cc b/chrome/b
 diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
 --- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
 +++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
-@@ -1537,11 +1537,64 @@ gfx::Size ToolbarView::GetMinimumSize() const {
+@@ -1542,11 +1542,64 @@ gfx::Size ToolbarView::GetMinimumSize() const {
          size.Enlarge(
              default_margin + overflow_button_->GetMinimumSize().width(), 0);
        }
@@ -1072,7 +1418,7 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui
  void ToolbarView::Layout(PassKey) {
    // If we have not been initialized yet just do nothing.
    if (!initialized_) {
-@@ -1559,6 +1612,9 @@ void ToolbarView::Layout(PassKey) {
+@@ -1564,6 +1617,9 @@ void ToolbarView::Layout(PassKey) {
  
    if (display_mode_ == DisplayMode::kNormal) {
      LayoutCommon();
@@ -1085,7 +1431,7 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui
 diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/views/toolbar/toolbar_view.h
 --- a/chrome/browser/ui/views/toolbar/toolbar_view.h
 +++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
-@@ -304,6 +304,12 @@ class ToolbarView : public views::AccessiblePaneView,
+@@ -305,6 +305,12 @@ class ToolbarView : public views::AccessiblePaneView,
    // Logic that must be done on initialization and then on layout.
    void LayoutCommon();
  
@@ -1098,7 +1444,7 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/
    // AppMenuIconController::Delegate:
    void UpdateTypeAndSeverity(
        AppMenuIconController::TypeAndSeverity type_and_severity) override;
-@@ -412,6 +418,8 @@ class ToolbarView : public views::AccessiblePaneView,
+@@ -415,6 +421,8 @@ class ToolbarView : public views::AccessiblePaneView,
    // boring: the Accounts button (BoringAccountsButton); null in Incognito
    // and guest windows.
    raw_ptr<views::View> boring_accounts_slot_ = nullptr;
@@ -1107,6 +1453,34 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/
    // boring: the hairline ahead of the menu button.
    raw_ptr<ToolbarDivider> boring_menu_divider_ = nullptr;
    raw_ptr<PerformanceInterventionButton> performance_intervention_button_ =
+diff --git a/ui/views/bubble/bubble_frame_view.cc b/ui/views/bubble/bubble_frame_view.cc
+--- a/ui/views/bubble/bubble_frame_view.cc
++++ b/ui/views/bubble/bubble_frame_view.cc
+@@ -1374,8 +1374,9 @@ gfx::Point BubbleFrameView::GetButtonAreaTopRight() const {
+   // of the trailing button's border.
+   // This ensures that when the trailing button is not hovered over, it
+   // appears vertically aligned with the content's trailing edge.
++  // boring: and 1 down, so the button of 22 is in the middle of a title of 24.
+   return inner_bounds.top_right() +
+-         gfx::Vector2d(close_->GetInsets().right(), 0);
++         gfx::Vector2d(close_->GetInsets().right(), 1);
+ }
+ 
+ gfx::Size BubbleFrameView::GetButtonAreaSize() const {
+diff --git a/ui/views/controls/menu/menu_config_win.cc b/ui/views/controls/menu/menu_config_win.cc
+--- a/ui/views/controls/menu/menu_config_win.cc
++++ b/ui/views/controls/menu/menu_config_win.cc
+@@ -25,7 +25,9 @@ void MenuConfig::InitPlatform() {
+   // boring: the menu we drew in design/v7/icons-dotted. Every number is
+   // read back from that mock's CSS by tests/test_menu_style.py, but for the
+   // corners: the compiled design's 12, as on our other pop-ups.
+-  corner_radius = 12;
++  corner_radius = 16;
++  auxiliary_corner_radius = 16;
++  touchable_corner_radius = 16;
+   item_corner_radius = 10;
+   rounded_menu_vertical_border_size = 6;
+   item_vertical_margin = 7;
 diff --git a/ui/webui/resources/cr_elements/cr_input/cr_input.css b/ui/webui/resources/cr_elements/cr_input/cr_input.css
 --- a/ui/webui/resources/cr_elements/cr_input/cr_input.css
 +++ b/ui/webui/resources/cr_elements/cr_input/cr_input.css
@@ -1234,211 +1608,3 @@ diff --git a/ui/webui/resources/cr_elements/cr_textarea/cr_textarea.css b/ui/web
  :host([invalid]) #underline {
    border-color: var(--cr-input-error-color);
  }
-diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_constants.cc
---- a/chrome/browser/ui/layout_constants.cc
-+++ b/chrome/browser/ui/layout_constants.cc
-@@ -89,8 +89,9 @@ int GetLayoutConstant(LayoutConstant constant) {
-       return 3;
-     case LayoutConstant::kLocationBarKeywordInputTextIndent:
-       return -9;
-+    // boring: 10 and the 4 in the button, the 14 that 12 and 2 were.
-     case LayoutConstant::kLocationBarTrailingDecorationEdgePadding:
--      return touch_ui ? 3 : 12;
-+      return touch_ui ? 3 : 10;
-     case LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding:
-       return 5;
-     case LayoutConstant::kLocationBarTrailingDecorationInnerPadding:
-@@ -233,11 +234,14 @@ gfx::Insets GetLayoutInsets(LayoutInset inset) {
-     case LOCATION_BAR_PAGE_INFO_ICON_PADDING:
-       return touch_ui ? gfx::Insets::VH(5, 10) : gfx::Insets::VH(4, 4);
- 
-+    // boring: 4, so the button is 28 round, as high as the Passport chip. 4 in
-+    // the field, 4 in the button and the icon's 20 are whole pixels at 125%;
-+    // 6 and 2 were not, and the star stood a pixel low.
-     case LOCATION_BAR_PAGE_ACTION_ICON_PADDING:
-       return touch_ui ? gfx::Insets::VH(5, 10)
-                       : (features::IsPageActionsElevatedToolbarEnabled()
-                              ? gfx::Insets::VH(3, 3)
--                             : gfx::Insets::VH(2, 2));
-+                             : gfx::Insets::VH(4, 4));
- 
-     case TOOLBAR_ACTION_VIEW: {
-       // TODO(afakhry): Unify all toolbar button sizes on all platforms.
-diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
---- a/chrome/browser/ui/views/frame/browser_view.cc
-+++ b/chrome/browser/ui/views/frame/browser_view.cc
-@@ -960,8 +960,10 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
-   toolbar_ = top_container_->AddChildView(
-       std::make_unique<ToolbarView>(browser_.get(), this));
- 
-+  // boring: with a layer, as the one over a page has. Painted with the toolbar
-+  // it was two pixels at 125%, and one over a page.
-   top_container_separator_ = top_container_->AddChildView(
--      ContentsSeparator::CreateContentsSeparator());
-+      ContentsSeparator::CreateLayerBasedContentsSeparator());
-   top_container_separator_->SetProperty(views::kElementIdentifierKey,
-                                         kContentsSeparatorTopEdgeElementId);
- 
-diff --git a/chrome/browser/resources/settings/clear_browsing_data_dialog/clear_browsing_data_time_picker.ts b/chrome/browser/resources/settings/clear_browsing_data_dialog/clear_browsing_data_time_picker.ts
---- a/chrome/browser/resources/settings/clear_browsing_data_dialog/clear_browsing_data_time_picker.ts
-+++ b/chrome/browser/resources/settings/clear_browsing_data_dialog/clear_browsing_data_time_picker.ts
-@@ -159,6 +159,13 @@ export class SettingsClearBrowsingDataTimePickerElement extends
-     }
-   }
- 
-+  override firstUpdated(changedProperties: PropertyValues<this>) {
-+    super.firstUpdated(changedProperties);
-+    // boring: the window can be made narrower with the dialog open.
-+    new ResizeObserver(() => this.dropChipThatDoesNotFit_())
-+        .observe(this.$.timePicker);
-+  }
-+
-   override updated(changedProperties: PropertyValues<this>) {
-     super.updated(changedProperties);
- 
-@@ -166,13 +173,17 @@ export class SettingsClearBrowsingDataTimePickerElement extends
-         changedProperties as Map<PropertyKey, unknown>;
- 
-     if (changedPrivateProperties.has('expandedOptionList_')) {
--      // Decrease the number of visible chips if the current expanded chips'
--      // width exceeds the maximum width.
--      const timePicker = this.$.timePicker;
--      if (timePicker.scrollWidth > timePicker.clientWidth &&
--          this.maxChipsShown_ > 1) {
--        this.maxChipsShown_--;
--      }
-+      this.dropChipThatDoesNotFit_();
-+    }
-+  }
-+
-+  private dropChipThatDoesNotFit_() {
-+    // Decrease the number of visible chips if the current expanded chips'
-+    // width exceeds the maximum width.
-+    const timePicker = this.$.timePicker;
-+    if (timePicker.scrollWidth > timePicker.clientWidth &&
-+        this.maxChipsShown_ > 1) {
-+      this.maxChipsShown_--;
-     }
-   }
- 
-diff --git a/chrome/browser/resources/side_panel/customize_chrome/app.ts b/chrome/browser/resources/side_panel/customize_chrome/app.ts
---- a/chrome/browser/resources/side_panel/customize_chrome/app.ts
-+++ b/chrome/browser/resources/side_panel/customize_chrome/app.ts
-@@ -352,6 +352,10 @@ export class AppElement extends AppElementBase {
-     const page = this.shadowRoot.querySelector('customize-chrome-toolbar');
-     assert(page);
-     await this.updateComplete;
-+    // boring: the page starts at its top. The panel may still have no height
-+    // here, and giving the arrow the focus then scrolled the page 26 down for
-+    // good, with the arrow's ring cut off.
-+    this.shadowRoot.querySelector('#container')!.scrollTop = 0;
-     page.focusOnBackButton();
-   }
- 
-diff --git a/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.ts b/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.ts
---- a/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.ts
-+++ b/chrome/browser/resources/side_panel/customize_chrome/customize_toolbar/toolbar.ts
-@@ -84,7 +84,7 @@ export class ToolbarElement extends ToolbarElementBase {
-   }
- 
-   focusOnBackButton() {
--    this.$.heading.getBackButton().focus();
-+    this.$.heading.getBackButton().focus({preventScroll: true});
-   }
- 
-   protected onBackButtonClick_() {
-diff --git a/chrome/browser/ui/views/extensions/extensions_menu_view.cc b/chrome/browser/ui/views/extensions/extensions_menu_view.cc
---- a/chrome/browser/ui/views/extensions/extensions_menu_view.cc
-+++ b/chrome/browser/ui/views/extensions/extensions_menu_view.cc
-@@ -78,7 +78,11 @@ ExtensionsMenuView::ExtensionsMenuView(
-     : BubbleDialogDelegateView(anchor,
-                                extensions_container_views
-                                    ? extensions_container_views->GetPopupArrow()
--                                   : views::BubbleBorder::Arrow::TOP_RIGHT),
-+                                   : views::BubbleBorder::Arrow::TOP_RIGHT,
-+                               // boring: as high as its rows also when one
-+                               // comes while it is open, or the last is cut.
-+                               views::BubbleBorder::DIALOG_SHADOW,
-+                               /*autosize=*/true),
-       browser_(browser),
-       extensions_container_(CHECK_DEREF(extensions_container)),
-       extensions_container_views_(extensions_container_views),
-diff --git a/ui/views/bubble/bubble_frame_view.cc b/ui/views/bubble/bubble_frame_view.cc
---- a/ui/views/bubble/bubble_frame_view.cc
-+++ b/ui/views/bubble/bubble_frame_view.cc
-@@ -1374,8 +1374,9 @@ gfx::Point BubbleFrameView::GetButtonAreaTopRight() const {
-   // of the trailing button's border.
-   // This ensures that when the trailing button is not hovered over, it
-   // appears vertically aligned with the content's trailing edge.
-+  // boring: and 1 down, so the button of 22 is in the middle of a title of 24.
-   return inner_bounds.top_right() +
--         gfx::Vector2d(close_->GetInsets().right(), 0);
-+         gfx::Vector2d(close_->GetInsets().right(), 1);
- }
- 
- gfx::Size BubbleFrameView::GetButtonAreaSize() const {
-diff --git a/chrome/browser/resources/settings/autofill_page/contact_info/contact_info_page.css b/chrome/browser/resources/settings/autofill_page/contact_info/contact_info_page.css
---- a/chrome/browser/resources/settings/autofill_page/contact_info/contact_info_page.css
-+++ b/chrome/browser/resources/settings/autofill_page/contact_info/contact_info_page.css
-@@ -36,7 +36,8 @@
- 
- #autofillEmailVerificationToggle .separator {
-   margin-inline-end: 4px;
--  margin-inline-start: 0;
-+  /* boring: as much room before the line as after it. */
-+  margin-inline-start: 20px;
- }
- 
- #autofillEmailVerificationToggle .toggle-actions-container {
-diff --git a/chrome/browser/resources/settings/controls/settings_toggle_button.css b/chrome/browser/resources/settings/controls/settings_toggle_button.css
---- a/chrome/browser/resources/settings/controls/settings_toggle_button.css
-+++ b/chrome/browser/resources/settings/controls/settings_toggle_button.css
-@@ -43,8 +43,10 @@ div.flex {
-   min-height: var(--cr-section-min-height);
- }
- 
-+/* boring: a 20px icon and 16px, so the words start where those beside a 16px
-+ * radio button do. */
- #icon {
--  margin-inline-end: var(--cr-icon-button-margin-end);
-+  margin-inline-end: 16px;
- }
- 
- #labelWrapper {
-diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/ui/views/chrome_layout_provider.cc
---- a/chrome/browser/ui/views/chrome_layout_provider.cc
-+++ b/chrome/browser/ui/views/chrome_layout_provider.cc
-@@ -372,10 +372,16 @@ int ChromeLayoutProvider::GetCornerRadiusMetric(views::ShapeContextToken token,
-   CHECK_GE(token, views::kShapeContextTokenStart, base::NotFatalUntil::M162);
-   CHECK_LT(token, kChromeShapeContextTokenEnd, base::NotFatalUntil::M162);
- 
-+  // boring: generous smooth rounded shells (16 DIP) for all menus, bubbles,
-+  // and dialogs, with full-pill buttons inside them.
-+  if (token == views::ShapeContextTokens::kDialogRadius ||
-+      token == views::ShapeContextTokens::kMenuRadius ||
-+      token == views::ShapeContextTokens::kMenuAuxRadius ||
-+      token == views::ShapeContextTokens::kMenuTouchRadius) {
-+    return 16;
-+  }
-   if (token == views::ShapeContextTokens::kButtonRadius) {
--    // boring: dialog and pop-up buttons have the reference's 8 corners, as on
--    // our pages, not round ends.
--    return 8;
-+    return size.IsEmpty() ? 16 : LayoutProvider::GetCornerRadiusMetric(token, size);
-   }
-   if (token < views::ShapeContextTokens::kShapeContextTokenEnd) {
-     return LayoutProvider::GetCornerRadiusMetric(token, size);
-diff --git a/ui/views/controls/menu/menu_config_win.cc b/ui/views/controls/menu/menu_config_win.cc
---- a/ui/views/controls/menu/menu_config_win.cc
-+++ b/ui/views/controls/menu/menu_config_win.cc
-@@ -25,7 +25,9 @@ void MenuConfig::InitPlatform() {
-   // boring: the menu we drew in design/v7/icons-dotted. Every number is
-   // read back from that mock's CSS by tests/test_menu_style.py, but for the
-   // corners: the compiled design's 12, as on our other pop-ups.
--  corner_radius = 12;
-+  corner_radius = 16;
-+  auxiliary_corner_radius = 16;
-+  touchable_corner_radius = 16;
-   item_corner_radius = 10;
-   rounded_menu_vertical_border_size = 6;
-   item_vertical_margin = 7;

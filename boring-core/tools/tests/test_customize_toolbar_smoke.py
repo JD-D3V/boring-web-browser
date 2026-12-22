@@ -114,7 +114,7 @@ class StylesTest(unittest.TestCase):
 class PatchTest(unittest.TestCase):
     def test_panel_css_is_in_the_patch_and_the_series(self):
         core = Path(__file__).resolve().parents[2]
-        text = patch_file("cui-menu.patch").read_text(encoding="utf-8")
+        text = patch_file("ui-polish.patch").read_text(encoding="utf-8")
         self.assertIn("customize_toolbar/toolbar.css", text)
         for line in (
             "+  --cr-toggle-track-width: 34px;",
@@ -123,7 +123,9 @@ class PatchTest(unittest.TestCase):
         ):
             self.assertIn(line, text)
         names = (core / "patches" / "series").read_text().split()
-        self.assertLess(names.index("cui-toolbar.patch"), names.index("cui-menu.patch"))
+        self.assertLess(
+            names.index("cui-toolbar.patch"), names.index("ui-polish.patch")
+        )
 
 
 if __name__ == "__main__":

@@ -105,7 +105,7 @@ class MenuRowsTest(unittest.TestCase):
         self.assertLess(names.index(self.PATCH), names.index("app-menu-refresh.patch"))
 
     def test_a_row_of_the_page_menu_has_no_icon_of_its_own(self):
-        text = patch("reader-context-menu.patch")
+        text = patch("protection-menu.patch")
         hunk = text[text.index("AppendQRCodeGeneratorItem") :]
         self.assertIn("+  draw_icon = false;\n   if (draw_icon) {", hunk)
 
@@ -192,7 +192,7 @@ class ShieldPanelTest(unittest.TestCase):
         text = read(SHIELD)
         self.assertIn("constexpr gfx::Size kSwitchSize(34, 20);", text)
         self.assertEqual(20 - 2 * constant(SHIELD, "kSwitchKnobInset"), 16)
-        css = patch("cui-menu.patch")
+        css = patch("ui-polish.patch")
         self.assertIn("+  --cr-toggle-track-width: 34px;", css)
         self.assertIn("+  --cr-toggle-knob-size: 16px;", css)
 

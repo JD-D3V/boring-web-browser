@@ -12,7 +12,7 @@ Verifies without launching browser windows or modifying E:\\ung-159-112:
        strictly AFTER extension & IWA checks, HTTP(S)-only, cached
        `ContainerService` (zero hot-path disk I/O), OTR `in_memory=true`.
      - `chrome-browser-build-gn.patch`: `//components/boring/containers` dep.
-     - `reader-context-menu.patch`: "Open link in container" submenu (HTTP/HTTPS
+     - `protection-menu.patch`: "Open link in container" submenu (HTTP/HTTPS
        only, hidden/disabled in OTR & captive portal), `is_default()` guarded
        before `SiteInstance::CreateForFixedStoragePartition`, `opener_suppressed`
        and stripped cross-container referrer.
@@ -87,7 +87,7 @@ TOUCHED_PATCHES = (
     "chrome-browser-build-gn.patch",
     "bar.patch",
     "cui-look-3.patch",
-    "reader-context-menu.patch",
+    "protection-menu.patch",
     "takeover-keyboard-lock.patch",
 )
 
@@ -287,7 +287,7 @@ class Wave13AWiringAndGuardrailsTest(unittest.TestCase):
         self.assertIn('+    "//components/boring/containers",', gn_patch)
 
     def test_open_link_in_container_context_menu_guardrails(self) -> None:
-        rcm_patch = patch_file("reader-context-menu.patch").read_text(encoding="utf-8")
+        rcm_patch = patch_file("protection-menu.patch").read_text(encoding="utf-8")
         cc_diff = extract_file_diff(
             rcm_patch,
             "chrome/browser/renderer_context_menu/render_view_context_menu.cc",

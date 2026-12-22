@@ -51,7 +51,7 @@ class PatchTests(unittest.TestCase):
         at = names.index("ui-align-toolbar.patch")
         for older in ("cui-toolbar.patch", "bar.patch", "passport.patch"):
             self.assertLess(names.index(older), at)
-        self.assertLess(at, names.index("shelf.patch"))
+        self.assertLess(at, names.index("sidetabs.patch"))
 
     def test_every_changed_file_is_marked(self):
         patch = patch_file("ui-align-toolbar.patch").read_text(encoding="utf-8")

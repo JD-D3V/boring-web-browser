@@ -61,7 +61,7 @@ class RowNumbers(unittest.TestCase):
         self.assertEqual(sc.MIDDLE, 23)
 
     def test_shelf_toggle_and_its_line(self):
-        text = added(patch("shelf.patch"))
+        text = added(patch("sidetabs.patch"))
         self.assertIn(
             "const int tabs_bottom = height() - "
             "GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap);",
@@ -88,7 +88,7 @@ class RowNumbers(unittest.TestCase):
         self.assertIn(
             "tab_strip_left_margin.value_or( -TabStyle::Get()->GetBottomCornerRadius())"
             " + BoringShelfToggle::kLeadingWidth;",
-            added(patch("shelf.patch")),
+            added(patch("sidetabs.patch")),
         )
         width, gap, pad = (
             constant(self.TOGGLE, n)
@@ -105,7 +105,7 @@ class RowNumbers(unittest.TestCase):
         self.assertIn("SetImageVerticalAlignment(ALIGN_MIDDLE);", cc)
 
     def test_earlier_chip(self):
-        text = added(patch("earlier.patch"))
+        text = added(patch("sidetabs.patch"))
         self.assertIn(
             "const int chip_bottom = height() - "
             "GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap) - "
@@ -202,7 +202,7 @@ class NewPatch(unittest.TestCase):
         ]
         at = names.index("ui-align-tabs.patch")
         self.assertLess(names.index("tab-groups.patch"), at)
-        self.assertLess(at, names.index("shelf.patch"))
+        self.assertLess(at, names.index("sidetabs.patch"))
 
     def test_every_file_is_marked(self):
         for part in patch("ui-align-tabs.patch").split("diff --git ")[1:]:

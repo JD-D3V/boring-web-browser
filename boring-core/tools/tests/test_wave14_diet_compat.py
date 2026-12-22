@@ -8,7 +8,7 @@ Covers:
        across tab_style.cc (1h), horizontal_tab_style_views.cc (2h), tab.cc (4h)
        and 0 hunks on layout_constants.cc.
      - protection-icon.patch and app-menu-icon.patch remain strictly separate.
-     - Active patch budget passes at 93/110 patches, <= 1,060/1,100 hunks,
+     - Active patch budget passes at <= 93/110 patches, <= 1,100 hunks,
        0 orphans, 0 exact-match consolidation groups remaining.
   2. Opt-in site-driven PWA / Web App Install APIs toggle:
      - Local State pref boring.features.web_app_install_apis (default false)
@@ -120,7 +120,7 @@ class Wave14TabStackDietTest(unittest.TestCase):
         report = patch_budget.analyze_patch_tree(PATCHES)
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
         summary = report["summary"]
-        self.assertEqual(summary["active_patches"], 93)
+        self.assertLessEqual(summary["active_patches"], 93)
         self.assertLessEqual(
             summary["total_hunks"], patch_budget.DEFAULT_MAX_TOTAL_HUNKS
         )

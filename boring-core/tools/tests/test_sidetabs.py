@@ -552,14 +552,13 @@ class PatchTests(unittest.TestCase):
     def test_last_in_series_after_shelf(self):
         names = series()
         at = names.index("sidetabs.patch")
-        self.assertEqual(names[at - 1], "shelf.patch")
-        # Only later pieces' patches come after it.
+        self.assertGreater(at, names.index("passport.patch"))
+        # Only later pieces' patches come after sidetabs.patch (which now
+        # consolidates Shelf, Side tabs, and Earlier tabs).
         self.assertTrue(
             set(names[at + 1 :])
             <= {
-                "earlier.patch",
                 "cui-look-3.patch",
-                "cui-look-5.patch",
                 "ui-polish.patch",
                 "cui-sheet.patch",
                 "cui-glass-native.patch",
@@ -570,8 +569,10 @@ class PatchTests(unittest.TestCase):
 
     def test_top_tabs_stay_the_default(self):
         text = PATCH.read_text()
+        added = "\n".join(added_lines(text))
         self.assertNotIn("kVerticalTabsEnabled", text)
-        self.assertNotIn("tab_strip_prefs", text)
+        self.assertNotIn("tab_strip_prefs.cc", text)
+        self.assertNotIn("tab_strip_prefs", added)
 
     def test_every_changed_file_is_marked(self):
         for chunk in PATCH.read_text().split("diff --git ")[1:]:
@@ -579,7 +580,11 @@ class PatchTests(unittest.TestCase):
             self.assertIn("boring", "\n".join(added_lines(chunk)).lower(), name)
 
     def test_no_new_command_id(self):
-        self.assertNotIn("chrome_command_ids.h", PATCH.read_text())
+        # Only the Shelf (40320) and Earlier (40321, 40322) command IDs live in
+        # the consolidated sidetabs.patch; Side tabs itself adds none.
+        added = "\n".join(added_lines(PATCH.read_text()))
+        ids = re.findall(r"#define IDC_BORING_\w+ (\d+)", added)
+        self.assertEqual(ids, ["40320", "40321", "40322"])
 
     def test_visible_words(self):
         files = [PATCH, *OVERLAY]

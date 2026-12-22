@@ -14,7 +14,7 @@ sys.path.insert(0, str(TOOLS))
 import smoke_earlier  # noqa: E402
 from newest_set import patch as patch_file  # noqa: E402
 
-PATCH = patch_file("earlier.patch")
+PATCH = patch_file("sidetabs.patch")
 VIEWS = CORE / "chromium_src/chrome/browser/ui/views"
 SERVICE = (VIEWS / "boring/boring_earlier_tabs_service.cc").read_text(encoding="utf-8")
 SERVICE_H = (VIEWS / "boring/boring_earlier_tabs_service.h").read_text(encoding="utf-8")
@@ -74,18 +74,18 @@ class HelperTests(unittest.TestCase):
 class PatchTests(unittest.TestCase):
     def test_last_in_series(self):
         names = series()
-        # Only the look round's patches may come after it.
+        # Only the look round's patches may come after sidetabs.patch
+        # (which consolidates Shelf, Side tabs, and Earlier tabs).
         self.assertTrue(
-            set(names[names.index("earlier.patch") + 1 :])
+            set(names[names.index("sidetabs.patch") + 1 :])
             <= {
                 "cui-look-3.patch",
-                "cui-look-5.patch",
                 "ui-polish.patch",
                 "cui-sheet.patch",
                 "cui-glass-native.patch",
                 "cui-glass-webui.patch",
             },
-            names[names.index("earlier.patch") + 1 :],
+            names[names.index("sidetabs.patch") + 1 :],
         )
         self.assertTrue(PATCH.exists())
 
@@ -94,7 +94,7 @@ class PatchTests(unittest.TestCase):
             ln for ln in PATCH.read_text().splitlines() if ln.startswith("+")
         )
         ids = re.findall(r"#define IDC_BORING_\w+ (\d+)", added)
-        self.assertEqual(ids, ["40321", "40322"])
+        self.assertEqual(ids, ["40320", "40321", "40322"])
 
     def test_every_chromium_hunk_is_marked(self):
         text = PATCH.read_text()

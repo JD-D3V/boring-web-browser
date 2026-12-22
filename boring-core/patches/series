@@ -10,7 +10,6 @@ chrome-renderer-cosmetic.patch
 chrome-importer-build-gn.patch
 import-chrome-edge.patch
 reader-always-on.patch
-reader-context-menu.patch
 ai-webui-config.patch
 protection-menu.patch
 frame-color.patch
@@ -18,7 +17,6 @@ default-search.patch
 google-search.patch
 newtab-default.patch
 welcome-first-run.patch
-settings-menu-links.patch
 settings-boring-pages.patch
 package-boring-files.patch
 omnibox-shape.patch
@@ -73,7 +71,6 @@ tab-groups.patch
 ui-align-tabs.patch
 ui-align-side.patch
 cui-toolbar.patch
-cui-menu.patch
 cui-settings.patch
 cui-old-colours.patch
 ui-align-popups.patch
@@ -82,11 +79,8 @@ bar.patch
 accounts.patch
 passport.patch
 ui-align-toolbar.patch
-shelf.patch
 sidetabs.patch
-earlier.patch
 cui-look-3.patch
-cui-look-5.patch
 ui-polish.patch
 cui-sheet.patch
 cui-glass-native.patch

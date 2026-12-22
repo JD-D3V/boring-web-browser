@@ -14,7 +14,7 @@ import smoke_shelf  # noqa: E402
 from newest_set import SET  # noqa: E402
 
 PATCHES = SET
-SHELF_PATCH = PATCHES / "shelf.patch"
+SHELF_PATCH = PATCHES / "sidetabs.patch"
 OVERLAY = [
     *(CORE / "chromium_src/chrome/browser/ui/views/side_panel/boring_shelf").glob(
         "*.*"
@@ -152,21 +152,17 @@ class MeetingTests(unittest.TestCase):
 class PatchTests(unittest.TestCase):
     def test_shelf_patch_follows_passport_and_precedes_side_tabs(self):
         names = series()
-        # Side tabs (item 14) go right after the Shelf; Earlier tabs (item 16)
-        # come after them.
-        at = names.index("shelf.patch")
-        self.assertEqual(
-            names[at : at + 3], ["shelf.patch", "sidetabs.patch", "earlier.patch"]
-        )
-        self.assertLess(names.index("passport.patch"), names.index("shelf.patch"))
+        # Shelf, Side tabs, and Earlier tabs live together in sidetabs.patch
+        # right after Passport and toolbar alignment.
+        self.assertLess(names.index("passport.patch"), names.index("sidetabs.patch"))
         self.assertTrue(SHELF_PATCH.exists())
 
     def test_command_id_is_in_the_shelf_block(self):
         text = SHELF_PATCH.read_text()
         added = "\n".join(ln for ln in text.splitlines() if ln.startswith("+"))
         ids = re.findall(r"#define IDC_BORING_\w+ (\d+)", added)
-        self.assertEqual(ids, ["40320"])
-        self.assertTrue(40320 <= int(ids[0]) <= 40329)
+        self.assertIn("40320", ids)
+        self.assertTrue(all(40320 <= int(cid) <= 40329 for cid in ids), ids)
 
     def test_every_color_id_is_declared_defined_and_used(self):
         patch = SHELF_PATCH.read_text()

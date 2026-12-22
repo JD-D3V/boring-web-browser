@@ -138,7 +138,7 @@ class PatchTest(unittest.TestCase):
         self.assertEqual(names.count("ui-align-settings.patch"), 1)
         at = names.index("ui-align-settings.patch")
         self.assertGreater(at, names.index("cui-settings.patch"))
-        self.assertLess(at, names.index("earlier.patch"))
+        self.assertLess(at, names.index("sidetabs.patch"))
 
     def test_column_and_search_field_share_one_sum(self):
         css = added("settings-restyle.patch", SETTINGS + "settings_ui/settings_ui.css")
@@ -190,7 +190,7 @@ class PatchTest(unittest.TestCase):
         self.assertIn(
             'id="listUpdatesToggle" class="hr"', patch("settings-boring-pages.patch")
         )
-        self.assertIn('id="earlierTabsToggle" class="hr"', patch("earlier.patch"))
+        self.assertIn('id="earlierTabsToggle" class="hr"', patch("sidetabs.patch"))
         page = added(
             "ui-align-settings.patch", SETTINGS + "system_page/system_page.html.ts"
         )
