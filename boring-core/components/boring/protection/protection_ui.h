@@ -12,8 +12,8 @@ namespace boring {
 inline constexpr char kBoringProtectionHost[] = "boring-protection";
 
 // Shows whether scam and ad blocking are really working right now, and
-// holds the switches for screen takeovers, scam warnings and sponsored
-// results.
+// holds the switches for screen takeovers, scam warnings, sponsored
+// results, folder copy, and encrypted BYO-folder sync.
 // A failure is shown as a failure. The page never claims protection that
 // is not there.
 class BoringProtectionUI : public content::WebUIController {

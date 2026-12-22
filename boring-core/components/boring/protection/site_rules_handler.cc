@@ -2,18 +2,28 @@
 
 #include "components/boring/protection/site_rules_handler.h"
 
+#include <cstdint>
+#include <memory>
 #include <string>
+#include <utility>
 
 #include "base/functional/bind.h"
 #include "base/values.h"
+#include "chrome/browser/profiles/profile.h"
 #include "components/boring/adblock/blocking_off_sites.h"
+#include "components/boring/adblock/custom_rules.h"
+#include "components/boring/core/boring_capabilities.h"
 #include "components/boring/core/boring_prefs.h"
+#include "components/boring/folder_copy/folder_picker.h"
+#include "components/boring/folder_copy/folder_sync_crypto.h"
+#include "components/boring/folder_copy/folder_sync_service.h"
 #include "components/boring/performance/never_sleep_sites.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
+#include "third_party/boringssl/src/include/openssl/mem.h"
 #include "url/gurl.h"
 
 namespace boring {
@@ -23,7 +33,184 @@ namespace {
 constexpr char kGetMessage[] = "boringGetSiteRules";
 constexpr char kSetMessage[] = "boringSetSiteRule";
 
+constexpr char kSyncGetStatusMessage[] = "boringFolderSyncGetStatus";
+constexpr char kSyncPickFolderMessage[] = "boringFolderSyncPickFolder";
+constexpr char kSyncUnlockMessage[] = "boringFolderSyncUnlock";
+constexpr char kSyncNowMessage[] = "boringFolderSyncSyncNow";
+constexpr char kSyncRotatePassphraseMessage[] =
+    "boringFolderSyncRotatePassphrase";
+constexpr char kSyncConfirmWipeOverrideMessage[] =
+    "boringFolderSyncConfirmWipeOverride";
+constexpr char kSyncLockMessage[] = "boringFolderSyncLock";
+constexpr char kSyncDisableMessage[] = "boringFolderSyncDisable";
+constexpr char kSyncSetAutoSyncMessage[] = "boringFolderSyncSetAutoSync";
+constexpr char kSyncChangedEvent[] = "boring-folder-sync-changed";
+
 }  // namespace
+
+void CleanseSecretBuffer(std::string* secret) {
+  if (!secret) {
+    return;
+  }
+  if (!secret->empty()) {
+    OPENSSL_cleanse(secret->data(), secret->size());
+  }
+  secret->clear();
+  secret->shrink_to_fit();
+}
+
+folder_copy::FolderSyncService* EnsureFolderSyncService(
+    content::BrowserContext* context) {
+  if (!kEncryptedFolderSyncAvailable || !context ||
+      context->IsOffTheRecord()) {
+    return nullptr;
+  }
+  Profile* profile = Profile::FromBrowserContext(context);
+  if (!profile || profile->IsOffTheRecord() || !profile->GetPrefs()) {
+    return nullptr;
+  }
+  folder_copy::FolderSyncService::Start(profile);
+  folder_copy::FolderSyncService* sync =
+      folder_copy::FolderSyncService::Get(profile);
+  if (!sync) {
+    return nullptr;
+  }
+  PrefService* prefs = profile->GetPrefs();
+  if (sync->SyncDir().empty() &&
+      prefs->GetBoolean(prefs::kBoringFolderSyncEnabled)) {
+    const base::FilePath saved_dir =
+        prefs->GetFilePath(prefs::kBoringFolderSyncDir);
+    if (!saved_dir.empty()) {
+      sync->SetSyncDir(saved_dir);
+    }
+  }
+  return sync;
+}
+
+const char* FolderSyncStatusLabel(folder_copy::SyncState state, bool syncing) {
+  if (syncing) {
+    return "Syncing";
+  }
+  switch (state) {
+    case folder_copy::SyncState::kDisabled:
+      return "Off";
+    case folder_copy::SyncState::kLocked:
+      return "Locked";
+    case folder_copy::SyncState::kSynced:
+    case folder_copy::SyncState::kMergedRemoteChanges:
+      return "Synced";
+    case folder_copy::SyncState::kBlockedAccidentalWipe:
+      return "Needs review";
+    case folder_copy::SyncState::kWrongPassphrase:
+      return "Wrong passphrase";
+    case folder_copy::SyncState::kRecoveredFromBackup:
+      return "Recovered";
+    case folder_copy::SyncState::kIoError:
+      return "Error";
+  }
+  return "Error";
+}
+
+void MirrorFolderSyncMetadataToPrefs(
+    PrefService* prefs,
+    const folder_copy::FolderSyncService* sync) {
+  if (!prefs || !sync) {
+    return;
+  }
+  const folder_copy::SyncStatus& status = sync->last_status();
+  if (!status.audit.device_id.empty()) {
+    prefs->SetString(prefs::kBoringFolderSyncDeviceId, status.audit.device_id);
+  }
+  prefs->SetString(prefs::kBoringFolderSyncLastState,
+                   folder_copy::SyncStateToString(status.state));
+  prefs->SetString(prefs::kBoringFolderSyncLastStatus, status.message);
+  if (status.audit.last_sync_time_ms > 0) {
+    prefs->SetInt64(prefs::kBoringFolderSyncLastSyncTimeMs,
+                    status.audit.last_sync_time_ms);
+  }
+}
+
+base::DictValue BuildFolderSyncStatusDict(
+    content::BrowserContext* context,
+    PrefService* prefs,
+    const folder_copy::FolderSyncService* sync) {
+  if (!kEncryptedFolderSyncAvailable || !context || context->IsOffTheRecord() ||
+      !sync) {
+    base::DictValue out;
+    out.Set("available", false);
+    out.Set("enabled", false);
+    out.Set("autoSync", false);
+    out.Set("dir", std::string());
+    out.Set("unlocked", false);
+    out.Set("syncing", false);
+    out.Set("state",
+            folder_copy::SyncStateToString(folder_copy::SyncState::kDisabled));
+    out.Set("statusLabel", "Unavailable");
+    out.Set("message", context && context->IsOffTheRecord()
+                           ? "Not available in a private window."
+                           : "Encrypted folder sync is unavailable.");
+    out.Set("deviceId", std::string());
+    out.Set("lastSyncTimeMs", 0.0);
+    out.Set("lastRemoteHash", std::string());
+    out.Set("syncCount", 0.0);
+    out.Set("conflictsResolved", 0);
+    out.Set("totalConflictsResolved", 0);
+    out.Set("tombstonesApplied", 0);
+    out.Set("totalTombstonesApplied", 0);
+    out.Set("mergedItems", 0);
+    out.Set("bookmarksCount", 0);
+    out.Set("localBookmarksCount", 0);
+    out.Set("settingsCount", 0);
+    out.Set("localSettingsCount", 0);
+    out.Set("rulesCount", 0);
+    out.Set("localRulesCount", 0);
+    out.Set("backupRecoveryCount", 0);
+    out.Set("concurrentRetryCount", 0);
+    out.Set("wipeGuardTriggered", false);
+    out.Set("recoveredFromBackup", false);
+    return out;
+  }
+
+  base::DictValue out = sync->UiState();
+  const folder_copy::SyncStatus& status = sync->last_status();
+  const bool syncing = out.FindBool("syncing").value_or(false);
+  out.Set("autoSync",
+          prefs ? prefs->GetBoolean(prefs::kBoringFolderSyncAutoSync) : true);
+  out.Set("statusLabel", FolderSyncStatusLabel(status.state, syncing));
+
+  const std::string* dev_id = out.FindString("deviceId");
+  if ((!dev_id || dev_id->empty()) && prefs) {
+    const std::string& saved_dev_id =
+        prefs->GetString(prefs::kBoringFolderSyncDeviceId);
+    if (!saved_dev_id.empty()) {
+      out.Set("deviceId", saved_dev_id);
+    }
+  }
+  const double last_sync_ms = out.FindDouble("lastSyncTimeMs").value_or(0.0);
+  if (last_sync_ms <= 0.0 && prefs) {
+    const int64_t saved_time_ms =
+        prefs->GetInt64(prefs::kBoringFolderSyncLastSyncTimeMs);
+    if (saved_time_ms > 0) {
+      out.Set("lastSyncTimeMs", static_cast<double>(saved_time_ms));
+    }
+  }
+
+  out.Set("bookmarksCount", static_cast<int>(status.merged_live_bookmarks));
+  out.Set("localBookmarksCount", static_cast<int>(status.local_live_bookmarks));
+  out.Set("settingsCount", static_cast<int>(status.merged_live_settings));
+  out.Set("localSettingsCount", static_cast<int>(status.local_live_settings));
+  out.Set("rulesCount", static_cast<int>(status.merged_live_rules));
+  out.Set("localRulesCount", static_cast<int>(status.local_live_rules));
+  out.Set("totalConflictsResolved",
+          static_cast<int>(status.audit.total_conflicts_resolved));
+  out.Set("totalTombstonesApplied",
+          static_cast<int>(status.audit.total_tombstones_applied));
+  out.Set("backupRecoveryCount",
+          static_cast<int>(status.audit.backup_recovery_count));
+  out.Set("concurrentRetryCount",
+          static_cast<int>(status.audit.concurrent_retry_count));
+  return out;
+}
 
 SiteRulesHandler::SiteRulesHandler() = default;
 SiteRulesHandler::~SiteRulesHandler() = default;
@@ -35,6 +222,59 @@ void SiteRulesHandler::RegisterMessages() {
   web_ui()->RegisterMessageCallback(
       kSetMessage, base::BindRepeating(&SiteRulesHandler::HandleSet,
                                        base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSyncGetStatusMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleFolderSyncGetStatus,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSyncPickFolderMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleFolderSyncPickFolder,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSyncUnlockMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleFolderSyncUnlock,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSyncNowMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleFolderSyncSyncNow,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSyncRotatePassphraseMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleFolderSyncRotatePassphrase,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSyncConfirmWipeOverrideMessage,
+      base::BindRepeating(
+          &SiteRulesHandler::HandleFolderSyncConfirmWipeOverride,
+          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSyncLockMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleFolderSyncLock,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSyncDisableMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleFolderSyncDisable,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSyncSetAutoSyncMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleFolderSyncSetAutoSync,
+                          base::Unretained(this)));
+}
+
+void SiteRulesHandler::OnJavascriptAllowed() {
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  PrefService* prefs = GetPrefs();
+  if (folder_copy::FolderSyncService::GetForBrowserContext(context) ||
+      (prefs && prefs->GetBoolean(prefs::kBoringFolderSyncEnabled))) {
+    EnsureSyncSubscription();
+  }
+}
+
+void SiteRulesHandler::OnJavascriptDisallowed() {
+  sync_subscription_ = {};
+  sync_folder_picker_.reset();
+  weak_factory_.InvalidateWeakPtrs();
 }
 
 // [callback id, origin]
@@ -73,6 +313,244 @@ void SiteRulesHandler::HandleSet(const base::ListValue& args) {
     BlockingOffSites::ForContext(context);
   } else if (rule == "neverSleep") {
     performance::SetNeverSleep(context, url, on);
+  }
+}
+
+PrefService* SiteRulesHandler::GetPrefs() {
+  return user_prefs::UserPrefs::Get(
+      web_ui()->GetWebContents()->GetBrowserContext());
+}
+
+folder_copy::FolderSyncService* SiteRulesHandler::GetFolderSync() {
+  return EnsureFolderSyncService(
+      web_ui()->GetWebContents()->GetBrowserContext());
+}
+
+void SiteRulesHandler::EnsureSyncSubscription() {
+  if (sync_subscription_) {
+    return;
+  }
+  if (folder_copy::FolderSyncService* sync = GetFolderSync()) {
+    sync_subscription_ = sync->Subscribe(base::BindRepeating(
+        &SiteRulesHandler::OnFolderSyncChanged, base::Unretained(this)));
+  }
+}
+
+base::DictValue SiteRulesHandler::GetFolderSyncStatusDict() {
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  return BuildFolderSyncStatusDict(context, GetPrefs(), GetFolderSync());
+}
+
+void SiteRulesHandler::OnFolderSyncChanged() {
+  MirrorFolderSyncMetadataToPrefs(GetPrefs(), GetFolderSync());
+  if (IsJavascriptAllowed()) {
+    FireWebUIListener(kSyncChangedEvent, GetFolderSyncStatusDict());
+  }
+}
+
+// [callback id]
+void SiteRulesHandler::HandleFolderSyncGetStatus(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  EnsureSyncSubscription();
+  ResolveJavascriptCallback(args[0], GetFolderSyncStatusDict());
+}
+
+// [callback id]
+void SiteRulesHandler::HandleFolderSyncPickFolder(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  EnsureSyncSubscription();
+  folder_copy::FolderSyncService* sync = GetFolderSync();
+  if (!sync || sync_folder_picker_) {
+    ResolveJavascriptCallback(args[0], GetFolderSyncStatusDict());
+    return;
+  }
+  sync_folder_picker_ = std::make_unique<folder_copy::FolderPicker>(
+      web_ui()->GetWebContents(), sync->SyncDir(),
+      base::BindOnce(&SiteRulesHandler::OnSyncFolderPicked,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+void SiteRulesHandler::OnSyncFolderPicked(std::string callback_id,
+                                          const base::FilePath& dir) {
+  sync_folder_picker_.reset();
+  folder_copy::FolderSyncService* sync = GetFolderSync();
+  PrefService* prefs = GetPrefs();
+  if (sync && !dir.empty()) {
+    if (!sync->SyncDir().empty() && sync->SyncDir() != dir) {
+      sync->Lock();
+    }
+    sync->SetSyncDir(dir);
+    if (prefs) {
+      prefs->SetFilePath(prefs::kBoringFolderSyncDir, dir);
+      prefs->SetBoolean(prefs::kBoringFolderSyncEnabled, true);
+    }
+    MirrorFolderSyncMetadataToPrefs(prefs, sync);
+  }
+  if (IsJavascriptAllowed()) {
+    ResolveJavascriptCallback(base::Value(callback_id),
+                              GetFolderSyncStatusDict());
+  }
+}
+
+// [callback id, passphrase]
+void SiteRulesHandler::HandleFolderSyncUnlock(const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  EnsureSyncSubscription();
+  std::string secret = args[1].GetString();
+  folder_copy::FolderSyncService* sync = GetFolderSync();
+  PrefService* prefs = GetPrefs();
+  if (!sync || sync->SyncDir().empty() || secret.empty() ||
+      secret.size() > folder_copy::kMaxPassphraseBytes) {
+    CleanseSecretBuffer(&secret);
+    ResolveJavascriptCallback(args[0], GetFolderSyncStatusDict());
+    return;
+  }
+  if (prefs) {
+    prefs->SetBoolean(prefs::kBoringFolderSyncEnabled, true);
+  }
+  const bool accepted = sync->SetPassphrase(secret);
+  CleanseSecretBuffer(&secret);
+  if (!accepted) {
+    ResolveJavascriptCallback(args[0], GetFolderSyncStatusDict());
+    return;
+  }
+  sync->SyncNow(/*force_allow_wipe=*/false,
+                base::BindOnce(&SiteRulesHandler::OnSyncActionDone,
+                               weak_factory_.GetWeakPtr(),
+                               args[0].GetString()));
+}
+
+// [callback id]
+void SiteRulesHandler::HandleFolderSyncSyncNow(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  EnsureSyncSubscription();
+  folder_copy::FolderSyncService* sync = GetFolderSync();
+  if (!sync) {
+    ResolveJavascriptCallback(args[0], GetFolderSyncStatusDict());
+    return;
+  }
+  sync->SyncNow(/*force_allow_wipe=*/false,
+                base::BindOnce(&SiteRulesHandler::OnSyncActionDone,
+                               weak_factory_.GetWeakPtr(),
+                               args[0].GetString()));
+}
+
+// [callback id, new passphrase]
+void SiteRulesHandler::HandleFolderSyncRotatePassphrase(
+    const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  EnsureSyncSubscription();
+  std::string secret = args[1].GetString();
+  folder_copy::FolderSyncService* sync = GetFolderSync();
+  if (!sync || !sync->IsUnlocked() ||
+      sync->last_status().state == folder_copy::SyncState::kWrongPassphrase ||
+      secret.empty() || secret.size() > folder_copy::kMaxPassphraseBytes) {
+    CleanseSecretBuffer(&secret);
+    ResolveJavascriptCallback(args[0], GetFolderSyncStatusDict());
+    return;
+  }
+  sync->RotatePassphrase(
+      secret, base::BindOnce(&SiteRulesHandler::OnSyncActionDone,
+                             weak_factory_.GetWeakPtr(), args[0].GetString()));
+  CleanseSecretBuffer(&secret);
+}
+
+// [callback id, confirmed]
+void SiteRulesHandler::HandleFolderSyncConfirmWipeOverride(
+    const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_bool()) {
+    return;
+  }
+  AllowJavascript();
+  EnsureSyncSubscription();
+  folder_copy::FolderSyncService* sync = GetFolderSync();
+  const bool wipe_blocked =
+      sync && (sync->last_status().wipe_guard_triggered ||
+               sync->last_status().state ==
+                   folder_copy::SyncState::kBlockedAccidentalWipe);
+  if (!sync || !args[1].GetBool() || !sync->IsUnlocked() || !wipe_blocked) {
+    ResolveJavascriptCallback(args[0], GetFolderSyncStatusDict());
+    return;
+  }
+  sync->SyncNow(/*force_allow_wipe=*/true,
+                base::BindOnce(&SiteRulesHandler::OnSyncActionDone,
+                               weak_factory_.GetWeakPtr(),
+                               args[0].GetString()));
+}
+
+// [callback id]
+void SiteRulesHandler::HandleFolderSyncLock(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  EnsureSyncSubscription();
+  if (folder_copy::FolderSyncService* sync = GetFolderSync()) {
+    sync->Lock();
+    MirrorFolderSyncMetadataToPrefs(GetPrefs(), sync);
+  }
+  ResolveJavascriptCallback(args[0], GetFolderSyncStatusDict());
+}
+
+// [callback id]
+void SiteRulesHandler::HandleFolderSyncDisable(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  EnsureSyncSubscription();
+  PrefService* prefs = GetPrefs();
+  if (prefs) {
+    prefs->SetBoolean(prefs::kBoringFolderSyncEnabled, false);
+    prefs->SetFilePath(prefs::kBoringFolderSyncDir, base::FilePath());
+  }
+  if (folder_copy::FolderSyncService* sync = GetFolderSync()) {
+    sync->Lock();
+    sync->SetSyncDir(base::FilePath());
+    MirrorFolderSyncMetadataToPrefs(prefs, sync);
+  }
+  ResolveJavascriptCallback(args[0], GetFolderSyncStatusDict());
+}
+
+// [callback id, enabled]
+void SiteRulesHandler::HandleFolderSyncSetAutoSync(
+    const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_bool()) {
+    return;
+  }
+  AllowJavascript();
+  EnsureSyncSubscription();
+  if (PrefService* prefs = GetPrefs()) {
+    prefs->SetBoolean(prefs::kBoringFolderSyncAutoSync, args[1].GetBool());
+  }
+  ResolveJavascriptCallback(args[0], GetFolderSyncStatusDict());
+}
+
+void SiteRulesHandler::OnSyncActionDone(std::string callback_id,
+                                        folder_copy::SyncStatus status) {
+  MirrorFolderSyncMetadataToPrefs(GetPrefs(), GetFolderSync());
+  if (status.ok() && status.remote_changed_local) {
+    ApplyCustomRules(web_ui()->GetWebContents()->GetBrowserContext());
+  }
+  if (IsJavascriptAllowed()) {
+    ResolveJavascriptCallback(base::Value(callback_id),
+                              GetFolderSyncStatusDict());
   }
 }
 

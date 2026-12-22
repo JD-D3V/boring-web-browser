@@ -124,6 +124,16 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   registry->RegisterBooleanPref(prefs::kNativeHostsDecided, false);
   registry->RegisterFilePathPref(prefs::kBoringFolderCopyDir, base::FilePath());
   registry->RegisterBooleanPref(prefs::kBoringFolderCopyArmed, false);
+  // Encrypted bidirectional BYO-folder sync: per-profile local metadata only,
+  // never synced and never stores any passphrase or key material.
+  registry->RegisterBooleanPref(prefs::kBoringFolderSyncEnabled, false);
+  registry->RegisterFilePathPref(prefs::kBoringFolderSyncDir, base::FilePath());
+  registry->RegisterBooleanPref(prefs::kBoringFolderSyncAutoSync, true);
+  registry->RegisterStringPref(prefs::kBoringFolderSyncDeviceId, std::string());
+  registry->RegisterStringPref(prefs::kBoringFolderSyncLastState, "disabled");
+  registry->RegisterStringPref(prefs::kBoringFolderSyncLastStatus,
+                               std::string());
+  registry->RegisterInt64Pref(prefs::kBoringFolderSyncLastSyncTimeMs, 0);
   // No sync flag, like Chromium's own colour choice.
   registry->RegisterStringPref(prefs::kAppearanceLook, prefs::kLookSoftWhite);
   registry->RegisterStringPref(prefs::kAppearanceAccent, prefs::kAccentDefault);

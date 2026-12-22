@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/memory/ref_counted_memory.h"
@@ -29,6 +30,8 @@
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/folder_copy/folder_copy.h"
 #include "components/boring/folder_copy/folder_picker.h"
+#include "components/boring/folder_copy/folder_sync_crypto.h"
+#include "components/boring/folder_copy/folder_sync_service.h"
 #include "components/boring/lists/list_paths.h"
 #include "components/boring/lists/list_updater.h"
 #include "components/boring/performance/never_sleep_sites.h"
@@ -37,6 +40,7 @@
 #include "components/boring/protection/connections_data.h"
 #include "components/boring/protection/memory_saver.h"
 #include "components/boring/protection/native_hosts.h"
+#include "components/boring/protection/site_rules_handler.h"
 #include "components/boring/scam/scam_service.h"
 #include "components/boring/update/browser_updater.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
@@ -219,6 +223,31 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                        font-size: 13px; }
   .folder-preview .weakens { font-weight: 600; }
   .folder-preview .actions { display: flex; align-items: center; gap: 14px; }
+  .sync-card { margin: 4px 0 16px; padding: 14px 16px; border-radius: 10px;
+               border: 1px solid var(--line); background: var(--glass-soft); }
+  .sync-card-head { display: flex; flex-wrap: wrap; align-items: center;
+                    justify-content: space-between; gap: 10px; }
+  .sync-card-head strong { font-size: 13px; font-weight: 600; }
+  .sync-meta { margin: 6px 0 0; font-size: 12px; color: var(--muted);
+               overflow-wrap: anywhere; }
+  .sync-field { margin-top: 12px; }
+  .sync-field label { display: block; font-size: 13px; font-weight: 600; }
+  .sync-field p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+  .sync-input-row { display: flex; flex-wrap: wrap; gap: 10px;
+                    align-items: center; margin-top: 8px; }
+  .sync-input { flex: 1; min-width: 180px; padding: 8px 12px;
+                border: 1px solid var(--field); border-radius: 8px;
+                background: var(--paper); color: var(--ink);
+                font: inherit; }
+  .sync-error { margin: 6px 0 0; font-size: 12px; color: var(--warning); }
+  .sync-error:empty, .sync-meta:empty { margin: 0; }
+  .sync-rotate { margin-top: 12px; padding-top: 12px;
+                 border-top: 1px solid var(--line); }
+  .sync-actions { display: flex; flex-wrap: wrap; align-items: center;
+                  gap: 12px; margin-top: 12px; }
+  .sync-wipe { margin: 12px 0 0; }
+  .sync-wipe p { margin: 0; color: var(--ink); font-size: 13px; }
+  #folder-sync-line { overflow-wrap: anywhere; }
   .conn-host { font-weight: 400; color: var(--muted); font-size: 12px;
                margin-inline-start: 8px; overflow-wrap: anywhere; }
   .conn-note { font-weight: 550; }
@@ -1003,6 +1032,470 @@ function showFolder(s) {
   showFolderPreview(changes);
 }
 
+// "Encrypted folder sync", right beside legacy Folder Copy under Folders
+// and cloud. Built once and updated in place so typing a passphrase never
+// loses focus or gets wiped by background status refreshes.
+var folderSyncState = null;
+var syncWipeDismissedKey = '';
+
+function clearSyncUnlockInput() {
+  var input = el('folder-sync-passphrase');
+  if (input) { input.value = ''; }
+}
+
+function clearSyncRotateInputs() {
+  ['folder-sync-new-passphrase', 'folder-sync-confirm-passphrase'].forEach(
+      function(id) {
+    var input = el(id);
+    if (input) { input.value = ''; }
+  });
+}
+
+function clearSyncPassphraseInputs() {
+  clearSyncUnlockInput();
+  clearSyncRotateInputs();
+}
+
+function syncBadgeClass(state, syncing, available) {
+  if (!available) { return 'state-value warn'; }
+  if (syncing) { return 'state-value loading'; }
+  if (state === 'wrong_passphrase' || state === 'blocked_accidental_wipe' ||
+      state === 'io_error') {
+    return 'state-value warn';
+  }
+  if (state === 'synced' || state === 'merged_remote_changes' ||
+      state === 'recovered_from_backup') {
+    return 'state-value';
+  }
+  return 'state-value loading';
+}
+
+function submitSyncUnlock() {
+  var input = el('folder-sync-passphrase');
+  var err = el('folder-sync-passphrase-error');
+  var pass = input ? input.value : '';
+  if (input) { input.value = ''; }
+  if (!pass) {
+    if (err) { err.textContent = 'Enter your sync passphrase to unlock.'; }
+    if (input) { input.focus(); }
+    return;
+  }
+  if (err) { err.textContent = ''; }
+  chrome.send('unlockFolderSync', [pass]);
+  pass = '';
+  say('Unlocking encrypted folder sync.');
+}
+
+function submitSyncRotate() {
+  var nextInput = el('folder-sync-new-passphrase');
+  var confirmInput = el('folder-sync-confirm-passphrase');
+  var err = el('folder-sync-rotate-error');
+  var nextPass = nextInput ? nextInput.value : '';
+  var confirmPass = confirmInput ? confirmInput.value : '';
+  clearSyncPassphraseInputs();
+  if (!nextPass) {
+    if (err) { err.textContent = 'Enter a new sync passphrase.'; }
+    if (nextInput) { nextInput.focus(); }
+    return;
+  }
+  if (nextPass !== confirmPass) {
+    if (err) { err.textContent = 'The two new passphrases do not match.'; }
+    if (nextInput) { nextInput.focus(); }
+    return;
+  }
+  if (err) { err.textContent = ''; }
+  el('folder-sync-rotate-panel').hidden = true;
+  chrome.send('rotateFolderSyncPassphrase', [nextPass]);
+  nextPass = '';
+  confirmPass = '';
+  say('Updating sync passphrase.');
+}
+
+function buildFolderSync(box) {
+  var built = appRow('folder-sync', 'Encrypted folder sync', '', ['', ''],
+                     true);
+  var badge = document.createElement('span');
+  badge.id = 'folder-sync-badge';
+  badge.className = 'conn-host state-value loading';
+  badge.textContent = 'Off';
+  built.row.querySelector('strong').append(badge);
+  var lines = built.row.querySelectorAll('p');
+  lines[0].id = 'folder-sync-line';
+  lines[1].id = 'folder-sync-status';
+  lines[1].setAttribute('role', 'status');
+  built.check.addEventListener('change', function(e) {
+    clearSyncPassphraseInputs();
+    if (e.target.checked) {
+      chrome.send('chooseSyncFolder', []);
+    } else {
+      chrome.send('disableFolderSync', []);
+      say('Encrypted folder sync turned off.');
+    }
+  });
+
+  var pickBtn = folderButton('folder-sync-pick', 'Pick folder',
+                             'chooseSyncFolder');
+  var syncNowBtn = folderButton('folder-sync-now', 'Sync now', 'syncFolderNow');
+  var lockBtn = document.createElement('button');
+  lockBtn.type = 'button';
+  lockBtn.className = 'text-button app-remove';
+  lockBtn.id = 'folder-sync-lock';
+  lockBtn.textContent = 'Lock';
+  lockBtn.addEventListener('click', function() {
+    clearSyncPassphraseInputs();
+    el('folder-sync-rotate-panel').hidden = true;
+    chrome.send('lockFolderSync', []);
+    say('Encrypted folder sync locked.');
+  });
+  var changeBtn = folderButton('folder-sync-change', 'Change folder',
+                               'chooseSyncFolder');
+  built.controls.prepend(pickBtn, syncNowBtn, lockBtn, changeBtn);
+
+  var card = document.createElement('div');
+  card.id = 'folder-sync-card';
+  card.className = 'sync-card';
+  card.hidden = true;
+
+  var head = document.createElement('div');
+  head.className = 'sync-card-head';
+  var title = document.createElement('strong');
+  title.id = 'folder-sync-card-title';
+  title.textContent = 'Encrypted vault status';
+  var pill = document.createElement('span');
+  pill.id = 'folder-sync-state-pill';
+  pill.className = 'state-value loading';
+  pill.textContent = 'Off';
+  head.append(title, pill);
+
+  var counts = document.createElement('p');
+  counts.id = 'folder-sync-counts';
+  counts.className = 'sync-meta';
+  var device = document.createElement('p');
+  device.id = 'folder-sync-device';
+  device.className = 'sync-meta';
+
+  var unlockPanel = document.createElement('div');
+  unlockPanel.id = 'folder-sync-unlock-panel';
+  unlockPanel.className = 'sync-field';
+  unlockPanel.hidden = true;
+  var passLabel = document.createElement('label');
+  passLabel.htmlFor = 'folder-sync-passphrase';
+  passLabel.textContent = 'Sync passphrase';
+  var passHelp = document.createElement('p');
+  passHelp.id = 'folder-sync-passphrase-help';
+  passHelp.textContent = 'Stays in memory for this session only. Never saved ' +
+      'to disk or settings.';
+  var passRow = document.createElement('div');
+  passRow.className = 'sync-input-row';
+  var passInput = document.createElement('input');
+  passInput.type = 'password';
+  passInput.id = 'folder-sync-passphrase';
+  passInput.className = 'sync-input';
+  passInput.autocomplete = 'off';
+  passInput.spellcheck = false;
+  passInput.placeholder = 'Enter sync passphrase';
+  passInput.setAttribute('aria-describedby', 'folder-sync-passphrase-help');
+  passInput.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitSyncUnlock();
+    }
+  });
+  var unlockBtn = document.createElement('button');
+  unlockBtn.type = 'button';
+  unlockBtn.id = 'folder-sync-unlock-btn';
+  unlockBtn.className = 'primary';
+  unlockBtn.textContent = 'Unlock and sync';
+  unlockBtn.addEventListener('click', submitSyncUnlock);
+  passRow.append(passInput, unlockBtn);
+  var passErr = document.createElement('p');
+  passErr.id = 'folder-sync-passphrase-error';
+  passErr.className = 'sync-error';
+  passErr.setAttribute('role', 'status');
+  unlockPanel.append(passLabel, passHelp, passRow, passErr);
+
+  var wipePanel = document.createElement('div');
+  wipePanel.id = 'folder-sync-wipe-panel';
+  wipePanel.className = 'information warning-note sync-wipe';
+  wipePanel.setAttribute('role', 'alertdialog');
+  wipePanel.setAttribute('aria-labelledby', 'folder-sync-wipe-text');
+  wipePanel.hidden = true;
+  var wipeText = document.createElement('p');
+  wipeText.id = 'folder-sync-wipe-text';
+  var wipeActions = document.createElement('div');
+  wipeActions.className = 'actions';
+  var wipeCancel = document.createElement('button');
+  wipeCancel.type = 'button';
+  wipeCancel.id = 'folder-sync-wipe-cancel';
+  wipeCancel.className = 'primary';
+  wipeCancel.textContent = 'Keep local data';
+  wipeCancel.addEventListener('click', function() {
+    if (folderSyncState) {
+      syncWipeDismissedKey = String(folderSyncState.syncCount || 0) + ':' +
+          String(folderSyncState.lastRemoteHash || '');
+    }
+    wipePanel.hidden = true;
+    say('Remote wipe was not applied. Your local data was kept.');
+  });
+  var wipeConfirm = document.createElement('button');
+  wipeConfirm.type = 'button';
+  wipeConfirm.id = 'folder-sync-wipe-confirm';
+  wipeConfirm.className = 'secondary';
+  wipeConfirm.textContent = 'Apply remote changes';
+  wipeConfirm.addEventListener('click', function() {
+    chrome.send('confirmFolderSyncWipeOverride', [true]);
+    say('Applying remote sync changes.');
+  });
+  wipeActions.append(wipeCancel, wipeConfirm);
+  wipePanel.append(wipeText, wipeActions);
+
+  var actions = document.createElement('div');
+  actions.id = 'folder-sync-actions';
+  actions.className = 'sync-actions';
+  actions.hidden = true;
+  var rotateOpen = document.createElement('button');
+  rotateOpen.type = 'button';
+  rotateOpen.id = 'folder-sync-rotate-open';
+  rotateOpen.className = 'secondary';
+  rotateOpen.textContent = 'Change passphrase';
+  rotateOpen.addEventListener('click', function() {
+    var panel = el('folder-sync-rotate-panel');
+    panel.hidden = !panel.hidden;
+    el('folder-sync-rotate-error').textContent = '';
+    clearSyncPassphraseInputs();
+    if (!panel.hidden) { el('folder-sync-new-passphrase').focus(); }
+  });
+  var disableBtn = document.createElement('button');
+  disableBtn.type = 'button';
+  disableBtn.id = 'folder-sync-disable-btn';
+  disableBtn.className = 'text-button app-remove';
+  disableBtn.textContent = 'Disable sync';
+  disableBtn.addEventListener('click', function() {
+    clearSyncPassphraseInputs();
+    el('folder-sync-rotate-panel').hidden = true;
+    chrome.send('disableFolderSync', []);
+    say('Encrypted folder sync turned off.');
+  });
+  actions.append(rotateOpen, disableBtn);
+
+  var rotatePanel = document.createElement('div');
+  rotatePanel.id = 'folder-sync-rotate-panel';
+  rotatePanel.className = 'sync-rotate';
+  rotatePanel.hidden = true;
+  var newField = document.createElement('div');
+  newField.className = 'sync-field';
+  var newLabel = document.createElement('label');
+  newLabel.htmlFor = 'folder-sync-new-passphrase';
+  newLabel.textContent = 'New passphrase';
+  var newRow = document.createElement('div');
+  newRow.className = 'sync-input-row';
+  var newInput = document.createElement('input');
+  newInput.type = 'password';
+  newInput.id = 'folder-sync-new-passphrase';
+  newInput.className = 'sync-input';
+  newInput.autocomplete = 'off';
+  newInput.spellcheck = false;
+  newInput.placeholder = 'Enter new passphrase';
+  newRow.append(newInput);
+  newField.append(newLabel, newRow);
+
+  var confirmField = document.createElement('div');
+  confirmField.className = 'sync-field';
+  var confirmLabel = document.createElement('label');
+  confirmLabel.htmlFor = 'folder-sync-confirm-passphrase';
+  confirmLabel.textContent = 'Confirm new passphrase';
+  var confirmRow = document.createElement('div');
+  confirmRow.className = 'sync-input-row';
+  var confirmInput = document.createElement('input');
+  confirmInput.type = 'password';
+  confirmInput.id = 'folder-sync-confirm-passphrase';
+  confirmInput.className = 'sync-input';
+  confirmInput.autocomplete = 'off';
+  confirmInput.spellcheck = false;
+  confirmInput.placeholder = 'Re-enter new passphrase';
+  confirmInput.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitSyncRotate();
+    }
+  });
+  confirmRow.append(confirmInput);
+  confirmField.append(confirmLabel, confirmRow);
+
+  var rotateErr = document.createElement('p');
+  rotateErr.id = 'folder-sync-rotate-error';
+  rotateErr.className = 'sync-error';
+  rotateErr.setAttribute('role', 'status');
+  var rotateActions = document.createElement('div');
+  rotateActions.className = 'sync-actions';
+  var rotateSubmit = document.createElement('button');
+  rotateSubmit.type = 'button';
+  rotateSubmit.id = 'folder-sync-rotate-submit';
+  rotateSubmit.className = 'primary';
+  rotateSubmit.textContent = 'Update passphrase';
+  rotateSubmit.addEventListener('click', submitSyncRotate);
+  var rotateCancel = document.createElement('button');
+  rotateCancel.type = 'button';
+  rotateCancel.id = 'folder-sync-rotate-cancel';
+  rotateCancel.className = 'secondary';
+  rotateCancel.textContent = 'Cancel';
+  rotateCancel.addEventListener('click', function() {
+    clearSyncPassphraseInputs();
+    el('folder-sync-rotate-error').textContent = '';
+    rotatePanel.hidden = true;
+  });
+  rotateActions.append(rotateSubmit, rotateCancel);
+  rotatePanel.append(newField, confirmField, rotateErr, rotateActions);
+
+  card.append(head, counts, device, unlockPanel, wipePanel, actions,
+              rotatePanel);
+
+  var autoBuilt = appRow(
+      'folder-sync-auto', 'Sync automatically while unlocked', '',
+      ['Syncs changes after edits and checks the folder periodically. ' +
+       'Turn off to sync only when you click Sync now.'],
+      true);
+  autoBuilt.row.hidden = true;
+  autoBuilt.check.addEventListener('change', function(e) {
+    chrome.send('setFolderSyncAutoSync', [e.target.checked]);
+    say(e.target.checked ? 'Automatic folder sync on.'
+                         : 'Automatic folder sync off.');
+  });
+
+  box.append(built.row, card, autoBuilt.row);
+}
+
+function showFolderSync(s) {
+  if (!s) { return; }
+  folderSyncState = s;
+  var box = el('folder-sync-box');
+  if (!box) { return; }
+  if (!box.firstChild) { buildFolderSync(box); }
+
+  var available = !!s.available;
+  var enabled = available && !!s.enabled;
+  var unlocked = enabled && !!s.unlocked;
+  var syncing = enabled && !!s.syncing;
+  var state = s.state || 'disabled';
+  var wrongPass = state === 'wrong_passphrase';
+  var wipeBlocked = enabled &&
+      (!!s.wipeGuardTriggered || state === 'blocked_accidental_wipe');
+  var statusLabel = s.statusLabel || (enabled ? state : 'Off');
+
+  var check = el('folder-sync');
+  check.checked = enabled;
+  check.disabled = !available;
+
+  var badgeClass = syncBadgeClass(state, syncing, available);
+  var badge = el('folder-sync-badge');
+  badge.className = 'conn-host ' + badgeClass;
+  badge.textContent = available ? statusLabel : 'Unavailable';
+
+  var pill = el('folder-sync-state-pill');
+  pill.className = badgeClass;
+  pill.textContent = available ? statusLabel : 'Unavailable';
+
+  var line = el('folder-sync-line');
+  if (!available) {
+    line.textContent = s.message || 'Not available in a private window.';
+  } else if (!enabled) {
+    line.textContent = 'Off. Encrypts bookmarks, settings and filter rules ' +
+        'in a folder you choose so your cloud app can sync devices. This ' +
+        'browser sends nothing.';
+  } else {
+    line.textContent = s.dir || '';
+  }
+
+  el('folder-sync-status').textContent = enabled ? (s.message || '') : '';
+
+  el('folder-sync-pick').hidden = !available || enabled;
+  el('folder-sync-change').hidden = !enabled;
+  el('folder-sync-now').hidden = !(unlocked && !wrongPass);
+  el('folder-sync-now').disabled = syncing;
+  el('folder-sync-lock').hidden = !unlocked;
+  el('folder-sync-lock').disabled = syncing;
+
+  el('folder-sync-card').hidden = !enabled;
+  var autoRow = el('folder-sync-auto-row');
+  autoRow.hidden = !enabled;
+  var autoCheck = el('folder-sync-auto');
+  autoCheck.checked = !!s.autoSync;
+  autoCheck.disabled = !enabled;
+
+  var countParts = [];
+  if (enabled) {
+    var bms = Number(s.bookmarksCount || 0);
+    var sets = Number(s.settingsCount || 0);
+    var rules = Number(s.rulesCount || 0);
+    var syncs = Number(s.syncCount || 0);
+    var conflicts = Number(s.totalConflictsResolved || 0);
+    var tombstones = Number(s.totalTombstonesApplied || 0);
+    if (syncs > 0 || unlocked) {
+      countParts.push(bms + (bms === 1 ? ' bookmark' : ' bookmarks'));
+      countParts.push(sets + (sets === 1 ? ' setting' : ' settings'));
+      countParts.push(rules + (rules === 1 ? ' filter rule' : ' filter rules'));
+      countParts.push(syncs + (syncs === 1 ? ' sync' : ' syncs'));
+    }
+    if (conflicts > 0) {
+      countParts.push(conflicts + (conflicts === 1 ? ' conflict resolved'
+                                                   : ' conflicts resolved'));
+    }
+    if (tombstones > 0) {
+      countParts.push(tombstones + (tombstones === 1 ? ' deletion synced'
+                                                     : ' deletions synced'));
+    }
+    if (s.recoveredFromBackup) {
+      countParts.push('Recovered from rolling backup');
+    }
+  }
+  el('folder-sync-counts').textContent = countParts.join(', ');
+
+  var devParts = [];
+  if (enabled && s.deviceId) {
+    devParts.push('Device ID: ' + s.deviceId);
+  }
+  if (enabled && s.lastSyncTimeMs && s.lastSyncTimeMs > 0) {
+    devParts.push('Last synced ' +
+        new Date(s.lastSyncTimeMs).toLocaleTimeString(
+            [], {hour: '2-digit', minute: '2-digit'}));
+  }
+  el('folder-sync-device').textContent = devParts.join('. ') +
+      (devParts.length ? '.' : '');
+
+  var showUnlock = enabled && (!unlocked || wrongPass);
+  el('folder-sync-unlock-panel').hidden = !showUnlock;
+  el('folder-sync-unlock-btn').disabled = syncing;
+  if (!showUnlock) {
+    el('folder-sync-passphrase-error').textContent = '';
+    clearSyncUnlockInput();
+  }
+
+  var wipeKey = String(s.syncCount || 0) + ':' + String(s.lastRemoteHash || '');
+  var showWipe = wipeBlocked && syncWipeDismissedKey !== wipeKey;
+  el('folder-sync-wipe-panel').hidden = !showWipe;
+  el('folder-sync-wipe-confirm').disabled = syncing;
+  if (showWipe) {
+    var localBm = Number(s.localBookmarksCount || 0);
+    var mergedBm = Number(s.bookmarksCount || 0);
+    el('folder-sync-wipe-text').textContent =
+        'Sync paused to protect your data. Remote changes would reduce ' +
+        'bookmarks from ' + localBm + ' to ' + mergedBm +
+        '. Keep your local data, or apply the remote changes explicitly.';
+  } else if (!wipeBlocked) {
+    syncWipeDismissedKey = '';
+  }
+
+  var showUnlockedActions = unlocked && !wrongPass;
+  el('folder-sync-actions').hidden = !showUnlockedActions;
+  el('folder-sync-rotate-open').disabled = syncing;
+  el('folder-sync-disable-btn').disabled = syncing;
+  el('folder-sync-rotate-submit').disabled = syncing;
+  if (!showUnlockedActions) {
+    el('folder-sync-rotate-panel').hidden = true;
+    clearSyncRotateInputs();
+  }
+}
+
 function showApps(apps, ai, passwords) {
   var box = el('connections-apps');
   var key = JSON.stringify([apps.map(function(a) {
@@ -1069,6 +1562,9 @@ function showApps(apps, ai, passwords) {
     var folderBox = document.createElement('div');
     folderBox.id = 'folder-copy-box';
     box.append(folderBox);
+    var folderSyncBox = document.createElement('div');
+    folderSyncBox.id = 'folder-sync-box';
+    box.append(folderSyncBox);
     addGroup('AI', 'ai');
     var aiBuilt = appRow('ai-assistant', 'AI assistant', ai.host,
         [ai.label], true);
@@ -1092,6 +1588,7 @@ function showApps(apps, ai, passwords) {
     }
   }
   if (folderState) { showFolder(folderState); }
+  if (folderSyncState) { showFolderSync(folderSyncState); }
   apps.forEach(function(app) {
     var check = el('app-' + app.id);
     check.checked = app.on;
@@ -1277,6 +1774,7 @@ function load(s) {
   showUserLists(s.userLists);
   showApps(s.apps, s.ai, s.passwords);
   showFolder(s.folder);
+  showFolderSync(s.folderSync);
   el('hide-cookies').checked = s.hideCookies;
   el('fingerprint').checked = s.fingerprint;
   el('strip-params').checked = s.stripParams;
@@ -1443,6 +1941,7 @@ window.showNeverSleep = showNeverSleep;
 window.showRegional = showRegional;
 window.showOffSites = showOffSites;
 window.showWebStore = showWebStore;
+window.showFolderSync = showFolderSync;
 chrome.send('getProtection');
 )SCRIPT";
 
@@ -1650,6 +2149,46 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         base::BindRepeating(
             &ProtectionMessageHandler::HandleSkipFolderSettings,
             base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "getFolderSyncStatus",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleGetFolderSyncStatus,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "chooseSyncFolder",
+        base::BindRepeating(&ProtectionMessageHandler::HandleChooseSyncFolder,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "unlockFolderSync",
+        base::BindRepeating(&ProtectionMessageHandler::HandleUnlockFolderSync,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "syncFolderNow",
+        base::BindRepeating(&ProtectionMessageHandler::HandleSyncFolderNow,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "rotateFolderSyncPassphrase",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleRotateFolderSyncPassphrase,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "confirmFolderSyncWipeOverride",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleConfirmFolderSyncWipeOverride,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "lockFolderSync",
+        base::BindRepeating(&ProtectionMessageHandler::HandleLockFolderSync,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "disableFolderSync",
+        base::BindRepeating(&ProtectionMessageHandler::HandleDisableFolderSync,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "setFolderSyncAutoSync",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleSetFolderSyncAutoSync,
+            base::Unretained(this)));
   }
 
   // The list of sites can change from the shield while this page is
@@ -1687,6 +2226,15 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     registrar_.Add(prefs::kNativeHostsAllowed,
                    base::BindRepeating(&ProtectionMessageHandler::SendHosts,
                                        base::Unretained(this)));
+    for (const char* pref : {prefs::kBoringFolderSyncEnabled,
+                             prefs::kBoringFolderSyncDir,
+                             prefs::kBoringFolderSyncAutoSync}) {
+      if (prefs->FindPreference(pref)) {
+        registrar_.Add(
+            pref, base::BindRepeating(&ProtectionMessageHandler::SendFolderSync,
+                                      base::Unretained(this)));
+      }
+    }
     if (extensions::ExtensionRegistry* registry = GetExtensionRegistry()) {
       extensions_observation_.Observe(registry);
     }
@@ -1699,11 +2247,18 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
       folder_subscription_ = folder->Subscribe(base::BindRepeating(
           &ProtectionMessageHandler::SendFolder, base::Unretained(this)));
     }
+    if (folder_copy::FolderSyncService* sync = FolderSync()) {
+      sync_subscription_ = sync->Subscribe(base::BindRepeating(
+          &ProtectionMessageHandler::OnFolderSyncChanged,
+          base::Unretained(this)));
+    }
   }
 
   void OnJavascriptDisallowed() override {
     Observe(nullptr);
     folder_subscription_ = {};
+    sync_subscription_ = {};
+    sync_folder_picker_.reset();
     registrar_.RemoveAll();
     extensions_observation_.Reset();
     permissions_observation_.Reset();
@@ -2237,6 +2792,186 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     }
   }
 
+  // Encrypted bidirectional BYO-folder sync, see
+  // components/boring/folder_copy/folder_sync_service.{h,cc}.
+  folder_copy::FolderSyncService* FolderSync() {
+    return EnsureFolderSyncService(
+        web_ui()->GetWebContents()->GetBrowserContext());
+  }
+
+  base::DictValue FolderSyncValue() {
+    return BuildFolderSyncStatusDict(
+        web_ui()->GetWebContents()->GetBrowserContext(), GetPrefs(),
+        FolderSync());
+  }
+
+  void SendFolderSync() {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showFolderSync",
+                                             FolderSyncValue());
+    }
+  }
+
+  void OnFolderSyncChanged() {
+    MirrorFolderSyncMetadataToPrefs(GetPrefs(), FolderSync());
+    SendFolderSync();
+  }
+
+  void HandleGetFolderSyncStatus(const base::ListValue& args) {
+    AllowJavascript();
+    SendFolderSync();
+  }
+
+  void HandleChooseSyncFolder(const base::ListValue& args) {
+    folder_copy::FolderSyncService* sync = FolderSync();
+    if (sync && !sync_folder_picker_) {
+      sync_folder_picker_ = std::make_unique<folder_copy::FolderPicker>(
+          web_ui()->GetWebContents(), sync->SyncDir(),
+          base::BindOnce(&ProtectionMessageHandler::OnSyncFolderChosen,
+                         weak_factory_.GetWeakPtr()));
+    } else {
+      SendFolderSync();
+    }
+  }
+
+  void OnSyncFolderChosen(const base::FilePath& dir) {
+    sync_folder_picker_.reset();
+    folder_copy::FolderSyncService* sync = FolderSync();
+    PrefService* prefs = GetPrefs();
+    if (sync && !dir.empty()) {
+      if (!sync->SyncDir().empty() && sync->SyncDir() != dir) {
+        sync->Lock();
+      }
+      sync->SetSyncDir(dir);
+      if (prefs) {
+        prefs->SetFilePath(prefs::kBoringFolderSyncDir, dir);
+        prefs->SetBoolean(prefs::kBoringFolderSyncEnabled, true);
+      }
+      MirrorFolderSyncMetadataToPrefs(prefs, sync);
+    }
+    SendFolderSync();
+  }
+
+  // [passphrase]. Held in memory only and scrubbed immediately after handoff.
+  void HandleUnlockFolderSync(const base::ListValue& args) {
+    if (args.size() != 1 || !args[0].is_string()) {
+      SendFolderSync();
+      return;
+    }
+    std::string secret = args[0].GetString();
+    folder_copy::FolderSyncService* sync = FolderSync();
+    PrefService* prefs = GetPrefs();
+    if (!sync || sync->SyncDir().empty() || secret.empty() ||
+        secret.size() > folder_copy::kMaxPassphraseBytes) {
+      CleanseSecretBuffer(&secret);
+      SendFolderSync();
+      return;
+    }
+    if (prefs) {
+      prefs->SetBoolean(prefs::kBoringFolderSyncEnabled, true);
+    }
+    const bool accepted = sync->SetPassphrase(secret);
+    CleanseSecretBuffer(&secret);
+    if (!accepted) {
+      SendFolderSync();
+      return;
+    }
+    sync->SyncNow(
+        /*force_allow_wipe=*/false,
+        base::BindOnce(&ProtectionMessageHandler::OnFolderSyncActionDone,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void HandleSyncFolderNow(const base::ListValue& args) {
+    folder_copy::FolderSyncService* sync = FolderSync();
+    if (!sync) {
+      SendFolderSync();
+      return;
+    }
+    sync->SyncNow(
+        /*force_allow_wipe=*/false,
+        base::BindOnce(&ProtectionMessageHandler::OnFolderSyncActionDone,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  // [new passphrase]. Scrubbed immediately after handoff to FolderSyncService.
+  void HandleRotateFolderSyncPassphrase(const base::ListValue& args) {
+    if (args.size() != 1 || !args[0].is_string()) {
+      SendFolderSync();
+      return;
+    }
+    std::string secret = args[0].GetString();
+    folder_copy::FolderSyncService* sync = FolderSync();
+    if (!sync || !sync->IsUnlocked() ||
+        sync->last_status().state == folder_copy::SyncState::kWrongPassphrase ||
+        secret.empty() || secret.size() > folder_copy::kMaxPassphraseBytes) {
+      CleanseSecretBuffer(&secret);
+      SendFolderSync();
+      return;
+    }
+    sync->RotatePassphrase(
+        secret,
+        base::BindOnce(&ProtectionMessageHandler::OnFolderSyncActionDone,
+                       weak_factory_.GetWeakPtr()));
+    CleanseSecretBuffer(&secret);
+  }
+
+  // [true]. Only honors an explicit confirmation while wipe guard is active.
+  void HandleConfirmFolderSyncWipeOverride(const base::ListValue& args) {
+    folder_copy::FolderSyncService* sync = FolderSync();
+    const bool wipe_blocked =
+        sync && (sync->last_status().wipe_guard_triggered ||
+                 sync->last_status().state ==
+                     folder_copy::SyncState::kBlockedAccidentalWipe);
+    if (!sync || args.size() != 1 || !args[0].is_bool() || !args[0].GetBool() ||
+        !sync->IsUnlocked() || !wipe_blocked) {
+      SendFolderSync();
+      return;
+    }
+    sync->SyncNow(
+        /*force_allow_wipe=*/true,
+        base::BindOnce(&ProtectionMessageHandler::OnFolderSyncActionDone,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void HandleLockFolderSync(const base::ListValue& args) {
+    if (folder_copy::FolderSyncService* sync = FolderSync()) {
+      sync->Lock();
+      MirrorFolderSyncMetadataToPrefs(GetPrefs(), sync);
+    }
+    SendFolderSync();
+  }
+
+  void HandleDisableFolderSync(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs) {
+      prefs->SetBoolean(prefs::kBoringFolderSyncEnabled, false);
+      prefs->SetFilePath(prefs::kBoringFolderSyncDir, base::FilePath());
+    }
+    if (folder_copy::FolderSyncService* sync = FolderSync()) {
+      sync->Lock();
+      sync->SetSyncDir(base::FilePath());
+      MirrorFolderSyncMetadataToPrefs(prefs, sync);
+    }
+    SendFolderSync();
+  }
+
+  void HandleSetFolderSyncAutoSync(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs && args.size() == 1 && args[0].is_bool()) {
+      prefs->SetBoolean(prefs::kBoringFolderSyncAutoSync, args[0].GetBool());
+    }
+    SendFolderSync();
+  }
+
+  void OnFolderSyncActionDone(folder_copy::SyncStatus status) {
+    MirrorFolderSyncMetadataToPrefs(GetPrefs(), FolderSync());
+    if (status.ok() && status.remote_changed_local) {
+      ApplyCustomRules(web_ui()->GetWebContents()->GetBrowserContext());
+    }
+    SendFolderSync();
+  }
+
   base::ListValue NeverSleepSites() {
     base::ListValue sites;
     if (PrefService* prefs = GetPrefs()) {
@@ -2546,6 +3281,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     out.Set("ai", AiRowValue());
     out.Set("passwords", PasswordRowValue());
     out.Set("folder", FolderValue());
+    out.Set("folderSync", FolderSyncValue());
     out.Set("adsProblem", ads->status_message());
     out.Set("stopTakeovers",
             prefs && prefs->GetBoolean(prefs::kStopTakeovers));
@@ -2795,6 +3531,8 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   bool uninstall_dialog_open_ = false;
   std::unique_ptr<folder_copy::FolderPicker> folder_picker_;
   base::CallbackListSubscription folder_subscription_;
+  std::unique_ptr<folder_copy::FolderPicker> sync_folder_picker_;
+  base::CallbackListSubscription sync_subscription_;
   std::unique_ptr<extensions::ExtensionUninstallDialog> uninstall_dialog_;
   std::vector<NativeHost> hosts_;
   bool hosts_scanning_ = false;

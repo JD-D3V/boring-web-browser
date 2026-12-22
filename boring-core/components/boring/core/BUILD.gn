@@ -20,3 +20,15 @@ static_library("core") {
   # build already reaches this target.
   data_deps = [ "//components/boring/notices" ]
 }
+
+# Reachability group for Wave 4 modules so `gn check //components/boring/*`
+# verifies their headers, deps, and visibility without adding Chromium patches.
+# Kept separate from :core so modules under components/boring/ can depend on
+# //components/boring/core without introducing a GN dependency cycle.
+group("wave4_modules") {
+  deps = [
+    "//components/boring/drm_handoff",
+    "//components/boring/translate",
+    "//components/boring/workspaces",
+  ]
+}

@@ -142,6 +142,33 @@ inline constexpr char kBoringFolderCopyDir[] = "boring.folder_copy.dir";
 // computer's files with its own empty ones.
 inline constexpr char kBoringFolderCopyArmed[] = "boring.folder_copy.armed";
 
+// Encrypted bidirectional BYO-folder sync (components/boring/folder_copy/
+// folder_sync_service.{h,cc}). Per profile, never synced across devices, and
+// never stores any passphrase or key material.
+inline constexpr char kBoringFolderSyncEnabled[] =
+    "boring.folder_sync.enabled";
+
+// Folder holding boring-sync.vault and boring-sync.vault.bak, or empty when
+// encrypted folder sync is off. Per profile and never synced.
+inline constexpr char kBoringFolderSyncDir[] = "boring.folder_sync.dir";
+
+// Whether encrypted folder sync runs automatically after edits and on a calm
+// interval while unlocked. Turn off to sync only when clicking Sync now.
+inline constexpr char kBoringFolderSyncAutoSync[] =
+    "boring.folder_sync.auto_sync";
+
+// Non-secret device identifier and last-known status metadata mirrored from
+// FolderSyncService for display across restarts. Never holds any passphrase,
+// key material, or vault plaintext.
+inline constexpr char kBoringFolderSyncDeviceId[] =
+    "boring.folder_sync.device_id";
+inline constexpr char kBoringFolderSyncLastState[] =
+    "boring.folder_sync.last_state";
+inline constexpr char kBoringFolderSyncLastStatus[] =
+    "boring.folder_sync.last_status";
+inline constexpr char kBoringFolderSyncLastSyncTimeMs[] =
+    "boring.folder_sync.last_sync_time_ms";
+
 // The Look in Settings, Appearance: the window's palette, "soft_white"
 // (the default), "slate" or "dusk". Any other value is Soft white.
 // theme_service.cc reads it by this name and repaints when it changes,

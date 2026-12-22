@@ -37,6 +37,12 @@ inline constexpr bool kScamBlockingAvailable = true;
 // quietly have it.
 inline constexpr bool kDrmPlaybackAvailable = false;
 
+// Whether this build supports encrypted bidirectional BYO-folder sync
+// (components/boring/folder_copy/folder_sync_service.{h,cc}). Works entirely
+// offline against a user-chosen local or cloud-synced folder with zero browser
+// network calls.
+inline constexpr bool kEncryptedFolderSyncAvailable = true;
+
 }  // namespace boring
 
 #endif  // COMPONENTS_BORING_CORE_BORING_CAPABILITIES_H_
