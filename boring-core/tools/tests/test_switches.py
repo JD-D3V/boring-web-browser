@@ -135,8 +135,6 @@ class EveryPrefHasASwitchTest(unittest.TestCase):
     # not a profile-scoped Protection switch.
     # kBoringSelfHostSyncEnabled is set from Settings via SiteRulesHandler, not
     # from Protection.
-    # kBoringScriptletHotUpdates and kBoringEphemeralGlobal are scaffolded on
-    # wave14/base and receive Protection UI toggles in Wave 14B.
     INTERNAL = {
         "kNativeHostsDecided",
         "kBoringFolderCopyArmed",
@@ -144,8 +142,6 @@ class EveryPrefHasASwitchTest(unittest.TestCase):
         "kAppearanceGlass",
         "kBoringWebAppInstallApis",
         "kBoringSelfHostSyncEnabled",
-        "kBoringScriptletHotUpdates",
-        "kBoringEphemeralGlobal",
     }
 
     def test_every_yes_or_no_pref_is_set_from_the_protection_page(self):

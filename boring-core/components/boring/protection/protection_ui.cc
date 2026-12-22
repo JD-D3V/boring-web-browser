@@ -3263,17 +3263,21 @@ el('hide-cookies').addEventListener('change', function(e) {
   say(e.target.checked ? 'Cookie banners blocked.' : 'Cookie banners allowed.');
 });
 
-el('scriptlet-updates').addEventListener('change', function(e) {
-  chrome.send('setScriptletHotUpdates', [e.target.checked]);
-  say(e.target.checked ? 'Signed scriptlet updates on.'
-                       : 'Signed scriptlet updates off.');
-});
+if (el('scriptlet-updates')) {
+  el('scriptlet-updates').addEventListener('change', function(e) {
+    chrome.send('setScriptletHotUpdates', [e.target.checked]);
+    say(e.target.checked ? 'Signed scriptlet updates on.'
+                         : 'Signed scriptlet updates off.');
+  });
+}
 
-el('ephemeral-global').addEventListener('change', function(e) {
-  chrome.send('setEphemeralGlobal', [e.target.checked]);
-  say(e.target.checked ? 'Sites will be forgotten when closed.'
-                       : 'Forget sites when closed turned off.');
-});
+if (el('ephemeral-global')) {
+  el('ephemeral-global').addEventListener('change', function(e) {
+    chrome.send('setEphemeralGlobal', [e.target.checked]);
+    say(e.target.checked ? 'Sites will be forgotten when closed.'
+                         : 'Forget sites when closed turned off.');
+  });
+}
 
 document.querySelectorAll('input[name="level"]').forEach(function(radio) {
   radio.addEventListener('change', function(e) {

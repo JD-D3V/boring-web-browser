@@ -40,8 +40,6 @@ static_library("privacy") {
     "debounce_brave.inc",
     "debounce_throttle.cc",
     "debounce_throttle.h",
-    "ephemeral_site_cleaner.cc",
-    "ephemeral_site_cleaner.h",
     "privacy_shields_throttle.cc",
     "privacy_shields_throttle.h",
     "privacy_state.h",
@@ -54,11 +52,6 @@ static_library("privacy") {
   public_deps += [ ":privacy_core" ]
   deps = [
     "//base",
-    "//chrome/browser/profiles:profile",
-    "//chrome/browser/tab_list",
-    "//chrome/browser/ui/browser_window",
-    "//chrome/browser/ui/tabs:tab_strip",
-    "//chrome/browser/ui/tabs:tab_strip_model_observer",
     "//components/boring/core",
     "//components/prefs",
     "//components/user_prefs",
@@ -80,6 +73,31 @@ executable("debounce_test") {
   deps = [
     ":privacy",
     "//base",
+    "//url",
+  ]
+}
+
+# Browser-layer ephemeral site auto-purge observer (depends on Profile,
+# GlobalBrowserCollection, and TabStripModel; kept separate from :privacy so
+# :privacy stays free of //chrome/ dependencies).
+static_library("ephemeral_site_cleaner") {
+  sources = [
+    "ephemeral_site_cleaner.cc",
+    "ephemeral_site_cleaner.h",
+  ]
+  public_deps = [ ":privacy_core" ]
+  deps = [
+    "//base",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/tab_list",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/tabs:tab_strip_model_observer",
+    "//components/boring/core",
+    "//components/prefs",
+    "//components/user_prefs",
+    "//content/public/browser",
+    "//net",
     "//url",
   ]
 }
