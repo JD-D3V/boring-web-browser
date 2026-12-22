@@ -76,6 +76,42 @@ void TruncateUtf8Safely(std::string* s, size_t max_bytes) {
   s->resize(cut);
 }
 
+bool ParseStrictIpv4Quad(std::string_view text) {
+  size_t pos = 0;
+  size_t octets = 0;
+  while (pos <= text.size()) {
+    const size_t dot = text.find('.', pos);
+    const std::string_view part = (dot == std::string_view::npos)
+                                      ? text.substr(pos)
+                                      : text.substr(pos, dot - pos);
+    if (part.empty() || part.size() > 3) {
+      return false;
+    }
+    if (part.size() > 1 && part.front() == '0') {
+      return false;
+    }
+    uint32_t val = 0;
+    for (char c : part) {
+      if (c < '0' || c > '9') {
+        return false;
+      }
+      val = val * 10U + static_cast<uint32_t>(c - '0');
+    }
+    if (val > 255U) {
+      return false;
+    }
+    ++octets;
+    if (dot == std::string_view::npos) {
+      break;
+    }
+    pos = dot + 1;
+    if (pos == text.size()) {
+      return false;
+    }
+  }
+  return octets == 4;
+}
+
 // Validates an ASCII DNS hostname or IPv4 address (no scheme, port, spaces,
 // brackets, or percent-encoding) and outputs the normalized lowercase host.
 bool ValidateAndNormalizeHost(std::string_view raw_host, std::string* out) {
@@ -134,93 +170,129 @@ bool ValidateAndNormalizeHost(std::string_view raw_host, std::string* out) {
   if (label_len == 0 || label_start == '-' || prev_char == '-') {
     return false;
   }
+  // Per RFC 1123 / WHATWG URL spec, a host whose final label is all-numeric
+  // cannot be a DNS TLD and must be a strict 4-octet 0..255 IPv4 address.
+  const size_t last_dot = normalized.rfind('.');
+  const std::string_view last_label =
+      (last_dot == std::string::npos)
+          ? std::string_view(normalized)
+          : std::string_view(normalized).substr(last_dot + 1);
+  bool last_label_all_digits = !last_label.empty();
+  for (char c : last_label) {
+    if (c < '0' || c > '9') {
+      last_label_all_digits = false;
+      break;
+    }
+  }
+  if (last_label_all_digits && !ParseStrictIpv4Quad(normalized)) {
+    return false;
+  }
   *out = std::move(normalized);
   return true;
 }
 
-// Validates a bracketed IPv6 literal body (the part inside [...]) and outputs
-// the canonical lowercase bracketed literal "[...]".
+bool IsValidHexGroup16(std::string_view group) {
+  if (group.empty() || group.size() > 4) {
+    return false;
+  }
+  for (char c : group) {
+    if (!IsAsciiHex(c)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ParseIpv6Side(std::string_view side,
+                   bool allow_ipv4_tail,
+                   size_t* groups_out) {
+  *groups_out = 0;
+  if (side.empty()) {
+    return true;
+  }
+  size_t pos = 0;
+  while (pos <= side.size()) {
+    const size_t colon = side.find(':', pos);
+    const bool is_last = (colon == std::string_view::npos);
+    const std::string_view part =
+        is_last ? side.substr(pos) : side.substr(pos, colon - pos);
+    if (part.empty()) {
+      return false;
+    }
+    if (part.find('.') != std::string_view::npos) {
+      if (!allow_ipv4_tail || !is_last || !ParseStrictIpv4Quad(part)) {
+        return false;
+      }
+      *groups_out += 2;
+    } else {
+      if (!IsValidHexGroup16(part)) {
+        return false;
+      }
+      *groups_out += 1;
+    }
+    if (is_last) {
+      break;
+    }
+    pos = colon + 1;
+    if (pos == side.size()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Validates a bracketed IPv6 literal body (the part inside [...]) per RFC 4291
+// / RFC 3986 (strict 16-bit group count and strict 0..255 IPv4 tail octets)
+// and outputs the canonical lowercase bracketed literal "[...]".
 bool ValidateAndNormalizeIpv6(std::string_view inner, std::string* out) {
   if (inner.size() < 2 || inner.size() > kMaxIpv6LiteralLength) {
     return false;
   }
-  bool has_colon = false;
-  size_t double_colon_count = 0;
-  size_t hex_run = 0;
-  size_t ipv4_dots = 0;
-  bool in_ipv4_tail = false;
-
-  std::string normalized;
-  normalized.reserve(inner.size() + 2);
-  normalized.push_back('[');
-
-  for (size_t i = 0; i < inner.size(); ++i) {
-    const char c = inner[i];
-    if (c == ':') {
-      if (in_ipv4_tail) {
-        return false;
-      }
-      has_colon = true;
-      hex_run = 0;
-      if (i + 1 < inner.size() && inner[i + 1] == ':') {
-        ++double_colon_count;
-        if (double_colon_count > 1) {
-          return false;
-        }
-        // Reject triple colons ":::"
-        if (i + 2 < inner.size() && inner[i + 2] == ':') {
-          return false;
-        }
-      }
-      normalized.push_back(':');
-    } else if (c == '.') {
-      if (!has_colon || hex_run == 0 || hex_run > 3) {
-        return false;
-      }
-      if (!in_ipv4_tail) {
-        // Verify the first IPv4 octet parsed before this dot is pure decimal.
-        for (size_t k = normalized.size() - hex_run; k < normalized.size();
-             ++k) {
-          if (normalized[k] < '0' || normalized[k] > '9') {
-            return false;
-          }
-        }
-      }
-      in_ipv4_tail = true;
-      ++ipv4_dots;
-      if (ipv4_dots > 3) {
-        return false;
-      }
-      hex_run = 0;
-      normalized.push_back('.');
-    } else if (IsAsciiHex(c)) {
-      if (in_ipv4_tail && (c < '0' || c > '9')) {
-        return false;
-      }
-      ++hex_run;
-      if (in_ipv4_tail ? (hex_run > 3) : (hex_run > 4)) {
-        return false;
-      }
-      normalized.push_back(ToLowerAscii(c));
-    } else {
+  const size_t dc_pos = inner.find("::");
+  const bool has_double_colon = (dc_pos != std::string_view::npos);
+  if (has_double_colon) {
+    // Reject more than one "::" or triple colons ":::".
+    if (inner.find("::", dc_pos + 2) != std::string_view::npos) {
+      return false;
+    }
+    if (dc_pos + 2 < inner.size() && inner[dc_pos + 2] == ':') {
+      return false;
+    }
+    if (dc_pos > 0 && inner[dc_pos - 1] == ':') {
       return false;
     }
   }
 
-  if (!has_colon || inner.back() == '.') {
-    return false;
-  }
-  if (in_ipv4_tail && ipv4_dots != 3) {
-    return false;
-  }
-  // Reject leading single colon ":1" or trailing single colon "1:" (must be "::")
-  if (inner.front() == ':' && inner[1] != ':') {
-    return false;
-  }
-  if (inner.back() == ':' && inner[inner.size() - 2] != ':') {
-    return false;
+  size_t total_groups = 0;
+  if (has_double_colon) {
+    const std::string_view left = inner.substr(0, dc_pos);
+    const std::string_view right = inner.substr(dc_pos + 2);
+    size_t left_groups = 0;
+    size_t right_groups = 0;
+    if (!ParseIpv6Side(left, /*allow_ipv4_tail=*/false, &left_groups) ||
+        !ParseIpv6Side(right, /*allow_ipv4_tail=*/true, &right_groups)) {
+      return false;
+    }
+    total_groups = left_groups + right_groups;
+    // "::" must compress at least one 16-bit group.
+    if (total_groups >= 8) {
+      return false;
+    }
+  } else {
+    if (!ParseIpv6Side(inner, /*allow_ipv4_tail=*/true, &total_groups)) {
+      return false;
+    }
+    if (total_groups != 8) {
+      return false;
+    }
   }
 
+  std::string normalized;
+  normalized.reserve(inner.size() + 2);
+  normalized.push_back('[');
+  for (char c : inner) {
+    normalized.push_back(ToLowerAscii(c));
+  }
   normalized.push_back(']');
   *out = std::move(normalized);
   return true;
@@ -1222,12 +1294,16 @@ SessionSnapshot SanitizeSessionSnapshot(const SessionSnapshot& raw,
 
     uint64_t wid = src_win.window_id;
     if (wid == 0 || used_window_ids.contains(wid)) {
-      while (used_window_ids.contains(next_window_id)) {
+      while (next_window_id == 0 || used_window_ids.contains(next_window_id)) {
         ++next_window_id;
       }
-      wid = next_window_id++;
+      wid = next_window_id;
+      next_window_id = (next_window_id == std::numeric_limits<uint64_t>::max())
+                           ? 1
+                           : (next_window_id + 1);
       ++stats.repaired_entries;
-    } else if (wid >= next_window_id) {
+    } else if (wid < std::numeric_limits<uint64_t>::max() &&
+               wid >= next_window_id) {
       next_window_id = wid + 1;
     }
     used_window_ids.insert(wid);

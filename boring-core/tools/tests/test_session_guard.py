@@ -398,6 +398,16 @@ class SessionGuardProbeTest(unittest.TestCase):
                 "http://[::1]:3000/dev",
             ),
             (
+                "http://[1:2:3:4:5:6:7:8]/full",
+                "0",
+                "http://[1:2:3:4:5:6:7:8]/full",
+            ),
+            (
+                "http://[1:2:3:4:5:6:127.0.0.1]/full-v4",
+                "0",
+                "http://[1:2:3:4:5:6:127.0.0.1]/full-v4",
+            ),
+            (
                 "http://[::ffff:127.0.0.1]:8080/mapped",
                 "0",
                 "http://[::ffff:127.0.0.1]:8080/mapped",
@@ -465,9 +475,20 @@ class SessionGuardProbeTest(unittest.TestCase):
             "https://trailing-dash-.example/",
             "https://double..dot.example/",
             "https://has space.example/",
+            "https://999.999.999.999/",
+            "http://2130706433/",
             "https://[::1::2]/",
             "https://[::ffff:abc.0.0.1]/",
+            "https://[::ffff:999.999.999.999]/",
+            "https://[::ffff:256.0.0.1]/",
+            "https://[::ffff:01.0.0.1]/",
             "https://[::ffff:127.0.0.1.2]/",
+            "https://[1:2:3:4:5:6:7:8:9]/",
+            "https://[1:2:3]/",
+            "https://[1:2:3:4:5:6:7:8::]/",
+            "https://[::1:2:3:4:5:6:7:8]/",
+            "https://[1:2:3:4:5:6::127.0.0.1]/",
+            "https://[127.0.0.1::1]/",
             "https://[not-ipv6]/",
             "https://example.org/" + ("x" * 9000),
         ]
@@ -741,6 +762,79 @@ class SessionGuardProbeTest(unittest.TestCase):
 
         self.assertEqual(out[3].split(" ")[0], "corrupt")
         self.assertEqual(out[4].split(" ")[0], "corrupt")
+
+        # Regression: UINT64_MAX window_id followed by 0 or duplicate UINT64_MAX
+        # must NEVER wrap next_window_id to 0 or break CheckInvariants().
+        u64_max = (1 << 64) - 1
+        wrap_payload = json.dumps(
+            {
+                "schema_version": 1,
+                "snapshot_seq": 13,
+                "captured_at_ms": 7000,
+                "active_window_index": 0,
+                "windows": [
+                    {
+                        "window_id": u64_max,
+                        "workspace_id": "",
+                        "active_tab_index": 0,
+                        "tabs": [
+                            {
+                                "url": "https://max-id.example/1",
+                                "title": "Max",
+                                "pinned": False,
+                                "tab_group_id": "",
+                                "workspace_id": "",
+                                "container_id": "",
+                                "last_active_ms": 7000,
+                            }
+                        ],
+                    },
+                    {
+                        "window_id": 0,
+                        "workspace_id": "",
+                        "active_tab_index": 0,
+                        "tabs": [
+                            {
+                                "url": "https://zero-id.example/2",
+                                "title": "Zero",
+                                "pinned": False,
+                                "tab_group_id": "",
+                                "workspace_id": "",
+                                "container_id": "",
+                                "last_active_ms": 7001,
+                            }
+                        ],
+                    },
+                    {
+                        "window_id": u64_max,
+                        "workspace_id": "",
+                        "active_tab_index": 0,
+                        "tabs": [
+                            {
+                                "url": "https://dup-max.example/3",
+                                "title": "DupMax",
+                                "pinned": False,
+                                "tab_group_id": "",
+                                "workspace_id": "",
+                                "container_id": "",
+                                "last_active_ms": 7002,
+                            }
+                        ],
+                    },
+                ],
+            }
+        )
+        wrap_out = self.run_session(f"SNAP_PARSE {to_hex(wrap_payload)}")[0].split(" ")
+        self.assertEqual(wrap_out[0], "recovered_partial")
+        self.assertEqual(wrap_out[8], "1")  # CheckInvariants() MUST be true!
+        wrap_doc = json.loads(from_hex(wrap_out[9]))
+        wids = [w["window_id"] for w in wrap_doc["windows"]]
+        self.assertEqual(len(wids), 3)
+        self.assertEqual(len(set(wids)), 3)
+        self.assertTrue(all(wid > 0 for wid in wids))
+        self.assertEqual(wids[0], u64_max)
+        self.assertEqual(wids[1], 1)
+        self.assertEqual(wids[2], 2)
 
     def test_rolling_atomic_persistence_and_prev_fallback_after_power_loss(
         self,
