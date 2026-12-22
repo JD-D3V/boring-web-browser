@@ -15,10 +15,13 @@ TAB_FEATURES = "chrome/browser/ui/tabs/tab_features.cc"
 HELPERS = {
     "chrome-ui-tab-helpers.patch": [
         "boring::folder_copy::FolderCopy::Start(profile);",
+        "boring::folder_copy::FolderSyncService::Start(profile);",
+        "boring::BouncePurgeScheduler::StartForBrowserContext(profile);",
         "boring::SerpTabHelper::CreateForWebContents(web_contents);",
         "boring::ListUpdater::GetInstance()->MaybeCheck(",
         "boring::drm_handoff::DrmHandoffTabHelper::CreateForWebContents(web_contents);",
         "boring::BrowserUpdater::StartOnce(base::BindRepeating(&chrome::AttemptExit));",
+        "boring::accessibility::A11yApplier::Attach(web_contents);",
         "boring::TakeoverTabHelper::CreateForWebContents(web_contents);",
         "boring::PhoneScamTabHelper::CreateForWebContents(web_contents);",
         "boring::guards::NotificationGuardTabHelper::CreateForWebContents(web_contents);",

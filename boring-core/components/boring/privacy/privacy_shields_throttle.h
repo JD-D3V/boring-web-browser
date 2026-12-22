@@ -26,6 +26,13 @@ class BrowserContext;
 
 namespace boring {
 
+// Shared profile list pref name (owned and exposed in Protection UI by the
+// privacy settings layer) containing strictly validated lowercase hostnames,
+// IP literals, or explicit HTTP(S) origins permitted to bypass Local Network
+// Access / PNA blocking for home routers, NAS devices, or local dev servers.
+inline constexpr char kBoringLnaAllowlistPref[] =
+    "boring.privacy.lna_allowlist";
+
 // Action chosen by PrivacyShieldsThrottle for a navigation start or redirect.
 enum class PrivacyShieldsThrottleAction {
   kProceed = 0,
@@ -79,6 +86,10 @@ struct ShieldsNavigationInput {
   int64_t now_ms = 0;
   int64_t hop_dwell_ms = 0;
   bool hop_accessed_storage = false;
+
+  // Optional raw/validated hostnames, IP literals, or origins read from the
+  // shared profile pref `kBoringLnaAllowlistPref` ("boring.privacy.lna_allowlist").
+  std::vector<std::string> lna_allowlist_entries;
 };
 
 // Outcome produced by EvaluateShieldsNavigation() for one navigation phase.
@@ -99,6 +110,27 @@ struct ShieldsNavigationDecision {
       privacy::BounceRecordOutcome::kIgnoredNotRedirect;
   privacy::RedirectHopEvent recorded_bounce_event;
 };
+
+// Structured validated allowlist derived from "boring.privacy.lna_allowlist".
+struct ValidatedLnaAllowlist {
+  // Canonical lowercase local/private target hostnames or IP literals (e.g.
+  // "192.168.1.1", "localhost", "nas.local", "[::1]").
+  std::vector<std::string> target_hosts;
+  // Canonical explicit HTTP(S) initiator origins (e.g.
+  // "https://dev.example.invalid" or "https://dev.example.invalid:8443").
+  std::vector<std::string> initiator_origins;
+};
+
+// Strictly validates and normalizes one entry from
+// "boring.privacy.lna_allowlist". Accepts bare hostnames/IP literals or
+// explicit HTTP(S) origins without credentials, paths, queries, fragments,
+// wildcards, or control characters. Returns empty string when invalid.
+std::string NormalizeLnaAllowlistEntry(std::string_view raw_entry);
+
+// Validates, deduplicates, and bounds (to kMaxLocalNetworkAllowlistEntries)
+// raw allowlist entries into canonical target hosts and initiator origins.
+ValidatedLnaAllowlist BuildValidatedLnaAllowlist(
+    const std::vector<std::string>& raw_entries);
 
 // Tightens an existing navigation referrer policy without ever weakening a
 // stricter policy already requested by the page or browser.

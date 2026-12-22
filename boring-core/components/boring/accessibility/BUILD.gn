@@ -13,3 +13,38 @@ source_set("accessibility") {
 
   data = [ "high_contrast_helper.js" ]
 }
+
+# Embeds high_contrast_helper.js into a generated header so Node.js tests
+# exercise the exact JS file injected into the isolated world by A11yApplier.
+action("scripts") {
+  script = "//components/boring/assistance/embed_scripts.py"
+  sources = [ "high_contrast_helper.js" ]
+  outputs = [ "$target_gen_dir/accessibility_scripts.h" ]
+  args = [
+    rebase_path(outputs[0], root_build_dir),
+    "kA11yHighContrastHelperScript=" +
+        rebase_path("high_contrast_helper.js", root_build_dir),
+  ]
+}
+
+# Browser-side Reading Comfort live applier: bridges boring.accessibility.*
+# prefs to HostZoomMap, webkit.webprefs.minimum_font_size, and isolated-world
+# CSS + high_contrast_helper.js injection on HTTP(S) tabs.
+source_set("a11y_applier") {
+  sources = [
+    "a11y_applier.cc",
+    "a11y_applier.h",
+  ]
+  public_deps = [ ":accessibility" ]
+  deps = [
+    ":scripts",
+    "//base",
+    "//components/boring/core",
+    "//components/prefs",
+    "//components/user_prefs",
+    "//content/public/browser",
+    "//content/public/common",
+    "//third_party/blink/public/common",
+    "//url",
+  ]
+}

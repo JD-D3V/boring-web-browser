@@ -17,6 +17,9 @@
 #include "base/supports_user_data.h"
 #include "base/synchronization/lock.h"
 #include "base/time/time.h"
+#include "base/values.h"
+#include "components/prefs/pref_service.h"
+#include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/cookie_access_details.h"
@@ -39,6 +42,44 @@ namespace {
 
 constexpr char AsciiLower(char c) {
   return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool IsAsciiSpace(char c) {
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+std::string_view TrimAsciiWhitespace(std::string_view s) {
+  while (!s.empty() && IsAsciiSpace(s.front())) {
+    s.remove_prefix(1);
+  }
+  while (!s.empty() && IsAsciiSpace(s.back())) {
+    s.remove_suffix(1);
+  }
+  return s;
+}
+
+bool ValidatePortDigits(std::string_view port_str, uint16_t* out_port) {
+  if (port_str.empty() || port_str.size() > 5) {
+    return false;
+  }
+  uint32_t value = 0;
+  for (char c : port_str) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    value = value * 10u + static_cast<uint32_t>(c - '0');
+  }
+  if (value == 0u || value > 65535u) {
+    return false;
+  }
+  *out_port = static_cast<uint16_t>(value);
+  return true;
+}
+
+bool ContainsString(const std::vector<std::string>& items,
+                    std::string_view needle) {
+  return std::ranges::any_of(
+      items, [&](const std::string& item) { return item == needle; });
 }
 
 bool EqualsIgnoreCaseAscii(std::string_view a, std::string_view b) {
@@ -361,6 +402,141 @@ void PopulateOriginFromHandle(content::NavigationHandle& handle,
 
 }  // namespace
 
+std::string NormalizeLnaAllowlistEntry(std::string_view raw_entry) {
+  if (raw_entry.empty() || raw_entry.size() > privacy::kMaxUrlLength + 64u) {
+    return {};
+  }
+  for (unsigned char c : raw_entry) {
+    if ((c < 0x20u && c != '\t') || c >= 0x7Fu) {
+      return {};
+    }
+  }
+  std::string_view s = TrimAsciiWhitespace(raw_entry);
+  if (s.empty() || s.size() > privacy::kMaxUrlLength) {
+    return {};
+  }
+  for (unsigned char c : s) {
+    if (c <= 0x20u || c >= 0x7Fu || c == '*' || c == '@' || c == '?' ||
+        c == '#' || c == '\\' || c == '"' || c == '\'' || c == '<' ||
+        c == '>') {
+      return {};
+    }
+  }
+
+  const size_t scheme_sep = s.find("://");
+  if (scheme_sep != std::string_view::npos) {
+    const std::string_view raw_scheme = s.substr(0, scheme_sep);
+    std::string scheme;
+    if (EqualsIgnoreCaseAscii(raw_scheme, "http")) {
+      scheme = "http";
+    } else if (EqualsIgnoreCaseAscii(raw_scheme, "https")) {
+      scheme = "https";
+    } else {
+      return {};
+    }
+
+    std::string_view authority = s.substr(scheme_sep + 3);
+    // Permit only an optional single trailing slash (no paths).
+    if (!authority.empty() && authority.back() == '/') {
+      authority.remove_suffix(1);
+    }
+    if (authority.empty() || authority.find('/') != std::string_view::npos) {
+      return {};
+    }
+
+    std::string_view raw_host = authority;
+    uint16_t port = 0;
+    bool has_port = false;
+    if (authority.front() == '[') {
+      const size_t close = authority.find(']');
+      if (close == std::string_view::npos) {
+        return {};
+      }
+      raw_host = authority.substr(0, close + 1);
+      const std::string_view rest = authority.substr(close + 1);
+      if (!rest.empty()) {
+        if (rest[0] != ':' || !ValidatePortDigits(rest.substr(1), &port)) {
+          return {};
+        }
+        has_port = true;
+      }
+    } else {
+      const size_t colon = authority.find(':');
+      if (colon != std::string_view::npos) {
+        if (authority.find(':', colon + 1) != std::string_view::npos) {
+          return {};
+        }
+        raw_host = authority.substr(0, colon);
+        if (!ValidatePortDigits(authority.substr(colon + 1), &port)) {
+          return {};
+        }
+        has_port = true;
+      }
+    }
+
+    const privacy::HostClassificationResult info =
+        privacy::ClassifyHost(raw_host);
+    if (!info.valid || info.canonical_host.empty()) {
+      return {};
+    }
+    std::string out = scheme + "://" + info.canonical_host;
+    const uint16_t default_port = (scheme == "https") ? 443u : 80u;
+    if (has_port && port != default_port) {
+      out.push_back(':');
+      out.append(std::to_string(port));
+    }
+    return out;
+  }
+
+  // Bare hostname or IP literal (no scheme, no slash).
+  if (s.size() > privacy::kMaxHostLength ||
+      s.find('/') != std::string_view::npos) {
+    return {};
+  }
+  const privacy::HostClassificationResult info = privacy::ClassifyHost(s);
+  if (!info.valid || info.canonical_host.empty()) {
+    return {};
+  }
+  return info.canonical_host;
+}
+
+ValidatedLnaAllowlist BuildValidatedLnaAllowlist(
+    const std::vector<std::string>& raw_entries) {
+  ValidatedLnaAllowlist out;
+  const size_t limit =
+      std::min(raw_entries.size(), privacy::kMaxLocalNetworkAllowlistEntries);
+  for (size_t i = 0; i < limit; ++i) {
+    const std::string normalized = NormalizeLnaAllowlistEntry(raw_entries[i]);
+    if (normalized.empty()) {
+      continue;
+    }
+    const size_t scheme_sep = normalized.find("://");
+    const privacy::HostClassificationResult info =
+        privacy::ClassifyHost(normalized);
+    if (!info.valid || info.canonical_host.empty()) {
+      continue;
+    }
+    if (info.space == privacy::NetworkAddressSpace::kLoopback ||
+        info.space == privacy::NetworkAddressSpace::kPrivate) {
+      if (out.target_hosts.size() < privacy::kMaxLocalNetworkAllowlistEntries &&
+          !ContainsString(out.target_hosts, info.canonical_host)) {
+        out.target_hosts.push_back(info.canonical_host);
+      }
+    } else if (scheme_sep != std::string_view::npos &&
+               info.space == privacy::NetworkAddressSpace::kPublic) {
+      // Only explicit scheme://host[:port] public origins may allowlist an
+      // initiator origin; bare public hostnames never unlock local network
+      // access.
+      if (out.initiator_origins.size() <
+              privacy::kMaxLocalNetworkAllowlistEntries &&
+          !ContainsString(out.initiator_origins, normalized)) {
+        out.initiator_origins.push_back(normalized);
+      }
+    }
+  }
+  return out;
+}
+
 ShieldReferrerPolicy TightenReferrerPolicy(ShieldReferrerPolicy current,
                                            privacy::RefererPolicyMode mode) {
   if (mode == privacy::RefererPolicyMode::kNeverSendReferer) {
@@ -397,8 +573,42 @@ ShieldsNavigationDecision EvaluateShieldsNavigation(
   if (ShouldEvaluateLocalNetworkAccess(input)) {
     decision.evaluated_lna = true;
     const std::string initiator = ResolveLocalNetworkInitiator(input);
+    const ValidatedLnaAllowlist validated_allowlist =
+        input.lna_allowlist_entries.empty()
+            ? ValidatedLnaAllowlist{}
+            : BuildValidatedLnaAllowlist(input.lna_allowlist_entries);
+
+    const privacy::LocalNetworkPolicy* effective_policy_ptr = &lna_policy;
+    privacy::LocalNetworkPolicy merged_lna_policy;
+    if (!validated_allowlist.initiator_origins.empty()) {
+      merged_lna_policy = lna_policy;
+      for (const std::string& origin : validated_allowlist.initiator_origins) {
+        if (merged_lna_policy.allowed_initiator_origins.size() >=
+            privacy::kMaxLocalNetworkAllowlistEntries) {
+          break;
+        }
+        if (!ContainsString(merged_lna_policy.allowed_initiator_origins,
+                            origin)) {
+          merged_lna_policy.allowed_initiator_origins.push_back(origin);
+        }
+      }
+      effective_policy_ptr = &merged_lna_policy;
+    }
+
     decision.lna_result = privacy::EvaluateLocalNetworkAccess(
-        initiator, input.target_url, lna_policy);
+        initiator, input.target_url, *effective_policy_ptr);
+    if (!decision.lna_result.allowed &&
+        decision.lna_result.decision !=
+            privacy::LocalNetworkDecision::kBlockedInvalidTarget &&
+        !decision.lna_result.canonical_target_host.empty() &&
+        ContainsString(validated_allowlist.target_hosts,
+                       decision.lna_result.canonical_target_host)) {
+      decision.lna_result.allowed = true;
+      decision.lna_result.decision =
+          privacy::LocalNetworkDecision::kAllowedByDeveloperAllowlist;
+      decision.lna_result.reason_detail =
+          "Allowed by user Local Network Access allowlist entry.";
+    }
     if (!decision.lna_result.allowed) {
       decision.action = input.is_in_prerendered_main_frame
                             ? PrivacyShieldsThrottleAction::kCancelAndIgnore
@@ -719,6 +929,33 @@ PrivacyShieldsThrottle::EvaluatePhase(bool is_redirect) {
   content::WebContents* contents = handle.GetWebContents();
   content::BrowserContext* context =
       contents ? contents->GetBrowserContext() : nullptr;
+
+  // Defensively read the shared user LNA allowlist list pref
+  // ("boring.privacy.lna_allowlist") without failing if unregistered.
+  if (context && user_prefs::UserPrefs::IsInitialized(context)) {
+    if (PrefService* prefs = user_prefs::UserPrefs::Get(context)) {
+      if (const PrefService::Preference* pref =
+              prefs->FindPreference(kBoringLnaAllowlistPref);
+          pref && pref->GetValue() && pref->GetValue()->is_list()) {
+        const base::ListValue& entries = pref->GetValue()->GetList();
+        const size_t cap = std::min(entries.size(),
+                                    privacy::kMaxLocalNetworkAllowlistEntries);
+        input.lna_allowlist_entries.reserve(cap);
+        for (const base::Value& entry : entries) {
+          if (input.lna_allowlist_entries.size() >=
+              privacy::kMaxLocalNetworkAllowlistEntries) {
+            break;
+          }
+          if (const std::string* raw = entry.GetIfString()) {
+            const std::string normalized = NormalizeLnaAllowlistEntry(*raw);
+            if (!normalized.empty()) {
+              input.lna_allowlist_entries.push_back(normalized);
+            }
+          }
+        }
+      }
+    }
+  }
 
   ShieldsNavigationDecision decision;
   if (auto* state = PrivacyShieldsContextState::ForContext(context)) {

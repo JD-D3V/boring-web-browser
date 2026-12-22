@@ -37,7 +37,9 @@ static_library("guards") {
   inputs = [ "remote_access_tools.inc" ]
   deps = [
     "//base",
+    "//components/boring/clipboard_shield",
     "//components/boring/core",
+    "//components/boring/downloads",
     "//components/boring/scam/takeover",
     "//components/download/public/common:public",
     "//components/infobars/content",
@@ -48,6 +50,8 @@ static_library("guards") {
     "//content/public/browser",
     "//net",
     "//ui/base",
+    "//ui/base/clipboard",
+    "//ui/base/ime",
     "//ui/display/types",
     "//url",
   ]

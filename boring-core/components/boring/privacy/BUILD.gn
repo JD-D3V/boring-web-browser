@@ -23,6 +23,8 @@ source_set("privacy_shields_v2") {
 # debounce.json unchanged. Everything else here is ours.
 static_library("privacy") {
   sources = [
+    "bounce_purge_scheduler.cc",
+    "bounce_purge_scheduler.h",
     "debounce.cc",
     "debounce.h",
     "debounce_boring.inc",

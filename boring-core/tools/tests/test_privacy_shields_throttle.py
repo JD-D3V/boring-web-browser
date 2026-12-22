@@ -492,7 +492,9 @@ class PrivacyShieldsThrottleContractTest(unittest.TestCase):
                 "fopen(",
                 "CreateFile",
                 "WriteFile",
-                "PrefService",
+                "SetBoolean(",
+                "SetString(",
+                "SetList(",
                 "sqlite",
             ):
                 self.assertNotIn(forbidden, code, f"{forbidden!r} in {path.name}")

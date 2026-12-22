@@ -158,16 +158,17 @@ class AccessibilityContractTest(unittest.TestCase):
     def test_build_gn_target_and_pure_cpp_isolation(self) -> None:
         gn = A11Y_GN.read_text(encoding="utf-8")
         self.assertIn('source_set("accessibility")', gn)
+        a11y_block = gn.split('source_set("accessibility")', 1)[1].split("}", 1)[0]
         for token in (
             '"a11y_prefs.cc"',
             '"a11y_prefs.h"',
             '"high_contrast_helper.js"',
             "data =",
         ):
-            self.assertIn(token, gn)
+            self.assertIn(token, a11y_block)
 
         for forbidden_dep in ("//base", "//chrome/", "//content/", "//net/", "//ui/"):
-            self.assertNotIn(forbidden_dep, gn)
+            self.assertNotIn(forbidden_dep, a11y_block)
 
         for path in (PREFS_H, PREFS_CC):
             text = path.read_text(encoding="utf-8")
