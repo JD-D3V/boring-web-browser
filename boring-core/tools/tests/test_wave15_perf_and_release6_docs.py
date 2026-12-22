@@ -52,6 +52,7 @@ OWNED_ACTIVE_DOCS: tuple[Path, ...] = (
     REPO / "README.md",
     REPO / "docs" / "portfolio" / "ARCHITECTURE.md",
     REPO / "docs" / "portfolio" / "LIMITATIONS.md",
+    REPO / "docs" / "portfolio" / "OWNER_BACKLOG.md",
     REPO / "docs" / "portfolio" / "RELEASE_6_CHECKLIST.md",
     REPO / "docs" / "portfolio" / "DEMO.md",
     REPO / "docs" / "portfolio" / "BUILD.md",
@@ -563,6 +564,84 @@ class Release6DocsAndWebsiteTruthfulnessTest(unittest.TestCase):
             if p.suffix.lower() == ".md"
         ]
         self.assertEqual(pre_commit.check_blocked_paths(md_entries), [])
+
+    def test_owner_backlog_is_public_safe_allowlisted_and_cross_linked(self) -> None:
+        backlog_path = REPO / "docs" / "portfolio" / "OWNER_BACKLOG.md"
+        self.assertTrue(backlog_path.is_file(), f"missing doc: {backlog_path}")
+        text = backlog_path.read_text(encoding="utf-8")
+        self.assertGreater(len(text.strip()), 0)
+        self.assertIsNone(EM_DASH_RE.search(text))
+
+        # Allowlisted by pre-commit publish rules.
+        pre_commit = _load_pre_commit()
+        self.assertEqual(
+            pre_commit.check_blocked_paths(
+                [("100644", "1" * 40, "docs/portfolio/OWNER_BACKLOG.md")]
+            ),
+            [],
+        )
+
+        # Public-safe: zero local user paths, personal emails, or secret tokens.
+        forbidden_patterns: tuple[tuple[str, re.Pattern[str]], ...] = (
+            ("windows_user_path", re.compile(r"(?i)[a-z]:[/\\]users[/\\]")),
+            ("unix_user_path", re.compile(r"(?i)(?:/users/|/home/)[a-z0-9._-]+")),
+            (
+                "email_address",
+                re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+            ),
+            (
+                "secret_token",
+                re.compile(
+                    r"(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+                    r"gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]+PRIVATE KEY-----)"
+                ),
+            ),
+        )
+        for label, pattern in forbidden_patterns:
+            with self.subTest(public_safe=label):
+                self.assertIsNone(
+                    pattern.search(text),
+                    f"public-safety violation ({label}) in OWNER_BACKLOG.md",
+                )
+
+        # Every repo-relative markdown link inside OWNER_BACKLOG.md resolves.
+        link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+        for target in link_re.findall(text):
+            if target.startswith(("http://", "https://", "#")):
+                continue
+            rel_part = target.split("#", 1)[0]
+            resolved = (backlog_path.parent / rel_part).resolve()
+            with self.subTest(link=target):
+                self.assertTrue(
+                    resolved.exists(),
+                    f"broken relative link {target!r} in OWNER_BACKLOG.md",
+                )
+
+        # Key prioritized actions and cross-link from RELEASE_6_CHECKLIST.md.
+        for marker in (
+            "## P0:",
+            "## P1: Publish Opt-In Signed Channels",
+            "## P1: Release 6 (`159.0.8154.112.1`)",
+            "## P2:",
+            "https://github.com/JD-D3V/boring-web-browser/actions/runs/50795426691",
+            "https://github.com/microsoft/winget-pkgs/pull/494588",
+            "SIGNPATH_ORGANIZATION_ID",
+            "SIGNPATH_API_TOKEN",
+            "fuzz.yml",
+            "packs.yml",
+            "scriptlets.yml",
+            "v159.0.8154.112.1",
+            "https://github.com/JD-D3V/boring-web-browser/issues/1",
+            "bump.py --arch arm64",
+            "boring-vault-cli",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, text)
+
+        checklist = (REPO / "docs" / "portfolio" / "RELEASE_6_CHECKLIST.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("[OWNER_BACKLOG.md](OWNER_BACKLOG.md)", checklist)
 
 
 if __name__ == "__main__":

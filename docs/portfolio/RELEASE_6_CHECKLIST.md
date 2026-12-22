@@ -14,8 +14,11 @@ This runbook covers two concrete jobs:
 
 Keep Release 5 (shipped `159.0.8154.58.1`) and Release 6 (staged in source, not
 yet compiled or gated) strictly separate until every gate below passes. See
-[LIMITATIONS.md](LIMITATIONS.md) for current shipped-versus-staged status and
-[SIGNING.md](SIGNING.md) for Authenticode signing status.
+[LIMITATIONS.md](LIMITATIONS.md) for current shipped-versus-staged status,
+[SIGNING.md](SIGNING.md) for Authenticode signing status, and
+[OWNER_BACKLOG.md](OWNER_BACKLOG.md) for the prioritized maintainer action
+backlog (manual GitHub approvals, CLAs, SignPath application, and post-ship
+decisions).
 
 ---
 
