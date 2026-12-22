@@ -1,0 +1,22 @@
+# Optional automatic-HTTPS reverse proxy for boring sync-server.
+# Start with:
+#   SYNC_DOMAIN=sync.example.com docker compose --profile tls up -d
+#
+# Caddy terminates TLS (automatic Let's Encrypt for public domains) and
+# forwards /v1/* and /healthz to the internal sync-server container while
+# keeping /metrics unreachable from the public internet.
+
+{$SYNC_DOMAIN:localhost} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	# Keep operational metrics private; scrape 127.0.0.1:8295/metrics or the
+	# internal Docker network instead.
+	handle /metrics {
+		respond 404
+	}
+
+	reverse_proxy sync-server:8295
+}

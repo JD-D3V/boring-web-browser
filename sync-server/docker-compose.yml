@@ -1,0 +1,71 @@
+# Self-hosted boring sync-server deployment.
+#
+# Local or behind your own host reverse proxy (binds loopback only):
+#   docker compose up -d
+#
+# Public HTTPS with automatic Let's Encrypt TLS via Caddy:
+#   SYNC_DOMAIN=sync.example.com docker compose --profile tls up -d
+
+services:
+  sync-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+    ports:
+      # Loopback-only on the host so cleartext HTTP is never exposed publicly.
+      - "127.0.0.1:8295:8295"
+    environment:
+      SYNC_ADDR: "0.0.0.0:8295"
+      SYNC_DATA_DIR: "/data"
+      # TLS is terminated by Caddy or your host reverse proxy.
+      SYNC_INSECURE: "true"
+      SYNC_MAX_BODY_BYTES: "${SYNC_MAX_BODY_BYTES:-4194304}"
+      SYNC_RATE_LIMIT: "${SYNC_RATE_LIMIT:-10}"
+      SYNC_RATE_BURST: "${SYNC_RATE_BURST:-30}"
+      SYNC_RATE_MAX_ENTRIES: "${SYNC_RATE_MAX_ENTRIES:-10000}"
+      SYNC_RATE_IDLE_TTL: "${SYNC_RATE_IDLE_TTL:-10m}"
+      SYNC_TRUST_PROXY_HEADERS: "${SYNC_TRUST_PROXY_HEADERS:-true}"
+      SYNC_TRUSTED_PROXIES: "${SYNC_TRUSTED_PROXIES:-127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"
+      SYNC_SHUTDOWN_TIMEOUT: "${SYNC_SHUTDOWN_TIMEOUT:-15s}"
+      SYNC_METRICS: "${SYNC_METRICS:-true}"
+    volumes:
+      - sync-data:/data
+    healthcheck:
+      test: ["CMD", "/sync-server", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  caddy:
+    image: caddy:2-alpine
+    profiles:
+      - tls
+    restart: unless-stopped
+    depends_on:
+      sync-server:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SYNC_DOMAIN: "${SYNC_DOMAIN:-localhost}"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  sync-data:
+  caddy-data:
+  caddy-config:

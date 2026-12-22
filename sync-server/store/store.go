@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -33,11 +34,18 @@ type Item struct {
 // ErrNotFound is returned when a chain has never been written to.
 var ErrNotFound = errors.New("chain not found")
 
+// ErrClosed is returned when an operation is attempted on a closed store.
+var ErrClosed = errors.New("store is closed")
+
+// ErrInvalidChainID is returned when a chain identifier is empty or unsafe for disk paths.
+var ErrInvalidChainID = errors.New("invalid chain id")
+
 // Store holds every chain. A chain is one person's set of devices.
 type Store struct {
-	mu   sync.Mutex
-	dir  string
-	data map[string]*chain
+	mu     sync.Mutex
+	dir    string
+	data   map[string]*chain
+	closed bool
 }
 
 type chain struct {
@@ -69,10 +77,20 @@ func New(dir string) (*Store, error) {
 		if err := json.Unmarshal(raw, c); err != nil {
 			return nil, err
 		}
+		if c.Items == nil {
+			c.Items = map[string]*Item{}
+		}
 		id := filepath.Base(name)
 		s.data[id[:len(id)-len(".json")]] = c
 	}
 	return s, nil
+}
+
+func validChainID(id string) bool {
+	if id == "" || id == "." || id == ".." {
+		return false
+	}
+	return !strings.ContainsAny(id, `/\`+"\x00")
 }
 
 func (s *Store) chainLocked(id string) *chain {
@@ -92,14 +110,71 @@ func (s *Store) saveLocked(id string) error {
 	if err != nil {
 		return err
 	}
-	// Write to a temporary file first so a crash cannot leave a half
-	// written chain behind.
+	// Write and fsync to a temporary file first so a crash cannot leave a
+	// half-written chain behind.
 	path := filepath.Join(s.dir, id+".json")
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// HealthCheck verifies that the store is open and its backing storage is
+// reachable and writable.
+func (s *Store) HealthCheck() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	if s.dir == "" {
+		return nil
+	}
+	info, err := os.Stat(s.dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("store path is not a directory")
+	}
+	f, err := os.CreateTemp(s.dir, ".healthz-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	closeErr := f.Close()
+	removeErr := os.Remove(name)
+	return errors.Join(closeErr, removeErr)
+}
+
+// Close waits for any in-flight write to complete and marks the store closed
+// so subsequent mutations are refused cleanly. Calling Close more than once is
+// safe and returns nil.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	return nil
 }
 
 // Birthday returns the id of this chain's data. When a chain is reset,
@@ -108,16 +183,36 @@ func (s *Store) saveLocked(id string) error {
 func (s *Store) Birthday(chainID string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.chainLocked(chainID).Birthday
+	c, ok := s.data[chainID]
+	if !ok {
+		return ""
+	}
+	return c.Birthday
 }
 
 // SetBirthday records a new birthday for a chain.
 func (s *Store) SetBirthday(chainID, birthday string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	if !validChainID(chainID) {
+		return ErrInvalidChainID
+	}
+	existed := s.data[chainID] != nil
 	c := s.chainLocked(chainID)
+	prev := c.Birthday
 	c.Birthday = birthday
-	return s.saveLocked(chainID)
+	if err := s.saveLocked(chainID); err != nil {
+		if !existed {
+			delete(s.data, chainID)
+		} else {
+			c.Birthday = prev
+		}
+		return err
+	}
+	return nil
 }
 
 // Commit writes items and gives each a new version number. It returns
@@ -125,9 +220,28 @@ func (s *Store) SetBirthday(chainID, birthday string) error {
 func (s *Store) Commit(chainID string, items []*Item) ([]*Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
+	if !validChainID(chainID) {
+		return nil, ErrInvalidChainID
+	}
+	existed := s.data[chainID] != nil
 	c := s.chainLocked(chainID)
+	prevVersion := c.Version
+	prevItems := make(map[string]*Item, len(items))
+	addedKeys := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
 	out := make([]*Item, 0, len(items))
 	for _, in := range items {
+		if _, already := seen[in.ID]; !already {
+			seen[in.ID] = struct{}{}
+			if existing, ok := c.Items[in.ID]; ok {
+				prevItems[in.ID] = existing
+			} else {
+				addedKeys = append(addedKeys, in.ID)
+			}
+		}
 		c.Version++
 		stored := *in
 		stored.Version = c.Version
@@ -136,6 +250,17 @@ func (s *Store) Commit(chainID string, items []*Item) ([]*Item, error) {
 		out = append(out, &copied)
 	}
 	if err := s.saveLocked(chainID); err != nil {
+		if !existed {
+			delete(s.data, chainID)
+		} else {
+			c.Version = prevVersion
+			for _, k := range addedKeys {
+				delete(c.Items, k)
+			}
+			for k, prev := range prevItems {
+				c.Items[k] = prev
+			}
+		}
 		return nil, err
 	}
 	return out, nil
@@ -147,7 +272,10 @@ func (s *Store) Updates(chainID string, sinceVersion int64,
 	types map[int32]bool, limit int) ([]*Item, int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c := s.chainLocked(chainID)
+	c, ok := s.data[chainID]
+	if !ok {
+		return nil, 0
+	}
 	var out []*Item
 	for _, item := range c.Items {
 		if item.Version <= sinceVersion {
@@ -172,7 +300,11 @@ func (s *Store) Updates(chainID string, sinceVersion int64,
 func (s *Store) Version(chainID string) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.chainLocked(chainID).Version
+	c, ok := s.data[chainID]
+	if !ok {
+		return 0
+	}
+	return c.Version
 }
 
 // Clear throws away everything in a chain. Used when a person asks to
@@ -180,9 +312,29 @@ func (s *Store) Version(chainID string) int64 {
 func (s *Store) Clear(chainID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	if !validChainID(chainID) {
+		return ErrInvalidChainID
+	}
+	existed := s.data[chainID] != nil
 	c := s.chainLocked(chainID)
+	prevItems := c.Items
+	prevVersion := c.Version
+	prevBirthday := c.Birthday
 	c.Items = map[string]*Item{}
 	c.Version = 0
 	c.Birthday = ""
-	return s.saveLocked(chainID)
+	if err := s.saveLocked(chainID); err != nil {
+		if !existed {
+			delete(s.data, chainID)
+		} else {
+			c.Items = prevItems
+			c.Version = prevVersion
+			c.Birthday = prevBirthday
+		}
+		return err
+	}
+	return nil
 }

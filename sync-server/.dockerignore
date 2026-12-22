@@ -1,0 +1,14 @@
+.git
+.gitignore
+.golangci.yml
+Dockerfile
+.dockerignore
+docker-compose.yml
+Caddyfile
+data/
+*.exe
+sync-server
+tools/
+*.md
+.env
+.env.*
