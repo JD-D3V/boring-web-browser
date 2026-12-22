@@ -25,6 +25,8 @@ static_library("guards") {
     "guards_policy.h",
     "notification_guard.cc",
     "notification_guard.h",
+    "notification_guard_tab_helper.cc",
+    "notification_guard_tab_helper.h",
     "qr_url_guard.cc",
     "qr_url_guard.h",
     "remote_access_tools.cc",

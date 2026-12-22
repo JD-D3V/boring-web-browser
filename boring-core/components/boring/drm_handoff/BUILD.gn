@@ -1,11 +1,34 @@
 # Copyright 2026 boring. BSD style license.
 
 # Safe, explicit-consent Widevine/DRM fallback helper for Windows.
-# Pure standard C++20 with no Chromium headers so tools/tests/drm_handoff_probe.cc
-# compiles and exercises the exact production code directly.
+# drm_handoff.{h,cc} are pure standard C++20 with no Chromium headers so
+# tools/tests/drm_handoff_probe.cc compiles and exercises the exact production
+# code directly.
+#
+# drm_handoff_infobar.cc names CreateConfirmInfoBar() from chrome/browser, the
+# one symbol here that lives above components. In a static build the call is
+# settled when chrome links, matching components/boring/guards/BUILD.gn.
 static_library("drm_handoff") {
   sources = [
     "drm_handoff.cc",
     "drm_handoff.h",
+    "drm_handoff_infobar.cc",
+    "drm_handoff_infobar.h",
+    "drm_handoff_tab_helper.cc",
+    "drm_handoff_tab_helper.h",
   ]
+  deps = [
+    "//base",
+    "//components/boring/core",
+    "//components/infobars/content",
+    "//components/infobars/core",
+    "//components/prefs",
+    "//components/user_prefs",
+    "//components/vector_icons",
+    "//content/public/browser",
+    "//url",
+  ]
+  if (is_win) {
+    libs = [ "shell32.lib" ]
+  }
 }
