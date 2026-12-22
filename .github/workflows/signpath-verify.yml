@@ -52,9 +52,6 @@ jobs:
       INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
       REQUIRE_ATTESTATION: ${{ inputs.require_attestation == true }}
       REQUIRE_SIGNED: ${{ inputs.require_signed == true }}
-      WORK_DIR: ${{ runner.temp }}\release-verify
-      EXTRACT_DIR: ${{ runner.temp }}\release-verify-zip
-      RESULTS_JSON: ${{ runner.temp }}\verify-results.json
     steps:
       - name: Resolve release tag
         id: resolve
@@ -96,6 +93,8 @@ jobs:
 
       - name: Download release checksums and packages
         shell: pwsh
+        env:
+          WORK_DIR: ${{ runner.temp }}\release-verify
         run: |
           $ErrorActionPreference = 'Stop'
           if (Test-Path -LiteralPath $env:WORK_DIR) {
@@ -154,6 +153,10 @@ jobs:
       - name: Verify SHA-256 hashes, SLSA provenance, and Authenticode signatures
         id: verify_all
         shell: pwsh
+        env:
+          WORK_DIR: ${{ runner.temp }}\release-verify
+          EXTRACT_DIR: ${{ runner.temp }}\release-verify-zip
+          RESULTS_JSON: ${{ runner.temp }}\verify-results.json
         run: |
           $ErrorActionPreference = 'Stop'
           $requireAttest = ($env:REQUIRE_ATTESTATION -eq 'true')
@@ -414,6 +417,8 @@ jobs:
       - name: Publish structured verification summary
         if: always()
         shell: pwsh
+        env:
+          RESULTS_JSON: ${{ runner.temp }}\verify-results.json
         run: |
           $ErrorActionPreference = 'Stop'
           function Esc-Md([string]$v) {

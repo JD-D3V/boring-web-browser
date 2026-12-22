@@ -996,13 +996,15 @@ def evaluate_scorecard(
     *,
     target_browser: str = "boring",
     baseline_browser: str = "chrome",
-    targets: ScorecardTargets = ScorecardTargets(),
+    targets: ScorecardTargets | None = None,
     title: str = "",
     label: str = "",
     source_names: Mapping[str, str] | None = None,
     generated_at: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate validated artifacts against Phase 0 engineering targets."""
+    if targets is None:
+        targets = ScorecardTargets()
     evaluations: list[TargetEvaluation] = []
 
     # 1. Cold startup delta vs Chrome

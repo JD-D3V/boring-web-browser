@@ -47,6 +47,12 @@ jobs:
       - name: Run strict security and privacy source audit
         run: python boring-core/tools/security_audit.py --repo . --strict
       - name: Run the tests
+        # GitHub's windows-latest image pairs newer MSVC STL headers (VS 2026 /
+        # MSVC 14.52+) with an older preinstalled LLVM clang-cl (Clang 20),
+        # tripping STL1000 in yvals_core.h during standalone /Zs syntax checks.
+        # clang-cl and cl.exe both honor _CL_ for appended compiler options.
+        env:
+          _CL_: /D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
         run: pytest -n auto boring-core/tools/tests -v
 
   # Isolated-world JS test suites (pure Node.js built-ins, no Chromium tree).
