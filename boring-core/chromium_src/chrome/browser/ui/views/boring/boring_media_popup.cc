@@ -138,7 +138,9 @@ BoringMediaPopup::BoringMediaPopup(views::View* anchor,
           browser_ ? boring::media::MediaHubController::GetForProfile(
                          browser_->GetProfile())
                    : nullptr),
-      owner_widget_(anchor ? anchor->GetWidget() : nullptr),
+      owner_widget_(anchor && anchor->GetWidget()
+                        ? anchor->GetWidget()->GetWeakPtr()
+                        : nullptr),
       closed_(std::move(closed)) {
   delegate_ = std::make_unique<views::BubbleDialogDelegate>(
       anchor, views::BubbleBorder::TOP_RIGHT);
@@ -152,7 +154,7 @@ BoringMediaPopup::BoringMediaPopup(views::View* anchor,
 
   auto contents = std::make_unique<views::View>();
   contents->SetBackground(boring_ui::CreateSatinPopupBackground(
-      owner_widget_, ui::kColorBubbleBackground));
+      owner_widget_.get(), ui::kColorBubbleBackground));
   auto* layout = contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical, gfx::Insets(kPopupMargin), 8));
   layout->set_cross_axis_alignment(
@@ -312,7 +314,7 @@ void BoringMediaPopup::Rebuild() {
   restore_btn->SetEnabled(can_restore);
 
   contents_->InvalidateLayout();
-  if (widget_) {
+  if (widget_ && !widget_->IsClosed()) {
     delegate_->SizeToContents();
   }
 }
@@ -326,7 +328,7 @@ std::unique_ptr<views::View> BoringMediaPopup::BuildMediaTabCard(
   card->SetBetweenChildSpacing(8);
   card->SetInsideBorderInsets(gfx::Insets(kCardPadding));
   card->SetBackground(boring_ui::CreateTonalChipBackground(
-      owner_widget_, static_cast<float>(boring_ui::kPopupCardRadius)));
+      owner_widget_.get(), static_cast<float>(boring_ui::kPopupCardRadius)));
 
   const std::u16string display_title =
       !row.title.empty()
@@ -377,7 +379,7 @@ std::unique_ptr<views::View> BoringMediaPopup::BuildMediaTabCard(
   status_badge->SetBetweenChildSpacing(4);
   status_badge->SetInsideBorderInsets(gfx::Insets::VH(2, 7));
   status_badge->SetBackground(
-      boring_ui::CreateTonalChipBackground(owner_widget_, -1.0f, 0x20));
+      boring_ui::CreateTonalChipBackground(owner_widget_.get(), -1.0f, 0x20));
 
   auto* badge_icon =
       status_badge->AddChildView(std::make_unique<views::ImageView>());
@@ -442,9 +444,12 @@ std::unique_ptr<views::View> BoringMediaPopup::BuildMediaTabCard(
 }
 
 void BoringMediaPopup::OnFocusTabPressed(boring::media::TabId tab_id) {
+  base::WeakPtr<BoringMediaPopup> self = weak_factory_.GetWeakPtr();
   if (action_delegate_) {
     action_delegate_->OnFocusMediaTab(tab_id);
-    Close();
+    if (self) {
+      self->Close();
+    }
     return;
   }
   if (browser_) {
@@ -455,15 +460,19 @@ void BoringMediaPopup::OnFocusTabPressed(boring::media::TabId tab_id) {
           model->ActivateTabAt(
               i, TabStripUserGestureDetails(
                      TabStripUserGestureDetails::GestureType::kOther));
-          if (ui::BaseWindow* window = browser_->GetWindow()) {
-            window->Activate();
+          if (self && self->browser_) {
+            if (ui::BaseWindow* window = self->browser_->GetWindow()) {
+              window->Activate();
+            }
           }
           break;
         }
       }
     }
   }
-  Close();
+  if (self) {
+    self->Close();
+  }
 }
 
 void BoringMediaPopup::OnToggleMutePressed(boring::media::TabId tab_id) {
@@ -540,8 +549,17 @@ void BoringMediaPopup::SyncAllTabsMuteStateToStrip() {
   if (!controller_) {
     return;
   }
+  std::vector<std::pair<boring::media::TabId, bool>> snapshot;
+  snapshot.reserve(controller_->model().tabs().size());
   for (const auto& [tab_id, session] : controller_->model().tabs()) {
-    SyncTabMuteToStrip(tab_id, session.muted);
+    snapshot.emplace_back(tab_id, session.muted);
+  }
+  base::WeakPtr<BoringMediaPopup> self = weak_factory_.GetWeakPtr();
+  for (const auto& [tab_id, muted] : snapshot) {
+    if (!self) {
+      return;
+    }
+    self->SyncTabMuteToStrip(tab_id, muted);
   }
 }
 

@@ -84,7 +84,7 @@ class BoringMediaPopup : public boring::media::MediaHubController::Observer {
   const raw_ptr<BrowserWindowInterface> browser_;
   const raw_ptr<ActionDelegate> action_delegate_;
   raw_ptr<boring::media::MediaHubController> controller_ = nullptr;
-  raw_ptr<views::Widget> owner_widget_ = nullptr;
+  base::WeakPtr<views::Widget> owner_widget_;
   base::OnceClosure closed_;
   bool rebuild_pending_ = false;
 

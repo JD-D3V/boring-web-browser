@@ -89,8 +89,9 @@ void MediaHubCoordinator::AdoptLoadedState(const MediaHubLoadResult& loaded,
   read_only_ = !loaded.can_safely_overwrite();
   bool should_mark_dirty = false;
 
+  const MediaHubModel default_model;
   const MediaHubModel& source_settings =
-      loaded.status == MediaHubIoStatus::kNotFound ? MediaHubModel()
+      loaded.status == MediaHubIoStatus::kNotFound ? default_model
                                                    : loaded.model;
   if (loaded.status == MediaHubIoStatus::kRecoveredPartial ||
       loaded.status == MediaHubIoStatus::kFallbackToDefault) {

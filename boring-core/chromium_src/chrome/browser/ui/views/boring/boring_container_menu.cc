@@ -160,13 +160,14 @@ bool BoringContainerMenu::IsRunning() const {
 }
 
 void BoringContainerMenu::Cancel() {
+  on_closed_.Reset();
+  weak_factory_.InvalidateWeakPtrs();
   if (runner_) {
     runner_->Cancel();
     runner_.reset();
   }
   menu_model_.reset();
   open_in_submenu_model_.reset();
-  on_closed_.Reset();
 }
 
 bool BoringContainerMenu::IsCommandIdChecked(int command_id) const {
@@ -218,7 +219,8 @@ void BoringContainerMenu::ExecuteCommand(int command_id, int /*event_flags*/) {
   }
   if (command_id == kAlwaysOpenSiteInContainer) {
     if (!current_host_.empty() && !active_container_.id.empty() &&
-        !active_container_.is_default) {
+        !active_container_.is_default &&
+        active_container_.id != boring::containers::kDefaultContainerId) {
       const bool enable = !active_container_.is_site_rule_target;
       delegate_->OnRequestAlwaysOpenSiteInContainer(
           current_host_, active_container_.id, enable);
@@ -282,9 +284,10 @@ void BoringContainerMenu::OnMenuClosed() {
       FROM_HERE, base::BindOnce(
                      [](base::WeakPtr<BoringContainerMenu> self,
                         base::OnceClosure on_closed) {
-                       if (self && !self->IsRunning()) {
-                         self->runner_.reset();
+                       if (!self || self->IsRunning()) {
+                         return;
                        }
+                       self->runner_.reset();
                        if (on_closed) {
                          std::move(on_closed).Run();
                        }

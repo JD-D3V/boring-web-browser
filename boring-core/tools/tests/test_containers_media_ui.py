@@ -735,8 +735,22 @@ class ContainersAndMediaUiContractTest(unittest.TestCase):
             'u"Manage containers"',
             "NormalizeAndValidateRuleHost(",
             "!active_container_.is_default",
+            "on_closed_.Reset();",
+            "weak_factory_.InvalidateWeakPtrs();",
+            "if (!self || self->IsRunning()) {",
         ):
             self.assertIn(needle, cmenu_h + cmenu_cc, needle)
+
+        self.assertLess(
+            cmenu_cc.index("weak_factory_.InvalidateWeakPtrs();"),
+            cmenu_cc.index("runner_->Cancel();"),
+        )
+        self.assertGreaterEqual(
+            cmenu_cc.count(
+                "active_container_.id != boring::containers::kDefaultContainerId"
+            ),
+            4,
+        )
 
         self.assertLess(
             cmenu_h.index(
@@ -765,11 +779,17 @@ class ContainersAndMediaUiContractTest(unittest.TestCase):
             'u"Autoplay: Mute"',
             'u"Autoplay: Block"',
             "base::ScopedObservation<boring::media::MediaHubController,",
+            "base::WeakPtr<views::Widget> owner_widget_;",
+            "owner_widget_.get()",
+            "if (widget_ && !widget_->IsClosed()) {",
+            "snapshot.emplace_back(tab_id, session.muted);",
+            "base::WeakPtr<BoringMediaPopup> self = weak_factory_.GetWeakPtr();",
             "weak_factory_.InvalidateWeakPtrs();",
             "controller_observation_.Reset();",
             "widget_.reset();",
         ):
             self.assertIn(needle, mpopup_h + mpopup_cc, needle)
+        self.assertNotIn("raw_ptr<views::Widget> owner_widget_", mpopup_h)
 
         self.assertLess(
             mpopup_h.index("std::unique_ptr<views::BubbleDialogDelegate> delegate_;"),
