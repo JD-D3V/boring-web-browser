@@ -10,7 +10,7 @@ diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
  
  // Spell-check
  #define IDC_SPELLCHECK_SUGGESTION_0     41000
-@@ -395,6 +397,10 @@
+@@ -395,6 +397,12 @@
  #define IDC_CONTENT_CONTEXT_USE_PASSKEY_FROM_ANOTHER_DEVICE 50194
  // Listen to this page context menu.
  #define IDC_CONTENT_CONTEXT_LISTEN_TO_THIS_PAGE 50195
@@ -18,13 +18,237 @@ diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
 +#define IDC_CONTENT_CONTEXT_BORING_READER 50196
 +// boring: summarise this page with the AI service the user picked.
 +#define IDC_CONTENT_CONTEXT_BORING_SUMMARIZE 50197
++// boring: take an interactive region screenshot of this page.
++#define IDC_CONTENT_CONTEXT_BORING_SCREENSHOT 50198
  // Open with items.
  #define IDC_CONTENT_CONTEXT_OPEN_WITH1 50200
  // Context menu items that provide fast access to input methods.
+diff --git a/chrome/browser/renderer_context_menu/BUILD.gn b/chrome/browser/renderer_context_menu/BUILD.gn
+--- a/chrome/browser/renderer_context_menu/BUILD.gn
++++ b/chrome/browser/renderer_context_menu/BUILD.gn
+@@ -130,6 +130,7 @@ source_set("impl") {
+       "//chrome/browser/reader_mode",
+       "//components/boring/ai",
+       "//components/boring/reader",
++      "//components/boring/screenshot",
+       "//chrome/browser/glic",
+       "//chrome/browser/glic/browser_ui",
+       "//chrome/browser/glic/public:features",
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -66,6 +66,7 @@
+ #include "components/boring/ai/ai_prefs.h"
+ #include "components/boring/ai/ai_summary_service.h"
+ #include "components/boring/reader/reader_scroll_keeper.h"
++#include "components/boring/screenshot/screenshot_service.h"
+ #include "chrome/browser/download/download_stats.h"
+ #include "chrome/browser/enterprise/data_protection/data_protection_clipboard_utils.h"
+ #include "chrome/browser/enterprise/isolated_mode/isolated_mode_settings_service_factory.h"
+@@ -2746,6 +2747,37 @@ void RenderViewContextMenu::BoringOpenReaderView() {
+       ISOLATED_WORLD_ID_CHROME_INTERNAL);
+ }
+ 
++void RenderViewContextMenu::BoringTakeScreenshot() {
++  if (!source_web_contents_ || source_web_contents_->IsBeingDestroyed()) {
++    return;
++  }
++  boring::screenshot::ScreenshotService::CreateForWebContents(
++      source_web_contents_);
++  boring::screenshot::ScreenshotService* service =
++      boring::screenshot::ScreenshotService::FromWebContents(
++          source_web_contents_);
++  if (!service) {
++    return;
++  }
++  boring::screenshot::CaptureRequest request;
++  request.mode = boring::screenshot::CaptureMode::kRegion;
++  request.destination = boring::screenshot::CaptureDestination::kClipboard;
++  Profile* boring_profile = GetProfile();
++  if (boring_profile && !boring_profile->IsOffTheRecord()) {
++    if (DownloadPrefs* dl_prefs =
++            DownloadPrefs::FromBrowserContext(boring_profile)) {
++      const base::FilePath dir = dl_prefs->DownloadPath();
++      if (!dir.empty()) {
++        request.output_directory = dir;
++        request.destination =
++            boring::screenshot::CaptureDestination::kClipboardAndSavePng;
++      }
++    }
++  }
++  service->StartInteractiveRegionCapture(std::move(request),
++                                         base::DoNothing());
++}
++
+ void RenderViewContextMenu::AppendPageItems() {
+   AppendExitFullscreenItem();
+ 
+@@ -2761,6 +2793,9 @@ void RenderViewContextMenu::AppendPageItems() {
+       menu_model_.AddItem(IDC_CONTENT_CONTEXT_BORING_SUMMARIZE,
+                           u"Summarise this page");
+     }
++    // boring: interactive region screenshot entry.
++    menu_model_.AddItem(IDC_CONTENT_CONTEXT_BORING_SCREENSHOT,
++                        u"Take screenshot");
+     menu_model_.AddSeparator(ui::NORMAL_SEPARATOR);
+   }
+ 
+@@ -3866,6 +3901,7 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+ 
+     case IDC_CONTENT_CONTEXT_BORING_READER:
+     case IDC_CONTENT_CONTEXT_BORING_SUMMARIZE:
++    case IDC_CONTENT_CONTEXT_BORING_SCREENSHOT:
+       return true;
+ 
+     case IDC_CONTENT_CONTEXT_RELOADFRAME:
+@@ -4495,6 +4531,10 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+       BoringSummarizePage();
+       break;
+ 
++    case IDC_CONTENT_CONTEXT_BORING_SCREENSHOT:
++      BoringTakeScreenshot();
++      break;
++
+     case IDC_CONTENT_CONTEXT_RELOADFRAME:
+       source_web_contents_->ReloadFocusedFrame();
+       break;
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.h b/chrome/browser/renderer_context_menu/render_view_context_menu.h
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.h
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.h
+@@ -357,6 +357,8 @@ class RenderViewContextMenu
+   void BoringSummarizePage();
+   // boring: opens reader view at the place the reader had got to.
+   void BoringOpenReaderView();
++  // boring: launches interactive region screenshot capture on this page.
++  void BoringTakeScreenshot();
+   void AppendExitFullscreenItem();
+   void AppendCopyItem();
+   void AppendLinkToTextItems();
+diff --git a/chrome/browser/ui/accelerator_table.cc b/chrome/browser/ui/accelerator_table.cc
+--- a/chrome/browser/ui/accelerator_table.cc
++++ b/chrome/browser/ui/accelerator_table.cc
+@@ -170,9 +170,9 @@ constexpr AcceleratorMapping kDesktopOnlyAcceleratorMap[] = {
+      IDC_SHOW_AVATAR_MENU},
+     {ui::VKEY_L, ui::EF_SHIFT_DOWN | ui::EF_PLATFORM_ACCELERATOR,
+      IDC_TOGGLE_VERTICAL_TABS_COLLAPSE},
+-#if BUILDFLAG(ENABLE_PRINTING)
+-    {ui::VKEY_P, ui::EF_SHIFT_DOWN | ui::EF_CONTROL_DOWN, IDC_BASIC_PRINT},
+-#endif  // BUILDFLAG(ENABLE_PRINTING)
++    // boring: Ctrl+Shift+P opens the Quick-Command Palette in actions mode.
++    {ui::VKEY_P, ui::EF_SHIFT_DOWN | ui::EF_CONTROL_DOWN,
++     IDC_BORING_COMMAND_PALETTE},
+     {ui::VKEY_A, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN,
+      IDC_FOCUS_INACTIVE_POPUP_FOR_ACCESSIBILITY},
+     {ui::VKEY_R, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN,
+diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -109,7 +109,12 @@
+ #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
+ #include "chrome/browser/web_applications/web_app_install_params.h"
+ #include "chrome/browser/web_applications/web_app_utils.h"
++#include "base/functional/callback_helpers.h"  // boring: daily-driver commands
++#include "chrome/browser/download/download_prefs.h"  // boring
++#include "chrome/browser/ui/views/boring/boring_command_palette_popup.h"  // boring
++#include "chrome/browser/ui/views/toolbar/boring_media_button.h"  // boring
+ #include "chrome/common/channel_info.h"
++#include "components/boring/screenshot/screenshot_service.h"  // boring
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/common/content_restriction.h"
+ #include "chrome/common/pref_names.h"
+@@ -1347,9 +1352,47 @@ void BrowserCommandController::HandleCommandWithDisposition(
+       ShowSettingsSubPage(webui::GetBrowserForOpeningWebUi(browser_),
+                           chrome::kPerformanceSubPage);
+       break;
++    case IDC_BORING_COMMAND_PALETTE:
++      // boring: Quick-Command Palette (Ctrl+Shift+P / More tools).
++      BoringCommandPalettePopup::ToggleForBrowser(browser_, "> ");
++      break;
++    case IDC_BORING_SCREENSHOT:
++      // boring: interactive region screenshot on the active tab.
++      if (content::WebContents* wc =
++              browser_->GetTabStripModel()->GetActiveWebContents();
++          wc && !wc->IsBeingDestroyed()) {
++        boring::screenshot::ScreenshotService::CreateForWebContents(wc);
++        if (boring::screenshot::ScreenshotService* svc =
++                boring::screenshot::ScreenshotService::FromWebContents(wc)) {
++          boring::screenshot::CaptureRequest req;
++          req.mode = boring::screenshot::CaptureMode::kRegion;
++          req.destination = boring::screenshot::CaptureDestination::kClipboard;
++          if (!profile()->IsOffTheRecord()) {
++            if (DownloadPrefs* dl_prefs =
++                    DownloadPrefs::FromBrowserContext(profile())) {
++              const base::FilePath dir = dl_prefs->DownloadPath();
++              if (!dir.empty()) {
++                req.output_directory = dir;
++                req.destination =
++                    boring::screenshot::CaptureDestination::kClipboardAndSavePng;
++              }
++            }
++          }
++          svc->StartInteractiveRegionCapture(std::move(req), base::DoNothing());
++        }
++      }
++      break;
++    case IDC_BORING_MEDIA_HUB:
++      // boring: Enhanced Media Hub popup.
++      BoringMediaButton::TogglePopupFor(browser_);
++      break;
+     case IDC_OPTIONS:
+       ShowSettings(webui::GetBrowserForOpeningWebUi(browser_));
+       break;
++    case IDC_BORING_PROTECTION:
++      ShowSingletonTab(webui::GetBrowserForOpeningWebUi(browser_),
++                       GURL("chrome://boring-protection"));
++      break;
+     case IDC_EDIT_SEARCH_ENGINES:
+       ShowSearchEngineSettings(webui::GetBrowserForOpeningWebUi(browser_));
+       break;
+@@ -2174,6 +2217,10 @@ void BrowserCommandController::UpdateSharedCommandsForIncognitoAvailability(
+   command_updater->UpdateCommandEnabled(
+       IDC_MANAGE_EXTENSIONS,
+       enable_extensions && !forced_incognito && !is_guest);
++  // boring: daily-driver Command Palette, Screenshot, and Media Hub.
++  command_updater->UpdateCommandEnabled(IDC_BORING_COMMAND_PALETTE, true);
++  command_updater->UpdateCommandEnabled(IDC_BORING_SCREENSHOT, true);
++  command_updater->UpdateCommandEnabled(IDC_BORING_MEDIA_HUB, true);
+   command_updater->UpdateCommandEnabled(
+       IDC_SAFETY_HUB_MANAGE_EXTENSIONS,
+       enable_extensions && !forced_incognito && !is_guest);
+@@ -2182,6 +2229,8 @@ void BrowserCommandController::UpdateSharedCommandsForIncognitoAvailability(
+                                         !forced_incognito && !is_guest);
+   command_updater->UpdateCommandEnabled(IDC_OPTIONS,
+                                         !forced_incognito || is_guest);
++  command_updater->UpdateCommandEnabled(IDC_BORING_PROTECTION,
++                                        !forced_incognito || is_guest);
+   command_updater->UpdateCommandEnabled(IDC_PERFORMANCE,
+                                         !forced_incognito && !is_guest);
+ }
 diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/toolbar/app_menu_model.cc
 --- a/chrome/browser/ui/toolbar/app_menu_model.cc
 +++ b/chrome/browser/ui/toolbar/app_menu_model.cc
-@@ -2359,6 +2359,13 @@ void AppMenuModel::Build() {
+@@ -1000,6 +1000,20 @@ void ToolsMenuModel::Build(BrowserWindowInterface* browser) {
+ #if BUILDFLAG(IS_CHROMEOS)
+   AddItemWithStringId(IDC_TAKE_SCREENSHOT, IDS_TAKE_SCREENSHOT);
+ #endif
++  // boring: daily-driver quick triggers in More tools.
++  AddSeparator(ui::NORMAL_SEPARATOR);
++  AddItemWithIcon(IDC_BORING_COMMAND_PALETTE, u"Command palette",
++                  ui::ImageModel::FromVectorIcon(
++                      kManageSearchIcon, ui::kColorMenuIcon,
++                      ui::SimpleMenuModel::kDefaultIconSize));
++  AddItemWithIcon(IDC_BORING_SCREENSHOT, u"Take screenshot",
++                  ui::ImageModel::FromVectorIcon(
++                      kWebAssetIcon, ui::kColorMenuIcon,
++                      ui::SimpleMenuModel::kDefaultIconSize));
++  AddItemWithIcon(IDC_BORING_MEDIA_HUB, u"Media controls",
++                  ui::ImageModel::FromVectorIcon(
++                      kSpeedIcon, ui::kColorMenuIcon,
++                      ui::SimpleMenuModel::kDefaultIconSize));
+   AddSeparator(ui::NORMAL_SEPARATOR);
+   AddItemWithStringIdAndVectorIcon(
+       this, IDC_DEV_TOOLS, IDS_DEV_TOOLS,
+@@ -2359,6 +2373,13 @@ void AppMenuModel::Build() {
  #endif
  #endif
  
@@ -38,26 +262,3 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
    AddItemWithStringIdAndVectorIcon(
        this, IDC_OPTIONS, IDS_SETTINGS,
        features::IsRoundedIconsEnabled() ? kSettingsIcon : kSettingsMenuOldIcon);
-diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
---- a/chrome/browser/ui/browser_command_controller.cc
-+++ b/chrome/browser/ui/browser_command_controller.cc
-@@ -1350,6 +1350,10 @@ void BrowserCommandController::HandleCommandWithDisposition(
-     case IDC_OPTIONS:
-       ShowSettings(webui::GetBrowserForOpeningWebUi(browser_));
-       break;
-+    case IDC_BORING_PROTECTION:
-+      ShowSingletonTab(webui::GetBrowserForOpeningWebUi(browser_),
-+                       GURL("chrome://boring-protection"));
-+      break;
-     case IDC_EDIT_SEARCH_ENGINES:
-       ShowSearchEngineSettings(webui::GetBrowserForOpeningWebUi(browser_));
-       break;
-@@ -2182,6 +2186,8 @@ void BrowserCommandController::UpdateSharedCommandsForIncognitoAvailability(
-                                         !forced_incognito && !is_guest);
-   command_updater->UpdateCommandEnabled(IDC_OPTIONS,
-                                         !forced_incognito || is_guest);
-+  command_updater->UpdateCommandEnabled(IDC_BORING_PROTECTION,
-+                                        !forced_incognito || is_guest);
-   command_updater->UpdateCommandEnabled(IDC_PERFORMANCE,
-                                         !forced_incognito && !is_guest);
- }

@@ -6,6 +6,20 @@
 # media_hub_model.{h,cc} and MediaHubCoordinator in media_hub_controller.{h,cc}
 # are pure standard C++20 (when built with BORING_MEDIA_STANDALONE) so offline
 # unit probes compile and exercise the exact production sources directly.
+
+# Embeds pip_controls.js into a generated header so Node.js tests exercise the
+# exact isolated-world PiP playback helper injected by MediaHubController.
+action("scripts") {
+  script = "../assistance/embed_scripts.py"
+  sources = [ "pip_controls.js" ]
+  outputs = [ "$target_gen_dir/media_scripts.h" ]
+  args = [
+    rebase_path(outputs[0], root_build_dir),
+    "kMediaPipControlsScript=" +
+        rebase_path("pip_controls.js", root_build_dir),
+  ]
+}
+
 source_set("media") {
   sources = [
     "media_hub_controller.cc",
@@ -21,8 +35,10 @@ source_set("media") {
   ]
 
   deps = [
+    ":scripts",
     "//components/keyed_service/content",
     "//content/public/browser",
+    "//content/public/common",
   ]
 
   data = [ "pip_controls.js" ]

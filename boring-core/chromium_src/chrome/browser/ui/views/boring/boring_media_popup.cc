@@ -421,15 +421,22 @@ std::unique_ptr<views::View> BoringMediaPopup::BuildMediaTabCard(
       u"Mute every other media tab and keep this tab audible"));
   mute_others_btn->SetEnabled(total_tabs > 1);
 
-  // Secondary row: per-site autoplay policy toggle.
-  if (!row.host.empty()) {
-    auto* site_row =
-        card->AddChildView(std::make_unique<views::BoxLayoutView>());
-    site_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
-    site_row->SetCrossAxisAlignment(
-        views::BoxLayout::CrossAxisAlignment::kCenter);
-    site_row->SetBetweenChildSpacing(6);
+  // Secondary row: Picture-in-Picture toggle and per-site autoplay policy.
+  auto* site_row =
+      card->AddChildView(std::make_unique<views::BoxLayoutView>());
+  site_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  site_row->SetCrossAxisAlignment(
+      views::BoxLayout::CrossAxisAlignment::kCenter);
+  site_row->SetBetweenChildSpacing(6);
 
+  const std::u16string pip_label = row.in_pip ? u"Exit PiP" : u"PiP";
+  site_row->AddChildView(MakeActionPillButton(
+      base::BindRepeating(&BoringMediaPopup::OnTogglePipPressed,
+                          weak_factory_.GetWeakPtr(), row.tab_id),
+      pip_label, pip_label + u" for " + display_title,
+      u"Toggle Picture-in-Picture controls for " + display_title));
+
+  if (!row.host.empty()) {
     const std::u16string autoplay_text =
         FormatAutoplayButtonText(row.effective_autoplay_policy);
     const std::u16string host_u16 = base::UTF8ToUTF16(row.host);
@@ -493,6 +500,26 @@ void BoringMediaPopup::OnMuteAllOthersPressed(boring::media::TabId tab_id) {
   }
   if (controller_->MuteAllExcept(tab_id).ok()) {
     SyncAllTabsMuteStateToStrip();
+  }
+}
+
+void BoringMediaPopup::OnTogglePipPressed(boring::media::TabId tab_id) {
+  if (!controller_ || !browser_) {
+    return;
+  }
+  TabStripModel* model = browser_->GetTabStripModel();
+  if (!model) {
+    return;
+  }
+  for (int i = 0; i < model->count(); ++i) {
+    tabs::TabInterface* tab = model->GetTabAtIndex(i);
+    if (TabIdFromInterface(tab) == tab_id) {
+      if (content::WebContents* contents = tab->GetContents()) {
+        controller_->InjectPipControlsIntoWebContents(contents,
+                                                      /*toggle_pip=*/true);
+      }
+      return;
+    }
   }
 }
 

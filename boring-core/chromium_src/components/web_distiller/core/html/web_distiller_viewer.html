@@ -27,7 +27,19 @@ icon font glyphs, and an estimated reading time line.
 <body class="$3">
   <div id="content-wrap">
     <div id="main-content">
-      <div id="settings-container" class="desktop-only">
+      <div id="settings-container" class="desktop-only" data-boring-reader-chrome="true">
+        <button id="boring-toc-toggle" type="button"
+            aria-label="Toggle table of contents" aria-expanded="false"
+            aria-controls="boring-reader-toc" data-boring-reader-chrome="true"
+            tabindex="0" hidden>
+          <span class="boring-toolbar-label">Outline</span>
+        </button>
+        <button id="boring-tts-toggle" type="button"
+            aria-label="Toggle read aloud" aria-expanded="false"
+            aria-controls="boring-reader-tts-bar" data-boring-reader-chrome="true"
+            tabindex="0">
+          <span class="boring-toolbar-label">Listen</span>
+        </button>
         <button id="settings-toggle" type="button"
             aria-label="$i18n{customizeAppearance}" tabindex=0>
           <span class="boring-aa">Aa</span>
@@ -96,8 +108,36 @@ icon font glyphs, and an estimated reading time line.
             </button>
         </dialog>
       </div>
+      <div id="boring-reader-tts-bar" role="region" aria-label="Read aloud controls"
+          data-boring-reader-tts="true" data-boring-reader-chrome="true" hidden>
+        <div class="boring-tts-actions">
+          <button id="boring-tts-prev" type="button" aria-label="Previous paragraph">Prev</button>
+          <button id="boring-tts-play" type="button" aria-label="Play read aloud">Play</button>
+          <button id="boring-tts-next" type="button" aria-label="Next paragraph">Next</button>
+          <button id="boring-tts-stop" type="button" aria-label="Stop read aloud">Stop</button>
+        </div>
+        <div class="boring-tts-options">
+          <select id="boring-tts-rate" aria-label="Reading speed">
+            <option value="0.6">0.6x</option>
+            <option value="0.8">0.8x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="1.75">1.75x</option>
+            <option value="2">2.0x</option>
+          </select>
+          <select id="boring-tts-voice" aria-label="Local OS voice"></select>
+        </div>
+        <span id="boring-tts-status" aria-live="polite"></span>
+      </div>
+      <aside id="boring-reader-toc" aria-label="Table of contents"
+          data-boring-reader-toc="true" data-boring-reader-chrome="true" hidden>
+        <div class="boring-toc-header">Outline</div>
+        <nav id="boring-toc-nav" aria-label="Article outline"></nav>
+      </aside>
       <article>
         <header id="article-header">
+          <div id="boring-print-header" data-boring-reader-print-header="true"></div>
           <div id="title-collapse">
             <div class="vertical-center-outer">
               <div class="vertical-center-inner">

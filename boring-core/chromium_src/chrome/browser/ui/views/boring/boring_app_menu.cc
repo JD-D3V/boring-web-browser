@@ -660,6 +660,27 @@ void StyleAppMenu(views::MenuItemView* root) {
       item->SetIcon(ui::ImageModel::FromVectorIcon(
           kBoringEraseIcon, ui::kColorMenuIcon, kRowIconSize));
     }
+    if (item->HasSubmenu()) {
+      if (views::SubmenuView* nested = item->GetSubmenu()) {
+        for (views::View* sub_child : nested->children()) {
+          auto* sub_item = views::AsViewClass<views::MenuItemView>(sub_child);
+          if (!sub_item) {
+            continue;
+          }
+          const int sub_cmd = sub_item->GetCommand();
+          if (sub_cmd == IDC_BORING_COMMAND_PALETTE) {
+            sub_item->SetIcon(ui::ImageModel::FromVectorIcon(
+                kBoringFindIcon, ui::kColorMenuIcon, kRowIconSize));
+          } else if (sub_cmd == IDC_BORING_SCREENSHOT) {
+            sub_item->SetIcon(ui::ImageModel::FromVectorIcon(
+                kBoringSaveIcon, ui::kColorMenuIcon, kRowIconSize));
+          } else if (sub_cmd == IDC_BORING_MEDIA_HUB) {
+            sub_item->SetIcon(ui::ImageModel::FromVectorIcon(
+                kBoringSlidersIcon, ui::kColorMenuIcon, kRowIconSize));
+          }
+        }
+      }
+    }
     if (command_id == IDC_BORING_APP_MENU_TILES ||
         command_id == IDC_BORING_APP_MENU_BAR ||
         item->GetMenuItemBackground().has_value()) {

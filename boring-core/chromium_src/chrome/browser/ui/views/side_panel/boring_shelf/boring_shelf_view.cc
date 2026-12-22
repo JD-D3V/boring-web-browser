@@ -29,10 +29,12 @@
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/boring/boring_glass.h"
+#include "chrome/browser/ui/views/boring/boring_workspace_strip.h"
 #include "chrome/browser/ui/views/side_panel/boring_shelf/boring_shelf_coordinator.h"
 #include "chrome/browser/ui/views/side_panel/boring_shelf/shelf_row.h"
 #include "chrome/common/pref_names.h"
 #include "components/boring/newtab/newtab_ui.h"
+#include "components/boring/workspaces/workspace_controller.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/prefs/pref_service.h"
@@ -57,6 +59,7 @@
 #include "ui/views/controls/scroll_view.h"
 #include "ui/views/layout/box_layout_view.h"
 #include "ui/views/layout/table_layout_view.h"
+#include "ui/views/view_class_properties.h"
 
 namespace boring::shelf {
 
@@ -181,10 +184,38 @@ BoringShelfView::BoringShelfView(BrowserWindowInterface* browser)
       downloads_.Observe(manager);
     }
   }
+
+  // Persistent root column so the mounted BoringWorkspaceStrip survives section
+  // rebuilds without re-registering its TabStripModelObserver on every refresh.
+  auto root = Column(kSectionGap);
+  root->SetInsideBorderInsets(gfx::Insets::VH(16, 12));
+  if (IsRegular() &&
+      browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
+      boring::workspaces::WorkspaceController::GetForProfile(profile)) {
+    auto ws_section = Column(kRowGap);
+    ws_section->AddChildView(
+        std::make_unique<ShelfSectionHeading>(u"Workspaces", std::u16string()));
+    auto ws_strip = std::make_unique<BoringWorkspaceStrip>(browser_);
+    ws_strip->SetProperty(views::kMarginsKey, gfx::Insets());
+    workspace_strip_ = ws_section->AddChildView(std::move(ws_strip));
+    workspace_strip_observation_.Observe(workspace_strip_.get());
+    workspace_section_ = root->AddChildView(std::move(ws_section));
+    SyncWorkspaceSectionVisibility();
+  }
+  sections_container_ = root->AddChildView(Column(kSectionGap));
+  root_container_ = SetContents(std::move(root));
+
   Rebuild();
 }
 
 BoringShelfView::~BoringShelfView() {
+  weak_factory_.InvalidateWeakPtrs();
+  workspace_strip_observation_.Reset();
+  workspace_strip_ = nullptr;
+  workspace_section_ = nullptr;
+  sections_container_ = nullptr;
+  root_container_ = nullptr;
+
   auto it = LiveShelves().find(browser_);
   if (it != LiveShelves().end() && it->second == this) {
     LiveShelves().erase(it);
@@ -259,6 +290,21 @@ void BoringShelfView::VisibilityChanged(views::View* starting_from,
   }
 }
 
+void BoringShelfView::OnViewVisibilityChanged(views::View* observed_view,
+                                              views::View* /*starting_view*/,
+                                              bool /*visible*/) {
+  if (observed_view == workspace_strip_) {
+    SyncWorkspaceSectionVisibility();
+  }
+}
+
+void BoringShelfView::OnViewIsDeleting(views::View* observed_view) {
+  if (observed_view == workspace_strip_) {
+    workspace_strip_observation_.Reset();
+    workspace_strip_ = nullptr;
+  }
+}
+
 void BoringShelfView::OnTabStripModelChanged(
     TabStripModel* tab_strip_model,
     const TabStripModelChange& change,
@@ -271,6 +317,9 @@ void BoringShelfView::OnTabGroupChanged(const TabGroupChange& change) {
 }
 
 void BoringShelfView::OnTabStripModelDestroyed(TabStripModel* tab_strip_model) {
+  // Tear down the mounted BoringWorkspaceStrip before the TabStripModel dies so
+  // its destructor removes its TabStripModelObserver cleanly without dangling.
+  DetachWorkspaceSection();
   // The window is going away; the model goes first.
   if (tabs_ == tab_strip_model) {
     tabs_->RemoveObserver(this);
@@ -357,16 +406,48 @@ void BoringShelfView::OnSideTabsChanged() {
 
 void BoringShelfView::Rebuild() {
   rebuild_pending_ = false;
-  auto content = Column(kSectionGap);
-  content->SetInsideBorderInsets(gfx::Insets::VH(16, 12));
+  if (!sections_container_ || !tabs_) {
+    return;
+  }
+  sections_container_->RemoveAllChildViews();
   std::unique_ptr<views::View> sections[] = {BuildPinned(), BuildGroups(),
                                              BuildEarlier(), BuildSaved()};
   for (auto& section : sections) {
     if (section) {
-      content->AddChildView(std::move(section));
+      sections_container_->AddChildView(std::move(section));
     }
   }
-  SetContents(std::move(content));
+  SyncWorkspaceSectionVisibility();
+  if (root_container_) {
+    root_container_->InvalidateLayout();
+  }
+  InvalidateLayout();
+}
+
+void BoringShelfView::SyncWorkspaceSectionVisibility() {
+  if (!workspace_section_) {
+    return;
+  }
+  const bool show = workspace_strip_ && workspace_strip_->GetVisible();
+  if (workspace_section_->GetVisible() != show) {
+    workspace_section_->SetVisible(show);
+    if (root_container_) {
+      root_container_->InvalidateLayout();
+    }
+    InvalidateLayout();
+  }
+}
+
+void BoringShelfView::DetachWorkspaceSection() {
+  workspace_strip_observation_.Reset();
+  workspace_strip_ = nullptr;
+  if (workspace_section_ && root_container_) {
+    views::View* section = workspace_section_.get();
+    workspace_section_ = nullptr;
+    root_container_->RemoveChildViewT(section);
+  } else {
+    workspace_section_ = nullptr;
+  }
 }
 
 std::unique_ptr<views::View> BoringShelfView::BuildPinned() {
@@ -403,8 +484,11 @@ std::unique_ptr<views::View> BoringShelfView::BuildPinned() {
 }
 
 std::unique_ptr<views::View> BoringShelfView::BuildGroups() {
+  if (!tabs_) {
+    return nullptr;
+  }
   std::vector<std::unique_ptr<views::View>> rows;
-  TabStripModel* strip = browser_->GetTabStripModel();
+  TabStripModel* strip = tabs_;
   TabGroupModel* groups = strip->group_model();
   std::vector<base::Uuid> open_saved;
   if (groups) {

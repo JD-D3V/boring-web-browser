@@ -73,6 +73,7 @@ class BoringMediaPopup : public boring::media::MediaHubController::Observer {
   void OnFocusTabPressed(boring::media::TabId tab_id);
   void OnToggleMutePressed(boring::media::TabId tab_id);
   void OnMuteAllOthersPressed(boring::media::TabId tab_id);
+  void OnTogglePipPressed(boring::media::TabId tab_id);
   void OnMuteAllPressed();
   void OnRestoreMutesPressed();
   void OnCycleAutoplayPressed(const std::string& host);

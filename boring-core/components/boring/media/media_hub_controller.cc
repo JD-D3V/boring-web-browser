@@ -11,11 +11,29 @@
 #include "base/files/file_util.h"
 #include "base/files/important_file_writer.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_selections.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/common/isolated_world_ids.h"
+#include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom-shared.h"
+#if defined(__has_include)
+#if __has_include(<components/boring/media/media_scripts.h>)
+#include <components/boring/media/media_scripts.h>
+#define BORING_HAS_MEDIA_SCRIPTS 1
+#endif
+#endif
+#if defined(BORING_REQUIRE_EMBEDDED_SCRIPTS) && \
+    !defined(BORING_HAS_MEDIA_SCRIPTS)
+#error "Expected generated components/boring/media/media_scripts.h"
+#endif
 #endif  // !defined(BORING_MEDIA_STANDALONE)
 
 namespace boring::media {
@@ -669,6 +687,105 @@ void MediaHubCoordinator::MarkPersistentDirty(int64_t now_ms) {
 }
 
 #if !defined(BORING_MEDIA_STANDALONE)
+
+namespace {
+
+// Matches Chromium's ISOLATED_WORLD_ID_CHROME_INTERNAL without pulling
+// //chrome/common into //components/boring/media (avoiding collision with
+// ISOLATED_WORLD_ID_AUTOFILL_CUSTOM_FORM_CONTROLS at +4).
+constexpr int32_t kBoringMediaPipWorldId =
+    content::ISOLATED_WORLD_ID_CONTENT_END + 3;
+
+}  // namespace
+
+// static
+std::string MediaHubController::BuildInjectPipControlsScript(
+    const PipPreferences& prefs,
+    bool toggle_pip) {
+#if defined(BORING_HAS_MEDIA_SCRIPTS)
+  const PipPreferences clean = SanitizePipPreferences(prefs);
+  return base::StrCat({
+      "(function(){\n"
+      "  try {\n"
+      "    if (!globalThis.__boringPipApi) {\n"
+      "      globalThis.__boringPipApi = ",
+      boring::kMediaPipControlsScript,
+      ";\n"
+      "    }\n"
+      "    var api = globalThis.__boringPipApi;\n"
+      "    if (!api || typeof api.attachPipControls !== 'function') {\n"
+      "      return false;\n"
+      "    }\n"
+      "    var videos = Array.prototype.slice.call("
+      "document.querySelectorAll('video'));\n"
+      "    if (!videos.length) {\n"
+      "      return false;\n"
+      "    }\n"
+      "    var target = null;\n"
+      "    for (var i = 0; i < videos.length; i++) {\n"
+      "      if (!videos[i].paused && !videos[i].ended) {\n"
+      "        target = videos[i];\n"
+      "        break;\n"
+      "      }\n"
+      "    }\n"
+      "    if (!target) {\n"
+      "      target = videos[0];\n"
+      "    }\n"
+      "    var ctrl = api.attachPipControls(target, {\n"
+      "      seekStepSeconds: ",
+      base::NumberToString(clean.seek_step_seconds),
+      ",\n"
+      "      playbackRateStep: ",
+      base::NumberToString(clean.playback_rate_step),
+      ",\n"
+      "      defaultCaptionsEnabled: ",
+      clean.default_captions_enabled ? "true" : "false",
+      "\n"
+      "    });\n",
+      toggle_pip ? "    if (ctrl && typeof ctrl.togglePictureInPicture === "
+                   "'function') {\n"
+                   "      ctrl.togglePictureInPicture();\n"
+                   "    }\n"
+                 : "",
+      "    return true;\n"
+      "  } catch (_err) {\n"
+      "    return false;\n"
+      "  }\n"
+      "})()",
+  });
+#else
+  (void)prefs;
+  (void)toggle_pip;
+  return std::string();
+#endif
+}
+
+bool MediaHubController::InjectPipControlsIntoWebContents(
+    content::WebContents* web_contents,
+    bool toggle_pip) const {
+  if (shutdown_ || !web_contents || web_contents->IsBeingDestroyed()) {
+    return false;
+  }
+  content::RenderFrameHost* rfh = web_contents->GetPrimaryMainFrame();
+  if (!rfh || !rfh->IsRenderFrameLive()) {
+    return false;
+  }
+  const std::string script =
+      BuildInjectPipControlsScript(pip_preferences(), toggle_pip);
+  if (script.empty()) {
+    return false;
+  }
+  if (toggle_pip) {
+    // Native browser UI click (BoringMediaPopup PiP button) grants transient
+    // user activation so Blink allows requestPictureInPicture() and
+    // documentPictureInPicture.requestWindow().
+    rfh->NotifyUserActivation(
+        blink::mojom::UserActivationNotificationType::kInteraction);
+  }
+  rfh->ExecuteJavaScriptInIsolatedWorld(
+      base::UTF8ToUTF16(script), base::NullCallback(), kBoringMediaPipWorldId);
+  return true;
+}
 
 // static
 MediaHubController* MediaHubController::GetForProfile(Profile* profile) {

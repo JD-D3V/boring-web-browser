@@ -196,14 +196,16 @@ class ScreenshotSourceAndContractTest(unittest.TestCase):
     )
     def test_chromium_159_headers_and_signatures_verified_read_only(self) -> None:
         # 1. Every #include in screenshot_service.{h,cc} must resolve to either
-        #    boring-core or E:\ung-159-112\build\src.
+        #    boring-core, E:\ung-159-112\build\src, or a GN action("scripts")
+        #    generated header declared in screenshot/BUILD.gn.
+        generated_headers = {"components/boring/screenshot/screenshot_scripts.h"}
         for src_file in (SVC_H, SVC_CC):
             text = src_file.read_text(encoding="utf-8")
             for inc in INCLUDE_RE.findall(text):
                 in_core = (CORE / inc).is_file()
                 in_chromium = (CHROMIUM_SRC / inc).is_file()
                 self.assertTrue(
-                    in_core or in_chromium,
+                    in_core or in_chromium or inc in generated_headers,
                     f'Unresolved #include "{inc}" in {src_file.name}',
                 )
 

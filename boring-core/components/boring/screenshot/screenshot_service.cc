@@ -16,6 +16,7 @@
 #include "base/files/important_file_writer.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -23,6 +24,16 @@
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/values.h"
+#if defined(__has_include)
+#if __has_include("components/boring/screenshot/screenshot_scripts.h")
+#include "components/boring/screenshot/screenshot_scripts.h"
+#define BORING_HAS_SCREENSHOT_SCRIPTS 1
+#endif
+#endif
+#if defined(BORING_REQUIRE_EMBEDDED_SCRIPTS) && \
+    !defined(BORING_HAS_SCREENSHOT_SCRIPTS)
+#error "Expected generated components/boring/screenshot/screenshot_scripts.h"
+#endif
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
@@ -51,6 +62,9 @@ constexpr int32_t kBoringScreenshotWorldId =
     content::ISOLATED_WORLD_ID_CONTENT_END + 3;
 
 constexpr base::TimeDelta kSurfaceCopyTimeout = base::Seconds(10);
+constexpr base::TimeDelta kInteractiveRegionPollInterval =
+    base::Milliseconds(50);
+constexpr base::TimeDelta kInteractiveRegionTimeout = base::Seconds(120);
 
 // Pure DOM metric reader for full-page scrolling capture. Makes zero network
 // calls and touches no global window properties.
@@ -211,6 +225,71 @@ std::u16string BuildScrollToScript(int32_t scroll_x_dip, int32_t scroll_y_dip) {
   return base::UTF8ToUTF16(script);
 }
 
+std::u16string BuildStartRegionSelectorScript() {
+#if defined(BORING_HAS_SCREENSHOT_SCRIPTS)
+  std::string script = base::StrCat({
+      "(function(){\n"
+      "  try {\n"
+      "    if (globalThis.__boringRegionHandle && "
+      "typeof globalThis.__boringRegionHandle.destroy === 'function') {\n"
+      "      globalThis.__boringRegionHandle.destroy('replaced');\n"
+      "    }\n"
+      "    globalThis.__boringRegionResult = null;\n"
+      "    if (!globalThis.__boringRegionApi) {\n"
+      "      globalThis.__boringRegionApi = ",
+      boring::kScreenshotRegionSelectorScript,
+      ";\n"
+      "    }\n"
+      "    var api = globalThis.__boringRegionApi;\n"
+      "    if (!api || typeof api.createRegionSelector !== 'function') {\n"
+      "      return false;\n"
+      "    }\n"
+      "    var handle = api.createRegionSelector({confirmOnDragEnd: false});\n"
+      "    globalThis.__boringRegionHandle = handle;\n"
+      "    handle.promise.then(\n"
+      "      function(res) {\n"
+      "        globalThis.__boringRegionResult = res || {status: 'cancelled'};\n"
+      "      },\n"
+      "      function() {\n"
+      "        globalThis.__boringRegionResult = {status: 'cancelled'};\n"
+      "      }\n"
+      "    );\n"
+      "    return true;\n"
+      "  } catch (_err) {\n"
+      "    globalThis.__boringRegionResult = {status: 'cancelled'};\n"
+      "    return false;\n"
+      "  }\n"
+      "})()",
+  });
+  return base::UTF8ToUTF16(script);
+#else
+  return std::u16string();
+#endif
+}
+
+constexpr char16_t kPollRegionSelectorScript[] = uR"((function() {
+  var res = globalThis.__boringRegionResult;
+  if (!res) {
+    return null;
+  }
+  globalThis.__boringRegionResult = null;
+  globalThis.__boringRegionHandle = null;
+  return res;
+})())";
+
+constexpr char16_t kDestroyRegionSelectorScript[] = uR"((function() {
+  try {
+    if (globalThis.__boringRegionHandle &&
+        typeof globalThis.__boringRegionHandle.destroy === 'function') {
+      globalThis.__boringRegionHandle.destroy('cancelled');
+    }
+  } catch (_err) {
+  }
+  globalThis.__boringRegionHandle = null;
+  globalThis.__boringRegionResult = null;
+  return true;
+})())";
+
 }  // namespace
 
 struct ScreenshotService::ActiveCapture {
@@ -231,6 +310,15 @@ struct ScreenshotService::ActiveCapture {
   // Output metadata carried across async background save.
   Size captured_size_px;
   bool copied_to_clipboard = false;
+};
+
+struct ScreenshotService::InteractiveRegionSession {
+  uint64_t id = 0;
+  CaptureRequest request;
+  CaptureCallback callback;
+  base::TimeTicks started_at;
+  bool poll_in_flight = false;
+  bool waiting_overlay_clear = false;
 };
 
 ScreenshotService::ScreenshotService(content::WebContents* web_contents)
@@ -278,7 +366,7 @@ void ScreenshotService::Capture(CaptureRequest request,
     return;
   }
 
-  if (active_capture_) {
+  if (active_capture_ || interactive_region_) {
     CaptureResult busy;
     busy.status = CaptureStatus::kCaptureInProgress;
     busy.mode = request.mode;
@@ -329,8 +417,253 @@ void ScreenshotService::Capture(CaptureRequest request,
   }
 }
 
+void ScreenshotService::StartInteractiveRegionCapture(
+    CaptureRequest request,
+    CaptureCallback callback) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!callback) {
+    return;
+  }
+  request.mode = CaptureMode::kRegion;
+
+  if (active_capture_ || interactive_region_) {
+    CaptureResult busy;
+    busy.status = CaptureStatus::kCaptureInProgress;
+    busy.mode = CaptureMode::kRegion;
+    busy.error_detail = "capture_already_in_progress";
+    std::move(callback).Run(std::move(busy));
+    return;
+  }
+
+  content::WebContents* contents = web_contents();
+  if (!contents || contents->IsBeingDestroyed()) {
+    CaptureResult invalid;
+    invalid.status = CaptureStatus::kInvalidWebContents;
+    invalid.mode = CaptureMode::kRegion;
+    invalid.error_detail = "web_contents_unavailable";
+    std::move(callback).Run(std::move(invalid));
+    return;
+  }
+
+  content::RenderFrameHost* rfh = contents->GetPrimaryMainFrame();
+  content::RenderWidgetHostView* view = contents->GetRenderWidgetHostView();
+  if (!rfh || !rfh->IsRenderFrameLive() || !view ||
+      !view->IsSurfaceAvailableForCopy()) {
+    CaptureResult unavailable;
+    unavailable.status = CaptureStatus::kSurfaceUnavailable;
+    unavailable.mode = CaptureMode::kRegion;
+    unavailable.error_detail = "surface_or_frame_unavailable";
+    std::move(callback).Run(std::move(unavailable));
+    return;
+  }
+
+  const std::u16string script = BuildStartRegionSelectorScript();
+  if (script.empty()) {
+    CaptureResult unavailable;
+    unavailable.status = CaptureStatus::kSurfaceUnavailable;
+    unavailable.mode = CaptureMode::kRegion;
+    unavailable.error_detail = "region_selector_script_unavailable";
+    std::move(callback).Run(std::move(unavailable));
+    return;
+  }
+
+  auto session = std::make_unique<InteractiveRegionSession>();
+  session->id = next_capture_id_++;
+  session->request = std::move(request);
+  session->callback = std::move(callback);
+  session->started_at = base::TimeTicks::Now();
+  const uint64_t session_id = session->id;
+  interactive_region_ = std::move(session);
+
+  rfh->ExecuteJavaScriptInIsolatedWorld(
+      script,
+      base::BindOnce(&ScreenshotService::OnInteractiveRegionInjected,
+                     weak_factory_.GetWeakPtr(), session_id),
+      kBoringScreenshotWorldId);
+}
+
+void ScreenshotService::OnInteractiveRegionInjected(uint64_t session_id,
+                                                    base::Value value) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!interactive_region_ || interactive_region_->id != session_id) {
+    return;
+  }
+  if (!value.GetIfBool().value_or(false)) {
+    CancelInteractiveRegion(CaptureStatus::kCopyFailed,
+                            "region_selector_injection_failed",
+                            /*destroy_overlay=*/false);
+    return;
+  }
+
+  // ExecuteJavaScriptInIsolatedWorld does not await JS Promises in Blink
+  // (PromiseResultOption::kDoNotWait), so poll the isolated-world completion
+  // slot with a single-in-flight guard and a strict timeout.
+  interactive_region_poll_timer_.Start(
+      FROM_HERE, kInteractiveRegionPollInterval,
+      base::BindRepeating(&ScreenshotService::PollInteractiveRegionResult,
+                          weak_factory_.GetWeakPtr(), session_id));
+}
+
+void ScreenshotService::PollInteractiveRegionResult(uint64_t session_id) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!interactive_region_ || interactive_region_->id != session_id ||
+      interactive_region_->waiting_overlay_clear) {
+    interactive_region_poll_timer_.Stop();
+    return;
+  }
+  if (base::TimeTicks::Now() - interactive_region_->started_at >
+      kInteractiveRegionTimeout) {
+    CancelInteractiveRegion(CaptureStatus::kCancelled,
+                            "region_selection_timed_out",
+                            /*destroy_overlay=*/true);
+    return;
+  }
+  if (interactive_region_->poll_in_flight) {
+    return;
+  }
+
+  content::WebContents* contents = web_contents();
+  content::RenderFrameHost* rfh =
+      contents ? contents->GetPrimaryMainFrame() : nullptr;
+  if (!rfh || !rfh->IsRenderFrameLive()) {
+    CancelInteractiveRegion(CaptureStatus::kSurfaceUnavailable,
+                            "frame_unavailable_during_region_select",
+                            /*destroy_overlay=*/false);
+    return;
+  }
+
+  interactive_region_->poll_in_flight = true;
+  rfh->ExecuteJavaScriptInIsolatedWorld(
+      std::u16string(kPollRegionSelectorScript),
+      base::BindOnce(&ScreenshotService::OnInteractiveRegionPolled,
+                     weak_factory_.GetWeakPtr(), session_id),
+      kBoringScreenshotWorldId);
+}
+
+void ScreenshotService::OnInteractiveRegionPolled(uint64_t session_id,
+                                                  base::Value value) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!interactive_region_ || interactive_region_->id != session_id) {
+    return;
+  }
+  interactive_region_->poll_in_flight = false;
+  if (interactive_region_->waiting_overlay_clear || !value.is_dict()) {
+    return;
+  }
+
+  interactive_region_poll_timer_.Stop();
+  const base::DictValue& dict = value.GetDict();
+  const std::string* status = dict.FindString("status");
+  if (!status || *status != "confirmed") {
+    CancelInteractiveRegion(CaptureStatus::kCancelled,
+                            "region_selection_cancelled",
+                            /*destroy_overlay=*/false);
+    return;
+  }
+
+  const base::DictValue* selection = dict.FindDict("selection");
+  if (!selection) {
+    CancelInteractiveRegion(CaptureStatus::kInvalidRequest,
+                            "region_selection_missing_bounds",
+                            /*destroy_overlay=*/false);
+    return;
+  }
+
+  const Rect region_dip{
+      ClampNonNegativeMetric(selection->FindDouble("x")),
+      ClampNonNegativeMetric(selection->FindDouble("y")),
+      ClampPositiveMetric(selection->FindDouble("width")),
+      ClampPositiveMetric(selection->FindDouble("height")),
+  };
+  if (region_dip.IsEmpty()) {
+    CancelInteractiveRegion(CaptureStatus::kInvalidRequest,
+                            "region_selection_empty",
+                            /*destroy_overlay=*/false);
+    return;
+  }
+
+  content::WebContents* contents = web_contents();
+  content::RenderFrameHost* rfh =
+      contents ? contents->GetPrimaryMainFrame() : nullptr;
+  if (!rfh || !rfh->IsRenderFrameLive()) {
+    CancelInteractiveRegion(CaptureStatus::kSurfaceUnavailable,
+                            "frame_unavailable_after_region_select",
+                            /*destroy_overlay=*/false);
+    return;
+  }
+
+  // Wait for one compositor visual state commit so the removed selector overlay
+  // is guaranteed gone from the surface before CopyFromSurface runs.
+  interactive_region_->waiting_overlay_clear = true;
+  rfh->InsertVisualStateCallback(base::BindOnce(
+      &ScreenshotService::OnInteractiveRegionOverlayCleared,
+      weak_factory_.GetWeakPtr(), session_id, region_dip));
+}
+
+void ScreenshotService::OnInteractiveRegionOverlayCleared(uint64_t session_id,
+                                                          Rect region_dip,
+                                                          bool visual_state_ok) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!interactive_region_ || interactive_region_->id != session_id) {
+    return;
+  }
+  if (!visual_state_ok) {
+    CancelInteractiveRegion(CaptureStatus::kCopyFailed,
+                            "region_overlay_visual_state_failed",
+                            /*destroy_overlay=*/false);
+    return;
+  }
+
+  std::unique_ptr<InteractiveRegionSession> completed =
+      std::move(interactive_region_);
+  completed->request.mode = CaptureMode::kRegion;
+  completed->request.region_dip = region_dip;
+  Capture(std::move(completed->request), std::move(completed->callback));
+}
+
+void ScreenshotService::CancelInteractiveRegion(CaptureStatus status,
+                                                std::string error_detail,
+                                                bool destroy_overlay) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  interactive_region_poll_timer_.Stop();
+  if (!interactive_region_) {
+    return;
+  }
+  if (destroy_overlay) {
+    DestroyInteractiveRegionOverlay();
+  }
+  std::unique_ptr<InteractiveRegionSession> cancelled =
+      std::move(interactive_region_);
+  if (cancelled->callback) {
+    CaptureResult res;
+    res.status = status;
+    res.mode = CaptureMode::kRegion;
+    res.error_detail = std::move(error_detail);
+    std::move(cancelled->callback).Run(std::move(res));
+  }
+}
+
+void ScreenshotService::DestroyInteractiveRegionOverlay() {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  content::WebContents* contents = web_contents();
+  if (!contents || contents->IsBeingDestroyed()) {
+    return;
+  }
+  content::RenderFrameHost* rfh = contents->GetPrimaryMainFrame();
+  if (!rfh || !rfh->IsRenderFrameLive()) {
+    return;
+  }
+  rfh->ExecuteJavaScriptInIsolatedWorld(
+      std::u16string(kDestroyRegionSelectorScript), base::NullCallback(),
+      kBoringScreenshotWorldId);
+}
+
 void ScreenshotService::CancelActiveCapture() {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (interactive_region_) {
+    CancelInteractiveRegion(CaptureStatus::kCancelled, "capture_cancelled",
+                            /*destroy_overlay=*/true);
+  }
   if (!active_capture_) {
     return;
   }
@@ -344,6 +677,10 @@ void ScreenshotService::CancelActiveCapture() {
 }
 
 void ScreenshotService::PrimaryPageChanged(content::Page& page) {
+  if (interactive_region_) {
+    CancelInteractiveRegion(CaptureStatus::kCancelled, "page_navigated",
+                            /*destroy_overlay=*/false);
+  }
   if (active_capture_) {
     // Do not try to restore scroll on the new document after navigation.
     active_capture_->should_restore_scroll = false;
@@ -353,6 +690,11 @@ void ScreenshotService::PrimaryPageChanged(content::Page& page) {
 
 void ScreenshotService::PrimaryMainFrameRenderProcessGone(
     base::TerminationStatus status) {
+  if (interactive_region_) {
+    CancelInteractiveRegion(CaptureStatus::kSurfaceUnavailable,
+                            "render_process_gone",
+                            /*destroy_overlay=*/false);
+  }
   if (active_capture_) {
     // The renderer process terminated, so pending isolated-world JS callbacks
     // will never arrive and scroll restoration is impossible.
@@ -363,6 +705,10 @@ void ScreenshotService::PrimaryMainFrameRenderProcessGone(
 }
 
 void ScreenshotService::WebContentsDestroyed() {
+  if (interactive_region_) {
+    CancelInteractiveRegion(CaptureStatus::kCancelled, "web_contents_destroyed",
+                            /*destroy_overlay=*/false);
+  }
   if (active_capture_) {
     active_capture_->should_restore_scroll = false;
     CancelActiveCapture();

@@ -13,6 +13,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/process/kill.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "components/boring/screenshot/screenshot_geometry.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -118,11 +119,22 @@ class ScreenshotService
   // full-page mode. Must be called on the UI thread.
   void Capture(CaptureRequest request, CaptureCallback callback);
 
-  // Cancels any in-progress capture on this WebContents and invokes its
-  // callback with CaptureStatus::kCancelled.
+  // Launches the isolated-world interactive crosshair region selector overlay
+  // (embedded region_selector.js) on the active page. On confirmation, waits
+  // one compositor visual state commit so the overlay is completely removed
+  // before capturing the selected DIP rectangle via Capture(). On Escape,
+  // cancellation, navigation, or timeout, cleans up the overlay and invokes
+  // `callback` with CaptureStatus::kCancelled. Must be called on the UI thread.
+  void StartInteractiveRegionCapture(CaptureRequest request,
+                                     CaptureCallback callback);
+
+  // Cancels any in-progress capture or interactive region selection on this
+  // WebContents and invokes its callback with CaptureStatus::kCancelled.
   void CancelActiveCapture();
 
-  bool has_active_capture() const { return active_capture_ != nullptr; }
+  bool has_active_capture() const {
+    return active_capture_ != nullptr || interactive_region_ != nullptr;
+  }
 
   // Builds a safe default output path under `output_directory`:
   //   <output_directory>/Boring_Screenshot_YYYY-MM-DD_HHMMSS_<sanitized_host>.png
@@ -142,8 +154,20 @@ class ScreenshotService
   friend class content::WebContentsUserData<ScreenshotService>;
 
   struct ActiveCapture;
+  struct InteractiveRegionSession;
 
   explicit ScreenshotService(content::WebContents* web_contents);
+
+  void OnInteractiveRegionInjected(uint64_t session_id, base::Value value);
+  void PollInteractiveRegionResult(uint64_t session_id);
+  void OnInteractiveRegionPolled(uint64_t session_id, base::Value value);
+  void OnInteractiveRegionOverlayCleared(uint64_t session_id,
+                                         Rect region_dip,
+                                         bool visual_state_ok);
+  void CancelInteractiveRegion(CaptureStatus status,
+                               std::string error_detail,
+                               bool destroy_overlay);
+  void DestroyInteractiveRegionOverlay();
 
   void StartSingleSurfaceCapture();
   void StartFullPageCapture();
@@ -174,6 +198,8 @@ class ScreenshotService
 
   uint64_t next_capture_id_ = 1;
   std::unique_ptr<ActiveCapture> active_capture_;
+  std::unique_ptr<InteractiveRegionSession> interactive_region_;
+  base::RepeatingTimer interactive_region_poll_timer_;
 
   base::WeakPtrFactory<ScreenshotService> weak_factory_{this};
 

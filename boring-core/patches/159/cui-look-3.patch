@@ -1,3 +1,17 @@
+diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
+--- a/chrome/app/chrome_command_ids.h
++++ b/chrome/app/chrome_command_ids.h
+@@ -300,6 +300,10 @@
+ // Earlier opened out. 40323 to 40329 are free.
+ #define IDC_BORING_SHOW_EARLIER 40321
+ #define IDC_BORING_EARLIER_SHOW_ALL 40322
++// boring: Wave 12 daily-driver commands (Command Palette, Screenshot, Media Hub).
++#define IDC_BORING_COMMAND_PALETTE 40323
++#define IDC_BORING_SCREENSHOT 40324
++#define IDC_BORING_MEDIA_HUB 40325
+ 
+ // Spell-check
+ #define IDC_SPELLCHECK_SUGGESTION_0     41000
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
@@ -103,6 +117,20 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
    border-inline-end: 1px solid var(--boring-line);
    box-sizing: border-box;
    flex: none;
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -740,7 +740,10 @@ if (!is_android) {
+       "//chrome/browser/ui/webui/side_panel/customize_chrome",
+       "//chrome/browser/ui/webui/util",
+       "//chrome/browser/ui/window_feature_controller",
++      "//chrome/browser/download",
+       "//components/bookmarks/browser",
++      "//components/boring/command_palette",
++      "//components/boring/screenshot",
+       "//components/feed:feature_list",
+       "//components/input",
+       "//components/lens:buildflags",
 diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_constants.cc
 --- a/chrome/browser/ui/layout_constants.cc
 +++ b/chrome/browser/ui/layout_constants.cc
@@ -197,8 +225,7 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
      "horizontal_tab_strip_region_view.cc",
    ]
    public_deps = [
-@@ -545,6 +558,28 @@ source_set("horizontal_tab_strip_region_view") {
-     "//ui/base/clipboard",
+@@ -546,12 +559,49 @@ source_set("horizontal_tab_strip_region_view") {
      "//ui/base/dragdrop:types",
      "//ui/compositor",
      "//ui/gfx/geometry",
@@ -206,14 +233,22 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
 +    "//cc/paint",
 +    "//chrome/app:command_ids",
 +    "//chrome/browser/bookmarks",
++    "//chrome/browser/download",
 +    "//chrome/browser/profiles:profile",
++    "//chrome/browser/reader_mode",
++    "//chrome/browser/ui/navigator",
++    "//chrome/browser/ui/views/location_bar",
 +    "//chrome/browser/ui/color:color_headers",
 +    "//chrome/browser/ui/tabs:tab_enums",
 +    "//chrome/browser/ui/tabs:tab_strip_model_observer",
 +    "//components/bookmarks/browser",
 +    "//components/boring/command_palette",
 +    "//components/boring/containers",
++    "//components/boring/folder_copy",
 +    "//components/boring/media",
++    "//components/boring/reader",
++    "//components/boring/screenshot",
++    "//components/boring/translate",
 +    "//components/boring/workspaces",
 +    "//content/public/browser",
 +    "//skia",
@@ -226,7 +261,6 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
 +    "//ui/native_theme",
    ]
  }
-@@ -551,7 +586,14 @@ source_set("horizontal_tab_strip_region_view") {
  
  source_set("vertical_tab_strip_region_view") {
    public = [ "vertical_tab_strip_region_view.h" ]
@@ -242,7 +276,7 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
    public_deps = [
      ":base_tab_strip_region_view",
      "//base",
-@@ -594,6 +636,13 @@ source_set("vertical_tab_strip_region_view") {
+@@ -594,6 +644,13 @@ source_set("vertical_tab_strip_region_view") {
      "//ui/base/dragdrop:types",
      "//ui/compositor",
      "//ui/display",
@@ -313,6 +347,17 @@ diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/c
    if ((state == tabs::VerticalTabStripCollapseState::kCollapsing) ||
        (state == tabs::VerticalTabStripCollapseState::kExpanded &&
         IsAnimatingSize())) {
+diff --git a/chrome/browser/ui/views/side_panel/BUILD.gn b/chrome/browser/ui/views/side_panel/BUILD.gn
+--- a/chrome/browser/ui/views/side_panel/BUILD.gn
++++ b/chrome/browser/ui/views/side_panel/BUILD.gn
+@@ -108,6 +108,7 @@ source_set("side_panel") {
+     "//chrome/browser/ui/navigator",
+     "//components/bookmarks/browser",
+     "//components/boring/newtab",
++    "//components/boring/workspaces",
+     "//components/download/public/common:public",
+     "//components/reading_list/core",
+     "//components/saved_tab_groups/public",
 diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
 --- a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
@@ -713,3 +758,30 @@ diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/c
        (delegate_->IsSplit() ? delegate_->GetView()->GetInsets().height() : 0));
  }
  
+diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
+--- a/chrome/browser/ui/views/toolbar/BUILD.gn
++++ b/chrome/browser/ui/views/toolbar/BUILD.gn
+@@ -14,6 +14,7 @@ source_set("toolbar") {
+     "avatar_toolbar_button_interface.h",
+     "back_forward_button.h",
+     "boring_accounts_button.h",
++    "boring_media_button.h",
+     "boring_protection_button.h",
+     "boring_reader_button.h",
+     "boring_toolbar_menu.h",
+@@ -183,6 +184,7 @@ source_set("impl") {
+     "avatar_toolbar_button_interface.cc",
+     "back_forward_button.cc",
+     "boring_accounts_button.cc",
++    "boring_media_button.cc",
+     "boring_protection_button.cc",
+     "boring_reader_button.cc",
+     "boring_toolbar_menu.cc",
+@@ -369,6 +371,7 @@ source_set("impl") {
+     "//components/boring/accounts",
+     "//components/boring/adblock:browser",
+     "//components/boring/core",
++    "//components/boring/media",
+     "//components/boring/passport",  # boring: forget its registry answers
+     "//components/boring/performance",
+     "//components/boring/protection",

@@ -2,6 +2,20 @@
 
 # Built-in page capture / screenshot tool (visible viewport, region, and
 # bounded full-page scrolling capture) with zero Chromium patches.
+
+# Embeds region_selector.js into a generated header so Node.js tests exercise
+# the exact isolated-world overlay script shipped to ScreenshotService.
+action("scripts") {
+  script = "../assistance/embed_scripts.py"
+  sources = [ "region_selector.js" ]
+  outputs = [ "$target_gen_dir/screenshot_scripts.h" ]
+  args = [
+    rebase_path(outputs[0], root_build_dir),
+    "kScreenshotRegionSelectorScript=" +
+        rebase_path("region_selector.js", root_build_dir),
+  ]
+}
+
 source_set("screenshot") {
   sources = [
     "screenshot_geometry.cc",
@@ -17,6 +31,7 @@ source_set("screenshot") {
   ]
 
   deps = [
+    ":scripts",
     "//components/viz/common",
     "//content/public/common",
     "//skia",

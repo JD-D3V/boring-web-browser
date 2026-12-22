@@ -21,10 +21,16 @@
 #include "content/public/browser/download_manager.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/views/controls/scroll_view.h"
+#include "ui/views/view_observer.h"
 
+class BoringWorkspaceStrip;
 class BrowserWindowInterface;
 class ReadingListModel;
 class TabStripModel;
+
+namespace views {
+class BoxLayoutView;
+}  // namespace views
 
 namespace boring::shelf {
 
@@ -34,6 +40,7 @@ namespace boring::shelf {
 // text, so it is drawn as a plain one-line label that elides, the way the
 // tab strip draws a tab title.
 class BoringShelfView : public views::ScrollView,
+                        public views::ViewObserver,
                         public TabStripModelObserver,
                         public ReadingListModelObserver,
                         public boring::earlier::EarlierTabsService::Observer,
@@ -62,6 +69,12 @@ class BoringShelfView : public views::ScrollView,
   void OnThemeChanged() override;
   void OnPaintBackground(gfx::Canvas* canvas) override;
   void VisibilityChanged(views::View* starting_from, bool is_visible) override;
+
+  // views::ViewObserver:
+  void OnViewVisibilityChanged(views::View* observed_view,
+                               views::View* starting_view,
+                               bool visible) override;
+  void OnViewIsDeleting(views::View* observed_view) override;
 
   // TabStripModelObserver:
   void OnTabStripModelChanged(
@@ -98,6 +111,8 @@ class BoringShelfView : public views::ScrollView,
   // (one Shelf at a time, item 14).
   void OnSideTabsChanged();
   void Rebuild();
+  void SyncWorkspaceSectionVisibility();
+  void DetachWorkspaceSection();
 
   // Builds one section: its heading and its rows, or nothing.
   std::unique_ptr<views::View> BuildPinned();
@@ -122,6 +137,13 @@ class BoringShelfView : public views::ScrollView,
   bool rebuild_pending_ = false;
   bool earlier_expanded_ = false;
   raw_ptr<boring::earlier::EarlierTabsService> earlier_service_ = nullptr;
+
+  raw_ptr<views::BoxLayoutView> root_container_ = nullptr;
+  raw_ptr<views::View> workspace_section_ = nullptr;
+  raw_ptr<BoringWorkspaceStrip> workspace_strip_ = nullptr;
+  raw_ptr<views::BoxLayoutView> sections_container_ = nullptr;
+  base::ScopedObservation<views::View, views::ViewObserver>
+      workspace_strip_observation_{this};
 
   PrefChangeRegistrar pref_registrar_;
   raw_ptr<TabStripModel> tabs_ = nullptr;

@@ -32,6 +32,7 @@ class Profile;
 
 namespace content {
 class BrowserContext;
+class WebContents;
 }
 #endif  // !defined(BORING_MEDIA_STANDALONE)
 
@@ -366,6 +367,17 @@ class MediaHubController : public KeyedService {
   void SetDefaultCaptionsEnabled(bool enabled);
   void SetAutoPipOnTabSwitch(bool enabled);
   bool ShouldAutoEnterPipOnTabSwitch(TabId tab_id) const;
+
+  // Builds the isolated-world script wrapping the embedded pip_controls.js
+  // helper with the given PiP preferences, optionally toggling PiP immediately.
+  static std::string BuildInjectPipControlsScript(const PipPreferences& prefs,
+                                                  bool toggle_pip);
+
+  // Injects the embedded pip_controls.js playback controls helper into the
+  // primary main frame of `web_contents` inside a dedicated isolated world
+  // and optionally toggles Picture-in-Picture on the primary video element.
+  bool InjectPipControlsIntoWebContents(content::WebContents* web_contents,
+                                        bool toggle_pip = true) const;
 
   // Flushes any pending debounced write immediately on the background sequence.
   // Protected by the `!loaded_` pre-load flush guard so startup disk state is

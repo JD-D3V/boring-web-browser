@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -44,6 +45,8 @@ class View;
 //   - `owner_widget_` is held via `base::WeakPtr<views::Widget>` (never raw).
 //   - `search_field_->SetController(nullptr)` and all child view raw pointers
 //     are cleared before `widget_.reset()` and `delegate_.reset()`.
+//   - `browser_did_close_subscription_` clears `browser_` and synchronously
+//     closes/erases any LivePalettes entry before `Browser` destruction.
 //   - Every action callback and close notification guards `this` with
 //     `base::WeakPtr<BoringCommandPalettePopup>` and copies item payloads by
 //     value before invoking `ActionDelegate`.
@@ -86,6 +89,12 @@ class BoringCommandPalettePopup : public views::TextfieldController {
   void Close();
   bool IsShowing() const;
 
+  // Window-scoped entry points triggered by Ctrl+Shift+P and the App Menu.
+  static void ShowForBrowser(BrowserWindowInterface* browser,
+                             std::string_view initial_query = "");
+  static void ToggleForBrowser(BrowserWindowInterface* browser,
+                               std::string_view initial_query = "");
+
   // Updates the live search text and re-ranks results immediately.
   void SetQuery(std::string_view query);
 
@@ -120,12 +129,16 @@ class BoringCommandPalettePopup : public views::TextfieldController {
   void ActivateResultAt(size_t index);
   void DispatchFallbackAction(const boring::command_palette::PaletteItem& item);
   void DetachChildReferences();
+  void OnBrowserDidClose(BrowserWindowInterface* browser);
   void OnCloseRequested(views::Widget::ClosedReason reason);
 
-  const raw_ptr<BrowserWindowInterface> browser_;
+  raw_ptr<BrowserWindowInterface> browser_;
+  base::CallbackListSubscription browser_did_close_subscription_;
   raw_ptr<ActionDelegate> action_delegate_;
   base::WeakPtr<views::Widget> owner_widget_;
   base::OnceClosure closed_;
+  const uint64_t instance_id_;
+  bool close_pending_ = false;
 
   boring::command_palette::CommandPaletteModel model_;
   boring::command_palette::ParsedQuery last_parsed_query_;

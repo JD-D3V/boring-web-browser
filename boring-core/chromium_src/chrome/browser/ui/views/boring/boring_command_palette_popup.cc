@@ -3,9 +3,12 @@
 #include "chrome/browser/ui/views/boring/boring_command_palette_popup.h"
 
 #include <algorithm>
+#include <map>
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -13,20 +16,38 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/download/download_prefs.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/reader_mode/tab_utils.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/views/boring/boring_earlier_tabs_service.h"
 #include "chrome/browser/ui/views/boring/boring_popup.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+#include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
+#include "components/bookmarks/browser/bookmark_utils.h"
 #include "components/boring/containers/container_model.h"
+#include "components/boring/containers/container_partition_router.h"
+#include "components/boring/folder_copy/folder_sync_service.h"
 #include "components/boring/media/media_hub_controller.h"
+#include "components/boring/reader/reader_scroll_keeper.h"
+#include "components/boring/screenshot/screenshot_service.h"
+#include "components/boring/translate/translate_tab_helper.h"
 #include "components/boring/workspaces/workspace_controller.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/site_instance.h"
+#include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/base_window.h"
@@ -34,6 +55,8 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/base/window_open_disposition.h"
 #include "ui/color/color_provider.h"
 #include "ui/events/event.h"
 #include "ui/events/keycodes/keyboard_codes.h"
@@ -59,10 +82,98 @@
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
 #include "ui/views/view.h"
+#include "url/gurl.h"
 
 namespace {
 
 namespace cp = boring::command_palette;
+
+std::map<BrowserWindowInterface*, std::unique_ptr<BoringCommandPalettePopup>>&
+LivePalettes() {
+  static base::NoDestructor<
+      std::map<BrowserWindowInterface*,
+               std::unique_ptr<BoringCommandPalettePopup>>>
+      palettes;
+  return *palettes;
+}
+
+uint64_t NextPaletteInstanceId() {
+  static uint64_t next_id = 1;
+  return next_id++;
+}
+
+boring::screenshot::CaptureRequest BuildScreenshotRequest(
+    Profile* profile,
+    boring::screenshot::CaptureMode mode) {
+  boring::screenshot::CaptureRequest request;
+  request.mode = mode;
+  if (profile && !profile->IsOffTheRecord()) {
+    if (DownloadPrefs* download_prefs =
+            DownloadPrefs::FromBrowserContext(profile)) {
+      const base::FilePath dir = download_prefs->DownloadPath();
+      if (!dir.empty()) {
+        request.output_directory = dir;
+        request.destination =
+            boring::screenshot::CaptureDestination::kClipboardAndSavePng;
+        return request;
+      }
+    }
+  }
+  request.destination = boring::screenshot::CaptureDestination::kClipboard;
+  return request;
+}
+
+void LaunchScreenshotForContents(base::WeakPtr<content::WebContents> contents,
+                                 bool interactive_region) {
+  if (!contents || contents->IsBeingDestroyed()) {
+    return;
+  }
+  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  boring::screenshot::ScreenshotService::CreateForWebContents(contents.get());
+  boring::screenshot::ScreenshotService* service =
+      boring::screenshot::ScreenshotService::FromWebContents(contents.get());
+  if (!service) {
+    return;
+  }
+  if (interactive_region) {
+    service->StartInteractiveRegionCapture(
+        BuildScreenshotRequest(profile,
+                               boring::screenshot::CaptureMode::kRegion),
+        base::DoNothing());
+  } else {
+    service->Capture(
+        BuildScreenshotRequest(profile,
+                               boring::screenshot::CaptureMode::kFullPage),
+        base::DoNothing());
+  }
+}
+
+void LaunchReaderModeForContents(content::WebContents* contents) {
+  if (!contents || contents->IsBeingDestroyed()) {
+    return;
+  }
+  if (!contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
+    return;
+  }
+  content::RenderFrameHost* frame = contents->GetPrimaryMainFrame();
+  if (!frame || !frame->IsRenderFrameLive()) {
+    DistillCurrentPageAndViewIfSuccessful(contents, base::DoNothing());
+    return;
+  }
+  base::WeakPtr<content::WebContents> weak_contents = contents->GetWeakPtr();
+  frame->ExecuteJavaScriptInIsolatedWorld(
+      base::UTF8ToUTF16(std::string(boring::kReaderAnchorScript)),
+      base::BindOnce(
+          [](base::WeakPtr<content::WebContents> wc, base::Value result) {
+            if (!wc || wc->IsBeingDestroyed()) {
+              return;
+            }
+            boring::ReaderScrollKeeper::Remember(wc.get(), result);
+            DistillCurrentPageAndViewIfSuccessful(wc.get(), base::DoNothing());
+          },
+          weak_contents),
+      ISOLATED_WORLD_ID_CHROME_INTERNAL);
+}
 
 constexpr int kPopupWidth = 560;
 constexpr int kPopupMargin = 10;
@@ -392,7 +503,8 @@ BoringCommandPalettePopup::BoringCommandPalettePopup(
       owner_widget_(anchor && anchor->GetWidget()
                         ? anchor->GetWidget()->GetWeakPtr()
                         : nullptr),
-      closed_(std::move(closed)) {
+      closed_(std::move(closed)),
+      instance_id_(NextPaletteInstanceId()) {
   if (initial_model.has_value()) {
     model_ = std::move(*initial_model);
   } else {
@@ -514,10 +626,18 @@ BoringCommandPalettePopup::BoringCommandPalettePopup(
   delegate_->SetContentsView(std::move(contents));
 
   UpdateResults("");
+
+  if (browser_) {
+    browser_did_close_subscription_ = browser_->RegisterBrowserDidClose(
+        base::BindRepeating(&BoringCommandPalettePopup::OnBrowserDidClose,
+                            weak_factory_.GetWeakPtr()));
+  }
 }
 
 BoringCommandPalettePopup::~BoringCommandPalettePopup() {
   weak_factory_.InvalidateWeakPtrs();
+  browser_did_close_subscription_ = {};
+  close_pending_ = true;
   closed_.Reset();
   action_delegate_ = nullptr;
   if (search_field_) {
@@ -528,9 +648,13 @@ BoringCommandPalettePopup::~BoringCommandPalettePopup() {
   widget_.reset();
   delegate_.reset();
   owner_widget_.reset();
+  browser_ = nullptr;
 }
 
 void BoringCommandPalettePopup::Show(std::string_view initial_query) {
+  if (close_pending_) {
+    return;
+  }
   if (!initial_query.empty()) {
     SetQuery(initial_query);
   }
@@ -558,12 +682,93 @@ void BoringCommandPalettePopup::Show(std::string_view initial_query) {
 
 void BoringCommandPalettePopup::Close() {
   if (widget_ && !widget_->IsClosed()) {
+    close_pending_ = true;
     widget_->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
   }
 }
 
 bool BoringCommandPalettePopup::IsShowing() const {
-  return widget_ && !widget_->IsClosed() && widget_->IsVisible();
+  return !close_pending_ && widget_ && !widget_->IsClosed() &&
+         widget_->IsVisible();
+}
+
+// static
+void BoringCommandPalettePopup::ShowForBrowser(
+    BrowserWindowInterface* browser,
+    std::string_view initial_query) {
+  if (!browser || browser->IsDeleteScheduled()) {
+    return;
+  }
+  auto& palettes = LivePalettes();
+  auto existing = palettes.find(browser);
+  if (existing != palettes.end() && existing->second) {
+    if (existing->second->close_pending_ ||
+        (existing->second->widget_ && existing->second->widget_->IsClosed())) {
+      // Replace a closing popup cleanly instead of reusing a dying instance
+      // whose pending close task would otherwise destroy the reopened palette.
+      existing->second->closed_.Reset();
+      std::unique_ptr<BoringCommandPalettePopup> doomed =
+          std::move(existing->second);
+      palettes.erase(existing);
+      doomed.reset();
+    } else {
+      existing->second->PopulateModelFromBrowser();
+      if (initial_query.empty()) {
+        const std::string query =
+            existing->second->search_field_
+                ? base::UTF16ToUTF8(existing->second->search_field_->GetText())
+                : "";
+        existing->second->UpdateResults(query);
+      }
+      existing->second->Show(initial_query);
+      return;
+    }
+  }
+
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
+  if (!browser_view) {
+    return;
+  }
+  views::View* anchor = browser_view->GetLocationBarView();
+  if (!anchor || !anchor->GetWidget()) {
+    anchor = browser_view->toolbar();
+  }
+  if (!anchor || !anchor->GetWidget()) {
+    return;
+  }
+
+  auto popup = std::make_unique<BoringCommandPalettePopup>(
+      anchor, browser, base::DoNothing());
+  const uint64_t expected_id = popup->instance_id_;
+  popup->closed_ = base::BindOnce(
+      [](BrowserWindowInterface* b, uint64_t expected) {
+        auto it = LivePalettes().find(b);
+        if (it != LivePalettes().end() && it->second &&
+            it->second->instance_id_ == expected) {
+          LivePalettes().erase(it);
+        }
+      },
+      browser, expected_id);
+
+  palettes[browser] = std::move(popup);
+  palettes[browser]->Show(initial_query);
+}
+
+// static
+void BoringCommandPalettePopup::ToggleForBrowser(
+    BrowserWindowInterface* browser,
+    std::string_view initial_query) {
+  if (!browser || browser->IsDeleteScheduled()) {
+    return;
+  }
+  auto& palettes = LivePalettes();
+  auto existing = palettes.find(browser);
+  if (existing != palettes.end() && existing->second &&
+      existing->second->IsShowing()) {
+    existing->second->Close();
+    return;
+  }
+  ShowForBrowser(browser, initial_query);
 }
 
 void BoringCommandPalettePopup::SetQuery(std::string_view query) {
@@ -954,19 +1159,154 @@ void BoringCommandPalettePopup::DispatchFallbackAction(
           return;
         case cp::BuiltinActionId::kCaptureScreenshotRegion:
         case cp::BuiltinActionId::kCaptureScreenshotFullPage:
+          if (TabStripModel* strip = browser_->GetTabStripModel()) {
+            if (content::WebContents* wc = strip->GetActiveWebContents()) {
+              const bool interactive_region =
+                  item.action_id ==
+                  cp::BuiltinActionId::kCaptureScreenshotRegion;
+              // Post to the next UI turn so the command palette closes cleanly
+              // before the crosshair overlay or surface copy runs.
+              base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+                  FROM_HERE,
+                  base::BindOnce(&LaunchScreenshotForContents, wc->GetWeakPtr(),
+                                 interactive_region));
+            }
+          }
+          return;
         case cp::BuiltinActionId::kTranslatePage:
+          if (TabStripModel* strip = browser_->GetTabStripModel()) {
+            if (content::WebContents* wc = strip->GetActiveWebContents();
+                wc && !wc->IsBeingDestroyed()) {
+              boring::translate::TranslateTabHelper::CreateForWebContents(wc);
+              if (boring::translate::TranslateTabHelper* helper =
+                      boring::translate::TranslateTabHelper::FromWebContents(
+                          wc)) {
+                helper->RequestTranslate(
+                    boring::translate::DownloadTrigger::kExplicitUserRequest,
+                    /*user_gesture_confirmed=*/true);
+              }
+            }
+          }
+          return;
         case cp::BuiltinActionId::kToggleReaderMode:
+          if (TabStripModel* strip = browser_->GetTabStripModel()) {
+            LaunchReaderModeForContents(strip->GetActiveWebContents());
+          }
+          return;
         case cp::BuiltinActionId::kSyncEncryptedFolderNow:
+          if (Profile* profile = browser_->GetProfile()) {
+            if (!profile->IsOffTheRecord() && !profile->IsGuestSession()) {
+              if (boring::folder_copy::FolderSyncService* sync =
+                      boring::folder_copy::FolderSyncService::Get(profile);
+                  sync && sync->IsUnlocked() && !sync->SyncDir().empty()) {
+                sync->SyncNow(/*force_allow_wipe=*/false, base::DoNothing());
+                return;
+              }
+            }
+            NavigateParams params(browser_.get(),
+                                  GURL("chrome://boring-protection#folder-sync"),
+                                  ui::PAGE_TRANSITION_AUTO_BOOKMARK);
+            params.disposition = WindowOpenDisposition::kNewForegroundTab;
+            Navigate(&params);
+          }
+          return;
         case cp::BuiltinActionId::kToggleSideTabs:
+          chrome::ExecuteCommand(browser_.get(), IDC_TOGGLE_VERTICAL_TABS);
+          return;
         case cp::BuiltinActionId::kToggleSplitView:
+          if (TabStripModel* strip = browser_->GetTabStripModel();
+              strip && strip->GetActiveTab()) {
+            chrome::ExecuteCommand(browser_.get(), IDC_NEW_SPLIT_TAB);
+          }
+          return;
         case cp::BuiltinActionId::kNone:
           return;
       }
       return;
     case cp::ItemKind::kBookmark:
+      if (Profile* profile = browser_->GetProfile()) {
+        int64_t node_id = 0;
+        if (base::StringToInt64(item.target_id, &node_id)) {
+          if (bookmarks::BookmarkModel* bm =
+                  BookmarkModelFactory::GetForBrowserContextIfExists(profile);
+              bm && bm->loaded()) {
+            if (const bookmarks::BookmarkNode* node =
+                    bookmarks::GetBookmarkNodeByID(bm, node_id);
+                node && node->is_url() && node->url().is_valid()) {
+              NavigateParams params(browser_.get(), node->url(),
+                                    ui::PAGE_TRANSITION_AUTO_BOOKMARK);
+              params.disposition = WindowOpenDisposition::kNewForegroundTab;
+              Navigate(&params);
+            }
+          }
+        }
+      }
+      return;
     case cp::ItemKind::kWorkspaceMoveTab:
+      if (Profile* profile = browser_->GetProfile();
+          profile && !profile->IsOffTheRecord() && !profile->IsGuestSession()) {
+        if (boring::workspaces::WorkspaceController* ws_ctrl =
+                boring::workspaces::WorkspaceController::GetForProfile(
+                    profile)) {
+          boring::workspaces::TabId active_tid =
+              boring::workspaces::kInvalidTabId;
+          if (TabStripModel* strip = browser_->GetTabStripModel()) {
+            active_tid = TabIdFromInterface(strip->GetActiveTab());
+          }
+          ws_ctrl->MoveActiveTabToWorkspace(item.target_id, active_tid);
+        }
+      }
+      return;
     case cp::ItemKind::kContainerOpen:
+      if (Profile* profile = browser_->GetProfile();
+          profile && !profile->IsOffTheRecord() && !profile->IsGuestSession()) {
+        GURL target_url("chrome://boring-newtab");
+        if (TabStripModel* strip = browser_->GetTabStripModel()) {
+          if (content::WebContents* active_wc = strip->GetActiveWebContents()) {
+            const GURL& current = active_wc->GetLastCommittedURL();
+            if (current.is_valid() && current.SchemeIsHTTPOrHTTPS()) {
+              target_url = current;
+            }
+          }
+        }
+        const content::StoragePartitionConfig config =
+            boring::containers::CreateContainerPartitionConfig(profile,
+                                                               item.target_id);
+        if (config.is_default()) {
+          // SiteInstance::CreateForFixedStoragePartition() CHECKs
+          // !partition_config.is_default(), so open the default ("Personal")
+          // container via normal navigation instead.
+          NavigateParams nav_params(browser_.get(), target_url,
+                                    ui::PAGE_TRANSITION_LINK);
+          nav_params.disposition = WindowOpenDisposition::kNewForegroundTab;
+          Navigate(&nav_params);
+          return;
+        }
+        scoped_refptr<content::SiteInstance> site_instance =
+            content::SiteInstance::CreateForFixedStoragePartition(
+                profile, target_url, config);
+        if (site_instance) {
+          std::unique_ptr<content::WebContents> new_contents =
+              content::WebContents::Create(content::WebContents::CreateParams(
+                  profile, std::move(site_instance)));
+          if (new_contents) {
+            content::NavigationController::LoadURLParams load_params(
+                target_url);
+            load_params.transition_type = ui::PAGE_TRANSITION_LINK;
+            new_contents->GetController().LoadURLWithParams(load_params);
+            NavigateParams nav_params(browser_.get(), std::move(new_contents));
+            nav_params.disposition = WindowOpenDisposition::kNewForegroundTab;
+            Navigate(&nav_params);
+          }
+        }
+      }
+      return;
     case cp::ItemKind::kContainerClearCookies:
+      if (Profile* profile = browser_->GetProfile();
+          profile && !profile->IsOffTheRecord() && !profile->IsGuestSession()) {
+        boring::containers::ClearContainerStorageData(profile, item.target_id,
+                                                      base::DoNothing());
+      }
       return;
   }
 }
@@ -981,8 +1321,30 @@ void BoringCommandPalettePopup::DetachChildReferences() {
   contents_ = nullptr;
 }
 
+void BoringCommandPalettePopup::OnBrowserDidClose(
+    BrowserWindowInterface* browser) {
+  browser_did_close_subscription_ = {};
+  browser_ = nullptr;
+  close_pending_ = true;
+
+  auto& palettes = LivePalettes();
+  auto it = palettes.find(browser);
+  if (it != palettes.end() && it->second.get() == this) {
+    // Synchronously close and erase before Browser dies so neither
+    // raw_ptr<BrowserWindowInterface> nor Widget can dangle or leak.
+    closed_.Reset();
+    std::unique_ptr<BoringCommandPalettePopup> doomed = std::move(it->second);
+    palettes.erase(it);
+    doomed->Close();
+    return;
+  }
+
+  Close();
+}
+
 void BoringCommandPalettePopup::OnCloseRequested(
     views::Widget::ClosedReason /*reason*/) {
+  close_pending_ = true;
   if (closed_) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, std::move(closed_));

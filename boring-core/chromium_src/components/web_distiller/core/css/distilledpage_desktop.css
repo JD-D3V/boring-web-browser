@@ -711,3 +711,239 @@ body :focus-visible {
                            0 4px 8px 3px rgba(60, 64, 67, 0.15);
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* boring: Reader Mode Ergonomics (Outline TOC, Local TTS, Print CSS) */
+/* ------------------------------------------------------------------ */
+
+#settings-container {
+  align-items: center;
+  gap: 8px;
+}
+
+#settings-container button#boring-toc-toggle,
+#settings-container button#boring-tts-toggle {
+  backdrop-filter: var(--boring-glass-blur-sm);
+  background-color: var(--boring-glass-toggle);
+  background-image: var(--boring-glass-sheen);
+  border: 1px solid var(--boring-glass-border);
+  border-radius: 8px;
+  box-shadow: inset 0 1px 0 var(--boring-glass-specular),
+              var(--boring-glass-toggle-shadow);
+  color: inherit;
+  cursor: pointer;
+  font-family: var(--boring-sans);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 5px 11px;
+}
+
+#settings-container button#boring-toc-toggle[aria-expanded='true'],
+#settings-container button#boring-tts-toggle[aria-expanded='true'] {
+  border-color: var(--boring-accent);
+  color: var(--boring-accent);
+}
+
+#boring-reader-tts-bar {
+  align-items: center;
+  backdrop-filter: var(--boring-glass-blur-sm);
+  background-color: var(--boring-glass-dialog);
+  background-image: var(--boring-glass-sheen);
+  border: 1px solid var(--boring-glass-border);
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 var(--boring-glass-specular),
+              var(--boring-glass-toggle-shadow);
+  display: flex;
+  flex-wrap: wrap;
+  font-family: var(--boring-sans);
+  font-size: 13px;
+  gap: 8px 10px;
+  margin-top: 12px;
+  padding: 8px 12px;
+}
+
+#boring-reader-tts-bar[hidden],
+#boring-reader-toc[hidden] {
+  display: none;
+}
+
+.boring-tts-actions,
+.boring-tts-options {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#boring-reader-tts-bar button,
+#boring-reader-tts-bar select {
+  background: var(--boring-paper);
+  border: 1px solid var(--boring-edge);
+  border-radius: 7px;
+  color: inherit;
+  cursor: pointer;
+  font-family: var(--boring-sans);
+  font-size: 12px;
+  padding: 4px 9px;
+}
+
+#boring-reader-tts-bar button:disabled,
+#boring-reader-tts-bar select:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+#boring-reader-tts-bar select#boring-tts-voice {
+  max-width: 190px;
+}
+
+#boring-tts-status {
+  color: var(--boring-muted);
+  font-size: 12px;
+  margin-inline-start: auto;
+}
+
+#boring-reader-toc {
+  backdrop-filter: var(--boring-glass-blur-sm);
+  background-color: var(--boring-glass-dialog);
+  background-image: var(--boring-glass-sheen);
+  border: 1px solid var(--boring-glass-border);
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 var(--boring-glass-specular),
+              var(--boring-glass-toggle-shadow);
+  font-family: var(--boring-sans);
+  font-size: 13px;
+  margin-top: 14px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 12px 14px;
+}
+
+.boring-toc-header {
+  color: var(--boring-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  margin-bottom: 8px;
+  text-transform: uppercase;
+}
+
+#boring-toc-nav ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+#boring-toc-nav ol ol {
+  padding-inline-start: 14px;
+}
+
+#boring-toc-nav li {
+  margin: 3px 0;
+}
+
+#boring-toc-nav a {
+  color: inherit;
+  display: inline-block;
+  padding: 2px 0;
+  text-decoration: none;
+}
+
+#boring-toc-nav a:hover,
+#boring-toc-nav a:focus-visible {
+  color: var(--boring-accent);
+  text-decoration: underline;
+}
+
+.boring-reader-tts-active {
+  background-color: color-mix(in srgb, var(--boring-accent) 12%, transparent);
+  border-inline-start: 3px solid var(--boring-accent);
+  border-radius: 4px;
+  padding-inline-start: 10px;
+}
+
+#boring-print-header {
+  display: none;
+}
+
+/* Dark-safe print stylesheet: force crisp black-on-white paper output even
+ * when reading in Dark or Sepia themes, and hide all reader controls. */
+@media print {
+  :root,
+  :root:has(body.dark),
+  :root:has(body.sepia),
+  html,
+  body,
+  body.light,
+  body.dark,
+  body.sepia {
+    background: #ffffff !important;
+    color: #111111 !important;
+    color-scheme: light !important;
+  }
+
+  #settings-container,
+  #settings-dialog,
+  #dialog-backdrop,
+  #loading-indicator,
+  [data-boring-reader-chrome],
+  [data-boring-reader-toc],
+  [data-boring-reader-tts] {
+    display: none !important;
+  }
+
+  #main-content {
+    margin: 0 !important;
+    max-width: none !important;
+    padding: 0 !important;
+    width: auto !important;
+  }
+
+  #main-content article {
+    animation: none !important;
+  }
+
+  #boring-print-header,
+  [data-boring-reader-print-header] {
+    border-bottom: 1px solid #cccccc;
+    color: #444444 !important;
+    display: block !important;
+    font-family: var(--boring-sans);
+    font-size: 10pt;
+    margin-bottom: 14pt;
+    padding-bottom: 6pt;
+  }
+
+  .boring-print-title {
+    color: #111111 !important;
+    font-weight: 600;
+  }
+
+  .boring-print-meta {
+    color: #555555 !important;
+    font-size: 9pt;
+    margin-top: 2pt;
+    word-break: break-all;
+  }
+
+  #content a {
+    color: #111111 !important;
+    text-decoration: underline;
+  }
+
+  .boring-reader-tts-active {
+    background: transparent !important;
+    border: none !important;
+    padding-inline-start: 0 !important;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  img, pre, blockquote, table {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
