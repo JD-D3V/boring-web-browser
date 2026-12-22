@@ -1,0 +1,13 @@
+# Copyright 2026 boring. BSD style license.
+
+# Enhanced Media Hub state model and Picture-in-Picture controls helper.
+# Pure standard C++20 core (zero Chromium patches) so offline C++20 probes and
+# Chromium 159 builds compile the exact same production sources.
+source_set("media") {
+  sources = [
+    "media_hub_model.cc",
+    "media_hub_model.h",
+  ]
+
+  data = [ "pip_controls.js" ]
+}
