@@ -29,9 +29,19 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
 
 from drive import Browser, free_port
+
+DEFAULT_DOH_TEMPLATE = "https://dns.quad9.net/dns-query"
+RECOMMENDED_WEBRTC_POLICY = "default_public_interface_only"
+STRICT_WEBRTC_POLICY = "disable_non_proxied_udp"
+VALID_BORING_WEBRTC_POLICIES = frozenset(
+    {RECOMMENDED_WEBRTC_POLICY, STRICT_WEBRTC_POLICY}
+)
 
 CANVAS_PAGE = """<!doctype html>
 <meta charset="utf-8">
@@ -269,6 +279,123 @@ def check_protection(profile, failures):
         failures.append(f"the updater does not say plainly that it is off: {state}")
 
 
+def _dotted_get(data: Mapping[str, Any], dotted: str, default: Any = None) -> Any:
+    node: Any = data
+    for part in dotted.split("."):
+        if not isinstance(node, Mapping) or part not in node:
+            return default
+        node = node[part]
+    return node
+
+
+def verify_doh_ech_preferences(
+    local_state: Mapping[str, Any],
+    profile_prefs: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Offline validator for Local State DoH + ECH settings and WebRTC default.
+
+    Absence of an explicit pref override means Chromium's compiled-in default is
+    active (Quad9 secure DoH, ssl.ech_enabled=true, WebRTC
+    default_public_interface_only). Explicit overrides that weaken DoH or
+    disable ECH are flagged.
+    """
+    problems: list[str] = []
+    doh_mode = _dotted_get(local_state, "dns_over_https.mode")
+    if doh_mode is not None and doh_mode != "secure":
+        problems.append(f"DoH mode weakened from 'secure' to {doh_mode!r}")
+
+    doh_templates = _dotted_get(local_state, "dns_over_https.templates")
+    if doh_templates is not None and (
+        not isinstance(doh_templates, str)
+        or not doh_templates.strip().startswith("https://")
+    ):
+        problems.append(f"DoH templates must use HTTPS, got {doh_templates!r}")
+
+    ech_enabled = _dotted_get(local_state, "ssl.ech_enabled")
+    if ech_enabled is False:
+        problems.append("Encrypted Client Hello (ssl.ech_enabled) is disabled")
+
+    if profile_prefs is not None:
+        webrtc = _dotted_get(profile_prefs, "webrtc.ip_handling_policy")
+        if webrtc is not None and webrtc not in VALID_BORING_WEBRTC_POLICIES:
+            problems.append(
+                f"WebRTC IP handling policy {webrtc!r} weakens IP privacy"
+            )
+    return problems
+
+
+def verify_doh_ech_source_defaults(core_dir: Path | None = None) -> list[str]:
+    """Offline check of Boring Browser's DoH, WebRTC, and ReducedSystemInfo patches."""
+    core = core_dir or Path(__file__).resolve().parents[1]
+    patch_path = core / "patches" / "159" / "privacy-defaults.patch"
+    if not patch_path.is_file():
+        return [f"missing privacy-defaults.patch at {patch_path}"]
+    text = patch_path.read_text(encoding="utf-8")
+    problems: list[str] = []
+    if "net::SecureDnsMode::kSecure" not in text:
+        problems.append("privacy-defaults.patch does not set SecureDnsMode::kSecure")
+    if DEFAULT_DOH_TEMPLATE not in text:
+        problems.append(
+            f"privacy-defaults.patch does not default DoH template to {DEFAULT_DOH_TEMPLATE}"
+        )
+    if "kWebRTCIPHandlingDefaultPublicInterfaceOnly" not in text:
+        problems.append(
+            "privacy-defaults.patch does not default WebRTC to DefaultPublicInterfaceOnly"
+        )
+    if "kReducedSystemInfo" not in text or "FEATURE_ENABLED_BY_DEFAULT" not in text:
+        problems.append(
+            "privacy-defaults.patch does not enable kReducedSystemInfo by default"
+        )
+    return problems
+
+
+def check_doh_ech_config(profile, failures):
+    """Verify DoH, ECH status, and WebRTC default on chrome://boring-protection."""
+    source_problems = verify_doh_ech_source_defaults()
+    failures.extend(source_problems)
+
+    local_state_path = os.path.join(profile, "Local State")
+    prefs_path = os.path.join(profile, "Default", "Preferences")
+    local_state = {}
+    profile_prefs = {}
+    if os.path.isfile(local_state_path):
+        with open(local_state_path, encoding="utf-8") as f:
+            local_state = json.load(f)
+    if os.path.isfile(prefs_path):
+        with open(prefs_path, encoding="utf-8") as f:
+            profile_prefs = json.load(f)
+    failures.extend(verify_doh_ech_preferences(local_state, profile_prefs))
+
+    with Browser(user_data_dir=profile) as b:
+        b.get("chrome://boring-protection")
+        wait_for(
+            b,
+            "return !!(document.getElementById('doh-ech-badge') && "
+            "document.getElementById('doh-ech-status'))",
+        )
+        state = b.run(
+            "var t = function(id) {"
+            "  var n = document.getElementById(id); return n ? n.textContent : '';"
+            "};"
+            "return {"
+            "  dohBadge: t('doh-ech-badge'),"
+            "  dohServer: t('doh-ech-server'),"
+            "  echStatus: t('doh-ech-status'),"
+            "  webrtcDefault: !!(document.getElementById('webrtc-policy-default') && "
+            "                    document.getElementById('webrtc-policy-default').checked)"
+            "};"
+        )
+    print("DoH/ECH/WebRTC panel:", state)
+    if "Quad9" not in state.get("dohBadge", ""):
+        failures.append(f"DoH badge did not report Quad9 secure: {state}")
+    if "Active" not in state.get("echStatus", ""):
+        failures.append(f"ECH status did not report active: {state}")
+    if not state.get("webrtcDefault"):
+        failures.append(
+            f"WebRTC policy did not default to Recommended (calls compatible): {state}"
+        )
+
+
 def choose_in_settings(b, name):
     """Makes `name` the default the way chrome://settings/search does."""
     b.get("chrome://settings/search")
@@ -380,6 +507,7 @@ def main():
         b_origin = f"http://localhost:{port_b}"
         try:
             check_protection(profile, failures)
+            check_doh_ech_config(profile, failures)
             check_tracking(profile, a, b_origin, failures)
             check_fingerprint(profile, a, failures)
             check_search(profile, failures)

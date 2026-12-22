@@ -46,7 +46,7 @@ inline constexpr char kConnectionsJson[] = R"json({
         "release-assets.githubusercontent.com",
         "objects.githubusercontent.com"
       ],
-      "why": "Checks for newer lists about once a week. No account, no cookie.",
+      "why": "Refreshes scam and phishing lists daily and ad blocking lists weekly. No account, no cookie.",
       "switch": {
         "kind": "profile",
         "pref": "boring.list_updates",

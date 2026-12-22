@@ -3,7 +3,9 @@
 #ifndef COMPONENTS_BORING_CORE_BORING_PREFS_H_
 #define COMPONENTS_BORING_CORE_BORING_PREFS_H_
 
+#include <cstddef>
 #include <string>
+#include <string_view>
 
 class GURL;
 class PrefRegistrySimple;
@@ -220,7 +222,70 @@ inline constexpr char kBoringA11yHighLegibilityFont[] =
 inline constexpr char kBoringA11yUnderlineAllLinks[] =
     "boring.accessibility.underline_all_links";
 
+// Local Network Access (LAN / router / localhost) allowlist: normalized
+// lowercase hostnames or IP literals allowed to bypass PNA/LNA blocking.
+// Per profile and never synced.
+inline constexpr char kBoringLnaAllowlist[] = "boring.privacy.lna_allowlist";
+
+// Per-site Fingerprint Shield exceptions: normalized lowercase hostnames
+// where fingerprint noise and screen/audio hardening are paused so sites with
+// strict CAPTCHAs or Canvas apps keep working without disabling global
+// fingerprint protection. Per profile and never synced.
+inline constexpr char kBoringFingerprintAllowlist[] =
+    "boring.privacy.fingerprint_allowlist";
+
+// Whether to show the calm captive-portal and split-DNS Wi-Fi tip card on
+// chrome://boring-protection. Per profile and never synced.
+inline constexpr char kBoringDohCaptivePortalBanner[] =
+    "boring.privacy.doh_captive_portal_banner";
+
 }  // namespace prefs
+
+// Maximum entries stored in each per-site privacy allowlist pref.
+inline constexpr size_t kMaxPrivacyAllowlistEntries = 128;
+
+// Chromium WebRTC IP handling policy strings exposed on Protection surfaces.
+inline constexpr char kWebRtcPolicyDefaultPublicInterfaceOnly[] =
+    "default_public_interface_only";
+inline constexpr char kWebRtcPolicyDisableNonProxiedUdp[] =
+    "disable_non_proxied_udp";
+
+// True only for the two privacy-preserving WebRTC IP handling policies offered
+// by Boring Browser (strictly rejects arbitrary or weaker policy strings).
+bool IsValidBoringWebRtcPolicy(std::string_view policy);
+
+// Strictly validates and canonicalizes a hostname (or IP literal when
+// `allow_ip_literals` is true) for privacy allowlist prefs. Accepts a bare
+// host, host:port, or http(s):// URL and returns the canonical lowercase host
+// (IPv6 without brackets, trailing dot stripped), or empty string if invalid.
+// Always rejects unspecified addresses (0.0.0.0, ::), cloud metadata IP
+// (169.254.169.254), wildcards, credentials, non-HTTP(S) schemes, control
+// characters, and oversized hosts.
+std::string NormalizePrivacyAllowlistHost(std::string_view raw,
+                                          bool allow_ip_literals);
+
+// Normalizes `raw_host` and appends it to the bounded list pref `pref_name`
+// (up to `kMaxPrivacyAllowlistEntries`). Returns true if the normalized entry
+// is now in the list (including if it was already present); false if invalid,
+// missing pref, or the list is full.
+bool AddPrivacyAllowlistHost(PrefService* prefs,
+                             const char* pref_name,
+                             std::string_view raw_host,
+                             bool allow_ip_literals,
+                             std::string* normalized_out = nullptr);
+
+// Removes `host` (matching exact or normalized form) from the list pref
+// `pref_name`. Returns true if an entry was removed.
+bool RemovePrivacyAllowlistHost(PrefService* prefs,
+                                const char* pref_name,
+                                std::string_view host,
+                                bool allow_ip_literals);
+
+// True when `host` matches an entry in `pref_name` (exact match, or
+// dot-boundary subdomain match for DNS hostnames).
+bool IsHostInPrivacyAllowlist(const PrefService* prefs,
+                              const char* pref_name,
+                              std::string_view host);
 
 void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
 

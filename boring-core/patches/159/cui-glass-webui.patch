@@ -773,7 +773,7 @@ diff --git a/chrome/browser/resources/settings/boring_page/boring_protection_pag
            sub-label="Takes away the continue anyway link on a scam warning.">
        </settings-toggle-button>
 @@ -62,3 +74,23 @@
-           sub-label="Checks for newer lists about once a week. No account, no cookie, nothing about you or the pages you visit.">
+           sub-label="Refreshes scam and phishing lists daily and ad blocking lists weekly. No account, no cookie, nothing about you or the pages you visit.">
        </settings-toggle-button>
      </settings-section>
 +    <template is="dom-if" if="[[showConfirmOff_]]" restamp>

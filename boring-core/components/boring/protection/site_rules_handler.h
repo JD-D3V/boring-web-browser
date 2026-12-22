@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "base/callback_list.h"
 #include "base/files/file_path.h"
@@ -72,6 +73,28 @@ void WriteAccessibilityPrefs(PrefService* prefs,
 // comfort switches, bounds, and preset catalog). Zero network calls.
 base::DictValue BuildReadingComfortDict(const PrefService* prefs);
 
+// Chromium's WebRTC IP handling policy pref name (chrome/common/pref_names.h),
+// named by string literal so components/boring/protection avoids a chrome/common
+// dependency edge.
+inline constexpr char kWebRtcIpHandlingPolicyPref[] =
+    "webrtc.ip_handling_policy";
+
+// Reads Chromium's WebRTC IP handling policy pref from `prefs`, defaulting to
+// Boring Browser's calls-compatible `default_public_interface_only`.
+std::string ReadWebRtcPolicy(const PrefService* prefs);
+
+// Validates `policy` strictly against Boring Browser's privacy-preserving
+// choices (`default_public_interface_only` or `disable_non_proxied_udp`) and
+// updates `webrtc.ip_handling_policy` when the pref is user-modifiable.
+bool WriteWebRtcPolicy(PrefService* prefs, std::string_view policy);
+
+// Builds the live privacy controls dictionary shared by
+// chrome://boring-protection and Settings WebUI handlers (WebRTC policy,
+// per-site Fingerprint Shield allowlist, Local Network Access allowlist,
+// DoH mode & provider, ECH status, and captive-portal hint preference).
+base::DictValue BuildPrivacyControlsDict(content::BrowserContext* context,
+                                         const PrefService* prefs);
+
 // Answers the rows we add to Chromium's own site details page
 // (chrome://settings/content/siteDetails?site=...), exposes encrypted
 // BYO-folder sync actions, and exposes Reading comfort & accessibility
@@ -96,6 +119,13 @@ base::DictValue BuildReadingComfortDict(const PrefService* prefs);
 //   boringReadingComfortApplyPreset(preset) -> ReadingComfortDict
 //   boringReadingComfortReset() -> ReadingComfortDict
 //   boringReadingComfortUpdate(updatesDict) -> ReadingComfortDict
+//
+//   boringPrivacyControlsGetState() -> PrivacyControlsDict
+//   boringSetWebRtcPolicy(policy) -> PrivacyControlsDict
+//   boringAddFingerprintAllowlist(host) -> {ok, host, error, state}
+//   boringRemoveFingerprintAllowlist(host) -> PrivacyControlsDict
+//   boringAddLnaAllowlist(host) -> {ok, host, error, state}
+//   boringRemoveLnaAllowlist(host) -> PrivacyControlsDict
 class SiteRulesHandler : public content::WebUIMessageHandler {
  public:
   SiteRulesHandler();
@@ -128,17 +158,26 @@ class SiteRulesHandler : public content::WebUIMessageHandler {
   void HandleReadingComfortReset(const base::ListValue& args);
   void HandleReadingComfortUpdate(const base::ListValue& args);
 
+  void HandlePrivacyControlsGetState(const base::ListValue& args);
+  void HandleSetWebRtcPolicy(const base::ListValue& args);
+  void HandleAddFingerprintAllowlist(const base::ListValue& args);
+  void HandleRemoveFingerprintAllowlist(const base::ListValue& args);
+  void HandleAddLnaAllowlist(const base::ListValue& args);
+  void HandleRemoveLnaAllowlist(const base::ListValue& args);
+
   PrefService* GetPrefs();
   folder_copy::FolderSyncService* GetFolderSync();
   void EnsureSyncSubscription();
   base::DictValue GetFolderSyncStatusDict();
   void OnFolderSyncChanged();
   void OnReadingComfortChanged();
+  void OnPrivacyControlsChanged();
   void OnSyncFolderPicked(std::string callback_id, const base::FilePath& dir);
   void OnSyncActionDone(std::string callback_id,
                         folder_copy::SyncStatus status);
 
   std::unique_ptr<PrefChangeRegistrar> a11y_registrar_;
+  std::unique_ptr<PrefChangeRegistrar> privacy_registrar_;
   std::unique_ptr<folder_copy::FolderPicker> sync_folder_picker_;
   base::CallbackListSubscription sync_subscription_;
   base::WeakPtrFactory<SiteRulesHandler> weak_factory_{this};

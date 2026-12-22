@@ -6,9 +6,11 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/strings/string_split.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/boring/accessibility/a11y_prefs.h"
@@ -20,6 +22,7 @@
 #include "components/boring/folder_copy/folder_sync_crypto.h"
 #include "components/boring/folder_copy/folder_sync_service.h"
 #include "components/boring/performance/never_sleep_sites.h"
+#include "components/boring/privacy/privacy_state.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_prefs/user_prefs.h"
@@ -57,6 +60,96 @@ constexpr char kReadingComfortResetMessage[] = "boringReadingComfortReset";
 constexpr char kReadingComfortUpdateMessage[] = "boringReadingComfortUpdate";
 constexpr char kReadingComfortChangedEvent[] =
     "boring-reading-comfort-changed";
+
+constexpr char kPrivacyControlsGetStateMessage[] =
+    "boringPrivacyControlsGetState";
+constexpr char kSetWebRtcPolicyMessage[] = "boringSetWebRtcPolicy";
+constexpr char kAddFingerprintAllowlistMessage[] =
+    "boringAddFingerprintAllowlist";
+constexpr char kRemoveFingerprintAllowlistMessage[] =
+    "boringRemoveFingerprintAllowlist";
+constexpr char kAddLnaAllowlistMessage[] = "boringAddLnaAllowlist";
+constexpr char kRemoveLnaAllowlistMessage[] = "boringRemoveLnaAllowlist";
+constexpr char kPrivacyControlsChangedEvent[] =
+    "boring-privacy-controls-changed";
+
+base::ListValue ReadNormalizedAllowlist(const PrefService* prefs,
+                                        const char* pref_name,
+                                        bool allow_ip_literals) {
+  base::ListValue out;
+  if (!prefs || !pref_name || !prefs->FindPreference(pref_name)) {
+    return out;
+  }
+  for (const base::Value& entry : prefs->GetList(pref_name)) {
+    if (out.size() >= kMaxPrivacyAllowlistEntries) {
+      break;
+    }
+    if (!entry.is_string()) {
+      continue;
+    }
+    const std::string normalized =
+        NormalizePrivacyAllowlistHost(entry.GetString(), allow_ip_literals);
+    if (!normalized.empty() && !out.contains(normalized)) {
+      out.Append(normalized);
+    }
+  }
+  return out;
+}
+
+std::string ExtractDohServerHost(std::string_view templates) {
+  for (std::string_view token :
+       base::SplitStringPiece(templates, " \t\r\n", base::TRIM_WHITESPACE,
+                              base::SPLIT_WANT_NONEMPTY)) {
+    // Strip RFC 6570 template suffix such as "{?dns}" before URL parsing.
+    const size_t brace = token.find('{');
+    if (brace != std::string_view::npos) {
+      token = token.substr(0, brace);
+    }
+    const GURL parsed(token);
+    if (parsed.is_valid() && parsed.SchemeIs("https") && parsed.has_host()) {
+      return parsed.HostNoBrackets();
+    }
+  }
+  return std::string();
+}
+
+base::DictValue BuildAllowlistMutationResponse(
+    content::BrowserContext* context,
+    PrefService* prefs,
+    const char* pref_name,
+    std::string_view raw_host,
+    bool allow_ip_literals,
+    const char* invalid_message) {
+  base::DictValue reply;
+  const std::string normalized =
+      NormalizePrivacyAllowlistHost(raw_host, allow_ip_literals);
+  if (normalized.empty()) {
+    reply.Set("ok", false);
+    reply.Set("host", std::string());
+    reply.Set("error", invalid_message);
+    reply.Set("state", BuildPrivacyControlsDict(context, prefs));
+    return reply;
+  }
+  const bool already_present = prefs && prefs->FindPreference(pref_name) &&
+                               prefs->GetList(pref_name).contains(normalized);
+  if (!already_present && prefs && prefs->FindPreference(pref_name) &&
+      prefs->GetList(pref_name).size() >= kMaxPrivacyAllowlistEntries) {
+    reply.Set("ok", false);
+    reply.Set("host", normalized);
+    reply.Set("error",
+              "The exception list is full (128 entries max). Remove one first.");
+    reply.Set("state", BuildPrivacyControlsDict(context, prefs));
+    return reply;
+  }
+  const bool added =
+      AddPrivacyAllowlistHost(prefs, pref_name, normalized, allow_ip_literals);
+  reply.Set("ok", added);
+  reply.Set("host", normalized);
+  reply.Set("alreadyPresent", already_present);
+  reply.Set("error", added ? std::string() : std::string(invalid_message));
+  reply.Set("state", BuildPrivacyControlsDict(context, prefs));
+  return reply;
+}
 
 base::DictValue BuildPresetEntry(accessibility::ComfortPreset preset) {
   const accessibility::A11yPrefs values =
@@ -201,6 +294,85 @@ base::DictValue BuildReadingComfortDict(const PrefService* prefs) {
     presets.Append(BuildPresetEntry(preset));
   }
   out.Set("presets", std::move(presets));
+  return out;
+}
+
+std::string ReadWebRtcPolicy(const PrefService* prefs) {
+  if (!prefs || !prefs->FindPreference(kWebRtcIpHandlingPolicyPref)) {
+    return kWebRtcPolicyDefaultPublicInterfaceOnly;
+  }
+  const std::string value = prefs->GetString(kWebRtcIpHandlingPolicyPref);
+  return value.empty() ? std::string(kWebRtcPolicyDefaultPublicInterfaceOnly)
+                       : value;
+}
+
+bool WriteWebRtcPolicy(PrefService* prefs, std::string_view policy) {
+  if (!prefs || !IsValidBoringWebRtcPolicy(policy)) {
+    return false;
+  }
+  const PrefService::Preference* pref =
+      prefs->FindPreference(kWebRtcIpHandlingPolicyPref);
+  if (!pref || !pref->IsUserModifiable()) {
+    return false;
+  }
+  prefs->SetString(kWebRtcIpHandlingPolicyPref, std::string(policy));
+  return true;
+}
+
+base::DictValue BuildPrivacyControlsDict(content::BrowserContext* context,
+                                         const PrefService* prefs) {
+  const PrivacyState privacy =
+      context ? GetPrivacyState(context) : PrivacyState{};
+  const PrefService::Preference* webrtc_pref =
+      prefs ? prefs->FindPreference(kWebRtcIpHandlingPolicyPref) : nullptr;
+  const std::string webrtc_policy = !privacy.webrtc_policy.empty()
+                                        ? privacy.webrtc_policy
+                                        : ReadWebRtcPolicy(prefs);
+
+  const bool doh_off = privacy.dns_mode.empty() || privacy.dns_mode == "off";
+  const bool doh_auto = privacy.dns_mode == "automatic";
+  std::string doh_label;
+  if (doh_off) {
+    doh_label = "Off";
+  } else if (doh_auto) {
+    doh_label = "Automatic";
+  } else if (privacy.dns_filters_threats) {
+    doh_label = "Quad9 secure";
+  } else {
+    doh_label = "Custom secure";
+  }
+
+  // Chromium 159 enables ssl.ech_enabled and kUseDnsHttpsSvcb by default while
+  // keeping kUseDnsHttpsSvcbEnforceSecureResponse false so captive portals and
+  // split-DNS networks keep working cleanly.
+  const bool ech_active = !doh_off;
+  const bool show_captive_banner =
+      prefs && prefs->FindPreference(prefs::kBoringDohCaptivePortalBanner)
+          ? prefs->GetBoolean(prefs::kBoringDohCaptivePortalBanner)
+          : true;
+
+  base::DictValue out;
+  out.Set("webrtcPolicy", webrtc_policy);
+  out.Set("webrtcManaged", webrtc_pref && webrtc_pref->IsManaged());
+  out.Set("webrtcCanChange", webrtc_pref && webrtc_pref->IsUserModifiable());
+  out.Set("fingerprintAllowlist",
+          ReadNormalizedAllowlist(prefs, prefs::kBoringFingerprintAllowlist,
+                                  /*allow_ip_literals=*/false));
+  out.Set("lnaAllowlist",
+          ReadNormalizedAllowlist(prefs, prefs::kBoringLnaAllowlist,
+                                  /*allow_ip_literals=*/true));
+  out.Set("maxAllowlistEntries", static_cast<int>(kMaxPrivacyAllowlistEntries));
+  out.Set("dohMode", doh_off ? "off" : privacy.dns_mode);
+  out.Set("dohServer", ExtractDohServerHost(privacy.dns_server));
+  out.Set("dohIsQuad9", privacy.dns_filters_threats);
+  out.Set("dohManaged", privacy.dns_managed);
+  out.Set("dohCanChange",
+          !privacy.dns_managed && !(context && context->IsOffTheRecord()));
+  out.Set("dohProviderLabel", doh_label);
+  out.Set("echActive", ech_active);
+  out.Set("echStatusLabel",
+          ech_active ? "Active (Opportunistic)" : "Limited (Secure DNS off)");
+  out.Set("dohCaptivePortalBanner", show_captive_banner);
   return out;
 }
 
@@ -422,6 +594,30 @@ void SiteRulesHandler::RegisterMessages() {
       kReadingComfortUpdateMessage,
       base::BindRepeating(&SiteRulesHandler::HandleReadingComfortUpdate,
                           base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kPrivacyControlsGetStateMessage,
+      base::BindRepeating(&SiteRulesHandler::HandlePrivacyControlsGetState,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSetWebRtcPolicyMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSetWebRtcPolicy,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kAddFingerprintAllowlistMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleAddFingerprintAllowlist,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kRemoveFingerprintAllowlistMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleRemoveFingerprintAllowlist,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kAddLnaAllowlistMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleAddLnaAllowlist,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kRemoveLnaAllowlistMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleRemoveLnaAllowlist,
+                          base::Unretained(this)));
 }
 
 void SiteRulesHandler::OnJavascriptAllowed() {
@@ -444,6 +640,19 @@ void SiteRulesHandler::OnJavascriptAllowed() {
                                 base::Unretained(this)));
       }
     }
+    privacy_registrar_ = std::make_unique<PrefChangeRegistrar>();
+    privacy_registrar_->Init(prefs);
+    for (const char* pref : {kWebRtcIpHandlingPolicyPref,
+                             prefs::kBoringFingerprintAllowlist,
+                             prefs::kBoringLnaAllowlist,
+                             prefs::kBoringDohCaptivePortalBanner}) {
+      if (prefs->FindPreference(pref)) {
+        privacy_registrar_->Add(
+            pref,
+            base::BindRepeating(&SiteRulesHandler::OnPrivacyControlsChanged,
+                                base::Unretained(this)));
+      }
+    }
   }
   if (folder_copy::FolderSyncService::GetForBrowserContext(context) ||
       (prefs && prefs->GetBoolean(prefs::kBoringFolderSyncEnabled))) {
@@ -453,6 +662,7 @@ void SiteRulesHandler::OnJavascriptAllowed() {
 
 void SiteRulesHandler::OnJavascriptDisallowed() {
   a11y_registrar_.reset();
+  privacy_registrar_.reset();
   sync_subscription_ = {};
   sync_folder_picker_.reset();
   weak_factory_.InvalidateWeakPtrs();
@@ -498,8 +708,12 @@ void SiteRulesHandler::HandleSet(const base::ListValue& args) {
 }
 
 PrefService* SiteRulesHandler::GetPrefs() {
-  return user_prefs::UserPrefs::Get(
-      web_ui()->GetWebContents()->GetBrowserContext());
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  if (!context || !user_prefs::UserPrefs::IsInitialized(context)) {
+    return nullptr;
+  }
+  return user_prefs::UserPrefs::Get(context);
 }
 
 folder_copy::FolderSyncService* SiteRulesHandler::GetFolderSync() {
@@ -534,6 +748,15 @@ void SiteRulesHandler::OnReadingComfortChanged() {
   if (IsJavascriptAllowed()) {
     FireWebUIListener(kReadingComfortChangedEvent,
                       BuildReadingComfortDict(GetPrefs()));
+  }
+}
+
+void SiteRulesHandler::OnPrivacyControlsChanged() {
+  if (IsJavascriptAllowed()) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    FireWebUIListener(kPrivacyControlsChangedEvent,
+                      BuildPrivacyControlsDict(context, GetPrefs()));
   }
 }
 
@@ -809,6 +1032,95 @@ void SiteRulesHandler::HandleReadingComfortUpdate(const base::ListValue& args) {
     WriteAccessibilityPrefs(prefs, current);
   }
   ResolveJavascriptCallback(args[0], BuildReadingComfortDict(prefs));
+}
+
+// [callback id]
+void SiteRulesHandler::HandlePrivacyControlsGetState(
+    const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  ResolveJavascriptCallback(args[0],
+                            BuildPrivacyControlsDict(context, GetPrefs()));
+}
+
+// [callback id, policy]
+void SiteRulesHandler::HandleSetWebRtcPolicy(const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  PrefService* prefs = GetPrefs();
+  WriteWebRtcPolicy(prefs, args[1].GetString());
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  ResolveJavascriptCallback(args[0], BuildPrivacyControlsDict(context, prefs));
+}
+
+// [callback id, host]
+void SiteRulesHandler::HandleAddFingerprintAllowlist(
+    const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  ResolveJavascriptCallback(
+      args[0],
+      BuildAllowlistMutationResponse(
+          context, GetPrefs(), prefs::kBoringFingerprintAllowlist,
+          args[1].GetString(), /*allow_ip_literals=*/false,
+          "Enter a valid site name, such as example.com."));
+}
+
+// [callback id, host]
+void SiteRulesHandler::HandleRemoveFingerprintAllowlist(
+    const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  PrefService* prefs = GetPrefs();
+  RemovePrivacyAllowlistHost(prefs, prefs::kBoringFingerprintAllowlist,
+                             args[1].GetString(), /*allow_ip_literals=*/false);
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  ResolveJavascriptCallback(args[0], BuildPrivacyControlsDict(context, prefs));
+}
+
+// [callback id, host]
+void SiteRulesHandler::HandleAddLnaAllowlist(const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  ResolveJavascriptCallback(
+      args[0],
+      BuildAllowlistMutationResponse(
+          context, GetPrefs(), prefs::kBoringLnaAllowlist, args[1].GetString(),
+          /*allow_ip_literals=*/true,
+          "Enter a valid hostname or local IP, such as 192.168.1.1 or "
+          "nas.local."));
+}
+
+// [callback id, host]
+void SiteRulesHandler::HandleRemoveLnaAllowlist(const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  PrefService* prefs = GetPrefs();
+  RemovePrivacyAllowlistHost(prefs, prefs::kBoringLnaAllowlist,
+                             args[1].GetString(), /*allow_ip_literals=*/true);
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  ResolveJavascriptCallback(args[0], BuildPrivacyControlsDict(context, prefs));
 }
 
 void SiteRulesHandler::OnSyncActionDone(std::string callback_id,

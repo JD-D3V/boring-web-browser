@@ -2,17 +2,21 @@
 
 #include "components/boring/core/boring_prefs.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include "base/files/file_path.h"
+#include "base/strings/string_util.h"
 #include "base/values.h"
 #include "components/boring/core/native_hosts.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "net/base/ip_address.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "url/gurl.h"
 
@@ -151,6 +155,11 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   registry->RegisterBooleanPref(prefs::kBoringA11yForceReducedMotion, false);
   registry->RegisterBooleanPref(prefs::kBoringA11yHighLegibilityFont, false);
   registry->RegisterBooleanPref(prefs::kBoringA11yUnderlineAllLinks, false);
+  // Per-site privacy exceptions and captive-portal hint: per-profile, never
+  // synced.
+  registry->RegisterListPref(prefs::kBoringLnaAllowlist);
+  registry->RegisterListPref(prefs::kBoringFingerprintAllowlist);
+  registry->RegisterBooleanPref(prefs::kBoringDohCaptivePortalBanner, true);
 }
 
 void MigrateObsoleteProfilePrefs(PrefService* prefs) {
@@ -219,6 +228,322 @@ void SetBlockingOffForSite(PrefService* prefs,
   } else {
     update->EraseValue(base::Value(site));
   }
+}
+
+namespace {
+
+constexpr size_t kMaxRawAllowlistInputLength = 2048;
+constexpr size_t kMaxAllowlistHostLength = 253;
+constexpr size_t kMaxDnsLabelLength = 63;
+
+bool IsBlockedSpecialIp(const net::IPAddress& ip) {
+  if (!ip.IsValid() || ip.IsZero()) {
+    return true;
+  }
+  if (ip.IsIPv4()) {
+    const auto bytes = ip.bytes();
+    // Block unspecified 0.0.0.0/8 ("this network") and cloud metadata endpoint
+    // 169.254.169.254.
+    if (bytes[0] == 0 ||
+        (bytes[0] == 169 && bytes[1] == 254 && bytes[2] == 169 &&
+         bytes[3] == 254)) {
+      return true;
+    }
+    return false;
+  }
+  if (ip.IsIPv4MappedIPv6()) {
+    const net::IPAddress v4 = net::ConvertIPv4MappedIPv6ToIPv4(ip);
+    return IsBlockedSpecialIp(v4);
+  }
+  return false;
+}
+
+bool IsBlockedSpecialHost(std::string_view host) {
+  static constexpr std::string_view kGcpMetadata = "metadata.google.internal";
+  if (host == kGcpMetadata) {
+    return true;
+  }
+  return host.size() > kGcpMetadata.size() &&
+         host[host.size() - kGcpMetadata.size() - 1] == '.' &&
+         host.compare(host.size() - kGcpMetadata.size(), kGcpMetadata.size(),
+                      kGcpMetadata) == 0;
+}
+
+bool IsValidDnsHostname(std::string_view host, bool allow_single_label) {
+  if (host.empty() || host.size() > kMaxAllowlistHostLength) {
+    return false;
+  }
+  if (host.front() == '.' || host.back() == '.') {
+    return false;
+  }
+  size_t label_count = 0;
+  size_t start = 0;
+  bool last_label_all_digits = false;
+  while (start < host.size()) {
+    const size_t dot = host.find('.', start);
+    const std::string_view label =
+        dot == std::string_view::npos ? host.substr(start)
+                                      : host.substr(start, dot - start);
+    if (label.empty() || label.size() > kMaxDnsLabelLength) {
+      return false;
+    }
+    if (label.front() == '-' || label.back() == '-') {
+      return false;
+    }
+    bool all_digits = true;
+    for (char c : label) {
+      const bool ok =
+          (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+      if (!ok) {
+        return false;
+      }
+      if (c < '0' || c > '9') {
+        all_digits = false;
+      }
+    }
+    last_label_all_digits = all_digits;
+    ++label_count;
+    if (dot == std::string_view::npos) {
+      break;
+    }
+    start = dot + 1;
+  }
+  if (last_label_all_digits) {
+    return false;
+  }
+  if (label_count == 1 && !allow_single_label && host != "localhost") {
+    return false;
+  }
+  return true;
+}
+
+bool IsValidPortString(std::string_view port) {
+  if (port.empty() || port.size() > 5) {
+    return false;
+  }
+  unsigned value = 0;
+  for (char c : port) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    value = value * 10u + static_cast<unsigned>(c - '0');
+  }
+  return value >= 1u && value <= 65535u;
+}
+
+}  // namespace
+
+bool IsValidBoringWebRtcPolicy(std::string_view policy) {
+  return policy == kWebRtcPolicyDefaultPublicInterfaceOnly ||
+         policy == kWebRtcPolicyDisableNonProxiedUdp;
+}
+
+std::string NormalizePrivacyAllowlistHost(std::string_view raw,
+                                          bool allow_ip_literals) {
+  std::string_view trimmed =
+      base::TrimWhitespaceASCII(raw, base::TRIM_ALL);
+  if (trimmed.empty() || trimmed.size() > kMaxRawAllowlistInputLength) {
+    return std::string();
+  }
+  for (unsigned char c : trimmed) {
+    if (c <= 0x20u || c == 0x7Fu || c == '<' || c == '>' || c == '"' ||
+        c == '\'' || c == '\\' || c == '*' || c == ';' || c == ',' ||
+        c == '@' || c == '%') {
+      return std::string();
+    }
+  }
+
+  std::string candidate;
+  const size_t scheme_pos = trimmed.find("://");
+  if (scheme_pos != std::string_view::npos) {
+    const std::string scheme =
+        base::ToLowerASCII(trimmed.substr(0, scheme_pos));
+    if (scheme != "http" && scheme != "https") {
+      return std::string();
+    }
+    const GURL parsed(trimmed);
+    if (!parsed.is_valid() || !parsed.SchemeIsHTTPOrHTTPS() ||
+        !parsed.has_host() || parsed.has_username() || parsed.has_password()) {
+      return std::string();
+    }
+    candidate = base::ToLowerASCII(parsed.HostNoBrackets());
+  } else {
+    if (trimmed.find('/') != std::string_view::npos ||
+        trimmed.find('?') != std::string_view::npos ||
+        trimmed.find('#') != std::string_view::npos) {
+      return std::string();
+    }
+    std::string_view work = trimmed;
+    if (work.front() == '[') {
+      const size_t close = work.find(']');
+      if (close == std::string_view::npos || close == 1) {
+        return std::string();
+      }
+      const std::string_view rest = work.substr(close + 1);
+      if (!rest.empty()) {
+        if (rest.front() != ':' || !IsValidPortString(rest.substr(1))) {
+          return std::string();
+        }
+      }
+      work = work.substr(1, close - 1);
+      net::IPAddress ip;
+      if (!ip.AssignFromIPLiteral(work) || !ip.IsIPv6()) {
+        return std::string();
+      }
+      if (!allow_ip_literals || IsBlockedSpecialIp(ip)) {
+        return std::string();
+      }
+      return ip.ToString();
+    }
+
+    net::IPAddress bare_ip;
+    if (bare_ip.AssignFromIPLiteral(work)) {
+      if (!allow_ip_literals || IsBlockedSpecialIp(bare_ip)) {
+        return std::string();
+      }
+      return bare_ip.ToString();
+    }
+
+    // Reject multiple colons that were not valid IPv6, and reject non-port
+    // scheme prefixes like "javascript:foo" or "file:bar".
+    const size_t colon = work.find(':');
+    if (colon != std::string_view::npos) {
+      if (work.find(':', colon + 1) != std::string_view::npos) {
+        return std::string();
+      }
+      if (!IsValidPortString(work.substr(colon + 1))) {
+        return std::string();
+      }
+      work = work.substr(0, colon);
+    }
+    if (work.empty()) {
+      return std::string();
+    }
+
+    // Canonicalize via GURL so IDN punycode and obfuscated numeric IPv4
+    // literals (octal/hex/decimal shorthand) are normalized consistently.
+    const GURL parsed(std::string("http://") + std::string(work));
+    if (!parsed.is_valid() || !parsed.has_host() || parsed.has_username() ||
+        parsed.has_password()) {
+      return std::string();
+    }
+    candidate = base::ToLowerASCII(parsed.HostNoBrackets());
+  }
+
+  if (candidate.empty()) {
+    return std::string();
+  }
+  net::IPAddress canonical_ip;
+  if (canonical_ip.AssignFromIPLiteral(candidate)) {
+    if (!allow_ip_literals || IsBlockedSpecialIp(canonical_ip)) {
+      return std::string();
+    }
+    return canonical_ip.ToString();
+  }
+  if (candidate.back() == '.') {
+    candidate.pop_back();
+  }
+  if (!IsValidDnsHostname(candidate,
+                          /*allow_single_label=*/allow_ip_literals) ||
+      IsBlockedSpecialHost(candidate)) {
+    return std::string();
+  }
+  return candidate;
+}
+
+bool AddPrivacyAllowlistHost(PrefService* prefs,
+                             const char* pref_name,
+                             std::string_view raw_host,
+                             bool allow_ip_literals,
+                             std::string* normalized_out) {
+  if (!prefs || !pref_name || !prefs->FindPreference(pref_name)) {
+    return false;
+  }
+  const std::string normalized =
+      NormalizePrivacyAllowlistHost(raw_host, allow_ip_literals);
+  if (normalized.empty()) {
+    return false;
+  }
+  if (normalized_out) {
+    *normalized_out = normalized;
+  }
+  const base::ListValue& current = prefs->GetList(pref_name);
+  if (current.contains(normalized)) {
+    return true;
+  }
+  if (current.size() >= kMaxPrivacyAllowlistEntries) {
+    return false;
+  }
+  ScopedListPrefUpdate update(prefs, pref_name);
+  update->Append(normalized);
+  return true;
+}
+
+bool RemovePrivacyAllowlistHost(PrefService* prefs,
+                                const char* pref_name,
+                                std::string_view host,
+                                bool allow_ip_literals) {
+  if (!prefs || !pref_name || !prefs->FindPreference(pref_name) ||
+      host.empty()) {
+    return false;
+  }
+  const std::string normalized =
+      NormalizePrivacyAllowlistHost(host, allow_ip_literals);
+  const base::ListValue& current = prefs->GetList(pref_name);
+  const bool has_exact = current.contains(host);
+  const bool has_norm = !normalized.empty() && current.contains(normalized);
+  if (!has_exact && !has_norm) {
+    return false;
+  }
+  ScopedListPrefUpdate update(prefs, pref_name);
+  if (has_exact) {
+    update->EraseValue(base::Value(host));
+  }
+  if (has_norm && normalized != host) {
+    update->EraseValue(base::Value(normalized));
+  }
+  return true;
+}
+
+bool IsHostInPrivacyAllowlist(const PrefService* prefs,
+                              const char* pref_name,
+                              std::string_view host) {
+  if (!prefs || !pref_name || !prefs->FindPreference(pref_name) ||
+      host.empty()) {
+    return false;
+  }
+  const std::string target =
+      NormalizePrivacyAllowlistHost(host, /*allow_ip_literals=*/true);
+  if (target.empty()) {
+    return false;
+  }
+  net::IPAddress target_ip;
+  const bool target_is_ip = target_ip.AssignFromIPLiteral(target);
+  size_t inspected = 0;
+  for (const base::Value& entry : prefs->GetList(pref_name)) {
+    if (inspected >= kMaxPrivacyAllowlistEntries) {
+      break;
+    }
+    ++inspected;
+    if (!entry.is_string()) {
+      continue;
+    }
+    const std::string allowed = NormalizePrivacyAllowlistHost(
+        entry.GetString(), /*allow_ip_literals=*/true);
+    if (allowed.empty()) {
+      continue;
+    }
+    if (target == allowed) {
+      return true;
+    }
+    if (!target_is_ip && target.size() > allowed.size() &&
+        target[target.size() - allowed.size() - 1] == '.' &&
+        target.compare(target.size() - allowed.size(), allowed.size(),
+                       allowed) == 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace boring

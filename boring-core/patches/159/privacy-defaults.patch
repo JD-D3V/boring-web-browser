@@ -10,7 +10,7 @@ index e26b000..b51f659 100644
  #include "components/user_prefs/user_prefs.h"
  #include "components/variations/variations_associated_data.h"
  #include "components/variations/variations_switches.h"
-@@ -3178,6 +3179,19 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
+@@ -3178,6 +3179,50 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
        for (auto& part : extra_parts_) {
          part->AppendExtraRendererCommandLineSwitches(command_line, *process);
        }
@@ -26,6 +26,37 @@ index e26b000..b51f659 100644
 +            switches::kFingerprintingCanvasMeasureTextNoise);
 +        command_line->AppendSwitch(
 +            switches::kFingerprintingCanvasImageDataNoise);
++        // Pass normalized per-site fingerprint exceptions so Blink can pause
++        // fingerprint noise on user-allowlisted sites without weakening global
++        // protection.
++        if (boring_prefs->FindPreference(
++                boring::prefs::kBoringFingerprintAllowlist)) {
++          const base::ListValue& fp_allowlist =
++              boring_prefs->GetList(boring::prefs::kBoringFingerprintAllowlist);
++          if (!fp_allowlist.empty()) {
++            std::vector<std::string> hosts;
++            hosts.reserve(std::min(fp_allowlist.size(),
++                                   boring::kMaxPrivacyAllowlistEntries));
++            for (const base::Value& entry : fp_allowlist) {
++              if (hosts.size() >= boring::kMaxPrivacyAllowlistEntries) {
++                break;
++              }
++              if (entry.is_string()) {
++                const std::string normalized =
++                    boring::NormalizePrivacyAllowlistHost(
++                        entry.GetString(), /*allow_ip_literals=*/false);
++                if (!normalized.empty()) {
++                  hosts.push_back(normalized);
++                }
++              }
++            }
++            if (!hosts.empty()) {
++              command_line->AppendSwitchASCII(
++                  "boring-fingerprint-allowlist",
++                  base::JoinString(hosts, ","));
++            }
++          }
++        }
 +      }
      }
  
@@ -161,7 +192,21 @@ diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_u
 index 42a5109..5477c35 100644
 --- a/chrome/browser/ui/browser_ui_prefs.cc
 +++ b/chrome/browser/ui/browser_ui_prefs.cc
-@@ -224,11 +224,16 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+@@ -157,8 +157,12 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterBooleanPref(prefs::kPrintPreviewUseSystemDefaultPrinter,
+                                 false);
+ #endif
++  // boring: default_public_interface_only hides local LAN IPs (RFC 1918)
++  // while keeping Meet, Zoom, Teams and Discord calls working out of the
++  // box. Strict proxy-only (disable_non_proxied_udp) remains selectable on
++  // chrome://boring-protection.
+   registry->RegisterStringPref(prefs::kWebRTCIPHandlingPolicy,
+-                               blink::kWebRTCIPHandlingDisableNonProxiedUdp);
++                               blink::kWebRTCIPHandlingDefaultPublicInterfaceOnly);
+   registry->RegisterListPref(prefs::kWebRTCIPHandlingUrl, base::ListValue());
+   registry->RegisterBooleanPref(prefs::kWebRTCPostQuantumKeyAgreement, false);
+   registry->RegisterStringPref(prefs::kWebRTCUDPPortRange, std::string());
+@@ -224,11 +229,16 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
                                  false);
  #endif
  
@@ -260,3 +305,18 @@ index 3046696..543d992 100644
        base::BindOnce(&PasswordFaviconLoaderImpl::OnFaviconResponse,
                       weak_ptr_factory_.GetWeakPtr(), favicon_details.domain_url,
                       std::move(on_success), std::move(on_fail)),
+diff --git a/third_party/blink/common/features.cc b/third_party/blink/common/features.cc
+--- a/third_party/blink/common/features.cc
++++ b/third_party/blink/common/features.cc
+@@ -20,7 +20,10 @@
+ namespace blink::features {
+ 
+ BASE_FEATURE(kDisableLinkDrag, "DisableLinkDrag", base::FEATURE_DISABLED_BY_DEFAULT);
+-BASE_FEATURE(kReducedSystemInfo, "ReducedSystemInfo", base::FEATURE_DISABLED_BY_DEFAULT);
++// boring: send only low-entropy Client Hints by default so Windows build
++// numbers, CPU architecture and platform versions are not leaked to sites.
++BASE_FEATURE(kReducedSystemInfo, "ReducedSystemInfo",
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kRemoveClientHints, "RemoveClientHints", base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kSpoofWebGLInfo, "SpoofWebGLInfo", base::FEATURE_DISABLED_BY_DEFAULT);
+ const char kSpoofWebGLRenderer[] = "renderer";

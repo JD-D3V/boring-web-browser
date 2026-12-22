@@ -14,6 +14,8 @@ browser windows:
   6. graphics_fingerprint  WebGPU / Canvas / WebGL rendering under fingerprint
                            protections
   7. session_discard       Session storage & tab-discard recovery
+  8. webrtc_privacy        Local WebRTC RTCPeerConnection SDP/ICE negotiation
+                           and RFC 1918 private IP leak check
 
 Outputs:
   - Machine-readable JSON report (--json)
@@ -32,6 +34,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import ipaddress
 import json
 import os
 import platform
@@ -78,6 +81,7 @@ ALL_SUITES: tuple[str, ...] = (
     "webauthn_passkey",
     "graphics_fingerprint",
     "session_discard",
+    "webrtc_privacy",
 )
 
 SUITE_METADATA: dict[str, tuple[str, str]] = {
@@ -91,6 +95,10 @@ SUITE_METADATA: dict[str, tuple[str, str]] = {
         "Graphics & Privacy",
     ),
     "session_discard": ("Session Storage & Tab-Discard Recovery", "Reliability"),
+    "webrtc_privacy": (
+        "WebRTC SDP/ICE Negotiation & Local IP Leak Check",
+        "Comms & Privacy",
+    ),
 }
 
 _PDF_VERSION_RE = re.compile(rb"^%PDF-(\d+\.\d+)")
@@ -678,6 +686,110 @@ def _html_session_other() -> str:
 """
 
 
+def _html_webrtc() -> str:
+    return """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Compat WebRTC Privacy</title></head>
+<body>
+<script>
+window.__compatRunWebRtcProbe = async function() {
+  const present = typeof window.RTCPeerConnection === 'function';
+  if (!present) {
+    return {
+      rtc_peer_connection_present: false,
+      offer_answer_ok: false,
+      ice_gathering_completed: false,
+      data_channel_opened: false,
+      candidates: [],
+      offer_sdp: '',
+      answer_sdp: '',
+      error: 'RTCPeerConnection missing'
+    };
+  }
+  const candidates = [];
+  let offerAnswerOk = false;
+  let iceComplete = false;
+  let dataChannelOpened = false;
+  let offerSdp = '';
+  let answerSdp = '';
+  let error = '';
+  let pc1 = null;
+  let pc2 = null;
+  try {
+    pc1 = new RTCPeerConnection({iceServers: []});
+    pc2 = new RTCPeerConnection({iceServers: []});
+    const dc1 = pc1.createDataChannel('boring-compat-webrtc');
+    dc1.onopen = () => { dataChannelOpened = true; };
+    pc2.ondatachannel = (ev) => {
+      if (ev.channel) {
+        ev.channel.onopen = () => { dataChannelOpened = true; };
+      }
+    };
+    const gather1 = new Promise((resolve) => {
+      pc1.onicegatheringstatechange = () => {
+        if (pc1.iceGatheringState === 'complete') resolve(true);
+      };
+      pc1.onicecandidate = (ev) => {
+        if (ev.candidate && ev.candidate.candidate) {
+          candidates.push(String(ev.candidate.candidate));
+          pc2.addIceCandidate(ev.candidate).catch(() => {});
+        } else if (!ev.candidate) {
+          resolve(true);
+        }
+      };
+    });
+    const gather2 = new Promise((resolve) => {
+      pc2.onicegatheringstatechange = () => {
+        if (pc2.iceGatheringState === 'complete') resolve(true);
+      };
+      pc2.onicecandidate = (ev) => {
+        if (ev.candidate && ev.candidate.candidate) {
+          candidates.push(String(ev.candidate.candidate));
+          pc1.addIceCandidate(ev.candidate).catch(() => {});
+        } else if (!ev.candidate) {
+          resolve(true);
+        }
+      };
+    });
+    const offer = await pc1.createOffer();
+    await pc1.setLocalDescription(offer);
+    await pc2.setRemoteDescription(offer);
+    const answer = await pc2.createAnswer();
+    await pc2.setLocalDescription(answer);
+    await pc1.setRemoteDescription(answer);
+    offerAnswerOk = true;
+
+    const gathered = await Promise.race([
+      Promise.all([gather1, gather2]).then(() => true),
+      new Promise((resolve) => setTimeout(() => resolve(false), 3000))
+    ]);
+    iceComplete = !!gathered ||
+      (pc1.iceGatheringState === 'complete' && pc2.iceGatheringState === 'complete');
+    offerSdp = (pc1.localDescription && pc1.localDescription.sdp) || '';
+    answerSdp = (pc2.localDescription && pc2.localDescription.sdp) || '';
+  } catch (e) {
+    error = String(e && e.message ? e.message : e);
+  } finally {
+    try { if (pc1) pc1.close(); } catch (e) {}
+    try { if (pc2) pc2.close(); } catch (e) {}
+  }
+  return {
+    rtc_peer_connection_present: present,
+    offer_answer_ok: offerAnswerOk,
+    ice_gathering_completed: iceComplete,
+    data_channel_opened: dataChannelOpened,
+    candidates: candidates,
+    offer_sdp: offerSdp,
+    answer_sdp: answerSdp,
+    error: error
+  };
+};
+</script>
+</body>
+</html>
+"""
+
+
 class CompatFixtureServer:
     """Deterministic multi-host local HTTP fixture server on 127.0.0.1."""
 
@@ -832,6 +944,9 @@ class CompatFixtureServer:
                     return
                 if path == "/session/other":
                     self._send(200, _html_session_other(), "text/html; charset=utf-8")
+                    return
+                if path == "/webrtc":
+                    self._send(200, _html_webrtc(), "text/html; charset=utf-8")
                     return
                 self._send(404, "not found", "text/plain")
 
@@ -1244,6 +1359,146 @@ def evaluate_session_discard(
     )
 
 
+_RFC1918_AND_LOCAL_V4_NETS: tuple[ipaddress.IPv4Network, ...] = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("169.254.0.0/16"),
+    ipaddress.IPv4Network("100.64.0.0/10"),
+)
+_LOCAL_V6_NETS: tuple[ipaddress.IPv6Network, ...] = (
+    ipaddress.IPv6Network("fc00::/7"),
+    ipaddress.IPv6Network("fe80::/10"),
+)
+_SDP_CANDIDATE_RE = re.compile(
+    r"(?:^|\s)(?:a=)?candidate:\S+\s+\d+\s+\S+\s+\d+\s+([^\s]+)\s+\d+",
+    re.IGNORECASE,
+)
+_SDP_CONN_RE = re.compile(
+    r"^c=IN\s+IP[46]\s+([^\s/]+)",
+    re.IGNORECASE,
+)
+
+
+def _is_leaked_private_ip(raw_addr: str) -> str | None:
+    """Return canonical IP if raw_addr is a leaked local/LAN address, else None."""
+    cleaned = raw_addr.strip().strip("[]").split("%", 1)[0]
+    if not cleaned or cleaned.lower().endswith(".local"):
+        return None
+    try:
+        ip = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return None
+    if ip.is_unspecified or ip.is_loopback:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+        if ip.is_unspecified or ip.is_loopback:
+            return None
+    if isinstance(ip, ipaddress.IPv4Address):
+        if any(ip in net for net in _RFC1918_AND_LOCAL_V4_NETS):
+            return str(ip)
+        return None
+    if any(ip in net for net in _LOCAL_V6_NETS):
+        return str(ip)
+    return None
+
+
+def extract_leaked_local_ips(
+    candidates: Sequence[str] = (),
+    *sdp_blocks: str,
+) -> list[str]:
+    """Extract sorted unique RFC 1918 / link-local / ULA IPs from ICE/SDP text."""
+    leaked: set[str] = set()
+    for raw_cand in candidates:
+        if not isinstance(raw_cand, str):
+            continue
+        for match in _SDP_CANDIDATE_RE.finditer(raw_cand):
+            hit = _is_leaked_private_ip(match.group(1))
+            if hit:
+                leaked.add(hit)
+    for sdp in sdp_blocks:
+        if not isinstance(sdp, str):
+            continue
+        for raw_line in sdp.splitlines():
+            line = raw_line.strip()
+            for match in _SDP_CANDIDATE_RE.finditer(line):
+                hit = _is_leaked_private_ip(match.group(1))
+                if hit:
+                    leaked.add(hit)
+            conn_match = _SDP_CONN_RE.match(line)
+            if conn_match:
+                hit = _is_leaked_private_ip(conn_match.group(1))
+                if hit:
+                    leaked.add(hit)
+    return sorted(leaked)
+
+
+def evaluate_webrtc_privacy(
+    probe: Mapping[str, Any], *, duration_ms: float = 0.0
+) -> CheckResult:
+    name, category = SUITE_METADATA["webrtc_privacy"]
+    rtc_present = bool(probe.get("rtc_peer_connection_present"))
+    offer_answer_ok = bool(probe.get("offer_answer_ok"))
+    ice_complete = bool(probe.get("ice_gathering_completed"))
+    data_channel_opened = bool(probe.get("data_channel_opened"))
+    raw_candidates = probe.get("candidates")
+    candidates = (
+        [str(c) for c in raw_candidates] if isinstance(raw_candidates, list) else []
+    )
+    offer_sdp = str(probe.get("offer_sdp") or "")
+    answer_sdp = str(probe.get("answer_sdp") or "")
+    leaked_ips = extract_leaked_local_ips(candidates, offer_sdp, answer_sdp)
+    mdns_candidates = sum(1 for c in candidates if ".local" in c.lower())
+
+    failures: list[str] = []
+    if not rtc_present:
+        failures.append("RTCPeerConnection API missing")
+    if not offer_answer_ok:
+        failures.append("SDP offer/answer negotiation failed")
+    if not ice_complete:
+        failures.append("ICE gathering did not complete")
+    if leaked_ips:
+        failures.append("leaked local IP(s): " + ", ".join(leaked_ips))
+
+    notes: list[str] = []
+    if mdns_candidates > 0:
+        notes.append(
+            f"Observed {mdns_candidates} mDNS (.local) obfuscated candidate(s)"
+        )
+    if probe.get("error"):
+        notes.append(f"WebRTC probe error: {probe['error']}")
+
+    if not failures:
+        status = "pass"
+        summary = (
+            "WebRTC SDP/ICE negotiation succeeded with 0 RFC 1918/local IP leaks "
+            f"({len(candidates)} candidate(s) inspected)"
+        )
+    else:
+        status = "fail"
+        summary = "WebRTC privacy/compat check failed: " + "; ".join(failures)
+
+    return CheckResult(
+        id="webrtc_privacy",
+        name=name,
+        category=category,
+        status=status,
+        duration_ms=duration_ms,
+        summary=summary,
+        metrics={
+            "rtc_peer_connection_present": rtc_present,
+            "offer_answer_ok": offer_answer_ok,
+            "ice_gathering_completed": ice_complete,
+            "data_channel_opened": data_channel_opened,
+            "candidate_count": len(candidates),
+            "mdns_candidate_count": mdns_candidates,
+            "leaked_local_ips": leaked_ips,
+        },
+        notes=notes,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Workflow runners (execute against CompatSession + CompatFixtureServer)
 # ---------------------------------------------------------------------------
@@ -1450,6 +1705,18 @@ def _run_session_discard(
         ),
     }
     return evaluate_session_discard(probe, duration_ms=(time.monotonic() - t0) * 1000.0)
+
+
+def _run_webrtc_privacy(
+    session: CompatSession, server: CompatFixtureServer
+) -> CheckResult:
+    t0 = time.monotonic()
+    session.navigate(server.url("/webrtc"))
+    data = session.evaluate("window.__compatRunWebRtcProbe()", await_promise=True)
+    return evaluate_webrtc_privacy(
+        data if isinstance(data, Mapping) else {},
+        duration_ms=(time.monotonic() - t0) * 1000.0,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1701,6 +1968,8 @@ def run_compat_suite(
                 res = _run_graphics_fingerprint(session, server)
             elif suite_id == "session_discard":
                 res = _run_session_discard(session, server)
+            elif suite_id == "webrtc_privacy":
+                res = _run_webrtc_privacy(session, server)
             else:
                 raise ValueError(f"Unknown suite: {suite_id}")
         except Exception as exc:

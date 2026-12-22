@@ -67,11 +67,13 @@ class MockCompatSession:
         fail_pdf: bool = False,
         fail_oauth: bool = False,
         warn_webgl: bool = False,
+        leak_webrtc_ip: bool = False,
     ) -> None:
         self.fail_media = fail_media
         self.fail_pdf = fail_pdf
         self.fail_oauth = fail_oauth
         self.warn_webgl = warn_webgl
+        self.leak_webrtc_ip = leak_webrtc_ip
         self.navigated: list[str] = []
         self.reloads = 0
         self.keys: list[str] = []
@@ -237,6 +239,23 @@ class MockCompatSession:
             }
         if "history.back()" in expression:
             return None
+        if "__compatRunWebRtcProbe" in expression:
+            cands = [
+                "candidate:1 1 udp 2122260223 a1b2c3d4-0000-4000-8000-000000000001.local 54321 typ host",
+                "candidate:2 1 udp 2122194687 127.0.0.1 54322 typ host",
+            ]
+            if self.leak_webrtc_ip:
+                cands.append("candidate:3 1 udp 2122129151 192.168.1.42 54323 typ host")
+            return {
+                "rtc_peer_connection_present": True,
+                "offer_answer_ok": True,
+                "ice_gathering_completed": True,
+                "data_channel_opened": True,
+                "candidates": cands,
+                "offer_sdp": "v=0\r\nc=IN IP4 0.0.0.0\r\n",
+                "answer_sdp": "v=0\r\nc=IN IP4 0.0.0.0\r\n",
+                "error": "",
+            }
         return None
 
 
@@ -335,6 +354,7 @@ class LocalFixtureServerTest(unittest.TestCase):
                 ("/graphics", "__compatRunGraphicsProbe"),
                 ("/session", "__compatSeedSession"),
                 ("/session/other", "Other page"),
+                ("/webrtc", "__compatRunWebRtcProbe"),
             ):
                 with (
                     self.subTest(path=path),
@@ -482,6 +502,37 @@ class EvaluatorsTest(unittest.TestCase):
             ).status,
             "fail",
         )
+        self.assertEqual(
+            cm.evaluate_webrtc_privacy(
+                {
+                    "rtc_peer_connection_present": True,
+                    "offer_answer_ok": True,
+                    "ice_gathering_completed": True,
+                    "candidates": [
+                        "candidate:1 1 udp 2122260223 abc.local 50000 typ host",
+                        "candidate:2 1 udp 2122194687 127.0.0.1 50001 typ host",
+                    ],
+                    "offer_sdp": "v=0\r\nc=IN IP4 0.0.0.0\r\n",
+                    "answer_sdp": "v=0\r\nc=IN IP4 0.0.0.0\r\n",
+                }
+            ).status,
+            "pass",
+        )
+        self.assertEqual(
+            cm.evaluate_webrtc_privacy(
+                {
+                    "rtc_peer_connection_present": True,
+                    "offer_answer_ok": True,
+                    "ice_gathering_completed": True,
+                    "candidates": [
+                        "candidate:1 1 udp 2122260223 192.168.1.42 50000 typ host"
+                    ],
+                    "offer_sdp": "v=0\r\nc=IN IP4 0.0.0.0\r\n",
+                    "answer_sdp": "v=0\r\nc=IN IP4 0.0.0.0\r\n",
+                }
+            ).status,
+            "fail",
+        )
 
 
 class EndToEndMockedCliTest(unittest.TestCase):
@@ -512,7 +563,7 @@ class EndToEndMockedCliTest(unittest.TestCase):
             base_json = tmp_path / "baseline.json"
             base_md = tmp_path / "baseline.md"
 
-            # 1. Clean passing run across all 7 workflows.
+            # 1. Clean passing run across all 8 workflows.
             out1 = io.StringIO()
             with contextlib.redirect_stdout(out1):
                 rc1 = cm.main(
@@ -532,8 +583,8 @@ class EndToEndMockedCliTest(unittest.TestCase):
             report1 = json.loads(base_json.read_text(encoding="utf-8"))
             self.assertEqual(report1["schema_version"], cm.SCHEMA_VERSION)
             self.assertEqual(report1["mode"], "headless")
-            self.assertEqual(report1["summary"]["total"], 7)
-            self.assertEqual(report1["summary"]["passed"], 7)
+            self.assertEqual(report1["summary"]["total"], 8)
+            self.assertEqual(report1["summary"]["passed"], 8)
             self.assertEqual(report1["summary"]["failed"], 0)
             self.assertTrue(report1["summary"]["overall_ok"])
 

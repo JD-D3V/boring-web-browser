@@ -256,7 +256,7 @@ new file mode 100644
 +      <settings-toggle-button id="listUpdatesToggle" class="hr"
 +          pref-key="boring.list_updates"
 +          label="Keep blocking lists up to date"
-+          sub-label="Checks for newer lists about once a week. No account, no cookie, nothing about you or the pages you visit.">
++          sub-label="Refreshes scam and phishing lists daily and ad blocking lists weekly. No account, no cookie, nothing about you or the pages you visit.">
 +      </settings-toggle-button>
 +    </settings-section>
 diff --git a/chrome/browser/resources/settings/boring_page/boring_protection_page.ts b/chrome/browser/resources/settings/boring_page/boring_protection_page.ts

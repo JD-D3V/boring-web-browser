@@ -39,7 +39,7 @@
  }
 --- a/third_party/blink/renderer/core/frame/screen.cc
 +++ b/third_party/blink/renderer/core/frame/screen.cc
-@@ -36,10 +36,40 @@
+@@ -36,10 +36,44 @@
  #include "third_party/blink/renderer/core/frame/local_frame.h"
  #include "third_party/blink/renderer/core/frame/settings.h"
  #include "third_party/blink/renderer/core/page/chrome_client.h"
@@ -51,21 +51,25 @@
 +
 +namespace {
 +
-+// boring: with the fingerprint switch on, a page reads one of a few common
-+// screen sizes instead of the real one. The bucket is the smallest one that
-+// still holds the real screen, so a window is never bigger than the screen a
-+// page is told about. Only these four JavaScript readings change: layout,
-+// fullscreen, window placement and media queries use the real display.
-+// The available size is the same as the full size, so the taskbar is not
-+// visible either.
++// boring: with the fingerprint switch on (and the site not allowlisted), a
++// page reads one of a few common screen sizes instead of the real one. The
++// bucket is the smallest one that still holds the real screen, so a window is
++// never bigger than the screen a page is told about. CSS media queries
++// (media_values.cc) use the same bucket list. The available size matches the
++// full size so taskbar height is not exposed either.
 +constexpr gfx::Size kUniformScreenSizes[] = {
 +    {1366, 768}, {1536, 864}, {1600, 900}, {1920, 1080}, {2560, 1440},
 +    {3840, 2160},
 +};
 +
-+gfx::Size ReportedScreenSize(const gfx::Rect& real_screen,
++gfx::Size ReportedScreenSize(const LocalDOMWindow* window,
++                             const gfx::Rect& real_screen,
 +                             const gfx::Rect& wanted) {
-+  if (RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled()) {
++  const bool active =
++      window && window->document()
++          ? window->document()->IsFingerprintNoiseActive()
++          : RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled();
++  if (active) {
 +    for (const gfx::Size& size : kUniformScreenSizes) {
 +      if (size.width() >= real_screen.width() &&
 +          size.height() >= real_screen.height()) {
@@ -80,12 +84,12 @@
  
  Screen::Screen(LocalDOMWindow* window, int64_t display_id)
      : ExecutionContextClient(window), display_id_(display_id) {}
-@@ -90,13 +120,17 @@
+@@ -90,13 +121,17 @@
  int Screen::height() const {
    if (!DomWindow())
      return 0;
 -  return GetRect(/*available=*/false).height();
-+  return ReportedScreenSize(GetRect(/*available=*/false),
++  return ReportedScreenSize(DomWindow(), GetRect(/*available=*/false),
 +                            GetRect(/*available=*/false))
 +      .height();
  }
@@ -94,18 +98,18 @@
    if (!DomWindow())
      return 0;
 -  return GetRect(/*available=*/false).width();
-+  return ReportedScreenSize(GetRect(/*available=*/false),
++  return ReportedScreenSize(DomWindow(), GetRect(/*available=*/false),
 +                            GetRect(/*available=*/false))
 +      .width();
  }
  
  unsigned Screen::colorDepth() const {
-@@ -133,13 +167,17 @@
+@@ -133,13 +168,17 @@
  int Screen::availHeight() const {
    if (!DomWindow())
      return 0;
 -  return GetRect(/*available=*/true).height();
-+  return ReportedScreenSize(GetRect(/*available=*/false),
++  return ReportedScreenSize(DomWindow(), GetRect(/*available=*/false),
 +                            GetRect(/*available=*/true))
 +      .height();
  }
@@ -114,7 +118,7 @@
    if (!DomWindow())
      return 0;
 -  return GetRect(/*available=*/true).width();
-+  return ReportedScreenSize(GetRect(/*available=*/false),
++  return ReportedScreenSize(DomWindow(), GetRect(/*available=*/false),
 +                            GetRect(/*available=*/true))
 +      .width();
  }
@@ -144,7 +148,7 @@
        }
 --- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
 +++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
-@@ -144,9 +144,14 @@
+@@ -144,8 +144,13 @@
        info->AppendMemoryHeapInfo(MakeGarbageCollected<GPUMemoryHeapInfo>(m));
      }
    } else {
@@ -181,3 +185,345 @@ diff --git a/third_party/blink/renderer/core/frame/navigator_cpu_performance.cc 
    mojom::blink::PerformanceTier tier =
        Platform::Current()->GetCpuPerformanceTier();
    probe::ApplyCPUPerformanceOverride(
+diff --git a/third_party/blink/renderer/core/dom/document.h b/third_party/blink/renderer/core/dom/document.h
+--- a/third_party/blink/renderer/core/dom/document.h
++++ b/third_party/blink/renderer/core/dom/document.h
+@@ -604,6 +604,7 @@
+   // Values for get*ClientRect fingerprint deception
+   double GetNoiseFactorX();
+   double GetNoiseFactorY();
++  bool IsFingerprintNoiseActive() const;
+ 
+   V8VisibilityState visibilityState() const;
+   String visibilityStateAsString() const;
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -36,12 +36,16 @@
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
++#include "base/command_line.h"
+ #include "base/dcheck_is_on.h"
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/i18n/time_formatting.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/no_destructor.h"
+ #include "base/notreached.h"
+ #include "base/rand_util.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+@@ -1062,11 +1066,6 @@
+       data_(MakeGarbageCollected<DocumentData>(GetExecutionContext())) {
+   TRACE_EVENT("blink", "Document::Document", perfetto::Flow::FromPointer(this));
+   DCHECK(agent_);
+-  if (RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled()) {
+-    // Precompute -0.0003% to 0.0003% noise factor for get*ClientRect*() fingerprinting
+-    noise_factor_x_ = 1 + (base::RandDouble() - 0.5) * 0.000003;
+-    noise_factor_y_ = 1 + (base::RandDouble() - 0.5) * 0.000003;
+-  }
+   if (base::FeatureList::IsEnabled(features::kDelayAsyncScriptExecution) &&
+       features::kDelayAsyncScriptExecutionDelayByDefaultParam.Get()) {
+     script_runner_delayer_->Activate();
+@@ -1125,6 +1124,13 @@
+     // fallback base URL.
+     UpdateBaseURL();
+   }
++  // boring: compute per-document noise factors after URL setup so per-site
++  // fingerprint exceptions (--boring-fingerprint-allowlist) receive exact 1.0.
++  if (IsFingerprintNoiseActive()) {
++    // Precompute -0.0003% to 0.0003% noise factor for get*ClientRect*() fingerprinting
++    noise_factor_x_ = 1 + (base::RandDouble() - 0.5) * 0.000003;
++    noise_factor_y_ = 1 + (base::RandDouble() - 0.5) * 0.000003;
++  }
+   should_record_sandboxed_srcdoc_baseurl_metrics_ =
+       urlForBinding().IsAboutSrcdocUrl() && !fallback_base_url_.IsNull() &&
+       dom_window_->IsSandboxed(network::mojom::blink::WebSandboxFlags::kOrigin);
+@@ -1203,6 +1209,75 @@
+ double Document::GetNoiseFactorY() {
+   return noise_factor_y_;
+ }
++
++namespace {
++
++bool IsHostFingerprintAllowlisted(const KURL& url) {
++  if (!url.IsValid() || !url.ProtocolIsInHttpFamily()) {
++    return false;
++  }
++  std::string host_utf8 = base::ToLowerASCII(url.Host().Utf8());
++  if (!host_utf8.empty() && host_utf8.back() == '.') {
++    host_utf8.pop_back();
++  }
++  if (host_utf8.empty()) {
++    return false;
++  }
++  static const base::NoDestructor<std::vector<std::string>> allowlist([] {
++    std::vector<std::string> entries;
++    const base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
++    if (!cmd) {
++      return entries;
++    }
++    const std::string raw =
++        cmd->GetSwitchValueASCII("boring-fingerprint-allowlist");
++    if (raw.empty()) {
++      return entries;
++    }
++    for (const std::string& token :
++         base::SplitString(raw, ",", base::TRIM_WHITESPACE,
++                           base::SPLIT_WANT_NONEMPTY)) {
++      if (entries.size() >= 128) {
++        break;
++      }
++      entries.push_back(base::ToLowerASCII(token));
++    }
++    return entries;
++  }());
++  if (allowlist->empty()) {
++    return false;
++  }
++  for (const std::string& allowed : *allowlist) {
++    if (host_utf8 == allowed) {
++      return true;
++    }
++    if (host_utf8.size() > allowed.size() &&
++        host_utf8[host_utf8.size() - allowed.size() - 1] == '.' &&
++        host_utf8.compare(host_utf8.size() - allowed.size(), allowed.size(),
++                          allowed) == 0) {
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
++
++bool Document::IsFingerprintNoiseActive() const {
++  if (!RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled()) {
++    return false;
++  }
++  if (IsHostFingerprintAllowlisted(Url())) {
++    return false;
++  }
++  if (scoped_refptr<const SecurityOrigin> top_origin = TopFrameOrigin();
++      top_origin && !top_origin->IsOpaque()) {
++    if (IsHostFingerprintAllowlisted(KURL(top_origin->ToString()))) {
++      return false;
++    }
++  }
++  return true;
++}
+ 
+ SelectorQueryCache& Document::GetSelectorQueryCache() {
+   if (!selector_query_cache_)
+diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -162,11 +162,37 @@
+   return frame->View()->DynamicViewportSizeForViewportUnits().height();
+ }
+ 
++namespace {
++
++// boring: bucket CSS device-width/device-height to match screen.cc's uniform
++// screen buckets so @media (device-width) does not contradict screen.width.
++constexpr gfx::Size kUniformDeviceScreenSizes[] = {
++    {1366, 768}, {1536, 864}, {1600, 900}, {1920, 1080}, {2560, 1440},
++    {3840, 2160},
++};
++
++gfx::Size BucketDeviceScreenSize(const gfx::Size& real_size,
++                                 const LocalFrame* frame) {
++  if (frame && frame->GetDocument() &&
++      frame->GetDocument()->IsFingerprintNoiseActive()) {
++    for (const gfx::Size& bucket : kUniformDeviceScreenSizes) {
++      if (bucket.width() >= real_size.width() &&
++          bucket.height() >= real_size.height()) {
++        return bucket;
++      }
++    }
++  }
++  return real_size;
++}
++
++}  // namespace
++
+ int MediaValues::CalculateDeviceWidth(LocalFrame* frame) {
+   DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
+   const display::ScreenInfo& screen_info =
+       frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
+-  int device_width = screen_info.rect.width();
++  int device_width =
++      BucketDeviceScreenSize(screen_info.rect.size(), frame).width();
+   if (frame->GetSettings()->GetReportScreenSizeInPhysicalPixelsQuirk()) {
+     device_width = static_cast<int>(
+         lroundf(device_width * screen_info.device_scale_factor));
+@@ -178,7 +194,8 @@
+   DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
+   const display::ScreenInfo& screen_info =
+       frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
+-  int device_height = screen_info.rect.height();
++  int device_height =
++      BucketDeviceScreenSize(screen_info.rect.size(), frame).height();
+   if (frame->GetSettings()->GetReportScreenSizeInPhysicalPixelsQuirk()) {
+     device_height = static_cast<int>(
+         lroundf(device_height * screen_info.device_scale_factor));
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -1690,7 +1690,10 @@
+ 
+   // FencedFrames should return innerHeight to prevent passing
+   // arbitrary data through the window height.
+-  if (frame->IsInFencedFrameTree()) {
++  // boring: align outerHeight to innerHeight when fingerprint protection is
++  // active so window chrome, taskbar, and DPI metrics are not exposed.
++  if (frame->IsInFencedFrameTree() ||
++      (document() && document()->IsFingerprintNoiseActive())) {
+     return innerHeight();
+   }
+ 
+@@ -1722,7 +1725,10 @@
+ 
+   // FencedFrames should return innerWidth to prevent passing
+   // arbitrary data through the window width.
+-  if (frame->IsInFencedFrameTree()) {
++  // boring: align outerWidth to innerWidth when fingerprint protection is
++  // active so sidebar and window frame metrics are not exposed.
++  if (frame->IsInFencedFrameTree() ||
++      (document() && document()->IsFingerprintNoiseActive())) {
+     return innerWidth();
+   }
+ 
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -1521,7 +1521,21 @@
+       DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
+     }
+     if (read_pixels_successful && RuntimeEnabledFeatures::FingerprintingCanvasImageDataNoiseEnabled()) {
+-      StaticBitmapImage::ShuffleSubchannelColorData(image_data_pixmap.addr(), image_data_pixmap.info());
++      // boring: honor per-site fingerprint allowlist when pausing canvas
++      // readback noise for broken CAPTCHAs or Canvas apps.
++      bool apply_noise = true;
++      if (HTMLCanvasElement* canvas = HostAsHTMLCanvasElement()) {
++        apply_noise = canvas->GetDocument().IsFingerprintNoiseActive();
++      } else if (auto* window =
++                     DynamicTo<LocalDOMWindow>(GetTopExecutionContext())) {
++        if (window->GetFrame() && window->GetFrame()->GetDocument()) {
++          apply_noise =
++              window->GetFrame()->GetDocument()->IsFingerprintNoiseActive();
++        }
++      }
++      if (apply_noise) {
++        StaticBitmapImage::ShuffleSubchannelColorData(image_data_pixmap.addr(), image_data_pixmap.info());
++      }
+     }
+   }
+ 
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -25,6 +25,7 @@
+ 
+ #include "third_party/blink/renderer/modules/webaudio/offline_audio_context.h"
+ 
++#include <cmath>
+ #include <optional>
+ 
+ #include "base/metrics/histogram_functions.h"
+@@ -35,6 +36,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_offline_audio_context_options.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_union_audiocontextrendersizecategory_unsignedlong.h"
++#include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+@@ -577,6 +579,25 @@
+   Member<AudioBuffer> rendered_buffer = pending_render_targets_.front();
+ 
+   CHECK(rendered_buffer);
++  // boring: apply subtle per-document farbling to rendered offline audio
++  // buffers when fingerprint protection is active, defeating AudioContext
++  // hash fingerprinting while keeping audio output inaudible (-116 dB).
++  if (auto* window = DynamicTo<LocalDOMWindow>(GetExecutionContext())) {
++    if (Document* doc = window->document();
++        doc && doc->IsFingerprintNoiseActive()) {
++      const float factor = static_cast<float>(doc->GetNoiseFactorX());
++      for (unsigned ch = 0; ch < rendered_buffer->numberOfChannels(); ++ch) {
++        if (NotShared<DOMFloat32Array> data =
++                rendered_buffer->getChannelData(ch)) {
++          for (float& sample : data->AsSpan()) {
++            if (std::isfinite(sample) && sample != 0.0f) {
++              sample *= factor;
++            }
++          }
++        }
++      }
++    }
++  }
+   // Keep the target queued across `Resolve()` so synchronous thenable getters
+   // can enqueue more chunks without starting a duplicate render.
+   resolver->Resolve(rendered_buffer.Get());
+diff --git a/third_party/blink/renderer/modules/webaudio/analyser_node.cc b/third_party/blink/renderer/modules/webaudio/analyser_node.cc
+--- a/third_party/blink/renderer/modules/webaudio/analyser_node.cc
++++ b/third_party/blink/renderer/modules/webaudio/analyser_node.cc
+@@ -25,7 +25,11 @@
+ 
+ #include "third_party/blink/renderer/modules/webaudio/analyser_node.h"
+ 
++#include <cmath>
++
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_analyser_options.h"
++#include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/modules/webaudio/analyser_handler.h"
+ #include "third_party/blink/renderer/modules/webaudio/audio_graph_tracer.h"
+ #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
+@@ -126,6 +130,21 @@
+ void AnalyserNode::getFloatFrequencyData(NotShared<DOMFloat32Array> array) {
+   GetAnalyserHandler().GetFloatFrequencyData(array.Get(),
+                                              context()->currentTime());
++  // boring: apply subtle per-document farbling to float FFT readback.
++  if (array) {
++    if (auto* window =
++            DynamicTo<LocalDOMWindow>(context()->GetExecutionContext())) {
++      if (Document* doc = window->document();
++          doc && doc->IsFingerprintNoiseActive()) {
++        const float factor = static_cast<float>(doc->GetNoiseFactorX());
++        for (float& sample : array->AsSpan()) {
++          if (std::isfinite(sample) && sample != 0.0f) {
++            sample *= factor;
++          }
++        }
++      }
++    }
++  }
+ }
+ 
+ void AnalyserNode::getByteFrequencyData(NotShared<DOMUint8Array> array) {
+@@ -135,6 +152,21 @@
+ 
+ void AnalyserNode::getFloatTimeDomainData(NotShared<DOMFloat32Array> array) {
+   GetAnalyserHandler().GetFloatTimeDomainData(array.Get());
++  // boring: apply subtle per-document farbling to float time-domain readback.
++  if (array) {
++    if (auto* window =
++            DynamicTo<LocalDOMWindow>(context()->GetExecutionContext())) {
++      if (Document* doc = window->document();
++          doc && doc->IsFingerprintNoiseActive()) {
++        const float factor = static_cast<float>(doc->GetNoiseFactorX());
++        for (float& sample : array->AsSpan()) {
++          if (std::isfinite(sample) && sample != 0.0f) {
++            sample *= factor;
++          }
++        }
++      }
++    }
++  }
+ }
+ 
+ void AnalyserNode::getByteTimeDomainData(NotShared<DOMUint8Array> array) {

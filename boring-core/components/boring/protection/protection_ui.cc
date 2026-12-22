@@ -287,6 +287,36 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                      font-weight: 600; font-variant-numeric: tabular-nums; }
   #reading-comfort-box .setting-row { cursor: auto; }
   #reading-comfort-box label.setting-row { cursor: pointer; }
+  .privacy-card { margin: 8px 0 16px; padding: 14px 16px; border-radius: 10px;
+                  border: 1px solid var(--line); background: var(--glass-soft); }
+  .privacy-card-head { display: flex; flex-wrap: wrap; align-items: center;
+                       justify-content: space-between; gap: 10px; }
+  .privacy-card-head strong { font-size: 13px; font-weight: 600; }
+  .privacy-meta { margin: 6px 0 0; font-size: 12px; color: var(--muted);
+                  line-height: 1.5; overflow-wrap: anywhere; }
+  .privacy-meta:empty { margin: 0; }
+  .privacy-input-row { display: flex; flex-wrap: wrap; gap: 10px;
+                       align-items: center; margin-top: 10px; }
+  .privacy-input { flex: 1; min-width: 180px; padding: 8px 12px;
+                   border: 1px solid var(--field); border-radius: 8px;
+                   background: var(--paper); color: var(--ink);
+                   font: inherit; }
+  .privacy-error { margin: 6px 0 0; font-size: 12px; color: var(--warning); }
+  .privacy-error:empty { margin: 0; }
+  .choice-option { display: flex; align-items: flex-start; gap: 10px;
+                   padding: 6px 0; font-size: 13px; cursor: pointer; }
+  .choice-option input[type="radio"] { width: 18px; height: 18px; margin: 2px 0 0;
+                                       flex: none; accent-color: var(--accent);
+                                       cursor: pointer; border-radius: 50%; }
+  .choice-option-title { display: block; font-weight: 600; font-size: 13px; }
+  .choice-option-sub { display: block; font-size: 12px; color: var(--muted);
+                       margin-top: 2px; line-height: 1.45; }
+  .choice:disabled .choice-option { opacity: 0.55; cursor: not-allowed; }
+  .captive-tip { margin-top: 12px; padding: 12px 14px; border-radius: 8px;
+                 background: var(--paper); border: 1px solid var(--line); }
+  .captive-tip p { margin: 0; font-size: 12px; color: var(--ink); line-height: 1.55; }
+  .captive-actions { display: flex; flex-wrap: wrap; align-items: center;
+                     gap: 12px; margin-top: 10px; }
   @media (max-width: 540px) {
     .comfort-presets { grid-template-columns: 1fr; }
   }
@@ -472,6 +502,8 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
       <span class="state-value loading" id="webrtc-state">Starting</span></div>
     <p id="webrtc-desc"></p>
   </div>
+  <div id="webrtc-policy-box" role="region" aria-label="WebRTC call policy"></div>
+  <div id="doh-ech-box" role="region" aria-label="Encrypted DNS and ECH status"></div>
   <div class="state-row">
     <div class="state-line"><strong>Chrome Web Store</strong>
       <span class="state-value loading" id="webstore-state">Starting</span></div>
@@ -556,12 +588,17 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   <label class="setting-row" for="fingerprint">
     <span><strong>Fingerprint noise</strong>
       <p>Adds a tiny random change to what pages read back from canvas
-      drawing, text sizes and element sizes, so those readings stop
-      identifying this browser. Every page also reads the same graphics
-      card name, core count, touch points and a common screen size. A few
-      sites that draw charts or games may look very slightly different.</p></span>
+      drawing, text sizes, WebAudio output and element sizes, so those
+      readings stop identifying this browser. Every page also reads the same
+      graphics card name, core count, touch points and a common screen size.
+      A few sites that draw charts or games may look very slightly
+      different.</p></span>
     <input class="switch" type="checkbox" id="fingerprint">
   </label>
+  <div id="fingerprint-allowlist-box" role="region"
+      aria-label="Fingerprint shield site exceptions"></div>
+  <div id="lna-allowlist-box" role="region"
+      aria-label="Local network access exceptions"></div>
 
   <label class="setting-row" for="stop-takeovers">
     <span><strong>Stop screen takeovers</strong>
@@ -610,7 +647,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     <div class="add-list">
       <label for="user-list-address"><strong>Add a filter list</strong></label>
       <p id="user-list-desc">Paste its address. It must start with https://
-      and be under 5 MB. It is downloaded now and then about once a week.
+      and be under 5 MB. Custom filter lists are refreshed about once a week.
       A list can hide or change parts of any site. Add lists only from
       people you trust.</p>
       <div class="actions">
@@ -2121,6 +2158,359 @@ function showReadingComfort(c) {
       c.hasActiveStylesheet ? 'Page comfort stylesheet active.' : '';
 }
 
+// WebRTC policy selector, Encrypted DNS (DoH) + ECH status with captive-portal
+// Wi-Fi tip, Per-site Fingerprint Shield allowlist, and Local Network Access
+// (LAN / router) allowlist. Each container is built once and updated in place,
+// and guarded if absent so minimal test harnesses stay unaffected.
+function buildWebRtcPolicy(box) {
+  var fieldset = document.createElement('fieldset');
+  fieldset.className = 'choice';
+  fieldset.id = 'webrtc-policy-choice';
+  var legend = document.createElement('legend');
+  legend.textContent = 'WebRTC call privacy mode';
+  fieldset.append(legend);
+
+  var options = [
+    {
+      id: 'webrtc-policy-default',
+      value: 'default_public_interface_only',
+      title: 'Recommended (Calls compatible)',
+      sub: 'Hides local network IP addresses while keeping Google Meet, Zoom, ' +
+          'Microsoft Teams, and Discord calls working.',
+      sayText: 'WebRTC set to Recommended (calls compatible).',
+    },
+    {
+      id: 'webrtc-policy-strict',
+      value: 'disable_non_proxied_udp',
+      title: 'Strict (Proxy-only)',
+      sub: 'Blocks non-proxied UDP routes and hides local IP addresses. Some ' +
+          'calls may need a relay or fail behind strict networks.',
+      sayText: 'WebRTC set to Strict (proxy-only).',
+    },
+  ];
+  options.forEach(function(opt) {
+    var row = document.createElement('label');
+    row.className = 'choice-option';
+    var radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'webrtc-policy';
+    radio.id = opt.id;
+    radio.value = opt.value;
+    radio.addEventListener('change', function(e) {
+      if (e.target.checked) {
+        chrome.send('setWebRtcPolicy', [opt.value]);
+        say(opt.sayText);
+      }
+    });
+    var text = document.createElement('span');
+    var title = document.createElement('span');
+    title.className = 'choice-option-title';
+    title.textContent = opt.title;
+    var sub = document.createElement('span');
+    sub.className = 'choice-option-sub';
+    sub.textContent = opt.sub;
+    text.append(title, sub);
+    row.append(radio, text);
+    fieldset.append(row);
+  });
+
+  var note = document.createElement('p');
+  note.id = 'webrtc-policy-note';
+  note.className = 'privacy-meta';
+  fieldset.append(note);
+  box.append(fieldset);
+}
+
+function showWebRtcPolicy(pc) {
+  var box = el('webrtc-policy-box');
+  if (!box) { return; }
+  if (!box.firstChild) { buildWebRtcPolicy(box); }
+  var policy = pc.webrtcPolicy || 'default_public_interface_only';
+  var strict = policy === 'disable_non_proxied_udp';
+  var hidden = strict || policy === 'default_public_interface_only';
+  el('webrtc-policy-default').checked = !strict && hidden;
+  el('webrtc-policy-strict').checked = strict;
+  el('webrtc-policy-choice').disabled = !!pc.webrtcManaged || !pc.webrtcCanChange;
+  el('webrtc-policy-note').textContent = pc.webrtcManaged ?
+      'Set by your organisation.' :
+      (!hidden ? 'Currently set to a custom Chromium WebRTC policy.' : '');
+}
+
+function buildDohEch(box) {
+  var card = document.createElement('div');
+  card.id = 'doh-ech-card';
+  card.className = 'privacy-card';
+
+  var head = document.createElement('div');
+  head.className = 'privacy-card-head';
+  var title = document.createElement('strong');
+  title.textContent = 'Encrypted DNS (DoH) and Encrypted Client Hello (ECH)';
+  var badge = document.createElement('span');
+  badge.id = 'doh-ech-badge';
+  badge.className = 'state-value';
+  badge.textContent = 'Quad9 secure';
+  head.append(title, badge);
+
+  var server = document.createElement('p');
+  server.id = 'doh-ech-server';
+  server.className = 'privacy-meta';
+  var echLine = document.createElement('p');
+  echLine.id = 'doh-ech-status';
+  echLine.className = 'privacy-meta';
+  var echDetail = document.createElement('p');
+  echDetail.id = 'doh-ech-detail';
+  echDetail.className = 'privacy-meta';
+
+  var tip = document.createElement('div');
+  tip.id = 'doh-captive-tip';
+  tip.className = 'captive-tip';
+  var tipText = document.createElement('p');
+  tipText.id = 'doh-captive-text';
+  tipText.textContent =
+      'Hotel, airport, or cafe Wi-Fi login page not loading, or on a ' +
+      'corporate split-DNS network? Secure DNS can block captive-portal ' +
+      'sign-in screens. Pause Secure DNS briefly to sign in, then restore ' +
+      'it. All other shields stay on.';
+  var actions = document.createElement('div');
+  actions.className = 'captive-actions';
+  var toggleDns = document.createElement('button');
+  toggleDns.type = 'button';
+  toggleDns.id = 'doh-captive-toggle-dns';
+  toggleDns.className = 'secondary';
+  toggleDns.addEventListener('click', function() {
+    var nextOn = toggleDns.dataset.nextOn === 'true';
+    chrome.send('setConnection', ['secure_dns', nextOn]);
+    say(nextOn ? 'Restoring Quad9 Secure DNS.' :
+                 'Secure DNS paused for Wi-Fi sign-in.');
+  });
+  var settingsLink = appLink('chrome://settings/security',
+                             'Change DNS in Settings');
+  var hideBtn = document.createElement('button');
+  hideBtn.type = 'button';
+  hideBtn.id = 'doh-captive-hide';
+  hideBtn.className = 'text-button app-remove';
+  hideBtn.textContent = 'Hide tip';
+  hideBtn.addEventListener('click', function() {
+    chrome.send('setDohCaptivePortalBanner', [false]);
+    say('Wi-Fi sign-in tip hidden.');
+  });
+  actions.append(toggleDns, settingsLink, hideBtn);
+  tip.append(tipText, actions);
+
+  var showWrap = document.createElement('div');
+  showWrap.id = 'doh-captive-show-wrap';
+  showWrap.className = 'captive-actions';
+  showWrap.hidden = true;
+  var showBtn = document.createElement('button');
+  showBtn.type = 'button';
+  showBtn.id = 'doh-captive-show';
+  showBtn.className = 'text-button app-remove';
+  showBtn.textContent = 'Show captive-portal Wi-Fi tip';
+  showBtn.addEventListener('click', function() {
+    chrome.send('setDohCaptivePortalBanner', [true]);
+    say('Wi-Fi sign-in tip shown.');
+  });
+  showWrap.append(showBtn);
+
+  card.append(head, server, echLine, echDetail, tip, showWrap);
+  box.append(card);
+}
+
+function showDohEch(pc) {
+  var box = el('doh-ech-box');
+  if (!box) { return; }
+  if (!box.firstChild) { buildDohEch(box); }
+
+  var dohOff = !pc.dohMode || pc.dohMode === 'off';
+  var badge = el('doh-ech-badge');
+  badge.className = 'state-value' + (dohOff ? ' warn' : '');
+  badge.textContent = pc.dohProviderLabel || (dohOff ? 'Off' : 'Secure');
+
+  el('doh-ech-server').textContent = dohOff ?
+      'Resolver: System DNS (unencrypted). Turn Secure DNS back on once signed in.' :
+      (pc.dohServer ? 'Resolver: ' + pc.dohServer : 'Resolver: Automatic');
+
+  el('doh-ech-status').textContent =
+      'Encrypted Client Hello (ECH): ' +
+      (pc.echStatusLabel || (pc.echActive ? 'Active (Opportunistic)' :
+                                            'Limited (Secure DNS off)'));
+  el('doh-ech-detail').textContent = pc.echActive ?
+      'Encrypts the site name during TLS handshakes when a site publishes ' +
+      'ECH keys over HTTPS DNS records.' :
+      'Turn Secure DNS on so HTTPS DNS records can fetch ECH keys privately.';
+
+  var showTip = pc.dohCaptivePortalBanner !== false;
+  el('doh-captive-tip').hidden = !showTip;
+  el('doh-captive-show-wrap').hidden = showTip;
+
+  var toggleBtn = el('doh-captive-toggle-dns');
+  toggleBtn.hidden = !pc.dohCanChange;
+  toggleBtn.disabled = !pc.dohCanChange;
+  toggleBtn.dataset.nextOn = dohOff ? 'true' : 'false';
+  toggleBtn.textContent = dohOff ?
+      'Restore Quad9 Secure DNS' :
+      'Pause Secure DNS for Wi-Fi sign-in';
+}
+
+function buildAllowlistBox(box, cfg) {
+  var card = document.createElement('div');
+  card.id = cfg.prefix + '-card';
+  card.className = 'privacy-card';
+
+  var head = document.createElement('div');
+  head.className = 'privacy-card-head';
+  var title = document.createElement('strong');
+  title.textContent = cfg.title;
+  var count = document.createElement('span');
+  count.id = cfg.prefix + '-count';
+  count.className = 'state-value';
+  count.textContent = 'None';
+  head.append(title, count);
+
+  var desc = document.createElement('p');
+  desc.id = cfg.prefix + '-desc';
+  desc.className = 'privacy-meta';
+  desc.textContent = cfg.desc;
+
+  var row = document.createElement('div');
+  row.className = 'privacy-input-row';
+  var input = document.createElement('input');
+  input.type = 'text';
+  input.id = cfg.prefix + '-input';
+  input.className = 'privacy-input';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.placeholder = cfg.placeholder;
+  input.setAttribute('aria-label', cfg.title);
+  input.setAttribute('aria-describedby', cfg.prefix + '-desc');
+
+  var submit = function() {
+    var raw = (input.value || '').trim();
+    if (!raw) {
+      el(cfg.prefix + '-status').textContent = cfg.emptyMsg;
+      input.focus();
+      return;
+    }
+    el(cfg.prefix + '-status').textContent = '';
+    chrome.send(cfg.addMessage, [raw]);
+  };
+  input.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submit();
+    }
+  });
+
+  var addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.id = cfg.prefix + '-add';
+  addBtn.className = 'secondary';
+  addBtn.textContent = cfg.buttonLabel;
+  addBtn.addEventListener('click', submit);
+  row.append(input, addBtn);
+
+  var status = document.createElement('p');
+  status.id = cfg.prefix + '-status';
+  status.className = 'privacy-error';
+  status.setAttribute('role', 'status');
+
+  var list = document.createElement('ul');
+  list.id = cfg.prefix + '-list';
+  list.className = 'site-list';
+  list.setAttribute('aria-label', cfg.title);
+
+  card.append(head, desc, row, status, list);
+  box.append(card);
+}
+
+function renderAllowlistEntries(prefix, entries, removeMessage, removeSayFn) {
+  var list = el(prefix + '-list');
+  var count = el(prefix + '-count');
+  if (!list || !count) { return; }
+  list.textContent = '';
+  count.textContent = entries.length === 0 ? 'None' :
+      entries.length === 1 ? '1 site' : entries.length + ' sites';
+  entries.forEach(function(host) {
+    var item = document.createElement('li');
+    var name = document.createElement('span');
+    name.textContent = host;
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'secondary';
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', 'Remove ' + host);
+    remove.dataset.host = host;
+    remove.addEventListener('click', function() {
+      chrome.send(removeMessage, [host]);
+      say(removeSayFn(host));
+    });
+    item.append(name, remove);
+    list.append(item);
+  });
+}
+
+function showFingerprintAllowlistStatus(text, clearInput) {
+  var status = el('fp-allowlist-status');
+  if (status) { status.textContent = text || ''; }
+  var input = el('fp-allowlist-input');
+  if (clearInput && input) { input.value = ''; }
+}
+
+function showLnaAllowlistStatus(text, clearInput) {
+  var status = el('lna-allowlist-status');
+  if (status) { status.textContent = text || ''; }
+  var input = el('lna-allowlist-input');
+  if (clearInput && input) { input.value = ''; }
+}
+
+function showPrivacyControls(pc) {
+  if (!pc) { return; }
+  showWebRtcPolicy(pc);
+  showDohEch(pc);
+
+  var fpBox = el('fingerprint-allowlist-box');
+  if (fpBox) {
+    if (!fpBox.firstChild) {
+      buildAllowlistBox(fpBox, {
+        prefix: 'fp-allowlist',
+        title: 'Fingerprint shield site exceptions',
+        desc: 'Pause fingerprint noise on specific sites if a CAPTCHA, ' +
+            'canvas app, or audio tool breaks, while keeping fingerprint ' +
+            'protection on everywhere else. Reload open tabs to apply.',
+        placeholder: 'example.com',
+        buttonLabel: 'Add site',
+        addMessage: 'addFingerprintAllowlist',
+        emptyMsg: 'Enter a valid site name, such as example.com.',
+      });
+    }
+    renderAllowlistEntries(
+        'fp-allowlist', pc.fingerprintAllowlist || [],
+        'removeFingerprintAllowlist',
+        function(host) { return 'Fingerprint protection restored for ' + host + '.'; });
+  }
+
+  var lnaBox = el('lna-allowlist-box');
+  if (lnaBox) {
+    if (!lnaBox.firstChild) {
+      buildAllowlistBox(lnaBox, {
+        prefix: 'lna-allowlist',
+        title: 'Local network access (LAN and router) exceptions',
+        desc: 'Allow trusted local hostnames or private IP addresses ' +
+            '(such as 192.168.1.1, localhost, or nas.local) to bypass ' +
+            'local network access blocking.',
+        placeholder: '192.168.1.1 or nas.local',
+        buttonLabel: 'Add exception',
+        addMessage: 'addLnaAllowlist',
+        emptyMsg: 'Enter a valid hostname or local IP, such as 192.168.1.1 or nas.local.',
+      });
+    }
+    renderAllowlistEntries(
+        'lna-allowlist', pc.lnaAllowlist || [],
+        'removeLnaAllowlist',
+        function(host) { return 'Removed local network exception for ' + host + '.'; });
+  }
+}
+
 var pollTimer = null;
 
 function load(s) {
@@ -2151,6 +2541,9 @@ function load(s) {
   showNeverSleep(s.neverSleep);
   if (s.readingComfort) {
     showReadingComfort(s.readingComfort);
+  }
+  if (s.privacyControls) {
+    showPrivacyControls(s.privacyControls);
   }
 
   el('stop-takeovers').checked = s.stopTakeovers;
@@ -2308,6 +2701,9 @@ window.showOffSites = showOffSites;
 window.showWebStore = showWebStore;
 window.showFolderSync = showFolderSync;
 window.showReadingComfort = showReadingComfort;
+window.showPrivacyControls = showPrivacyControls;
+window.showFingerprintAllowlistStatus = showFingerprintAllowlistStatus;
+window.showLnaAllowlistStatus = showLnaAllowlistStatus;
 chrome.send('getProtection');
 )SCRIPT";
 
@@ -2599,6 +2995,33 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         base::BindRepeating(
             &ProtectionMessageHandler::HandleSetReadingComfortUnderlineLinks,
             base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "setWebRtcPolicy",
+        base::BindRepeating(&ProtectionMessageHandler::HandleSetWebRtcPolicy,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "setDohCaptivePortalBanner",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleSetDohCaptivePortalBanner,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "addFingerprintAllowlist",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleAddFingerprintAllowlist,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "removeFingerprintAllowlist",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleRemoveFingerprintAllowlist,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "addLnaAllowlist",
+        base::BindRepeating(&ProtectionMessageHandler::HandleAddLnaAllowlist,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "removeLnaAllowlist",
+        base::BindRepeating(&ProtectionMessageHandler::HandleRemoveLnaAllowlist,
+                            base::Unretained(this)));
   }
 
   // The list of sites can change from the shield while this page is
@@ -2655,6 +3078,17 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         registrar_.Add(
             pref,
             base::BindRepeating(&ProtectionMessageHandler::SendReadingComfort,
+                                base::Unretained(this)));
+      }
+    }
+    for (const char* pref : {kWebRtcIpHandlingPolicyPref,
+                             prefs::kBoringFingerprintAllowlist,
+                             prefs::kBoringLnaAllowlist,
+                             prefs::kBoringDohCaptivePortalBanner}) {
+      if (prefs->FindPreference(pref)) {
+        registrar_.Add(
+            pref,
+            base::BindRepeating(&ProtectionMessageHandler::SendPrivacyControls,
                                 base::Unretained(this)));
       }
     }
@@ -3743,6 +4177,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     out.Set("memory", MemoryDict());
     out.Set("neverSleep", NeverSleepSites());
     out.Set("readingComfort", ReadingComfortValue());
+    out.Set("privacyControls", PrivacyControlsValue());
     AllowJavascript();
     web_ui()->CallJavascriptFunctionUnsafe("loadProtection", out);
     LoadRegionalIndex();
@@ -4042,6 +4477,101 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
       prefs->SetBoolean(prefs::kBoringA11yUnderlineAllLinks, args[0].GetBool());
     }
     SendReadingComfort();
+  }
+
+  base::DictValue PrivacyControlsValue() {
+    return BuildPrivacyControlsDict(
+        web_ui()->GetWebContents()->GetBrowserContext(), GetPrefs());
+  }
+
+  void SendPrivacyControls() {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showPrivacyControls",
+                                             PrivacyControlsValue());
+    }
+  }
+
+  void HandleSetWebRtcPolicy(const base::ListValue& args) {
+    if (args.size() == 1 && args[0].is_string()) {
+      WriteWebRtcPolicy(GetPrefs(), args[0].GetString());
+    }
+    HandleGet(args);
+  }
+
+  void HandleSetDohCaptivePortalBanner(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs && args.size() == 1 && args[0].is_bool() &&
+        prefs->FindPreference(prefs::kBoringDohCaptivePortalBanner)) {
+      prefs->SetBoolean(prefs::kBoringDohCaptivePortalBanner,
+                        args[0].GetBool());
+    }
+    SendPrivacyControls();
+  }
+
+  void HandleAddPrivacyAllowlist(const base::ListValue& args,
+                                 const char* pref_name,
+                                 bool allow_ip_literals,
+                                 const char* status_js_fn,
+                                 const char* invalid_msg) {
+    AllowJavascript();
+    PrefService* prefs = GetPrefs();
+    std::string status_text = invalid_msg;
+    bool clear_input = false;
+    if (prefs && args.size() == 1 && args[0].is_string()) {
+      const std::string normalized =
+          NormalizePrivacyAllowlistHost(args[0].GetString(), allow_ip_literals);
+      if (!normalized.empty()) {
+        const bool already_present =
+            prefs->FindPreference(pref_name) &&
+            prefs->GetList(pref_name).contains(normalized);
+        if (!already_present && prefs->FindPreference(pref_name) &&
+            prefs->GetList(pref_name).size() >= kMaxPrivacyAllowlistEntries) {
+          status_text =
+              "The exception list is full (128 entries max). Remove one first.";
+        } else if (AddPrivacyAllowlistHost(prefs, pref_name, normalized,
+                                           allow_ip_literals)) {
+          status_text = already_present ? (normalized + " is already listed.")
+                                        : ("Added " + normalized + ".");
+          clear_input = true;
+        }
+      }
+    }
+    web_ui()->CallJavascriptFunctionUnsafe(
+        status_js_fn, base::Value(status_text), base::Value(clear_input));
+    SendPrivacyControls();
+  }
+
+  void HandleAddFingerprintAllowlist(const base::ListValue& args) {
+    HandleAddPrivacyAllowlist(args, prefs::kBoringFingerprintAllowlist,
+                              /*allow_ip_literals=*/false,
+                              "showFingerprintAllowlistStatus",
+                              "Enter a valid site name, such as example.com.");
+  }
+
+  void HandleRemoveFingerprintAllowlist(const base::ListValue& args) {
+    if (args.size() == 1 && args[0].is_string()) {
+      RemovePrivacyAllowlistHost(GetPrefs(), prefs::kBoringFingerprintAllowlist,
+                                 args[0].GetString(),
+                                 /*allow_ip_literals=*/false);
+    }
+    SendPrivacyControls();
+  }
+
+  void HandleAddLnaAllowlist(const base::ListValue& args) {
+    HandleAddPrivacyAllowlist(
+        args, prefs::kBoringLnaAllowlist, /*allow_ip_literals=*/true,
+        "showLnaAllowlistStatus",
+        "Enter a valid hostname or local IP, such as 192.168.1.1 or "
+        "nas.local.");
+  }
+
+  void HandleRemoveLnaAllowlist(const base::ListValue& args) {
+    if (args.size() == 1 && args[0].is_string()) {
+      RemovePrivacyAllowlistHost(GetPrefs(), prefs::kBoringLnaAllowlist,
+                                 args[0].GetString(),
+                                 /*allow_ip_literals=*/true);
+    }
+    SendPrivacyControls();
   }
 
   PrefChangeRegistrar registrar_;
