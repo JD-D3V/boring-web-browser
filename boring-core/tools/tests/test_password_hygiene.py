@@ -484,6 +484,42 @@ class PasswordStrengthProbeTest(PasswordHygieneProbeBase):
         self.assertEqual(all_a["strength"], "very_weak")
         self.assertLessEqual(all_a["effective_bits"], 6.0)
 
+        # Regression: repeating a weak/common pattern many times must NEVER
+        # inflate effective_bits or promote strength to strong/very_strong.
+        repeated_weak_cases = [
+            ("passwordpasswordpasswordpassword", True),
+            ("P@ssw0rdP@ssw0rdP@ssw0rdP@ssw0rd", True),
+            ("12341234123412341234123412341234", True),
+            ("qwertyqwertyqwertyqwertyqwerty", True),
+            ("a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", False),
+            ("abcdabcdabcdabcdabcdabcdabcd", False),
+            ("x9!x9!x9!x9!x9!x9!x9!x9!x9!x9!", False),
+        ]
+        for pw, expect_common in repeated_weak_cases:
+            res = self.audit_pw(pw)
+            self.assertEqual(
+                res["strength"], "very_weak", f"Inflated repeat: {pw!r} -> {res}"
+            )
+            self.assertLess(
+                res["effective_bits"], 28.0, f"Inflated bits: {pw!r} -> {res}"
+            )
+            self.assertTrue(res["repeated"], f"Missed repeat: {pw!r} -> {res}")
+            if expect_common:
+                self.assertTrue(
+                    res["matched_common"], f"Missed common base: {pw!r} -> {res}"
+                )
+
+        # Non-common 8-char unit repeated 4x and chained weak patterns must
+        # stay capped at <= weak (never strong/very_strong).
+        for capped_pw in (
+            "k9mP2vQ8k9mP2vQ8k9mP2vQ8k9mP2vQ8",
+            "1234-qwerty-asdf-zxcv-2024-abcd",
+        ):
+            res = self.audit_pw(capped_pw)
+            self.assertIn(
+                res["strength"], ("very_weak", "weak"), f"{capped_pw!r} -> {res}"
+            )
+
         dates = [
             "MyDog2024!",
             "vault_1998_ok",

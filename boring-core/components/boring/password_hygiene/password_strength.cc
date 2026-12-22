@@ -616,6 +616,29 @@ CommonMatchKind CheckCommonPasswordMatch(std::string_view lower_pw,
     return CommonMatchKind::kTrivialMutation;
   }
 
+  // Also detect repeated base units (e.g., "passwordpasswordpasswordpassword",
+  // "P@ssw0rdP@ssw0rd", "qwertyqwertyqwerty", "1234123412341234") where a
+  // unit of length 3..32 repeats >= 2 times covering >= 75% of the password.
+  const size_t n = lower_pw.size();
+  const size_t max_unit = std::min<size_t>(n / 2, 32);
+  for (size_t unit = 3; unit <= max_unit; ++unit) {
+    const std::string_view base = lower_pw.substr(0, unit);
+    size_t reps = 1;
+    while ((reps + 1) * unit <= n &&
+           lower_pw.substr(reps * unit, unit) == base) {
+      ++reps;
+    }
+    if (reps >= 2 && reps * unit * 4 >= n * 3) {
+      const std::string_view base_i = leet_i.substr(0, unit);
+      const std::string_view base_l = leet_l.substr(0, unit);
+      if (BinarySearchCommon(base) || BinarySearchCommon(base_i) ||
+          BinarySearchCommon(base_l) || check_stripped(base)) {
+        return CommonMatchKind::kTrivialMutation;
+      }
+      break;
+    }
+  }
+
   // Also check leetspeak-normalized core after stripping non-alpha affixes from
   // the raw lower password (so "P@ssw0rd2024!" -> strip "2024!" -> "p@ssw0rd"
   // -> leet -> "password").
@@ -711,6 +734,21 @@ void MarkRange(std::vector<uint8_t>* mask, size_t start, size_t len) {
   for (size_t i = start; i < end; ++i) {
     (*mask)[i] = 1;
   }
+}
+
+bool RangeAllMasked(const std::vector<uint8_t>& mask,
+                    size_t start,
+                    size_t len) {
+  if (start >= mask.size() || len == 0) {
+    return true;
+  }
+  const size_t end = std::min(mask.size(), start + len);
+  for (size_t i = start; i < end; ++i) {
+    if (mask[i] == 0) {
+      return false;
+    }
+  }
+  return true;
 }
 
 constexpr std::array<std::string_view, 4> kQwertyRows = {
@@ -864,7 +902,9 @@ size_t DetectRepeatedSubstrings(const std::vector<uint32_t>& codepoints,
     }
     if (j - i >= 3) {
       // Leave the first character unmasked; mark all repeated copies weak.
-      MarkRange(weak_mask, i + 1, j - i - 1);
+      if (!RangeAllMasked(*weak_mask, i + 1, j - i - 1)) {
+        MarkRange(weak_mask, i + 1, j - i - 1);
+      }
       ++hits;
     }
     i = j;
@@ -874,6 +914,12 @@ size_t DetectRepeatedSubstrings(const std::vector<uint32_t>& codepoints,
   //    - unit len 2 repeated >= 3 times (e.g. "121212", "ababab"), or
   //      repeated >= 2 times when it covers >= 50% of the password (e.g. "1212")
   //    - unit len >= 3 repeated >= 2 times consecutively (e.g. "abcabc")
+  // Track repeated spans in a local mask so larger multiples of an already-
+  // detected base unit (e.g. unit=8 after unit=4 on "1234"*8) are not
+  // double-counted.
+  std::vector<uint8_t> repeat_covered(n, 0);
+  ScopedVectorCleanse<uint8_t> rep_cov_guard(&repeat_covered);
+
   const size_t max_unit = std::min<size_t>(n / 2, 32);
   for (size_t unit = 2; unit <= max_unit; ++unit) {
     size_t pos = 0;
@@ -896,9 +942,13 @@ size_t DetectRepeatedSubstrings(const std::vector<uint32_t>& codepoints,
           (unit >= 3 && reps >= 2) ||
           (unit == 2 && (reps >= 3 || reps * unit * 2 >= n));
       if (significant) {
-        // Keep the first unit; mark all repeated copies weak.
-        MarkRange(weak_mask, pos + unit, (reps - 1) * unit);
-        ++hits;
+        const size_t tail_start = pos + unit;
+        const size_t tail_len = (reps - 1) * unit;
+        if (!RangeAllMasked(repeat_covered, tail_start, tail_len)) {
+          MarkRange(weak_mask, tail_start, tail_len);
+          MarkRange(&repeat_covered, tail_start, tail_len);
+          ++hits;
+        }
         pos += reps * unit;
       } else {
         ++pos;
@@ -907,7 +957,8 @@ size_t DetectRepeatedSubstrings(const std::vector<uint32_t>& codepoints,
   }
 
   // 3. Non-adjacent repeated substrings of length >= 4 (case-insensitive for
-  //    ASCII, e.g. "dragon-dragon" or "blue123blue").
+  //    ASCII, e.g. "dragon-dragon" or "blue123blue"). Skip already-covered
+  //    repeat positions to avoid quadratic overlap inflation.
   if (n >= 8) {
     std::vector<uint32_t> folded(n);
     ScopedVectorCleanse<uint32_t> folded_guard(&folded);
@@ -920,16 +971,24 @@ size_t DetectRepeatedSubstrings(const std::vector<uint32_t>& codepoints,
     constexpr size_t kMinNonAdjacentRepeat = 4;
     for (size_t start = 0; start + kMinNonAdjacentRepeat <= scan_limit;
          ++start) {
+      if (repeat_covered[start] != 0) {
+        continue;
+      }
       for (size_t other = start + kMinNonAdjacentRepeat;
            other + kMinNonAdjacentRepeat <= scan_limit; ++other) {
+        if (repeat_covered[other] != 0) {
+          continue;
+        }
         size_t match_len = 0;
         while (other + match_len < scan_limit &&
                start + match_len < other &&
                folded[start + match_len] == folded[other + match_len]) {
           ++match_len;
         }
-        if (match_len >= kMinNonAdjacentRepeat) {
+        if (match_len >= kMinNonAdjacentRepeat &&
+            !RangeAllMasked(repeat_covered, other, match_len)) {
           MarkRange(weak_mask, other, match_len);
+          MarkRange(&repeat_covered, other, match_len);
           ++hits;
           other += match_len - 1;
         }
@@ -1484,9 +1543,9 @@ PasswordAuditResult AuditPasswordStrength(std::string_view password,
   // Track characters explained by weak/predictable patterns.
   std::vector<uint8_t> weak_mask(cp_len, 0);
   ScopedVectorCleanse<uint8_t> mask_guard(&weak_mask);
-  size_t pattern_instances = 0;
 
-  // 1. Common breached passwords table (exact + trivial leetspeak/affix).
+  // 1. Common breached passwords table (exact + trivial leetspeak/affix +
+  //    repeated common base unit).
   const CommonMatchKind common_match =
       CheckCommonPasswordMatch(lower_aligned, leet_i, leet_l);
   if (common_match != CommonMatchKind::kNone) {
@@ -1500,7 +1559,6 @@ PasswordAuditResult AuditPasswordStrength(std::string_view password,
   if (walk_hits > 0) {
     result.has_keyboard_walk = true;
     result.finding_mask |= PasswordFindingBit(PasswordFinding::kKeyboardWalk);
-    pattern_instances += walk_hits;
   }
 
   // 3. Sequential runs (abcd, 1234, 9876, zyxw).
@@ -1509,7 +1567,6 @@ PasswordAuditResult AuditPasswordStrength(std::string_view password,
     result.has_sequential_pattern = true;
     result.finding_mask |=
         PasswordFindingBit(PasswordFinding::kSequentialPattern);
-    pattern_instances += seq_hits;
   }
 
   // 4. Repeated characters and repeated substrings.
@@ -1518,7 +1575,6 @@ PasswordAuditResult AuditPasswordStrength(std::string_view password,
     result.has_repeated_substring = true;
     result.finding_mask |=
         PasswordFindingBit(PasswordFinding::kRepeatedCharactersOrSubstring);
-    pattern_instances += repeat_hits;
   }
 
   // 5. Calendar years and dates.
@@ -1528,7 +1584,6 @@ PasswordAuditResult AuditPasswordStrength(std::string_view password,
     result.has_calendar_date = true;
     result.finding_mask |=
         PasswordFindingBit(PasswordFinding::kCalendarDateOrYear);
-    pattern_instances += date_hits;
   }
 
   // 6. Embedded username / email / site-host context tokens.
@@ -1546,13 +1601,11 @@ PasswordAuditResult AuditPasswordStrength(std::string_view password,
     result.contains_personal_or_site_info = true;
     result.finding_mask |=
         PasswordFindingBit(PasswordFinding::kContainsUsernameOrEmail);
-    pattern_instances += user_hits;
   }
   if (site_hits > 0) {
     result.contains_personal_or_site_info = true;
     result.finding_mask |=
         PasswordFindingBit(PasswordFinding::kContainsSiteHost);
-    pattern_instances += site_hits;
   }
 
   // 7. Length & character class findings.
@@ -1568,6 +1621,23 @@ PasswordAuditResult AuditPasswordStrength(std::string_view password,
   }
 
   // 8. Effective entropy computation.
+  // Count distinct contiguous masked spans rather than raw overlapping detector
+  // hits, and cap pattern_credit tightly so repeated weak patterns can never
+  // inflate effective entropy.
+  size_t unmasked_chars = 0;
+  size_t masked_chars = 0;
+  size_t contiguous_masked_spans = 0;
+  for (size_t i = 0; i < weak_mask.size(); ++i) {
+    if (weak_mask[i] == 0) {
+      ++unmasked_chars;
+    } else {
+      ++masked_chars;
+      if (i == 0 || weak_mask[i - 1] == 0) {
+        ++contiguous_masked_spans;
+      }
+    }
+  }
+
   const double bits_per_char =
       (pool_size > 1) ? std::log2(static_cast<double>(pool_size)) : 0.0;
   double effective_bits = 0.0;
@@ -1576,12 +1646,6 @@ PasswordAuditResult AuditPasswordStrength(std::string_view password,
     // All characters identical (e.g. "aaaaaaaaaaaa").
     effective_bits = std::min(bits_per_char, 6.0);
   } else {
-    size_t unmasked_chars = 0;
-    for (uint8_t m : weak_mask) {
-      if (m == 0) {
-        ++unmasked_chars;
-      }
-    }
     const double max_empirical_h = std::log2(
         static_cast<double>(std::min<size_t>(cp_len, pool_size)));
     const double diversity =
@@ -1591,7 +1655,9 @@ PasswordAuditResult AuditPasswordStrength(std::string_view password,
 
     const double unmasked_bits = static_cast<double>(unmasked_chars) *
                                  bits_per_char * (0.25 + 0.75 * diversity);
-    const double pattern_credit = static_cast<double>(pattern_instances) * 2.0;
+    const double pattern_credit =
+        std::min<double>(static_cast<double>(contiguous_masked_spans) * 2.0,
+                         8.0);
     effective_bits = unmasked_bits + pattern_credit;
 
     if (class_count <= 1 && cp_len < kStrongMinLength) {
@@ -1639,6 +1705,12 @@ PasswordAuditResult AuditPasswordStrength(std::string_view password,
     tier = CapStrength(tier, PasswordStrength::kFair);
   } else if (cp_len < kRecommendedMinLength) {
     tier = CapStrength(tier, PasswordStrength::kStrong);
+  }
+
+  if (masked_chars * 4 >= cp_len * 3) {
+    tier = CapStrength(tier, PasswordStrength::kWeak);
+  } else if (masked_chars * 2 >= cp_len) {
+    tier = CapStrength(tier, PasswordStrength::kFair);
   }
 
   if (common_match != CommonMatchKind::kNone) {
