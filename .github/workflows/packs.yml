@@ -1,0 +1,189 @@
+# Publish opt-in on-device translation models and Hunspell spellcheck packs.
+#
+# Runs strictly on manual workflow_dispatch (never daily) and uploads to its
+# own GitHub Release tag "packs" so multi-megabyte language models and .bdic
+# dictionaries never churn the daily blocking "lists" release.
+#
+# Uses the same two-job signing isolation as lists.yml:
+#   1. build: validates WASM magic, Hunspell BDic magic + MD5 checksums,
+#      schema_version=1 manifest integrity, and SHA-256 digests with no access
+#      to the signing secret.
+#   2. publish: runs on main inside environment "lists" (which protects
+#      BORING_LIST_SIGNING_KEY), signs packs.json -> packs.json.sig with
+#      ecdsa-p256-sha256, and uploads assets before packs.json + packs.json.sig.
+
+name: packs
+
+on:
+  workflow_dispatch:
+    inputs:
+      assets_url:
+        description: "Optional HTTPS tarball/zip URL containing pre-staged Bergamot models and .bdic packs"
+        type: string
+        required: false
+        default: ""
+      version:
+        description: "Optional explicit monotonic integer catalog version"
+        type: string
+        required: false
+        default: ""
+      allow_partial:
+        description: "Allow staging a subset of curated pairs or dictionaries"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Build and validate without signing or publishing to the packs release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ASSETS_DIR: ${{ github.workspace }}/pack-assets
+      DIST: ${{ github.workspace }}/dist-packs
+      PREV: ${{ github.workspace }}/previous-packs
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch currently published packs manifest if present
+        run: |
+          mkdir -p "$PREV" "$ASSETS_DIR"
+          if gh release view packs -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download packs -R "$GITHUB_REPOSITORY" -D "$PREV" --clobber
+            ls -la "$PREV"
+          else
+            echo "no packs release yet, first publish"
+          fi
+
+      - name: Stage pack assets
+        env:
+          ASSETS_URL: ${{ inputs.assets_url }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ASSETS_URL" ]; then
+            case "$ASSETS_URL" in
+              https://*) ;;
+              *)
+                echo "::error title=Invalid assets_url::assets_url must use https://"
+                exit 1
+                ;;
+            esac
+            archive="${RUNNER_TEMP}/pack-assets.archive"
+            curl -fsSL --proto '=https' --tlsv1.2 "$ASSETS_URL" -o "$archive"
+            if tar -tf "$archive" >/dev/null 2>&1; then
+              tar -xf "$archive" -C "$ASSETS_DIR"
+            else
+              unzip -q -o "$archive" -d "$ASSETS_DIR"
+            fi
+          elif [ -f "$PREV/packs.json" ]; then
+            cp -a "$PREV"/. "$ASSETS_DIR"/
+            rm -f "$ASSETS_DIR/packs.json" "$ASSETS_DIR/packs.json.sig"
+          else
+            echo "::error title=No pack assets::Provide assets_url for the initial packs release."
+            exit 1
+          fi
+
+      - name: Build and validate unsigned packs bundle
+        working-directory: boring-core/tools
+        env:
+          PACKS_VERSION: ${{ inputs.version }}
+          ALLOW_PARTIAL: ${{ inputs.allow_partial }}
+        run: |
+          set -euo pipefail
+          args=(--assets-dir "$ASSETS_DIR" --out "$DIST" --previous "$PREV" --unsigned)
+          if [ -n "$PACKS_VERSION" ]; then
+            args+=(--version "$PACKS_VERSION")
+          fi
+          if [ "$ALLOW_PARTIAL" = "true" ]; then
+            args+=(--allow-partial)
+          fi
+          python publish_packs.py "${args[@]}"
+          test -s "$DIST/packs.json"
+
+      - name: Upload validated pack bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: packs-bundle
+          path: dist-packs/
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && !inputs.dry_run
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: lists
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DIST: ${{ github.workspace }}/dist-packs
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download validated pack bundle artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: packs-bundle
+          path: dist-packs/
+
+      - name: Check catalog version is strictly newer than published packs
+        run: |
+          set -euo pipefail
+          if gh release view packs -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+             && gh release download packs -R "$GITHUB_REPOSITORY" -p packs.json -O published-packs.json --clobber; then
+            ours=$(jq -r .version "$DIST/packs.json")
+            theirs=$(jq -r .version published-packs.json)
+            echo "this packs catalog is $ours, published is $theirs"
+            if [ "$ours" -le "$theirs" ]; then
+              echo "::error title=Packs not published::Catalog version $theirs is already published; $ours is not newer."
+              exit 1
+            fi
+          else
+            echo "no published packs catalog yet"
+          fi
+
+      - name: Sign packs.json with ECDSA P-256
+        working-directory: boring-core/tools
+        env:
+          BORING_LIST_SIGNING_KEY: ${{ secrets.BORING_LIST_SIGNING_KEY }}
+        run: python publish_packs.py --sign-bundle "$DIST"
+
+      - name: Verify signed bundle against built-in P-256 public key
+        working-directory: boring-core/tools
+        run: python publish_packs.py --verify-bundle "$DIST"
+
+      - name: Create packs release tag if absent
+        run: |
+          if ! gh release view packs -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create packs -R "$GITHUB_REPOSITORY" \
+              --title "Opt-in language packs" \
+              --notes "ECDSA-signed on-device Bergamot translation models and Hunspell spellcheck dictionaries. Downloaded only on explicit user request." \
+              --latest=false
+          fi
+
+      - name: Upload pack assets first, then packs.json and packs.json.sig
+        run: |
+          set -euo pipefail
+          shopt -s extglob
+          gh release upload packs -R "$GITHUB_REPOSITORY" --clobber "$DIST"/!(packs.json|packs.json.sig)
+          gh release upload packs -R "$GITHUB_REPOSITORY" --clobber "$DIST/packs.json" "$DIST/packs.json.sig"

@@ -1,3 +1,15 @@
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+index 8efc130..fd18d17 100644
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -380,6 +380,7 @@ if (!is_android) {
+       "//chrome/browser/ui/views/tabs/groups",
+       "//chrome/browser/ui/views/tabs/organizer",
+       "//chrome/browser/ui/views/toolbar",
++      "//chrome/browser/ui/views/translate",
+       "//chrome/browser/ui/views/zoom",
+       "//chrome/browser/ui/web_applications:launch_utils",
+       "//chrome/browser/ui/webid",
 diff --git a/chrome/browser/ui/actions/chrome_action_id.h b/chrome/browser/ui/actions/chrome_action_id.h
 index 04e3111..13dc580 100644
 --- a/chrome/browser/ui/actions/chrome_action_id.h
@@ -12,10 +24,30 @@ index 04e3111..13dc580 100644
  #define SUBMENU_ACTION_IDS                                                     \
    E(kActionAppMenuRoot)                                                        \
 diff --git a/chrome/browser/ui/browser_actions.cc b/chrome/browser/ui/browser_actions.cc
-index 6d6cda5..7c9a091 100644
+index 6d6cda5..8be332d 100644
 --- a/chrome/browser/ui/browser_actions.cc
 +++ b/chrome/browser/ui/browser_actions.cc
-@@ -4187,6 +4187,26 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+@@ -168,6 +168,7 @@
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+ #include "chrome/browser/ui/views/app_menu/app_menu_action_item.h"
++#include "chrome/browser/ui/views/boring/boring_translate_bubble.h"
+ #include "chrome/browser/ui/views/commerce/discounts_page_action_view_controller.h"
+ #include "chrome/browser/ui/views/contextual_tasks/contextual_tasks_ephemeral_button_controller.h"
+ #include "chrome/browser/ui/views/contextual_tasks/contextual_tasks_ephemeral_button_utils.h"
+@@ -1646,6 +1647,11 @@ void BrowserActions::InitializeChromeMenuActions() {
+           base::BindRepeating(
+               [](BrowserWindowInterface* bwi, actions::ActionItem* item,
+                  actions::ActionInvocationContext context) {
++                // boring: open private on-device Translate bubble when
++                // TranslateTabHelper is active on the current tab.
++                if (BoringTranslateBubble::ToggleForBrowser(bwi)) {
++                  return;
++                }
+                 chrome::ShowTranslateBubble(bwi);
+               },
+               bwi),
+@@ -4187,6 +4193,26 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
                             actions::ActionPinnableState::kPinnable))
            .Build());
  
@@ -433,6 +465,215 @@ index 5501cc2..a058046 100644
    raw_ptr<PerformanceInterventionButton> performance_intervention_button_ =
        nullptr;
    raw_ptr<PinnedToolbarActionsContainer> pinned_toolbar_actions_container_ =
+diff --git a/chrome/browser/ui/views/translate/BUILD.gn b/chrome/browser/ui/views/translate/BUILD.gn
+index 9e1f606..28ddbbc 100644
+--- a/chrome/browser/ui/views/translate/BUILD.gn
++++ b/chrome/browser/ui/views/translate/BUILD.gn
+@@ -12,10 +12,13 @@ source_set("translate") {
+     "translate_bubble_controller.h",
+     "translate_bubble_view.h",
+     "translate_language_search_view.h",
++    "../boring/boring_translate_bubble.h",
+     "translate_page_action_controller.h",
+   ]
+   public_deps = [
+     "//base",
++    "//components/boring/translate",
++    "//components/boring/translate:translate_packs",
+     "//chrome/browser/translate",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/page_action",
+@@ -44,10 +47,22 @@ source_set("impl") {
+     "translate_bubble_controller.cc",
+     "translate_bubble_view.cc",
+     "translate_language_search_view.cc",
++    "../boring/boring_translate_bubble.cc",
+     "translate_page_action_controller.cc",
+   ]
+   deps = [
+     ":translate",
++    "//cc/paint",
++    "//chrome/browser/ui/color:color_headers",
++    "//chrome/common:constants",
++    "//components/boring/translate:translate_packs",
++    "//components/boring/translate:translate_runtime",
++    "//components/spellcheck/browser",
++    "//components/spellcheck/common",
++    "//content/public/browser",
++    "//skia",
++    "//ui/compositor",
++    "//ui/native_theme",
+     "//chrome/app:generated_resources",
+     "//chrome/app/theme:theme_resources",
+     "//chrome/app/vector_icons",
+diff --git a/chrome/browser/ui/views/translate/translate_page_action_controller.cc b/chrome/browser/ui/views/translate/translate_page_action_controller.cc
+index 41fe103..b02b366 100644
+--- a/chrome/browser/ui/views/translate/translate_page_action_controller.cc
++++ b/chrome/browser/ui/views/translate/translate_page_action_controller.cc
+@@ -20,6 +20,12 @@
+ #include "components/translate/core/browser/translate_manager.h"
+ #include "ui/actions/actions.h"
+ #include "ui/base/ui_base_features.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/views/boring/boring_translate_bubble.h"
++#include "components/boring/translate/bergamot_worker_host.h"
++#include "components/boring/translate/translate_bar_state.h"
++#include "content/public/browser/storage_partition.h"
+ 
+ namespace {
+ ChromeTranslateClient& GetTranslateClient(
+@@ -36,6 +42,7 @@ TranslatePageActionController::TranslatePageActionController(
+     : PageActionObserver(kActionShowTranslate), tab_interface_(tab_interface) {
+   translate_observation_.Observe(
+       GetTranslateClient(tab_interface).translate_driver());
++  ObserveBoringTranslate(tab_interface.GetContents());
+   will_discard_contents_subscription_ =
+       tab_interface_->RegisterWillDiscardContents(base::BindRepeating(
+           &TranslatePageActionController::WillDiscardContents,
+@@ -80,6 +87,41 @@ void TranslatePageActionController::WillDiscardContents(
+   translate_observation_.Reset();
+   translate_observation_.Observe(
+       ChromeTranslateClient::FromWebContents(new_contents)->translate_driver());
++  ObserveBoringTranslate(new_contents);
++}
++
++void TranslatePageActionController::OnTranslateBarStateChanged(
++    const boring::translate::TranslateBarSnapshot& snapshot) {
++  UpdatePageAction();
++}
++
++void TranslatePageActionController::OnTranslateTabHelperDestroyed() {
++  boring_translate_observation_.Reset();
++}
++
++void TranslatePageActionController::ObserveBoringTranslate(
++    content::WebContents* contents) {
++  boring_translate_observation_.Reset();
++  if (!contents) {
++    return;
++  }
++  auto* helper =
++      boring::translate::TranslateTabHelper::FromWebContents(contents);
++  if (!helper) {
++    boring::translate::TranslateTabHelper::CreateForWebContents(contents);
++    helper = boring::translate::TranslateTabHelper::FromWebContents(contents);
++  }
++  if (!helper) {
++    return;
++  }
++  if (Profile* profile =
++          Profile::FromBrowserContext(contents->GetBrowserContext())) {
++    boring::translate::TranslateRuntimeBinder::BindToTabHelper(
++        helper, profile,
++        profile->GetDefaultStoragePartition()
++            ->GetURLLoaderFactoryForBrowserProcess());
++  }
++  boring_translate_observation_.Observe(helper);
+ }
+ 
+ void TranslatePageActionController::UpdatePageAction() {
+@@ -97,22 +139,50 @@ void TranslatePageActionController::UpdatePageAction() {
+       page_actions::PageActionController::From(&tab_interface_.get());
+   CHECK(page_action_controller);
+ 
+-  if (translate_enabled) {
+-    // TODO(crbug.com/404190582): Currently, the translate manager doesn't
+-    // update the action synchronously, and waits on tab state changes for
+-    // updates instead, making it possible the action to be out of sync. If
+-    // translation is enabled, then we should be ok to show the translate  UI,
+-    // so we manually enable the action here. This should be removed once the
+-    // bug is fixed.
+-    actions::ActionManager::Get()
+-        .FindAction(
+-            kActionShowTranslate,
+-            BrowserActions::From(tab_interface_->GetBrowserWindowInterface())
+-                ->root_action_item())
+-        ->SetEnabled(true);
+-    page_action_controller->Show(kActionShowTranslate);
++  const auto* boring_helper =
++      boring::translate::TranslateTabHelper::FromWebContents(
++          tab_interface_->GetContents());
++  const boring::translate::TranslateBarSnapshot boring_snap =
++      boring_helper ? boring_helper->GetBarSnapshot()
++                    : boring::translate::TranslateBarSnapshot{};
++  const bool boring_active =
++      boring_snap.phase != boring::translate::TranslateBarPhase::kHidden;
++
++  if (boring_active || translate_enabled) {
++    if (actions::ActionItem* action =
++            actions::ActionManager::Get().FindAction(
++                kActionShowTranslate,
++                BrowserActions::From(
++                    tab_interface_->GetBrowserWindowInterface())
++                    ->root_action_item())) {
++      action->SetEnabled(true);
++    }
++    if (boring_active) {
++      const boring::translate::TranslateBarLabels labels =
++          boring_helper->GetBarLabels();
++      const std::u16string chip_text =
++          labels.chip_label.empty() ? u"Translate"
++                                    : base::UTF8ToUTF16(labels.chip_label);
++      const std::u16string tooltip_text = base::UTF8ToUTF16(
++          labels.headline.empty() ? labels.chip_label : labels.headline);
++      page_action_controller->OverrideText(kActionShowTranslate, chip_text);
++      page_action_controller->OverrideTooltip(kActionShowTranslate,
++                                              tooltip_text);
++      page_action_controller->Show(kActionShowTranslate);
++      page_action_controller->ShowSuggestionChip(kActionShowTranslate);
++    } else {
++      page_action_controller->ClearOverrideText(kActionShowTranslate);
++      page_action_controller->ClearOverrideTooltip(kActionShowTranslate);
++      page_action_controller->HideSuggestionChip(kActionShowTranslate);
++      page_action_controller->Show(kActionShowTranslate);
++    }
+   } else {
++    page_action_controller->ClearOverrideText(kActionShowTranslate);
++    page_action_controller->ClearOverrideTooltip(kActionShowTranslate);
++    page_action_controller->HideSuggestionChip(kActionShowTranslate);
+     page_action_controller->Hide(kActionShowTranslate);
++    BoringTranslateBubble::CloseForBrowser(
++        tab_interface_->GetBrowserWindowInterface());
+     if (TranslateController* bubble_controller = TranslateController::From(
+             tab_interface_->GetBrowserWindowInterface())) {
+       bubble_controller->CloseBubble();
+diff --git a/chrome/browser/ui/views/translate/translate_page_action_controller.h b/chrome/browser/ui/views/translate/translate_page_action_controller.h
+index f65bf05..d9311ca 100644
+--- a/chrome/browser/ui/views/translate/translate_page_action_controller.h
++++ b/chrome/browser/ui/views/translate/translate_page_action_controller.h
+@@ -11,11 +11,13 @@
+ #include "chrome/browser/ui/tabs/tab_model.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "components/translate/content/browser/content_translate_driver.h"
++#include "components/boring/translate/translate_tab_helper.h"
+ #include "content/public/browser/web_contents.h"
+ 
+ class TranslatePageActionController
+     : public translate::ContentTranslateDriver::TranslationObserver,
+-      public page_actions::PageActionObserver {
++      public page_actions::PageActionObserver,
++      public boring::translate::TranslateTabHelper::Observer {
+  public:
+   explicit TranslatePageActionController(tabs::TabInterface& tab_interface);
+   ~TranslatePageActionController() override;
+@@ -32,7 +34,16 @@ class TranslatePageActionController
+   void OnPageActionIconHidden(
+       const page_actions::PageActionState& page_action) override;
+ 
++  // boring::translate::TranslateTabHelper::Observer:
++  void OnTranslateBarStateChanged(
++      const boring::translate::TranslateBarSnapshot& snapshot) override;
++  void OnTranslateTabHelperDestroyed() override;
++
+  private:
++  void ObserveBoringTranslate(content::WebContents* contents);
++  base::ScopedObservation<boring::translate::TranslateTabHelper,
++                          boring::translate::TranslateTabHelper::Observer>
++      boring_translate_observation_{this};
+   void RecordIconChange(bool showing);
+   void WillDiscardContents(tabs::TabInterface* tab_interface,
+                            content::WebContents* old_contents,
 diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom
 index 8de5d06..0dc9325 100644
 --- a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom

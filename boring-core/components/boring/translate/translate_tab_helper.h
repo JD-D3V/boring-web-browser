@@ -73,6 +73,7 @@ class TranslateTabHelper
    public:
     virtual void OnTranslateBarStateChanged(
         const TranslateBarSnapshot& snapshot) = 0;
+    virtual void OnTranslateTabHelperDestroyed() {}
   };
 
   // Explicit user-initiated download delegate. Invoked ONLY after both
@@ -118,6 +119,14 @@ class TranslateTabHelper
   void SetUiLanguage(std::string_view ui_lang);
   void SetModelDownloadCallback(ModelDownloadCallback callback);
   void SetRuntimeTranslateCallback(RuntimeTranslateCallback callback);
+  bool HasRuntimeCallbacks() const;
+
+  // Returns sorted unique target language codes supported by the offline
+  // ModelRegistry (e.g. "de", "en", "es", "fr", ...).
+  std::vector<std::string> GetSupportedTargetLanguages() const;
+
+  // Returns a weak pointer valid until WebContents destruction.
+  base::WeakPtr<TranslateTabHelper> GetWeakPtr();
 
   // Explicit user-click entry point from the Translate bar/chip.
   // Rejects every non-explicit or unconfirmed trigger without downloading
@@ -163,6 +172,7 @@ class TranslateTabHelper
   std::vector<std::string> ComputeMissingPairs(
       const TranslationPlan& plan) const;
   void NotifyStateChanged();
+  void NotifyTabHelperDestroyed();
   void CancelInWorldBridge();
 
   void OnLanguageSampleExtracted(uint64_t document_generation,
@@ -206,6 +216,7 @@ class TranslateTabHelper
   TranslationPlan active_plan_;
   std::deque<std::pair<ModelManifest, DownloadRequest>> pending_downloads_;
 
+  bool destroyed_notified_ = false;
   base::ObserverList<Observer> observers_;
   // Invalidated only on tab destruction (e.g., background ModelStore load).
   base::WeakPtrFactory<TranslateTabHelper> lifetime_weak_factory_{this};

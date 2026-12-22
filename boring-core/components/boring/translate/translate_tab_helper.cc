@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,6 +21,7 @@
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/values.h"
+#include "components/boring/translate/pack_catalog_data.h"
 #include "components/boring/translate/translate_scripts.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_handle.h"
@@ -225,6 +227,10 @@ int32_t TranslateTabHelper::IsolatedWorldId() {
 TranslateTabHelper::TranslateTabHelper(content::WebContents* web_contents)
     : content::WebContentsObserver(web_contents),
       content::WebContentsUserData<TranslateTabHelper>(*web_contents) {
+  // Populate offline language-pair catalog from baked-in static snapshot so
+  // detection and translation offers work immediately with zero network calls.
+  registry_.LoadCatalogJson(kDefaultPackCatalogJson);
+
   content::BrowserContext* context = web_contents->GetBrowserContext();
   if (context && !context->IsOffTheRecord()) {
     const base::FilePath profile_path = context->GetPath();
@@ -240,7 +246,9 @@ TranslateTabHelper::TranslateTabHelper(content::WebContents* web_contents)
   }
 }
 
-TranslateTabHelper::~TranslateTabHelper() = default;
+TranslateTabHelper::~TranslateTabHelper() {
+  NotifyTabHelperDestroyed();
+}
 
 void TranslateTabHelper::AddObserver(Observer* observer) {
   observers_.AddObserver(observer);
@@ -286,6 +294,28 @@ void TranslateTabHelper::SetRuntimeTranslateCallback(
   runtime_translate_callback_ = std::move(callback);
 }
 
+bool TranslateTabHelper::HasRuntimeCallbacks() const {
+  return !download_callback_.is_null() && !runtime_translate_callback_.is_null();
+}
+
+std::vector<std::string> TranslateTabHelper::GetSupportedTargetLanguages()
+    const {
+  std::set<std::string> langs;
+  for (const ModelManifest& manifest : registry_.ListManifests()) {
+    if (!manifest.to_lang.empty()) {
+      langs.insert(manifest.to_lang);
+    }
+    if (!manifest.from_lang.empty()) {
+      langs.insert(manifest.from_lang);
+    }
+  }
+  return std::vector<std::string>(langs.begin(), langs.end());
+}
+
+base::WeakPtr<TranslateTabHelper> TranslateTabHelper::GetWeakPtr() {
+  return lifetime_weak_factory_.GetWeakPtr();
+}
+
 void TranslateTabHelper::OnOwnedModelStoreLoaded(
     std::unique_ptr<ModelStore> loaded_store) {
   owned_model_store_ = std::move(loaded_store);
@@ -318,6 +348,14 @@ std::vector<std::string> TranslateTabHelper::ComputeMissingPairs(
 void TranslateTabHelper::NotifyStateChanged() {
   observers_.Notify(&Observer::OnTranslateBarStateChanged,
                     bar_state_.Snapshot());
+}
+
+void TranslateTabHelper::NotifyTabHelperDestroyed() {
+  if (destroyed_notified_) {
+    return;
+  }
+  destroyed_notified_ = true;
+  observers_.Notify(&Observer::OnTranslateTabHelperDestroyed);
 }
 
 void TranslateTabHelper::CancelInWorldBridge() {
@@ -379,6 +417,7 @@ void TranslateTabHelper::WebContentsDestroyed() {
   pending_downloads_.clear();
   document_weak_factory_.InvalidateWeakPtrs();
   lifetime_weak_factory_.InvalidateWeakPtrs();
+  NotifyTabHelperDestroyed();
 }
 
 void TranslateTabHelper::OnLanguageSampleExtracted(uint64_t document_generation,

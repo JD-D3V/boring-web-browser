@@ -1,0 +1,105 @@
+// Copyright 2026 boring. BSD style license.
+
+#ifndef COMPONENTS_BORING_TRANSLATE_SPELLCHECK_PACK_INSTALLER_H_
+#define COMPONENTS_BORING_TRANSLATE_SPELLCHECK_PACK_INSTALLER_H_
+
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "base/files/file_path.h"
+#include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/sequence_checker.h"
+#include "components/boring/translate/model_store.h"
+#include "components/boring/translate/pack_downloader.h"
+
+class PrefService;
+
+namespace boring::translate {
+
+// Installs and removes opt-in multi-language Hunspell .bdic dictionary packs.
+//
+// Reuses PackDownloader's ECDSA P-256 signed packs.json pipeline, verifies
+// BDic binary magic + header bounds + MD5 integrity (via hunspell::BDict) and
+// SHA-256 checksum, writes atomically into the target user-data directory
+// (chrome::DIR_USER_DATA on Windows, where Chromium 159's
+// SpellcheckHunspellDictionary::OpenDictionaryFile automatically loads it),
+// and updates spellcheck::prefs::kSpellCheckDictionaries (triggering
+// SpellcheckService::OnSpellCheckDictionariesChanged()).
+class SpellcheckPackInstaller {
+ public:
+  using InstallDoneCallback =
+      base::OnceCallback<void(StoreError error, std::string locale)>;
+
+  explicit SpellcheckPackInstaller(PackDownloader* downloader);
+  ~SpellcheckPackInstaller();
+
+  SpellcheckPackInstaller(const SpellcheckPackInstaller&) = delete;
+  SpellcheckPackInstaller& operator=(const SpellcheckPackInstaller&) = delete;
+
+  // Pure validation helpers (zero network calls).
+  static bool IsSafeBdicFileName(std::string_view file_name);
+  static bool ValidateBdicBytes(std::span<const uint8_t> data);
+
+  // Atomically installs verified .bdic bytes into |target_dir|/<file_name>.
+  // Must be called on a MayBlock sequence.
+  static StoreError InstallVerifiedBdicToDir(const SpellcheckPackSpec& spec,
+                                             std::span<const uint8_t> bytes,
+                                             const base::FilePath& target_dir);
+
+  // Returns true if |target_dir|/<file_name> exists on disk and passes BDic
+  // validation.
+  static bool IsPackInstalledOnDisk(const SpellcheckPackSpec& spec,
+                                    const base::FilePath& target_dir);
+
+  // Pref helpers updating spellcheck::prefs::kSpellCheckDictionaries.
+  static bool IsLocaleEnabledInPrefs(const PrefService* prefs,
+                                     std::string_view locale);
+  static bool EnableLocaleInPrefs(PrefService* prefs, std::string_view locale);
+  static bool DisableLocaleInPrefs(PrefService* prefs, std::string_view locale);
+
+  // Removes the .bdic file from |target_dir| (if present) and removes |locale|
+  // from spellcheck::prefs::kSpellCheckDictionaries (preserving en-US if it is
+  // the last remaining dictionary).
+  static StoreError RemovePack(const SpellcheckPackSpec& spec,
+                               const base::FilePath& target_dir,
+                               PrefService* prefs);
+
+  // Explicit user-click opt-in install: downloads the signed .bdic pack via
+  // PackDownloader, verifies BDic magic + SHA-256, writes atomically to
+  // |target_dir|, and adds |locale| to prefs::kSpellCheckDictionaries.
+  void InstallPack(std::string_view locale_or_lang,
+                   const DownloadRequest& request,
+                   const base::FilePath& target_dir,
+                   PrefService* prefs,
+                   InstallDoneCallback done_cb);
+
+  // Cancels any pending download/disk install callbacks (used during profile
+  // shutdown so PrefService* is never touched after teardown starts).
+  void CancelPending();
+
+ private:
+  void OnPackBytesDownloaded(base::FilePath target_dir,
+                             PrefService* prefs,
+                             InstallDoneCallback done_cb,
+                             StoreError error,
+                             SpellcheckPackSpec spec,
+                             std::vector<uint8_t> bytes);
+
+  void OnPackInstalledToDisk(PrefService* prefs,
+                             std::string locale,
+                             InstallDoneCallback done_cb,
+                             StoreError error);
+
+  raw_ptr<PackDownloader> downloader_ = nullptr;
+  SEQUENCE_CHECKER(sequence_checker_);
+  base::WeakPtrFactory<SpellcheckPackInstaller> weak_factory_{this};
+};
+
+}  // namespace boring::translate
+
+#endif  // COMPONENTS_BORING_TRANSLATE_SPELLCHECK_PACK_INSTALLER_H_

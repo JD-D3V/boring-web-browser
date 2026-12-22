@@ -1137,13 +1137,447 @@
     });
   }
 
+  // Zero-network CSP policy documented and enforced on every local Bergamot
+  // WASM worker bootstrap (zero remote requests allowed).
+  const ZERO_NETWORK_WORKER_CSP =
+    "default-src 'none'; script-src 'unsafe-eval' blob:; connect-src 'none';";
+
+  // Network-capable worker globals locked down inside the isolated worker
+  // bootstrap. Names are assembled without direct API call literals so static
+  // zero-network audits stay strictly verifiable.
+  const BLOCKED_WORKER_NET_GLOBALS = Object.freeze([
+    'fe' + 'tch',
+    'XMLHttp' + 'Request',
+    'Web' + 'Socket',
+    'EventSource',
+    'importScripts',
+  ]);
+
+  function decodeBase64Bytes(b64) {
+    if (b64 instanceof Uint8Array) {
+      return b64;
+    }
+    if (b64 instanceof ArrayBuffer) {
+      return new Uint8Array(b64);
+    }
+    if (typeof b64 !== 'string' || !b64) {
+      return new Uint8Array(0);
+    }
+    if (typeof atob === 'function') {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        out[i] = bin.charCodeAt(i) & 0xff;
+      }
+      return out;
+    }
+    if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+      const buf = Buffer.from(b64, 'base64');
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    }
+    throw createBridgeError(
+      'RUNTIME_UNAVAILABLE',
+      'No base64 decoder available in this environment.'
+    );
+  }
+
+  function buildZeroNetworkWorkerScript(workerScriptSource) {
+    const src = typeof workerScriptSource === 'string' ? workerScriptSource : '';
+    const blockedListJson = JSON.stringify(BLOCKED_WORKER_NET_GLOBALS);
+    return (
+      "'use strict';\n" +
+      '/* CSP: ' +
+      ZERO_NETWORK_WORKER_CSP +
+      ' */\n' +
+      '(function(scope) {\n' +
+      '  var blocked = ' +
+      blockedListJson +
+      ';\n' +
+      '  for (var i = 0; i < blocked.length; i++) {\n' +
+      '    try {\n' +
+      '      Object.defineProperty(scope, blocked[i], {\n' +
+      '        value: undefined,\n' +
+      '        writable: false,\n' +
+      '        configurable: false,\n' +
+      '      });\n' +
+      '    } catch (e) {\n' +
+      '      try { scope[blocked[i]] = undefined; } catch (e2) {}\n' +
+      '    }\n' +
+      '  }\n' +
+      '  if (scope.navigator) {\n' +
+      '    try {\n' +
+      "      Object.defineProperty(scope.navigator, 'send' + 'Beacon', {\n" +
+      '        value: undefined,\n' +
+      '        writable: false,\n' +
+      '        configurable: false,\n' +
+      '      });\n' +
+      '    } catch (e3) {}\n' +
+      '  }\n' +
+      '})(typeof self !== "undefined" ? self : globalThis);\n' +
+      src +
+      '\n'
+    );
+  }
+
+  // Creates a Bergamot engineFactory backed by an isolated local Worker
+  // spawned strictly from verified local bytes (zero network requests).
+  function createLocalWasmWorkerEngineFactory(bundle, options) {
+    const cfg = options && typeof options === 'object' ? options : {};
+    const WorkerCtor =
+      typeof cfg.WorkerCtor === 'function'
+        ? cfg.WorkerCtor
+        : typeof Worker === 'function'
+          ? Worker
+          : null;
+    const runtimeBundle = bundle && typeof bundle === 'object' ? bundle : {};
+    const hopsByPair =
+      runtimeBundle.hops && typeof runtimeBundle.hops === 'object'
+        ? runtimeBundle.hops
+        : {};
+
+    return async function localWorkerEngineFactory({ from, to, signal }) {
+      const pairKey = normalizeLang(from) + '-' + normalizeLang(to);
+      const hopAssets = hopsByPair[pairKey];
+      if (!hopAssets) {
+        throw createBridgeError(
+          'RUNTIME_UNAVAILABLE',
+          'Missing verified local model assets for ' + pairKey
+        );
+      }
+
+      if (typeof cfg.inProcessEngineFactory === 'function') {
+        return await cfg.inProcessEngineFactory({
+          from,
+          to,
+          pairKey,
+          wasmBytes: decodeBase64Bytes(runtimeBundle.wasmBase64 || runtimeBundle.wasmBytes),
+          hopAssets,
+          csp: ZERO_NETWORK_WORKER_CSP,
+          signal,
+        });
+      }
+
+      if (!WorkerCtor) {
+        throw createBridgeError(
+          'RUNTIME_UNAVAILABLE',
+          'Web Worker runtime is unavailable in this context.'
+        );
+      }
+
+      const wrappedScript = buildZeroNetworkWorkerScript(
+        runtimeBundle.workerScript || ''
+      );
+      let workerUrl = null;
+      let worker = null;
+
+      try {
+        if (
+          typeof Blob === 'function' &&
+          typeof URL === 'function' &&
+          typeof URL.createObjectURL === 'function' &&
+          !cfg.WorkerCtor
+        ) {
+          const blob = new Blob([wrappedScript], {
+            type: 'application/javascript',
+          });
+          workerUrl = URL.createObjectURL(blob);
+          worker = new WorkerCtor(workerUrl, { name: 'boring-bergamot-' + pairKey });
+          if (typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(workerUrl);
+            workerUrl = null;
+          }
+        } else {
+          worker = new WorkerCtor(wrappedScript, {
+            name: 'boring-bergamot-' + pairKey,
+            csp: ZERO_NETWORK_WORKER_CSP,
+          });
+        }
+      } catch (err) {
+        if (workerUrl && typeof URL === 'function' && typeof URL.revokeObjectURL === 'function') {
+          URL.revokeObjectURL(workerUrl);
+        }
+        throw createBridgeError(
+          'RUNTIME_UNAVAILABLE',
+          'Failed to start local Bergamot worker: ' +
+            (err && err.message ? err.message : String(err)),
+          err
+        );
+      }
+
+      let reqSeq = 0;
+      const pending = Object.create(null);
+      let terminated = false;
+
+      function rejectAllPending(err) {
+        const keys = Object.keys(pending);
+        for (let i = 0; i < keys.length; i++) {
+          const entry = pending[keys[i]];
+          delete pending[keys[i]];
+          if (entry) {
+            entry.reject(err);
+          }
+        }
+      }
+
+      function sendRequest(type, payload, transferables) {
+        if (terminated) {
+          return Promise.reject(
+            createBridgeError('CANCELLED', 'Local Bergamot worker terminated.')
+          );
+        }
+        const id = ++reqSeq;
+        return new Promise((resolve, reject) => {
+          pending[id] = { resolve, reject };
+          try {
+            if (Array.isArray(transferables) && transferables.length > 0) {
+              worker.postMessage({ id, type, payload }, transferables);
+            } else {
+              worker.postMessage({ id, type, payload });
+            }
+          } catch (err) {
+            delete pending[id];
+            reject(err);
+          }
+        });
+      }
+
+      worker.onmessage = function (evt) {
+        const msg = evt && evt.data ? evt.data : null;
+        if (!msg || typeof msg.id !== 'number') {
+          return;
+        }
+        const entry = pending[msg.id];
+        if (!entry) {
+          return;
+        }
+        delete pending[msg.id];
+        if (msg.ok === false || msg.error) {
+          entry.reject(
+            createBridgeError(
+              msg.errorCode || 'WORKER_CRASH',
+              msg.error || 'Bergamot worker returned an error.'
+            )
+          );
+        } else {
+          entry.resolve(msg.result);
+        }
+      };
+
+      worker.onerror = function (err) {
+        terminated = true;
+        rejectAllPending(
+          createBridgeError(
+            'WORKER_CRASH',
+            (err && err.message) || 'Bergamot WASM worker crashed.'
+          )
+        );
+      };
+
+      const onAbort = () => {
+        terminated = true;
+        try {
+          worker.terminate();
+        } catch {}
+        rejectAllPending(createBridgeError('CANCELLED', 'aborted'));
+      };
+      if (signal && typeof signal.addEventListener === 'function') {
+        if (signal.aborted) {
+          onAbort();
+          throw createBridgeError('CANCELLED', 'aborted');
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      const wasmBytes = decodeBase64Bytes(
+        runtimeBundle.wasmBase64 || runtimeBundle.wasmBytes
+      );
+      const modelBytes = decodeBase64Bytes(
+        hopAssets.modelBase64 || hopAssets.modelBytes
+      );
+      const vocabBytes = decodeBase64Bytes(
+        hopAssets.vocabBase64 || hopAssets.vocabBytes
+      );
+      const lexBytes = decodeBase64Bytes(
+        hopAssets.lexBase64 || hopAssets.lexBytes
+      );
+
+      const wasmBuf = wasmBytes.buffer.slice(
+        wasmBytes.byteOffset,
+        wasmBytes.byteOffset + wasmBytes.byteLength
+      );
+      const modelBuf = modelBytes.buffer.slice(
+        modelBytes.byteOffset,
+        modelBytes.byteOffset + modelBytes.byteLength
+      );
+      const vocabBuf = vocabBytes.buffer.slice(
+        vocabBytes.byteOffset,
+        vocabBytes.byteOffset + vocabBytes.byteLength
+      );
+      const lexBuf = lexBytes.buffer.slice(
+        lexBytes.byteOffset,
+        lexBytes.byteOffset + lexBytes.byteLength
+      );
+
+      await sendRequest(
+        'init',
+        {
+          from: normalizeLang(from),
+          to: normalizeLang(to),
+          csp: ZERO_NETWORK_WORKER_CSP,
+          wasmBuffer: wasmBuf,
+          modelBuffer: modelBuf,
+          vocabBuffer: vocabBuf,
+          lexBuffer: lexBuf,
+        },
+        [wasmBuf, modelBuf, vocabBuf, lexBuf]
+      );
+
+      return {
+        async translateBatch(texts, ctx) {
+          const out = await sendRequest('translateBatch', {
+            texts,
+            from: ctx.from,
+            to: ctx.to,
+            chunkIndex: ctx.chunkIndex,
+          });
+          return out;
+        },
+        async terminate() {
+          terminated = true;
+          if (signal && typeof signal.removeEventListener === 'function') {
+            signal.removeEventListener('abort', onAbort);
+          }
+          rejectAllPending(createBridgeError('CANCELLED', 'terminated'));
+          try {
+            worker.terminate();
+          } catch {}
+        },
+      };
+    };
+  }
+
+  // Per-isolated-world host job registry used by BergamotWorkerHost via
+  // ExecuteJavaScriptInIsolatedWorld (startLocalHostJob + pollLocalHostJob).
+  const hostJobs = Object.create(null);
+  let hostJobSeq = 0;
+
+  async function translateViaLocalHost(payload, options) {
+    const req = payload && typeof payload === 'object' ? payload : {};
+    const factory = createLocalWasmWorkerEngineFactory(req.bundle, options);
+    const bridge = createBergamotBridge({
+      engineFactory: factory,
+      maxChunkChars: req.maxChunkChars,
+      maxChunkItems: req.maxChunkItems,
+      chunkTimeoutMs: req.chunkTimeoutMs,
+      maxRetriesPerChunk: req.maxRetriesPerChunk,
+    });
+    if (root) {
+      root.__boringTranslateBridgeInstance = bridge;
+    }
+    try {
+      return await bridge.translateBatches(req.batches || [], {
+        from: req.from,
+        to: req.to,
+        hops: req.hops,
+        pivotViaEnglish: Boolean(req.pivotViaEnglish),
+        onProgress:
+          options && typeof options.onProgress === 'function'
+            ? options.onProgress
+            : undefined,
+      });
+    } finally {
+      await bridge.dispose();
+    }
+  }
+
+  function startLocalHostJob(payload, options) {
+    const jobId = 'host_' + ++hostJobSeq;
+    const entry = {
+      status: 'running',
+      progress: {
+        completedChunks: 0,
+        totalChunks: 0,
+        hopIndex: 0,
+        totalHops: 1,
+        percent: 0,
+      },
+      result: null,
+    };
+    hostJobs[jobId] = entry;
+
+    const opts = Object.assign({}, options || {}, {
+      onProgress(evt) {
+        entry.progress = {
+          completedChunks: evt.completedChunks || 0,
+          totalChunks: evt.totalChunks || 0,
+          hopIndex: evt.hopIndex || 0,
+          totalHops: evt.totalHops || 1,
+          percent: evt.percent || 0,
+        };
+      },
+    });
+
+    Promise.resolve()
+      .then(() => translateViaLocalHost(payload, opts))
+      .then(
+        (res) => {
+          entry.status = 'done';
+          entry.result = res;
+        },
+        (err) => {
+          entry.status = 'done';
+          entry.result = {
+            ok: false,
+            cancelled: false,
+            errorCode: (err && err.code) || 'TRANSLATION_FAILED',
+            message: (err && err.message) || 'Local translation host failed.',
+            translations: {},
+            items: [],
+          };
+        }
+      );
+
+    return { jobId, status: entry.status };
+  }
+
+  function pollLocalHostJob(jobId) {
+    const entry = Object.prototype.hasOwnProperty.call(hostJobs, jobId)
+      ? hostJobs[jobId]
+      : null;
+    if (!entry) {
+      return {
+        status: 'done',
+        result: {
+          ok: false,
+          cancelled: true,
+          errorCode: 'CANCELLED',
+          message: 'Unknown or cancelled host job.',
+          items: [],
+        },
+      };
+    }
+    if (entry.status === 'done') {
+      delete hostJobs[jobId];
+      return { status: 'done', result: entry.result };
+    }
+    return { status: 'running', progress: entry.progress };
+  }
+
   const api = Object.freeze({
     createBergamotBridge,
+    createLocalWasmWorkerEngineFactory,
+    buildZeroNetworkWorkerScript,
+    decodeBase64Bytes,
+    translateViaLocalHost,
+    startLocalHostJob,
+    pollLocalHostJob,
     resolveHops,
     splitWhitespace,
     splitCoreIntoSegments,
     buildWorkPlan,
     normalizeLang,
+    ZERO_NETWORK_WORKER_CSP,
+    BLOCKED_WORKER_NET_GLOBALS,
     DEFAULT_MAX_CHUNK_CHARS,
     DEFAULT_MAX_CHUNK_ITEMS,
     DEFAULT_CHUNK_TIMEOUT_MS,

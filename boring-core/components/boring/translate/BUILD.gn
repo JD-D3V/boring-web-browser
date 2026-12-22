@@ -18,9 +18,9 @@ action("scripts") {
 }
 
 # Pure offline language detection, verified language-pair model registry,
-# local disk store, and Translate UI bar state machine. Kept free of
-# content/ WebContents dependencies so standalone C++20 probes compile the
-# exact production sources directly.
+# baked-in offline pack catalog snapshot, local disk store, and Translate UI
+# bar state machine. Kept free of content/ WebContents dependencies so
+# standalone C++20 probes compile the exact production sources directly.
 source_set("translate_core") {
   sources = [
     "language_detector.cc",
@@ -29,6 +29,7 @@ source_set("translate_core") {
     "model_registry.h",
     "model_store.cc",
     "model_store.h",
+    "pack_catalog_data.h",
     "translate_bar_state.cc",
     "translate_bar_state.h",
   ]
@@ -39,7 +40,8 @@ source_set("translate_core") {
 }
 
 # Private on-device page translation runtime (TabHelper + isolated-world DOM
-# bridge + core offline engine). Zero automatic network requests.
+# bridge + core offline engine). Zero automatic network requests and zero
+# SimpleURLLoader / URLLoaderFactory references.
 source_set("translate") {
   sources = [
     "translate_tab_helper.cc",
@@ -51,6 +53,53 @@ source_set("translate") {
     "//base",
     "//content/public/browser",
     "//content/public/common",
+    "//url",
+  ]
+}
+
+# Strictly opt-in ECDSA P-256 signed pack downloader (Bergamot translation
+# models + Hunspell .bdic spellcheck dictionaries). Separated from
+# translate_core and translate_tab_helper so startup and page-load paths stay
+# strictly free of network loader dependencies.
+source_set("translate_packs") {
+  sources = [
+    "pack_downloader.cc",
+    "pack_downloader.h",
+    "spellcheck_pack_installer.cc",
+    "spellcheck_pack_installer.h",
+  ]
+  public_deps = [ ":translate_core" ]
+  deps = [
+    "//base",
+    "//components/prefs",
+    "//components/spellcheck/browser",
+    "//components/spellcheck/common",
+    "//crypto",
+    "//net",
+    "//net/traffic_annotation",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+    "//third_party/hunspell",
+    "//url",
+  ]
+}
+
+# Local Bergamot WASM Worker host and per-BrowserContext runtime binder wiring
+# PackDownloader and BergamotWorkerHost onto TranslateTabHelper.
+source_set("translate_runtime") {
+  sources = [
+    "bergamot_worker_host.cc",
+    "bergamot_worker_host.h",
+  ]
+  public_deps = [
+    ":translate",
+    ":translate_packs",
+  ]
+  deps = [
+    ":scripts",
+    "//base",
+    "//content/public/browser",
+    "//services/network/public/cpp",
     "//url",
   ]
 }
