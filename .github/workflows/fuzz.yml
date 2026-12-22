@@ -1,0 +1,108 @@
+# Continuous bounded fuzzing for Boring Browser's security-critical parsers,
+# Go sync server, and Rust adblock/scamlist FFI boundary.
+#
+# Runs weekly, on manual dispatch, and on pull requests touching parser,
+# Rust FFI, or sync-server code so tests.yml stays fast on every push.
+
+name: fuzz
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      cpp_fuzz_seconds:
+        description: "Bounded libFuzzer duration per C++ parser target (seconds)"
+        required: false
+        type: string
+        default: "30"
+      go_fuzz_seconds:
+        description: "Bounded Go fuzz duration per target (seconds)"
+        required: false
+        type: string
+        default: "15"
+  pull_request:
+    paths:
+      - "boring-core/components/boring/downloads/**"
+      - "boring-core/components/boring/folder_copy/**"
+      - "boring-core/components/boring/adblock/startup_cache.*"
+      - "boring-core/components/boring/translate/model_registry.*"
+      - "boring-core/components/boring/translate/language_detector.*"
+      - "boring-core/components/boring/session_guard/session_snapshot.*"
+      - "boring-core/tools/fuzz/**"
+      - "boring-core/rust/**"
+      - "sync-server/**"
+      - ".github/workflows/fuzz.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  cpp-libfuzzer:
+    name: C++ Parsers (libFuzzer + ASan + UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      INPUT_CPP_SECONDS: ${{ inputs.cpp_fuzz_seconds }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Ensure clang and OpenSSL development headers are installed
+        run: |
+          if ! command -v clang++ >/dev/null 2>&1 || [ ! -f /usr/include/openssl/evp.h ]; then
+            sudo apt-get update
+            sudo apt-get install -y clang libssl-dev
+          fi
+          clang++ --version
+      - name: Run bounded libFuzzer targets
+        run: |
+          secs="${INPUT_CPP_SECONDS:-30}"
+          if ! printf '%s' "$secs" | grep -Eq '^[1-9][0-9]{0,2}$'; then
+            echo "Invalid cpp_fuzz_seconds: $secs" >&2
+            exit 2
+          fi
+          python3 boring-core/tools/fuzz/run_fuzz.py \
+            --mode libfuzzer \
+            --max-total-time "$secs" \
+            --max-len 65536
+
+  go-fuzz:
+    name: Go Sync Server (go test -fuzz)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      INPUT_GO_SECONDS: ${{ inputs.go_fuzz_seconds }}
+    defaults:
+      run:
+        working-directory: sync-server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sync-server/go.mod
+          cache-dependency-path: sync-server/go.sum
+      - name: Run bounded Go fuzz targets
+        run: |
+          secs="${INPUT_GO_SECONDS:-15}"
+          if ! printf '%s' "$secs" | grep -Eq '^[1-9][0-9]{0,2}$'; then
+            echo "Invalid go_fuzz_seconds: $secs" >&2
+            exit 2
+          fi
+          go test -fuzz=^FuzzParseBearerToken$ -fuzztime="${secs}s" ./server
+          go test -fuzz=^FuzzHandleCommandProtobuf$ -fuzztime="${secs}s" ./server
+          go test -fuzz=^FuzzChainIDValidation$ -fuzztime="${secs}s" ./server
+          go test -fuzz=^FuzzStorePutGetApply$ -fuzztime="${secs}s" ./store
+
+  rust-ffi-fuzz:
+    name: Rust Adblock FFI (ffi_fuzz_smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: boring-core/rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Rust FFI adversarial fuzz smoke suite
+        run: cargo test --locked --test ffi_fuzz_smoke

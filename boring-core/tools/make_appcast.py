@@ -49,10 +49,18 @@ KEY_FILE_ENV = "BORING_UPDATE_KEY_FILE"
 # The one address the browser reads, compiled into browser_updater.cc.
 FEED_URL = "https://jd-d3v.github.io/boring-web-browser/appcast.xml"
 
+BORING_NS = "https://jd-d3v.github.io/boring-web-browser/ns/appcast"
+SUPPORTED_ARCHES = ("x64", "arm64")
+OS_BY_ARCH: dict[str | None, str] = {
+    None: "windows",
+    "x64": "windows-x64",
+    "arm64": "windows-arm64",
+}
+
 CONFIG_ERROR = 2
 
 TEMPLATE = """<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:boring="https://jd-d3v.github.io/boring-web-browser/ns/appcast">
   <channel>
     <title>{name} updates</title>
     <link>{feed_url}</link>
@@ -65,7 +73,8 @@ TEMPLATE = """<?xml version="1.0" encoding="utf-8"?>
       <enclosure url="{base_url}/{filename}"
                  sparkle:version="{build_version}"
                  sparkle:shortVersionString="{build_version}"
-                 sparkle:os="windows"{extra}
+                 sparkle:os="{os_attr}"
+                 boring:sha256="{sha256}"{extra}
                  length="{size}"
                  type="application/octet-stream" />
     </item>
@@ -157,6 +166,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="sparkle:installerArguments, for the local update test only",
     )
+    ap.add_argument(
+        "--arch",
+        choices=SUPPORTED_ARCHES,
+        default=None,
+        help="target Windows architecture (x64 -> windows-x64, arm64 -> windows-arm64; omitted -> windows)",
+    )
     return ap
 
 
@@ -244,6 +259,18 @@ def verify_signature(tool: str, public_key: str, signature: str, path: str) -> N
         )
 
 
+def os_for_arch(arch: str | None) -> str:
+    """Return the sparkle:os attribute value for arch (or generic 'windows')."""
+    if arch is None:
+        return OS_BY_ARCH[None]
+    cleaned = arch.strip().lower()
+    if cleaned not in SUPPORTED_ARCHES:
+        raise ValueError(
+            f"unsupported arch {arch!r}; expected one of {', '.join(SUPPORTED_ARCHES)}"
+        )
+    return OS_BY_ARCH[cleaned]
+
+
 def render_feed(
     *,
     installer: str,
@@ -254,10 +281,14 @@ def render_feed(
     ed_signature: str | None = None,
     notes: str = DEFAULT_NOTES,
     installer_arguments: str | None = None,
+    arch: str | None = None,
+    sha256: str | None = None,
     now: datetime.datetime | None = None,
 ) -> str:
     """The appcast XML for one installer."""
     build_version = version if release is None else f"{version}.{release}"
+    os_attr = os_for_arch(arch)
+    digest = (sha256 if sha256 is not None else sha256_of(installer)).strip().lower()
     extra = ""
     if ed_signature:
         extra += "\n                 sparkle:edSignature=" + quoteattr(ed_signature)
@@ -272,6 +303,8 @@ def render_feed(
         feed_url=escape(feed_url),
         version=escape(version),
         build_version=escape(build_version),
+        os_attr=escape(os_attr),
+        sha256=escape(digest),
         filename=escape(os.path.basename(installer)),
         size=os.path.getsize(installer),
         extra=extra,
@@ -334,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
         print(str(error), file=sys.stderr)
         return CONFIG_ERROR
 
+    installer_sha256 = sha256_of(args.installer)
     xml = render_feed(
         installer=args.installer,
         version=args.version,
@@ -343,6 +377,8 @@ def main(argv: list[str] | None = None) -> int:
         ed_signature=signature,
         notes=args.notes,
         installer_arguments=args.installer_arguments,
+        arch=args.arch,
+        sha256=installer_sha256,
     )
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
@@ -351,7 +387,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print("wrote", args.out)
     print("installer size:", os.path.getsize(args.installer))
-    print("sha256:", sha256_of(args.installer))
+    print("sha256:", installer_sha256)
     if not signature:
         # WinSparkle authenticates an update by the EdDSA signature on
         # the enclosure, not by the installer's Authenticode signature.

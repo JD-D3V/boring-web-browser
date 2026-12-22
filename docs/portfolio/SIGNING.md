@@ -29,23 +29,36 @@ both the portable zip and the installer ship signed binaries:
      `BORING_SIGN_DMDF`, automatically selecting
      `http://timestamp.acs.microsoft.com`).
 3. **Two-pass signing hooks in `.github/workflows/release.yml`:**
-   - **Pass 1 (before packaging):** signs our own compiled binaries
-     (`chrome.exe`, `chrome.dll`, `chrome_elf.dll`, `boring_adblock.dll`,
-     `setup.exe`, and any optional built helper binaries such as
-     `chrome_proxy.exe`, `chrome_pwa_launcher.exe`, `chrome_wer.dll`,
-     `chromedriver.exe`, `notification_helper.exe`, `elevation_service.exe`,
-     `elevated_tracing_service.exe`, `libEGL.dll`, `libGLESv2.dll`,
-     `vk_swiftshader.dll`, `vulkan-1.dll`). Third-party Microsoft and vendor
-     redistributables are skipped so their original publisher signatures are
-     preserved.
-   - **Repack & package:** rebuilds `mini_installer` around the signed inner
-     binaries and runs `package.py` so both the installer payload and the
-     portable zip contain signed executables.
-   - **Pass 2 (after packaging, before checksums and appcast):** signs the
-     outer `BoringBrowser_<version>_installer_x64.exe`, runs
-     `sign_windows.py --verify`, and only then writes `SHA256SUMS.txt`
-     (`rename_release.py`) and the Ed25519-signed `appcast.xml`
-     (`make_appcast.py`) over the final signed bytes.
+   - Supports two mutually exclusive opt-in backends (unsigned builds remain the
+     default whenever neither backend is configured):
+     - **SignPath.io remote two-pass flow** (gated strictly on both
+       `vars.SIGNPATH_ORGANIZATION_ID != ''` and `secrets.SIGNPATH_API_TOKEN != ''`):
+       - **Pass 1 (before packaging):** zips the manifest-listed inner binaries
+         (`chrome.exe`, `chrome.dll`, `chrome_elf.dll`, `boring_adblock.dll`,
+         `setup.exe`, and any optional built helper binaries) into
+         `inner-unsigned.zip`, uploads the workflow artifact, submits it via
+         pinned `signpath/github-action-submit-signing-request`
+         (`artifact-configuration-slug: boring-inner-binaries`,
+         `signing-policy-slug: release-signing`, `wait-for-completion: true`),
+         extracts only manifest-listed basenames back into `%OUT%`, and runs
+         `sign_windows.py --verify --from-manifest`.
+       - **Repack & package:** rebuilds `mini_installer` around the signed inner
+         binaries and runs `package.py --cpu-arch <64bit|arm>` so both the
+         installer payload and the portable zip contain signed executables.
+       - **Pass 2 (after packaging, before checksums and appcast):** submits the
+         outer installer (`artifact-configuration-slug: boring-installer`,
+         `signing-policy-slug: release-signing`, `wait-for-completion: true`),
+         replaces `PKG_INSTALLER` with the signed output, and verifies the chain
+         with `sign_windows.py --verify`.
+     - **Local certificate thumbprint path** (`BORING_SIGN_THUMBPRINT`): runs
+       `sign_windows.py` directly across the exact same Pass 1 -> repack ->
+       package -> Pass 2 -> verify sequence.
+   - Third-party Microsoft and vendor redistributables are skipped in both
+     backends so their original publisher signatures are preserved.
+   - Only after Pass 2 verification succeeds do `rename_release.py`
+     (`SHA256SUMS.txt`), `check_package.py`, `make_appcast.py` (Ed25519 +
+     `boring:sha256` over the final signed bytes), and
+     `actions/attest-build-provenance` run.
 4. **Package verification (`boring-core/tools/check_package.py`):** inspects
    `Get-AuthenticodeSignature` on shipped binaries and fails on any status other
    than `NotSigned` or `Valid` (`HashMismatch`, `NotTrusted`, and similar fail
@@ -72,35 +85,40 @@ managed in SignPath.io, without storing private keys on developer machines.
 - [x] **Security disclosure policy:** published at [SECURITY.md](../../SECURITY.md)
   with private GitHub Security Advisories enabled.
 - [x] **Two-pass binary signing order & verification tooling:** implemented in
-  `sign_windows.py`, `release.yml`, and `check_package.py`.
+  `sign_windows.py`, `release.yml`, `signpath-verify.yml`, and `check_package.py`.
+- [x] **Build provenance & CI traceability:** GitHub Actions SLSA build
+  provenance attestations (`actions/attest-build-provenance`, pinned by commit
+  SHA) are enabled in `release.yml` for finalized release artifacts and verified
+  independently on GitHub-hosted `windows-latest` runners via
+  `.github/workflows/signpath-verify.yml`.
+- [x] **SignPath two-pass signing workflow integration (opt-in, gated):**
+  `release.yml` wires pinned `signpath/github-action-submit-signing-request`
+  for Pass 1 (`boring-inner-binaries`) and Pass 2 (`boring-installer`) with
+  `signing-policy-slug: release-signing` and `wait-for-completion: true`,
+  strictly gated on `vars.SIGNPATH_ORGANIZATION_ID` and
+  `secrets.SIGNPATH_API_TOKEN` and mutually exclusive with
+  `BORING_SIGN_THUMBPRINT`. Unsigned and local-certificate release paths remain
+  unchanged until SignPath approves.
 
 ### Remaining items before applying to SignPath Foundation
 
-- [ ] **Build provenance & CI traceability:** enable GitHub Actions SLSA build
-  provenance attestations (`actions/attest-build-provenance`) on release
-  artifacts so each unsigned artifact bundle submitted for signing maps back to
-  a signed GitHub Actions run and commit SHA.
-- [ ] **Self-hosted runner review note:** Chromium builds exceed GitHub-hosted
-  runner disk and time limits, so `release.yml` runs on a dedicated self-hosted
-  Windows runner (`[self-hosted, windows, chromium-build]`). Before applying,
-  document runner isolation (dedicated build account, clean release checkout,
-  `joblock.py` single-owner leasing, pinned action SHAs, manual workflow
-  dispatch only) and confirm SignPath Foundation's requirements for self-hosted
-  Chromium builds vs. Artifact Configuration policies.
-- [ ] **SignPath signing workflow integration:** SignPath.io signs artifacts
-  remotely via `signpath/github-action-submit-signing-request` rather than
-  exposing a local certificate thumbprint to `signtool.exe`. Plan how Pass 1
-  inner binaries (or a staged inner-binary archive) and the Pass 2 outer
-  installer are submitted, approved, downloaded, verified, repacked, and hashed
-  before `rename_release.py` and `make_appcast.py` run.
+- [ ] **Self-hosted runner review confirmation:** Chromium builds exceed
+  GitHub-hosted runner disk and time limits, so `release.yml` runs on a
+  dedicated self-hosted Windows runner (`[self-hosted, windows, chromium-build]`).
+  Runner isolation controls already in place: manual `workflow_dispatch` only
+  (never triggered by PRs or forks), single-owner `joblock.py` + concurrency
+  group (`ung-build-tree`), commit-SHA-pinned signing and attestation actions,
+  draft-only release upload, and independent verification on GitHub-hosted
+  `windows-latest` via `signpath-verify.yml`. Confirm SignPath Foundation's
+  requirements for self-hosted Chromium builds vs. Artifact Configuration
+  policies during application review.
 - [ ] **Approver & MFA setup:** configure SignPath roles (Submitter = GitHub
   Actions CI, Approver = maintainer with hardware-key / TOTP MFA; add a trusted
   reviewer if SignPath requires two-person approval for the chosen policy).
 - [ ] **Publish the required Code Signing Policy section:** once accepted, add
-  SignPath Foundation's required attribution ("Free code signing provided by
-  SignPath.io, certificate by SignPath Foundation"), team role list, and link
-  to the privacy policy in `README.md` and `docs/download/privacy.html`. Do not
-  publish SignPath attribution before approval.
+  SignPath Foundation's required attribution, team role list, and link to the
+  privacy policy in `README.md` and `docs/download/privacy.html`. Do not
+  publish SignPath Foundation attribution before formal approval.
 - [ ] **Submit application:** apply at <https://signpath.org/> with links to
   this repository, `LICENSE`, `SECURITY.md`, `docs/download/privacy.html`, and
   this document.
@@ -112,7 +130,7 @@ delayed, two alternatives already fit `sign_windows.py`:
 
 | Option | Fits `sign_windows.py` | Trade-offs |
 | --- | --- | --- |
-| **SignPath Foundation** | Needs `signpath/github-action-submit-signing-request` step in `release.yml` | Free for qualifying OSS; no local private key; requires application review and explicit self-hosted runner approval. |
+| **SignPath Foundation** | Wired in `release.yml` (opt-in two-pass via pinned `signpath/github-action-submit-signing-request`) | Free for qualifying OSS; no local private key; requires application review and explicit self-hosted runner approval. |
 | **Microsoft Trusted Signing (Azure Artifact Signing)** | Already supported via `BORING_SIGN_DLIB` + `BORING_SIGN_DMDF` | Paid monthly service with identity verification; short-lived cloud certificates and strong SmartScreen integration; availability depends on Microsoft's regional/individual developer eligibility. |
 | **Commercial OV/EV token or cloud HSM (e.g. Certum OSS)** | Already supported via `BORING_SIGN_THUMBPRINT` | Annual fee; hardware token or cloud HSM stays under maintainer control; OV certificates still build SmartScreen reputation over initial downloads. |
 

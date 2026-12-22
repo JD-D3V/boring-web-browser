@@ -565,27 +565,48 @@ def rust_inputs_hash(rust_dir):
     return h.hexdigest()
 
 
-def rust_release_dir(rust_dir=None, env=None):
+WINSPARKLE_DLL_REL = os.path.join("update", "lib", "WinSparkle.dll")
+
+
+def winsparkle_dll_source(arch=build_config.DEFAULT_ARCH, winsparkle_dir=None):
+    """Resolve the staged WinSparkle.dll path for arch without cross-arch fallback."""
+    chosen = build_config.normalize_arch(arch)
+    base = WINSPARKLE if winsparkle_dir is None else winsparkle_dir
+    arch_specific = os.path.join(base, chosen, "WinSparkle.dll")
+    if chosen == "arm64":
+        return arch_specific
+    if os.path.isfile(arch_specific):
+        return arch_specific
+    return os.path.join(base, "WinSparkle.dll")
+
+
+def rust_release_dir(rust_dir=None, env=None, arch=build_config.DEFAULT_ARCH):
     """Release artifact directory for boring-core/rust, honoring CARGO_TARGET_DIR."""
+    chosen = build_config.normalize_arch(arch)
     rust = rust_dir or os.path.join(CORE, "rust")
     env_map = os.environ if env is None else env
     target_dir = (env_map.get("CARGO_TARGET_DIR") or "").strip()
     if target_dir:
         if not os.path.isabs(target_dir):
             target_dir = os.path.join(rust, target_dir)
-        return os.path.join(target_dir, "release")
-    return os.path.join(rust, "target", "release")
+        base = target_dir
+    else:
+        base = os.path.join(rust, "target")
+    if chosen == "arm64":
+        return os.path.join(base, build_config.rust_target_for_arch(chosen), "release")
+    return os.path.join(base, "release")
 
 
-def build_rust(src, force=False, rust_dir=None):
+def build_rust(src, force=False, rust_dir=None, arch=build_config.DEFAULT_ARCH):
     """Build the Rust adblock library unless its inputs and outputs are unchanged.
 
     Returns True when cargo ran, False when skipped or no Cargo.toml exists.
     """
+    chosen = build_config.normalize_arch(arch)
     rust = rust_dir or os.path.join(CORE, "rust")
     if not os.path.exists(os.path.join(rust, "Cargo.toml")):
         return False
-    release_dir = rust_release_dir(rust)
+    release_dir = rust_release_dir(rust, arch=chosen)
     stamp_path = os.path.join(release_dir, RUST_HASH_STAMP)
     expected_outputs = [
         os.path.join(release_dir, os.path.basename(rel)) for rel in RUST_ARTIFACTS
@@ -600,7 +621,10 @@ def build_rust(src, force=False, rust_dir=None):
             if f.read().strip() == digest:
                 print("cargo build skipped (rust inputs unchanged)")
                 return False
-    r = subprocess.run(["cargo", "build", "--release"], cwd=rust)
+    cmd = ["cargo", "build", "--release"]
+    if chosen == "arm64":
+        cmd.extend(["--target", build_config.rust_target_for_arch(chosen)])
+    r = subprocess.run(cmd, cwd=rust)
     if r.returncode != 0:
         sys.exit(1)
     os.makedirs(release_dir, exist_ok=True)
@@ -663,6 +687,12 @@ def main():
         help="subdirectory of patches/ holding rebased copies, e.g. 153",
     )
     ap.add_argument(
+        "--arch",
+        choices=build_config.SUPPORTED_ARCHES,
+        default=build_config.DEFAULT_ARCH,
+        help="target Windows architecture (default: x64)",
+    )
+    ap.add_argument(
         "--no-patches",
         action="store_true",
         help="copy our files into the tree but apply no patches and do "
@@ -670,6 +700,7 @@ def main():
         "place before it can tell where a patch really lands.",
     )
     args = ap.parse_args()
+    arch = build_config.normalize_arch(args.arch)
 
     if args.patch_set and not os.path.isdir(
         os.path.join(CORE, "patches", args.patch_set)
@@ -693,21 +724,25 @@ def main():
 
     try:
         if not args.no_rust:
-            build_rust(args.src, force=args.force_rust)
+            build_rust(args.src, force=args.force_rust, arch=arch)
         boring_dst = os.path.join(args.src, "components", "boring")
         sync_tree(
             os.path.join(CORE, "components", "boring"),
             boring_dst,
             keep=GENERATED,
         )
-        rust_out = rust_release_dir()
+        rust_out = rust_release_dir(arch=arch)
         for rel, source in GENERATED.items():
             if rel in RUST_GENERATED:
                 source = os.path.join(rust_out, os.path.basename(rel))
+            elif rel == WINSPARKLE_DLL_REL:
+                source = winsparkle_dll_source(arch)
             if not os.path.exists(source):
                 if rel in RUST_GENERATED:
                     continue
-                sys.exit(f"missing {source}; run tools/get_winsparkle.py first")
+                sys.exit(
+                    f"missing {source}; run tools/get_winsparkle.py --arch {arch} first"
+                )
             d = os.path.join(boring_dst, rel)
             os.makedirs(os.path.dirname(d), exist_ok=True)
             with open(source, "rb") as f:

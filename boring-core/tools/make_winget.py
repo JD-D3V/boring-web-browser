@@ -47,6 +47,13 @@ SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 INSTALLER_RE = re.compile(
     rf"^{re.escape(ID)}_(\d+\.\d+\.\d+\.\d+\.\d+)_installer_x64\.exe$"
 )
+ARM64_INSTALLER_RE = re.compile(
+    rf"^{re.escape(ID)}_(\d+\.\d+\.\d+\.\d+\.\d+)_installer_arm64\.exe$"
+)
+ARM64_BLOCK_RE = re.compile(
+    r"^- Architecture:\s*arm64\r?\n(?:[ \t]+.*\r?\n)*",
+    re.M,
+)
 
 
 def fail(message: object) -> int:
@@ -199,6 +206,37 @@ def checked_sha256(installer: Path) -> str:
     return sha
 
 
+def checked_arm64_sha256(installer: Path, expected_version: str) -> str:
+    """Validate an ARM64 installer filename/version and return its upper SHA-256."""
+    if not installer.is_file():
+        raise ValueError(f"no ARM64 installer at {installer}")
+    match = ARM64_INSTALLER_RE.fullmatch(installer.name)
+    if not match:
+        raise ValueError(
+            f"ARM64 installer {installer.name!r} must match "
+            f"{ID}_<version>_installer_arm64.exe"
+        )
+    found_version = match.group(1)
+    if found_version != expected_version:
+        raise ValueError(
+            f"ARM64 installer version {found_version} does not match {expected_version}"
+        )
+    sha = sha256_of_file(installer).upper()
+    sums = installer.parent / "SHA256SUMS.txt"
+    if sums.is_file():
+        listed = [
+            line.split()[0].upper()
+            for line in sums.read_text(encoding="utf-8").splitlines()
+            if line.split()[1:]
+            and Path(line.split()[-1].lstrip("*")).name == installer.name
+        ]
+        if listed and listed != [sha]:
+            raise ValueError(
+                f"SHA256SUMS.txt says {listed} for {installer.name}, the file is {sha}"
+            )
+    return sha
+
+
 def newest_manifest_dir(package_dir: Path) -> Path:
     folders = [
         p for p in package_dir.iterdir() if p.is_dir() and VERSION_RE.fullmatch(p.name)
@@ -208,15 +246,31 @@ def newest_manifest_dir(package_dir: Path) -> Path:
     return max(folders, key=lambda p: version_key(p.name))
 
 
+def _insert_arm64_installer_block(text: str, version: str, arm64_sha: str) -> str:
+    arm64_url = f"{RELEASES}/download/v{version}/{ID}_{version}_installer_arm64.exe"
+    block = (
+        "- Architecture: arm64\n"
+        f"  InstallerUrl: {arm64_url}\n"
+        f"  InstallerSha256: {arm64_sha}\n"
+    )
+    anchor = re.compile(r"^ManifestType:", re.M)
+    if len(anchor.findall(text)) != 1:
+        raise ValueError("expected one ManifestType: line in installer manifest")
+    return anchor.sub(lambda m: f"{block}{m.group(0)}", text)
+
+
 def fill(
     template_dir: Path,
     out_dir: Path,
     version: str,
     sha: str,
     release_date: str | None,
+    *,
+    arm64_sha: str | None = None,
 ) -> None:
     version = validate_version(version)
     sha = validate_sha256(sha)
+    validated_arm64 = validate_sha256(arm64_sha) if arm64_sha is not None else None
     chromium = version.rsplit(".", 1)[0]
     url = f"{RELEASES}/download/v{version}/{ID}_{version}_installer_x64.exe"
     same_version = template_dir.resolve() == out_dir.resolve()
@@ -226,6 +280,9 @@ def fill(
         text = (template_dir / name).read_text(encoding="utf-8")
         text = set_field(text, "PackageVersion", version)
         if suffix == ".installer":
+            # Normalize out any pre-existing arm64 installer entry so x64 field
+            # replacement stays deterministic and idempotent.
+            text = ARM64_BLOCK_RE.sub("", text)
             text = set_field(text, "InstallerUrl", url)
             text = set_field(text, "InstallerSha256", sha)
             text = set_field(text, "DisplayVersion", chromium)
@@ -235,6 +292,8 @@ def fill(
                 )
             elif not same_version:
                 text = drop_field(text, "ReleaseDate")
+            if validated_arm64 is not None:
+                text = _insert_arm64_installer_block(text, version, validated_arm64)
         if suffix == ".locale.en-US":
             text = set_field(text, "ReleaseNotesUrl", f"{RELEASES}/tag/v{version}")
         texts[name] = text
@@ -300,6 +359,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--sha256",
         help="explicit 64-hex installer SHA-256 (requires --version or --from-repo)",
     )
+    parser.add_argument(
+        "--arm64-installer",
+        type=Path,
+        default=None,
+        help="optional ARM64 installer .exe to emit a second Architecture: arm64 entry",
+    )
+    parser.add_argument(
+        "--arm64-sha256",
+        default=None,
+        help="optional explicit 64-hex SHA-256 for the Architecture: arm64 installer entry",
+    )
     parser.add_argument("--manifests", type=Path, default=MANIFESTS)
     parser.add_argument("--template", type=Path, help="version folder to copy from")
     parser.add_argument(
@@ -320,21 +390,40 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def resolve_arm64_sha256(args: argparse.Namespace, expected_version: str) -> str | None:
+    file_sha: str | None = None
+    explicit_sha: str | None = None
+    if args.arm64_installer is not None:
+        file_sha = checked_arm64_sha256(args.arm64_installer, expected_version)
+    if args.arm64_sha256 is not None:
+        explicit_sha = validate_sha256(args.arm64_sha256)
+    if file_sha is not None and explicit_sha is not None and file_sha != explicit_sha:
+        raise ValueError(
+            f"--arm64-sha256 ({explicit_sha}) disagrees with "
+            f"--arm64-installer ({file_sha})"
+        )
+    return file_sha or explicit_sha
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.release_date:
             datetime.date.fromisoformat(args.release_date)
         version, sha = resolve_inputs(args)
+        arm64_sha = resolve_arm64_sha256(args, version)
         package = args.manifests / PACKAGE_DIR
         out_dir = package / version
         template = args.template
         if template is None:
             template = out_dir if out_dir.is_dir() else newest_manifest_dir(package)
-        fill(template, out_dir, version, sha, args.release_date)
+        fill(template, out_dir, version, sha, args.release_date, arm64_sha=arm64_sha)
     except (OSError, ValueError, RuntimeError) as error:
         return fail(error)
-    print(f"{out_dir}\n  version {version}\n  sha256  {sha}")
+    summary = f"{out_dir}\n  version {version}\n  sha256  {sha}"
+    if arm64_sha is not None:
+        summary += f"\n  arm64   {arm64_sha}"
+    print(summary)
     return 0
 
 

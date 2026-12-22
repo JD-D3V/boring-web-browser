@@ -9,9 +9,9 @@
 # kBoringRelease from boring_release.h), and each can be overridden via
 # workflow_dispatch inputs. A version is <chromium>.<kBoringRelease> (with an
 # optional suffix such as -beta), naming the downloads
-# (BoringBrowser_<chromium>.<kBoringRelease>_installer_x64.exe) and giving the
-# updater its compared version. The release number is typed in too, and the
-# draft is titled "Boring Browser <release_number> (<version>)".
+# (BoringBrowser_<chromium>.<kBoringRelease>_installer_<arch>.exe) and giving
+# the updater its compared version. The release number is typed in too, and
+# the draft is titled "Boring Browser <release_number> (<version>)".
 #
 # By default this job does not run the patch step on the build tree: apply.py
 # then only copies boring-core's own files in, and never applies or rewinds a
@@ -33,9 +33,14 @@
 #   - claim a version the binary does not carry (chrome.exe's own
 #     version metadata has to agree with the version asked for).
 #
-# Signing is wired in but optional. With no certificate configured the
-# job still produces a draft, and says UNSIGNED in the log and in the
-# release notes. See docs/release/SIGNING.md.
+# Signing is wired in but optional. Two mutually exclusive backends are
+# supported:
+#   - SignPath.io (opt-in when vars.SIGNPATH_ORGANIZATION_ID and
+#     secrets.SIGNPATH_API_TOKEN are both configured), running a two-pass
+#     remote signing flow (inner binaries -> repack -> outer installer).
+#   - Local Windows certificate store thumbprint (BORING_SIGN_THUMBPRINT).
+# With neither configured the job still produces a draft, and says UNSIGNED
+# in the log and in the release notes. See docs/portfolio/SIGNING.md.
 
 name: release
 
@@ -50,6 +55,14 @@ on:
         description: "Release number for the title, for example 5 (Boring Browser 5)"
         required: true
         type: string
+      arch:
+        description: "Target Windows architecture (x64 or arm64)"
+        required: false
+        type: choice
+        default: x64
+        options:
+          - x64
+          - arm64
       build_tree:
         description: "Optional build tree root override (defaults to # tree in boring-core/UPSTREAM_VERSION)"
         required: false
@@ -93,21 +106,27 @@ jobs:
       LOCK: ${{ github.workspace }}\boring-core\tools\joblock.py
       SIGN: ${{ github.workspace }}\boring-core\tools\sign_windows.py
       SIGN_LIST: E:\tmp\boring-sign-list.txt
+      SIGNPATH_WORK: E:\tmp\boring-signpath-${{ github.run_id }}-${{ github.run_attempt }}
       # One token for the whole job, so its steps hand the claim on to
       # each other and nothing else gets in between them.
       LOCK_OWNER: gh-release-${{ github.run_id }}-${{ github.run_attempt }}
-      # sign_windows.py reads these. Empty when JD has not set them up,
-      # which is what the "if" on every signing step looks at.
+      # Local certificate signing credentials for sign_windows.py. Empty when
+      # not configured. Mutually exclusive with SignPath below.
       BORING_SIGN_THUMBPRINT: ${{ secrets.BORING_SIGN_THUMBPRINT }}
       BORING_SIGN_STORE: ${{ secrets.BORING_SIGN_STORE }}
       BORING_SIGN_MACHINE_STORE: ${{ secrets.BORING_SIGN_MACHINE_STORE }}
       BORING_SIGN_TIMESTAMP_URL: ${{ secrets.BORING_SIGN_TIMESTAMP_URL }}
+      # Opt-in SignPath.io credentials. Both SIGNPATH_ORGANIZATION_ID and
+      # SIGNPATH_API_TOKEN must be non-empty to enable the SignPath two-pass
+      # signing path.
+      SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
       # Path to the update key file on this runner, read by
       # make_appcast.py from the environment so it never reaches a
       # command line or the log.
       BORING_UPDATE_KEY_FILE: ${{ secrets.BORING_UPDATE_KEY_FILE }}
-      # The one address every installed copy reads. Compiled into
-      # browser_updater.cc; it never mentions a version.
+      # Default x64 feed address (overridden to appcast-arm64.xml for arm64).
       FEED_URL: https://jd-d3v.github.io/boring-web-browser/appcast.xml
     steps:
       - name: Check out our files
@@ -120,6 +139,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_BUILD_TREE: ${{ inputs.build_tree }}
           INPUT_PATCH_SET: ${{ inputs.patch_set }}
+          INPUT_ARCH: ${{ inputs.arch }}
         run: |
           $argsList = @(
             'boring-core\tools\build_config.py',
@@ -130,8 +150,23 @@ jobs:
           if ($env:INPUT_VERSION) { $argsList += @('--version', $env:INPUT_VERSION) }
           if ($env:INPUT_BUILD_TREE) { $argsList += @('--build-tree', $env:INPUT_BUILD_TREE) }
           if ($env:INPUT_PATCH_SET) { $argsList += @('--patch-set', $env:INPUT_PATCH_SET) }
+          if ($env:INPUT_ARCH) { $argsList += @('--arch', $env:INPUT_ARCH) }
           python @argsList
           if ($LASTEXITCODE -ne 0) { throw "build_config.py failed" }
+
+          $resolvedArch = if ($env:INPUT_ARCH) { $env:INPUT_ARCH.Trim().ToLowerInvariant() } else { 'x64' }
+          if ($resolvedArch -eq 'arm64') {
+            $vcvars = 'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsamd64_arm64.bat'
+            $feedUrl = 'https://jd-d3v.github.io/boring-web-browser/appcast-arm64.xml'
+            $appcastName = 'appcast-arm64.xml'
+          } else {
+            $vcvars = 'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat'
+            $feedUrl = 'https://jd-d3v.github.io/boring-web-browser/appcast.xml'
+            $appcastName = 'appcast.xml'
+          }
+          "VCVARS_BAT=$vcvars" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+          "FEED_URL=$feedUrl" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+          "APPCAST_FILENAME=$appcastName" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
 
       - name: Check the version looks like one
         shell: pwsh
@@ -154,31 +189,51 @@ jobs:
           if (-not (Test-Path -LiteralPath $env:BORING_UPDATE_KEY_FILE -PathType Leaf)) {
             throw "the update key file named by BORING_UPDATE_KEY_FILE is not on this runner (is the drive plugged in?)"
           }
-          $tool = Join-Path $env:GITHUB_WORKSPACE 'boring-core\third_party\winsparkle\winsparkle-tool.exe'
-          if (-not (Test-Path -LiteralPath $tool)) {
-            python boring-core\tools\get_winsparkle.py
-            if ($LASTEXITCODE -ne 0) { throw "get_winsparkle.py failed" }
+          $wsRoot = Join-Path $env:GITHUB_WORKSPACE 'boring-core\third_party\winsparkle'
+          $tool = Join-Path $wsRoot 'winsparkle-tool.exe'
+          $archDll = Join-Path $wsRoot "$env:TARGET_CPU\WinSparkle.dll"
+          if (-not (Test-Path -LiteralPath $tool) -or -not (Test-Path -LiteralPath $archDll)) {
+            python boring-core\tools\get_winsparkle.py --arch $env:TARGET_CPU
+            if ($LASTEXITCODE -ne 0) { throw "get_winsparkle.py failed for arch $env:TARGET_CPU" }
           }
-          Write-Host "update key file found"
+          Write-Host "update key file and WinSparkle ($env:TARGET_CPU) found"
 
       - name: Say whether this build will be signed
         shell: pwsh
         run: |
-          if ($env:BORING_SIGN_THUMBPRINT) {
+          $hasLocal = [bool]$env:BORING_SIGN_THUMBPRINT
+          $hasSignPathOrg = [bool]$env:SIGNPATH_ORGANIZATION_ID
+          $hasSignPathTok = [bool]$env:SIGNPATH_API_TOKEN
+          $hasSignPath = $hasSignPathOrg -and $hasSignPathTok
+
+          if ($hasLocal -and $hasSignPath) {
+            throw "Both BORING_SIGN_THUMBPRINT and SignPath (SIGNPATH_ORGANIZATION_ID + SIGNPATH_API_TOKEN) are set. Configure only one signing backend."
+          }
+          if ($hasSignPathOrg -xor $hasSignPathTok) {
+            Write-Host "::warning::Incomplete SignPath configuration (both SIGNPATH_ORGANIZATION_ID and SIGNPATH_API_TOKEN are required); SignPath signing will stay disabled."
+          }
+
+          if ($hasSignPath) {
+            "SIGN_MODE=signpath" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+            "SIGNED=yes" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+            Write-Host "Signing via SignPath.io two-pass workflow (boring-inner-binaries -> boring-installer)."
+          } elseif ($hasLocal) {
+            "SIGN_MODE=local" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
             "SIGNED=yes" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
             Write-Host "Signing with the certificate thumbprint in BORING_SIGN_THUMBPRINT."
           } else {
+            "SIGN_MODE=none" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
             "SIGNED=no" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
             Write-Host "############################################################"
             Write-Host "#  UNSIGNED BUILD. No signing certificate is configured.   #"
             Write-Host "#  Windows will say the publisher is unknown.              #"
-            Write-Host "#  See docs/release/SIGNING.md.                            #"
+            Write-Host "#  See docs/portfolio/SIGNING.md.                          #"
             Write-Host "############################################################"
           }
 
       - name: Take the build tree
         shell: cmd
-        run: python "%LOCK%" --claim --owner "%LOCK_OWNER%" --lease 43200 --wait 1800 --job "release.yml %VERSION%"
+        run: python "%LOCK%" --claim --owner "%LOCK_OWNER%" --lease 43200 --wait 1800 --job "release.yml %VERSION% (%TARGET_CPU%)"
 
       # --no-patches copies boring-core's own files in and stops before
       # the patches and the rebrand, so a tree prepared by hand is not
@@ -186,12 +241,12 @@ jobs:
       - name: Put boring-core into the build tree
         if: ${{ !inputs.apply_patches }}
         shell: cmd
-        run: python "%LOCK%" --owner "%LOCK_OWNER%" --job apply -- python boring-core\tools\apply.py --src "%UNG_SRC%" --patch-set "%PATCH_SET%" --no-patches
+        run: python "%LOCK%" --owner "%LOCK_OWNER%" --job apply -- python boring-core\tools\apply.py --src "%UNG_SRC%" --patch-set "%PATCH_SET%" --arch "%TARGET_CPU%" --no-patches
 
       - name: Put boring-core into the build tree and apply the patches
         if: ${{ inputs.apply_patches }}
         shell: cmd
-        run: python "%LOCK%" --owner "%LOCK_OWNER%" --job apply -- python boring-core\tools\apply.py --src "%UNG_SRC%" --patch-set "%PATCH_SET%"
+        run: python "%LOCK%" --owner "%LOCK_OWNER%" --job apply -- python boring-core\tools\apply.py --src "%UNG_SRC%" --patch-set "%PATCH_SET%" --arch "%TARGET_CPU%"
 
       - name: Refresh the filter lists
         shell: cmd
@@ -225,7 +280,7 @@ jobs:
       - name: Build
         shell: cmd
         run: |
-          call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          call "%VCVARS_BAT%" || exit /b 1
           set TMP=E:\tmp
           set TEMP=E:\tmp
           set DEPOT_TOOLS_WIN_TOOLCHAIN=0
@@ -234,6 +289,8 @@ jobs:
 
       - name: Check the build produced what it should have
         shell: pwsh
+        env:
+          INPUT_ALLOW_UNCHANGED: ${{ inputs.allow_unchanged_outputs }}
         run: |
           $started = [long]$env:BUILD_STARTED_TICKS
           $needed = @(
@@ -252,7 +309,7 @@ jobs:
           }
           if ($stale.Count -gt 0) {
             $list = $stale -join ', '
-            if ('${{ inputs.allow_unchanged_outputs }}' -eq 'true') {
+            if ($env:INPUT_ALLOW_UNCHANGED -eq 'true') {
               Write-Host "::warning::shipping files ninja did not relink: $list"
             } else {
               throw ("These are older than this build started, so they came " +
@@ -281,6 +338,7 @@ jobs:
           Write-Host "chrome/VERSION      $chromium"
           Write-Host "chrome.exe          $built"
           Write-Host "asked for           $env:VERSION"
+          Write-Host "target_cpu          $env:TARGET_CPU"
 
           if ($built -ne $chromium) {
             throw "chrome.exe is $built but the source says $chromium"
@@ -294,8 +352,9 @@ jobs:
           }
 
           $argsGn = Get-Content -LiteralPath (Join-Path $env:OUT 'args.gn') -Raw
-          if ($argsGn -notmatch 'target_cpu\s*=\s*"x64"') {
-            throw "this job only releases x64, but args.gn does not say x64"
+          $cpuPattern = 'target_cpu\s*=\s*"' + [regex]::Escape($env:TARGET_CPU) + '"'
+          if ($argsGn -notmatch $cpuPattern) {
+            throw "args.gn does not set target_cpu = `"$env:TARGET_CPU`""
           }
 
           # package.py builds its filenames out of these three, so we do
@@ -304,11 +363,14 @@ jobs:
           $packRev = (Get-Content -LiteralPath (Join-Path $env:UNG 'revision.txt') -Raw).Trim()
           $stem = "ungoogled-chromium_$chromium-$releaseRev.$packRev"
           "CHROMIUM_VERSION=$chromium" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
-          "EXPECTED_INSTALLER=${stem}_installer_x64.exe" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
-          "EXPECTED_ZIP=${stem}_windows_x64.zip" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+          "EXPECTED_INSTALLER=${stem}_installer_$($env:TARGET_CPU).exe" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+          "EXPECTED_ZIP=${stem}_windows_$($env:TARGET_CPU).zip" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
 
-      # A release that fails its own checks does not get made.
+      # A release that fails its own checks does not get made. Native smoke
+      # execution runs on x64 hosts for x64 builds; cross-compiled ARM64 PE
+      # outputs are verified structurally by check_package.py --arch arm64.
       - name: Check the browser works
+        if: env.TARGET_CPU == 'x64'
         shell: cmd
         run: python "%LOCK%" --owner "%LOCK_OWNER%" --job smoke -- python boring-core\tools\smoke_all.py
 
@@ -343,23 +405,122 @@ jobs:
           Write-Host "$($lines.Count - 1) files to sign"
 
       - name: Show what signing would do
-        if: env.BORING_SIGN_THUMBPRINT == ''
+        if: env.BORING_SIGN_THUMBPRINT == '' && !(vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != '')
         shell: cmd
         run: python "%SIGN%" --dry-run --from-manifest "%SIGN_LIST%"
 
-      # Before packaging, because mini_installer carries copies of these
-      # inside it. Signing them afterwards would leave the copies people
-      # actually install unsigned.
+      # Pass 1 (local cert): before packaging, because mini_installer carries
+      # copies of these inside it. Signing them afterwards would leave the
+      # copies people actually install unsigned.
       - name: Sign the browser files
-        if: env.BORING_SIGN_THUMBPRINT != ''
+        if: env.BORING_SIGN_THUMBPRINT != '' && !(vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != '')
         shell: cmd
         run: python "%LOCK%" --owner "%LOCK_OWNER%" --job sign -- python "%SIGN%" --from-manifest "%SIGN_LIST%"
 
+      # Pass 1 (SignPath opt-in): bundle manifest-listed inner binaries into
+      # inner-unsigned.zip, submit to SignPath, extract signed outputs back
+      # into %OUT%, and verify with sign_windows.py --verify before repacking.
+      - name: Stage inner binaries archive for SignPath
+        if: vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != '' && env.BORING_SIGN_THUMBPRINT == ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath $env:SIGNPATH_WORK) {
+            Remove-Item -Recurse -Force -LiteralPath $env:SIGNPATH_WORK
+          }
+          New-Item -ItemType Directory -Force -Path $env:SIGNPATH_WORK | Out-Null
+          $zipPath = Join-Path $env:SIGNPATH_WORK 'inner-unsigned.zip'
+          $files = @(Get-Content -LiteralPath $env:SIGN_LIST | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith('#') })
+          if ($files.Count -eq 0) { throw "SIGN_LIST has no files to stage for SignPath" }
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+          try {
+            foreach ($filePath in $files) {
+              if (-not (Test-Path -LiteralPath $filePath -PathType Leaf)) {
+                throw "missing inner binary for SignPath: $filePath"
+              }
+              $leaf = Split-Path -Leaf $filePath
+              [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $filePath, $leaf, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+            }
+          } finally {
+            $zip.Dispose()
+          }
+          Write-Host "Staged $($files.Count) inner binaries into $zipPath"
+
+      - name: Upload unsigned inner binaries for SignPath
+        id: upload_signpath_inner
+        if: vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != '' && env.BORING_SIGN_THUMBPRINT == ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signpath-inner-unsigned-${{ env.TARGET_CPU }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.SIGNPATH_WORK }}\inner-unsigned.zip
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Sign inner binaries with SignPath
+        id: signpath_inner
+        if: vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != '' && env.BORING_SIGN_THUMBPRINT == ''
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'boring-web-browser' }}
+          artifact-configuration-slug: boring-inner-binaries
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.upload_signpath_inner.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ env.SIGNPATH_WORK }}\inner-signed
+
+      - name: Extract and verify SignPath inner binaries
+        if: vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != '' && env.BORING_SIGN_THUMBPRINT == ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signedDir = Join-Path $env:SIGNPATH_WORK 'inner-signed'
+          $expected = @{}
+          foreach ($raw in Get-Content -LiteralPath $env:SIGN_LIST) {
+            $p = $raw.Trim()
+            if (-not $p -or $p.StartsWith('#')) { continue }
+            $expected[(Split-Path -Leaf $p).ToLowerInvariant()] = $p
+          }
+          $zipFiles = @(Get-ChildItem -LiteralPath $signedDir -File -Filter '*.zip')
+          if ($zipFiles.Count -eq 1) {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $archive = [System.IO.Compression.ZipFile]::OpenRead($zipFiles[0].FullName)
+            try {
+              foreach ($entry in $archive.Entries) {
+                if ($entry.FullName.EndsWith('/') -or $entry.FullName.EndsWith('\')) { continue }
+                $leaf = Split-Path -Leaf $entry.FullName
+                $key = $leaf.ToLowerInvariant()
+                if (-not $expected.ContainsKey($key)) {
+                  throw "Unexpected file in SignPath inner-binaries archive: $($entry.FullName)"
+                }
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $expected[$key], $true)
+                $expected.Remove($key)
+              }
+            } finally {
+              $archive.Dispose()
+            }
+          } else {
+            foreach ($item in Get-ChildItem -LiteralPath $signedDir -File -Recurse) {
+              $key = $item.Name.ToLowerInvariant()
+              if (-not $expected.ContainsKey($key)) { continue }
+              Copy-Item -LiteralPath $item.FullName -Destination $expected[$key] -Force
+              $expected.Remove($key)
+            }
+          }
+          if ($expected.Count -gt 0) {
+            throw "SignPath output was missing expected signed inner binaries: $($expected.Keys -join ', ')"
+          }
+          python $env:SIGN --verify --from-manifest $env:SIGN_LIST
+          if ($LASTEXITCODE -ne 0) { throw "sign_windows.py --verify failed on SignPath inner binaries" }
+
       - name: Repack the installer around the signed files
-        if: env.BORING_SIGN_THUMBPRINT != ''
+        if: env.BORING_SIGN_THUMBPRINT != '' || (vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != '')
         shell: cmd
         run: |
-          call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          call "%VCVARS_BAT%" || exit /b 1
           set TMP=E:\tmp
           set TEMP=E:\tmp
           set DEPOT_TOOLS_WIN_TOOLCHAIN=0
@@ -369,9 +530,9 @@ jobs:
       - name: Package
         shell: cmd
         run: |
-          call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          call "%VCVARS_BAT%" || exit /b 1
           cd /d "%UNG%" || exit /b 1
-          python "%LOCK%" --owner "%LOCK_OWNER%" --job package -- python3 package.py || exit /b 1
+          python "%LOCK%" --owner "%LOCK_OWNER%" --job package -- python3 package.py --cpu-arch "%PACKAGE_CPU_ARCH%" || exit /b 1
 
       # By the exact names package.py writes, and newer than the build.
       # Nothing is copied yet: the installer is signed where it is first.
@@ -393,16 +554,55 @@ jobs:
           "PKG_INSTALLER=$(Find-Exactly $env:EXPECTED_INSTALLER)" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
           "PKG_ZIP=$(Find-Exactly $env:EXPECTED_ZIP)" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
 
-      # After packaging, because the installer did not exist before it,
-      # and before the copy and the checksums, because signing changes
-      # the bytes.
+      # Pass 2 (local cert): after packaging, because the installer did not
+      # exist before it, and before the copy and the checksums, because
+      # signing changes the bytes.
       - name: Sign the installer
-        if: env.BORING_SIGN_THUMBPRINT != ''
+        if: env.BORING_SIGN_THUMBPRINT != '' && !(vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != '')
         shell: cmd
         run: python "%SIGN%" "%PKG_INSTALLER%"
 
+      # Pass 2 (SignPath opt-in): submit the outer installer, download the
+      # signed installer back to PKG_INSTALLER, and verify before checksums.
+      - name: Upload unsigned installer for SignPath
+        id: upload_signpath_installer
+        if: vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != '' && env.BORING_SIGN_THUMBPRINT == ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signpath-installer-unsigned-${{ env.TARGET_CPU }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.PKG_INSTALLER }}
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Sign installer with SignPath
+        id: signpath_installer
+        if: vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != '' && env.BORING_SIGN_THUMBPRINT == ''
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'boring-web-browser' }}
+          artifact-configuration-slug: boring-installer
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.upload_signpath_installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ env.SIGNPATH_WORK }}\installer-signed
+
+      - name: Replace installer with SignPath signed output
+        if: vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != '' && env.BORING_SIGN_THUMBPRINT == ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signedDir = Join-Path $env:SIGNPATH_WORK 'installer-signed'
+          $exes = @(Get-ChildItem -LiteralPath $signedDir -File -Recurse -Filter '*.exe')
+          if ($exes.Count -ne 1) {
+            throw "expected exactly one signed installer .exe in $signedDir, found $($exes.Count)"
+          }
+          Copy-Item -LiteralPath $exes[0].FullName -Destination $env:PKG_INSTALLER -Force
+          Write-Host "Replaced $env:PKG_INSTALLER with SignPath signed installer ($($exes[0].Length) bytes)"
+
       - name: Check the signatures
-        if: env.BORING_SIGN_THUMBPRINT != ''
+        if: env.BORING_SIGN_THUMBPRINT != '' || (vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != '')
         shell: cmd
         run: python "%SIGN%" --verify "%PKG_INSTALLER%" "%OUT%\chrome.exe" "%OUT%\boring_adblock.dll"
 
@@ -421,9 +621,20 @@ jobs:
             --version-file (Join-Path $env:UNG 'build\src\chrome\VERSION') `
             --release-header (Join-Path $env:UNG 'build\src\components\boring\core\boring_release.h') `
             --expect-version $env:VERSION `
+            --arch $env:TARGET_CPU `
             --out $env:DIST `
             --env-out $env:GITHUB_ENV
           if ($LASTEXITCODE -ne 0) { throw "rename_release.py failed" }
+
+      - name: Check the packaged release artifacts
+        shell: pwsh
+        run: |
+          python boring-core\tools\check_package.py `
+            --zip $env:RELEASE_ZIP `
+            --installer $env:RELEASE_INSTALLER `
+            --expect-version $env:CHROMIUM_VERSION `
+            --arch $env:TARGET_CPU
+          if ($LASTEXITCODE -ne 0) { throw "check_package.py failed" }
 
       - name: Write down what this was built from
         shell: pwsh
@@ -445,10 +656,11 @@ jobs:
             ungoogled_chromium_sha = Get-Sha (Join-Path $env:UNG 'ungoogled-chromium')
             packaged_as = $env:EXPECTED_INSTALLER
             installer = Split-Path -Leaf $env:RELEASE_INSTALLER
-            target_cpu = 'x64'
+            target_cpu = $env:TARGET_CPU
             build_started_utc = $env:BUILD_STARTED
             packaged_utc = [DateTime]::UtcNow.ToString('u')
             signed = ($env:SIGNED -eq 'yes')
+            signing_mode = $env:SIGN_MODE
             workflow_run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
           }
           $json = $info | ConvertTo-Json -Depth 3
@@ -475,11 +687,12 @@ jobs:
             --installer $env:RELEASE_INSTALLER `
             --version $env:CHROMIUM_VERSION `
             --release $env:BORING_RELEASE `
+            --arch $env:TARGET_CPU `
             --base-url "https://github.com/${{ github.repository }}/releases/download/v$env:VERSION" `
             --feed-url $env:FEED_URL `
             --require-signature `
             --check-key-from (Join-Path $env:UNG 'build\src\components\boring\update\browser_updater.cc') `
-            --out "$env:DIST\appcast.xml"
+            --out (Join-Path $env:DIST $env:APPCAST_FILENAME)
           if ($LASTEXITCODE -ne 0) { throw "make_appcast.py failed" }
 
       # Cryptographic SLSA build provenance tied to this workflow run and commit.
@@ -489,12 +702,22 @@ jobs:
       # private forks.
       - name: Attest SLSA build provenance
         id: attest
-        if: ${{ github.event.repository.visibility == 'public' }}
+        if: ${{ github.event.repository.visibility == 'public' && env.TARGET_CPU == 'x64' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/BoringBrowser_${{ env.BORING_VERSION }}_installer_x64.exe
             dist/BoringBrowser_${{ env.BORING_VERSION }}_windows_x64.zip
+            dist/SHA256SUMS.txt
+
+      - name: Attest SLSA build provenance (ARM64)
+        id: attest_arm64
+        if: ${{ github.event.repository.visibility == 'public' && env.TARGET_CPU == 'arm64' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/BoringBrowser_${{ env.BORING_VERSION }}_installer_arm64.exe
+            dist/BoringBrowser_${{ env.BORING_VERSION }}_windows_arm64.zip
             dist/SHA256SUMS.txt
 
       - name: Make the draft release
@@ -508,7 +731,7 @@ jobs:
             "- **UNSIGNED BUILD.** The installer has no code signing certificate, so Windows will say the publisher is unknown. Check the download against SHA256SUMS.txt. (The update feed is still signed with our update key.)"
           }
           $notes = @"
-          Boring Browser $env:RELEASE_NUMBER, version $env:VERSION.
+          Boring Browser $env:RELEASE_NUMBER, version $env:VERSION ($env:TARGET_CPU).
 
           $signing
           - Streaming services that need Widevine DRM (Netflix and similar) do not play in this build.
@@ -536,6 +759,15 @@ jobs:
             --target $env:GITHUB_SHA `
             (Get-ChildItem $env:DIST -File).FullName
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+
+      - name: Clean up temporary SignPath staging directory
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          if ($env:SIGNPATH_WORK -and (Test-Path -LiteralPath $env:SIGNPATH_WORK)) {
+            Remove-Item -Recurse -Force -LiteralPath $env:SIGNPATH_WORK
+          }
 
       # Best effort. The lease runs out on its own, so a job that dies
       # before this point does not wedge the tree.
