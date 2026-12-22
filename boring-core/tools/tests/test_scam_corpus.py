@@ -326,6 +326,7 @@ class ScamCorpusTest(unittest.TestCase):
             [
                 os.path.join(TESTS, "passport_probe.cc"),
                 os.path.join(PASSPORT, "passport_words.cc"),
+                os.path.join(PASSPORT, "risk_explainer.cc"),
             ],
             include_dirs=[CORE],
         )
