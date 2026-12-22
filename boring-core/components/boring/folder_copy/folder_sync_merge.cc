@@ -116,6 +116,126 @@ int CompareRuleTie(const SyncCustomRule& a, const SyncCustomRule& b) {
   return 0;
 }
 
+int CompareOpenTab(const SyncOpenTab& a, const SyncOpenTab& b) {
+  if (a.url != b.url) {
+    return a.url < b.url ? -1 : 1;
+  }
+  if (a.title != b.title) {
+    return a.title < b.title ? -1 : 1;
+  }
+  if (a.pinned != b.pinned) {
+    return a.pinned ? 1 : -1;
+  }
+  if (a.workspace_id != b.workspace_id) {
+    return a.workspace_id < b.workspace_id ? -1 : 1;
+  }
+  if (a.workspace_name != b.workspace_name) {
+    return a.workspace_name < b.workspace_name ? -1 : 1;
+  }
+  return 0;
+}
+
+int CompareDeviceTabSetTie(const DeviceTabSet& a, const DeviceTabSet& b) {
+  if (a.deleted != b.deleted) {
+    return a.deleted ? 1 : -1;
+  }
+  if (a.updated_at_ms != b.updated_at_ms) {
+    return a.updated_at_ms < b.updated_at_ms ? -1 : 1;
+  }
+  if (a.device_label != b.device_label) {
+    return a.device_label < b.device_label ? -1 : 1;
+  }
+  const size_t min_len = std::min(a.tabs.size(), b.tabs.size());
+  for (size_t i = 0; i < min_len; ++i) {
+    const int cmp = CompareOpenTab(a.tabs[i], b.tabs[i]);
+    if (cmp != 0) {
+      return cmp;
+    }
+  }
+  if (a.tabs.size() != b.tabs.size()) {
+    return a.tabs.size() < b.tabs.size() ? -1 : 1;
+  }
+  return 0;
+}
+
+int64_t EffectiveDeviceTabTimestamp(const DeviceTabSet& d) {
+  return std::max(d.updated_at_ms, d.rev.timestamp_ms);
+}
+
+// Strict total order comparing two DeviceTabSets by freshness (newer > older).
+int CompareDeviceTabSetFreshness(const DeviceTabSet& a, const DeviceTabSet& b) {
+  const int64_t ts_a = EffectiveDeviceTabTimestamp(a);
+  const int64_t ts_b = EffectiveDeviceTabTimestamp(b);
+  if (ts_a != ts_b) {
+    return ts_a < ts_b ? -1 : 1;
+  }
+  const int rev_cmp = CompareRevision(a.rev, b.rev);
+  if (rev_cmp != 0) {
+    return rev_cmp;
+  }
+  if (a.device_id != b.device_id) {
+    return a.device_id < b.device_id ? -1 : 1;
+  }
+  return CompareDeviceTabSetTie(a, b);
+}
+
+size_t EnforceDeviceTabsCap(std::map<std::string, DeviceTabSet>* device_tabs) {
+  if (!device_tabs) {
+    return 0;
+  }
+  size_t evicted = 0;
+  while (device_tabs->size() > kMaxSyncedDevices) {
+    auto oldest = device_tabs->begin();
+    for (auto it = std::next(oldest); it != device_tabs->end(); ++it) {
+      if (CompareDeviceTabSetFreshness(it->second, oldest->second) < 0) {
+        oldest = it;
+      }
+    }
+    device_tabs->erase(oldest);
+    ++evicted;
+  }
+  return evicted;
+}
+
+bool IsValidPortString(std::string_view port_str) {
+  if (port_str.empty() || port_str.size() > 5) {
+    return false;
+  }
+  uint32_t port = 0;
+  for (char c : port_str) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    port = port * 10u + static_cast<uint32_t>(c - '0');
+  }
+  return port >= 1u && port <= 65535u;
+}
+
+bool IsValidHostChar(unsigned char c) {
+  if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+      (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') {
+    return true;
+  }
+  // Allow non-ASCII UTF-8 bytes for IDN hosts while blocking ASCII punctuation
+  // that could cause authority confusion.
+  return c >= 0x80u;
+}
+
+void TruncateUtf8InPlace(std::string* s, size_t max_bytes) {
+  if (s->size() <= max_bytes) {
+    return;
+  }
+  size_t cut = max_bytes;
+  while (cut > 0 &&
+         (static_cast<unsigned char>((*s)[cut]) & 0xC0u) == 0x80u) {
+    --cut;
+  }
+  s->resize(cut);
+  while (!s->empty() && s->back() == ' ') {
+    s->pop_back();
+  }
+}
+
 template <typename T, typename TieCompare>
 void MergeMap(const std::map<std::string, T>& local_map,
               const std::map<std::string, T>& remote_map,
@@ -779,6 +899,114 @@ std::optional<SyncCustomRule> DecodeCustomRule(const JsonValue& obj) {
   return r;
 }
 
+std::optional<SyncOpenTab> DecodeSyncOpenTab(const JsonValue& obj) {
+  if (obj.type != JsonValue::Type::kObject) {
+    return std::nullopt;
+  }
+  // Strictly discard any tab marked off-the-record / incognito.
+  for (const char* otr_key : {"off_the_record", "incognito", "otr"}) {
+    if (const JsonValue* flag = obj.Find(otr_key)) {
+      bool is_otr = false;
+      if (!ExtractBool(flag, &is_otr) || is_otr) {
+        return std::nullopt;
+      }
+    }
+  }
+
+  SyncOpenTab raw;
+  if (!ExtractString(obj.Find("url"), &raw.url)) {
+    return std::nullopt;
+  }
+  if (const JsonValue* title = obj.Find("title")) {
+    if (!ExtractString(title, &raw.title)) {
+      return std::nullopt;
+    }
+  }
+  if (const JsonValue* pinned = obj.Find("pinned")) {
+    if (!ExtractBool(pinned, &raw.pinned)) {
+      return std::nullopt;
+    }
+  }
+  if (const JsonValue* ws_id = obj.Find("workspace_id")) {
+    if (!ExtractString(ws_id, &raw.workspace_id)) {
+      return std::nullopt;
+    }
+  }
+  if (const JsonValue* ws_name = obj.Find("workspace_name")) {
+    if (!ExtractString(ws_name, &raw.workspace_name)) {
+      return std::nullopt;
+    }
+  }
+  raw.off_the_record = false;
+  return SanitizeSyncOpenTab(raw);
+}
+
+std::optional<DeviceTabSet> DecodeDeviceTabSet(const JsonValue& obj,
+                                               size_t* skipped_tabs) {
+  if (obj.type != JsonValue::Type::kObject) {
+    return std::nullopt;
+  }
+  DeviceTabSet d;
+  if (!ExtractString(obj.Find("device_id"), &d.device_id) ||
+      d.device_id.empty() || d.device_id.size() > 128 ||
+      HasControlChars(d.device_id)) {
+    return std::nullopt;
+  }
+  if (const JsonValue* label = obj.Find("device_label")) {
+    std::string raw_label;
+    if (!ExtractString(label, &raw_label)) {
+      return std::nullopt;
+    }
+    d.device_label = SanitizeSyncedTabText(raw_label, kMaxDeviceLabelBytes);
+  }
+  if (const JsonValue* ts = obj.Find("updated_at_ms")) {
+    if (!ExtractInt64(ts, &d.updated_at_ms)) {
+      return std::nullopt;
+    }
+  }
+  if (const JsonValue* del = obj.Find("deleted")) {
+    if (!ExtractBool(del, &d.deleted)) {
+      return std::nullopt;
+    }
+  }
+  if (const JsonValue* rev = obj.Find("rev")) {
+    if (!DecodeRevision(rev, &d.rev)) {
+      return std::nullopt;
+    }
+  } else {
+    d.rev.timestamp_ms = d.updated_at_ms;
+    d.rev.counter = 0;
+    d.rev.device_id = d.device_id;
+  }
+  if (d.deleted) {
+    d.tabs.clear();
+    return d;
+  }
+  if (const JsonValue* tabs = obj.Find("tabs")) {
+    if (tabs->type != JsonValue::Type::kArray) {
+      return std::nullopt;
+    }
+    d.tabs.reserve(std::min(tabs->array_val.size(), kMaxSyncedTabsPerDevice));
+    for (const JsonValue& elem : tabs->array_val) {
+      if (d.tabs.size() >= kMaxSyncedTabsPerDevice) {
+        if (skipped_tabs) {
+          ++(*skipped_tabs);
+        }
+        continue;
+      }
+      std::optional<SyncOpenTab> decoded = DecodeSyncOpenTab(elem);
+      if (!decoded) {
+        if (skipped_tabs) {
+          ++(*skipped_tabs);
+        }
+        continue;
+      }
+      d.tabs.push_back(std::move(*decoded));
+    }
+  }
+  return d;
+}
+
 // Scans a named JSON array inside a possibly truncated or corrupted payload
 // and salvages every complete, strictly valid record object.
 template <typename DecodeFn, typename InsertFn>
@@ -901,6 +1129,186 @@ bool IsBlockedSensitiveSettingKey(std::string_view key) {
   return false;
 }
 
+std::string SanitizeSyncedTabText(std::string_view raw, size_t max_bytes) {
+  if (raw.empty() || max_bytes == 0) {
+    return std::string();
+  }
+  std::string out;
+  out.reserve(std::min(raw.size(), max_bytes));
+  bool prev_space = true;
+  for (unsigned char c : raw) {
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+      if (!prev_space) {
+        out.push_back(' ');
+        prev_space = true;
+      }
+      continue;
+    }
+    if (c < 0x20u || c == 0x7fu) {
+      continue;
+    }
+    out.push_back(static_cast<char>(c));
+    prev_space = false;
+    if (out.size() >= max_bytes + 4) {
+      break;
+    }
+  }
+  while (!out.empty() && out.back() == ' ') {
+    out.pop_back();
+  }
+  TruncateUtf8InPlace(&out, max_bytes);
+  return out;
+}
+
+std::optional<std::string> SanitizeSyncedTabUrl(std::string_view raw_url) {
+  if (raw_url.empty() || raw_url.size() > kMaxSyncedTabUrlBytes * 2 ||
+      HasControlChars(raw_url)) {
+    return std::nullopt;
+  }
+  for (char c : raw_url) {
+    if (c == ' ') {
+      return std::nullopt;
+    }
+  }
+
+  std::string_view scheme;
+  std::string_view after_scheme;
+  if (raw_url.size() > 8 && ToLowerAscii(raw_url.substr(0, 8)) == "https://") {
+    scheme = "https://";
+    after_scheme = raw_url.substr(8);
+  } else if (raw_url.size() > 7 &&
+             ToLowerAscii(raw_url.substr(0, 7)) == "http://") {
+    scheme = "http://";
+    after_scheme = raw_url.substr(7);
+  } else {
+    return std::nullopt;
+  }
+
+  const size_t delim = after_scheme.find_first_of("/?#");
+  const std::string_view authority = delim == std::string_view::npos
+                                         ? after_scheme
+                                         : after_scheme.substr(0, delim);
+  const std::string_view suffix = delim == std::string_view::npos
+                                      ? std::string_view()
+                                      : after_scheme.substr(delim);
+
+  if (authority.empty()) {
+    return std::nullopt;
+  }
+  for (char c : authority) {
+    if (c == '\\' || c == '<' || c == '>' || c == '"' || c == '\'') {
+      return std::nullopt;
+    }
+  }
+
+  // Strip embedded userinfo credentials ("user:pass@") per RFC 3986 / WHATWG.
+  const size_t at_pos = authority.rfind('@');
+  const std::string_view hostport =
+      at_pos == std::string_view::npos ? authority : authority.substr(at_pos + 1);
+  if (hostport.empty()) {
+    return std::nullopt;
+  }
+
+  std::string normalized_hostport;
+  normalized_hostport.reserve(hostport.size());
+  if (hostport.front() == '[') {
+    const size_t close = hostport.find(']');
+    if (close == std::string_view::npos || close <= 1) {
+      return std::nullopt;
+    }
+    const std::string_view ipv6 = hostport.substr(1, close - 1);
+    for (char c : ipv6) {
+      const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                      (c >= 'A' && c <= 'F') || c == ':' || c == '.';
+      if (!ok) {
+        return std::nullopt;
+      }
+    }
+    normalized_hostport.push_back('[');
+    normalized_hostport.append(ToLowerAscii(ipv6));
+    normalized_hostport.push_back(']');
+    const std::string_view rest = hostport.substr(close + 1);
+    if (!rest.empty()) {
+      if (rest.front() != ':' || !IsValidPortString(rest.substr(1))) {
+        return std::nullopt;
+      }
+      normalized_hostport.append(rest);
+    }
+  } else {
+    const size_t colon = hostport.find(':');
+    const std::string_view host =
+        colon == std::string_view::npos ? hostport : hostport.substr(0, colon);
+    if (host.empty() || host.front() == '.' || host.front() == '-') {
+      return std::nullopt;
+    }
+    char prev = '\0';
+    for (unsigned char c : host) {
+      if (!IsValidHostChar(c)) {
+        return std::nullopt;
+      }
+      if (c == '.' && prev == '.') {
+        return std::nullopt;
+      }
+      prev = static_cast<char>(c);
+    }
+    normalized_hostport.append(ToLowerAscii(host));
+    if (colon != std::string_view::npos) {
+      const std::string_view port = hostport.substr(colon + 1);
+      if (!IsValidPortString(port)) {
+        return std::nullopt;
+      }
+      normalized_hostport.push_back(':');
+      normalized_hostport.append(port);
+    }
+  }
+
+  std::string out;
+  out.reserve(scheme.size() + normalized_hostport.size() + suffix.size());
+  out.append(scheme);
+  out.append(normalized_hostport);
+  out.append(suffix);
+  if (out.size() > kMaxSyncedTabUrlBytes) {
+    return std::nullopt;
+  }
+  return out;
+}
+
+std::optional<SyncOpenTab> SanitizeSyncOpenTab(const SyncOpenTab& raw) {
+  if (raw.off_the_record) {
+    return std::nullopt;
+  }
+  std::optional<std::string> clean_url = SanitizeSyncedTabUrl(raw.url);
+  if (!clean_url) {
+    return std::nullopt;
+  }
+  SyncOpenTab out;
+  out.url = std::move(*clean_url);
+  out.title = SanitizeSyncedTabText(raw.title, kMaxSyncedTabTitleBytes);
+  out.pinned = raw.pinned;
+  out.workspace_id =
+      SanitizeSyncedTabText(raw.workspace_id, kMaxWorkspaceMetaBytes);
+  out.workspace_name =
+      SanitizeSyncedTabText(raw.workspace_name, kMaxWorkspaceMetaBytes);
+  out.off_the_record = false;
+  return out;
+}
+
+std::vector<SyncOpenTab> SanitizeSyncOpenTabs(
+    std::span<const SyncOpenTab> raw_tabs) {
+  std::vector<SyncOpenTab> out;
+  out.reserve(std::min(raw_tabs.size(), kMaxSyncedTabsPerDevice));
+  for (const SyncOpenTab& tab : raw_tabs) {
+    if (out.size() >= kMaxSyncedTabsPerDevice) {
+      break;
+    }
+    std::optional<SyncOpenTab> clean = SanitizeSyncOpenTab(tab);
+    if (clean) {
+      out.push_back(std::move(*clean));
+    }
+  }
+  return out;
+}
+
 ItemRevision NextRevision(SyncSnapshot* snapshot,
                           std::string_view device_id,
                           int64_t now_ms) {
@@ -950,6 +1358,16 @@ size_t CountLiveCustomRules(const SyncSnapshot& snapshot) {
   return count;
 }
 
+size_t CountLiveDeviceTabSets(const SyncSnapshot& snapshot) {
+  size_t count = 0;
+  for (const auto& [dev_id, item] : snapshot.device_tabs) {
+    if (!item.deleted) {
+      ++count;
+    }
+  }
+  return count;
+}
+
 size_t PruneTombstones(SyncSnapshot* snapshot, int64_t cutoff_timestamp_ms) {
   if (!snapshot) {
     return 0;
@@ -969,6 +1387,30 @@ size_t PruneTombstones(SyncSnapshot* snapshot, int64_t cutoff_timestamp_ms) {
   prune_map(snapshot->bookmarks);
   prune_map(snapshot->settings);
   prune_map(snapshot->custom_rules);
+  prune_map(snapshot->device_tabs);
+  return removed;
+}
+
+size_t PruneExpiredDeviceTabs(SyncSnapshot* snapshot,
+                              int64_t cutoff_timestamp_ms,
+                              std::string_view preserve_device_id) {
+  if (!snapshot || cutoff_timestamp_ms <= 0) {
+    return 0;
+  }
+  size_t removed = 0;
+  for (auto it = snapshot->device_tabs.begin();
+       it != snapshot->device_tabs.end();) {
+    if (!preserve_device_id.empty() && it->first == preserve_device_id) {
+      ++it;
+      continue;
+    }
+    if (EffectiveDeviceTabTimestamp(it->second) < cutoff_timestamp_ms) {
+      it = snapshot->device_tabs.erase(it);
+      ++removed;
+    } else {
+      ++it;
+    }
+  }
   return removed;
 }
 
@@ -979,6 +1421,7 @@ MergeResult MergeSnapshots(const SyncSnapshot& local,
   result.stats.local_live_bookmarks = CountLiveBookmarks(local);
   result.stats.local_live_settings = CountLiveSettings(local);
   result.stats.local_live_rules = CountLiveCustomRules(local);
+  result.stats.local_live_device_tab_sets = CountLiveDeviceTabSets(local);
 
   SyncSnapshot candidate;
   candidate.schema_version = kSyncSchemaVersion;
@@ -1017,11 +1460,24 @@ MergeResult MergeSnapshots(const SyncSnapshot& local,
   MergeMap(local.custom_rules, remote.custom_rules, CompareRuleTie,
            &candidate.custom_rules, &result.stats.conflicts_resolved,
            &result.stats.tombstones_applied);
+  MergeMap(local.device_tabs, remote.device_tabs, CompareDeviceTabSetTie,
+           &candidate.device_tabs, &result.stats.conflicts_resolved,
+           &result.stats.tombstones_applied);
+
+  if (options.device_tabs_expiry_cutoff_ms > 0) {
+    result.stats.expired_device_tab_sets_pruned = PruneExpiredDeviceTabs(
+        &candidate, options.device_tabs_expiry_cutoff_ms);
+  }
+  EnforceDeviceTabsCap(&candidate.device_tabs);
 
   result.stats.merged_live_bookmarks = CountLiveBookmarks(candidate);
   result.stats.merged_live_settings = CountLiveSettings(candidate);
   result.stats.merged_live_rules = CountLiveCustomRules(candidate);
+  result.stats.merged_live_device_tab_sets = CountLiveDeviceTabSets(candidate);
 
+  // Accidental-wipe guard covers durable bookmarks, settings, and custom rules
+  // only: closing open tabs or expiring vanished devices must never trigger a
+  // false-positive wipe alert, nor can open tabs dilute a bookmark/rule wipe.
   const size_t local_total = result.stats.local_live_bookmarks +
                              result.stats.local_live_settings +
                              result.stats.local_live_rules;
@@ -1138,7 +1594,60 @@ std::string SerializeSnapshot(const SyncSnapshot& snapshot) {
     AppendRevisionJson(r.rev, &out);
     out.push_back('}');
   }
-  out.append("]}");
+  out.push_back(']');
+
+  // Optional per-device open-tab sets: omitted when empty for strict v1 vault
+  // backwards compatibility.
+  if (!snapshot.device_tabs.empty()) {
+    out.append(",\"device_tabs\":[");
+    bool first_dev = true;
+    for (const auto& [dev_id, d] : snapshot.device_tabs) {
+      if (!first_dev) {
+        out.push_back(',');
+      }
+      first_dev = false;
+      out.append("{\"device_id\":");
+      AppendJsonString(d.device_id, &out);
+      out.append(",\"device_label\":");
+      AppendJsonString(d.device_label, &out);
+      out.append(",\"updated_at_ms\":");
+      out.append(std::to_string(d.updated_at_ms));
+      out.append(",\"deleted\":");
+      out.append(d.deleted ? "true" : "false");
+      out.append(",\"rev\":");
+      AppendRevisionJson(d.rev, &out);
+      out.append(",\"tabs\":[");
+      bool first_tab = true;
+      if (!d.deleted) {
+        size_t emitted = 0;
+        for (const SyncOpenTab& tab : d.tabs) {
+          if (tab.off_the_record || emitted >= kMaxSyncedTabsPerDevice) {
+            continue;
+          }
+          if (!first_tab) {
+            out.push_back(',');
+          }
+          first_tab = false;
+          ++emitted;
+          out.append("{\"url\":");
+          AppendJsonString(tab.url, &out);
+          out.append(",\"title\":");
+          AppendJsonString(tab.title, &out);
+          out.append(",\"pinned\":");
+          out.append(tab.pinned ? "true" : "false");
+          out.append(",\"workspace_id\":");
+          AppendJsonString(tab.workspace_id, &out);
+          out.append(",\"workspace_name\":");
+          AppendJsonString(tab.workspace_name, &out);
+          out.push_back('}');
+        }
+      }
+      out.append("]}");
+    }
+    out.push_back(']');
+  }
+
+  out.push_back('}');
   return out;
 }
 
@@ -1289,6 +1798,34 @@ ParseResult ParseSnapshot(std::string_view payload) {
     }
   }
 
+  // Optional "device_tabs" array (v1 vaults that omit this field remain valid).
+  if (const JsonValue* dev_tabs = root.Find("device_tabs")) {
+    if (dev_tabs->type != JsonValue::Type::kArray) {
+      result.status = ParseStatus::kCorrupt;
+      return result;
+    }
+    for (const JsonValue& elem : dev_tabs->array_val) {
+      size_t skipped_tabs = 0;
+      std::optional<DeviceTabSet> decoded =
+          DecodeDeviceTabSet(elem, &skipped_tabs);
+      result.skipped_invalid_items += skipped_tabs;
+      if (!decoded) {
+        ++result.skipped_invalid_items;
+        continue;
+      }
+      const std::string key = decoded->device_id;
+      auto existing = result.snapshot.device_tabs.find(key);
+      if (existing == result.snapshot.device_tabs.end() ||
+          CompareRevision(decoded->rev, existing->second.rev) > 0 ||
+          (CompareRevision(decoded->rev, existing->second.rev) == 0 &&
+           CompareDeviceTabSetTie(*decoded, existing->second) > 0)) {
+        result.snapshot.device_tabs[key] = std::move(*decoded);
+      }
+    }
+    result.skipped_invalid_items +=
+        EnforceDeviceTabsCap(&result.snapshot.device_tabs);
+  }
+
   result.status = ParseStatus::kOk;
   return result;
 }
@@ -1308,7 +1845,8 @@ RecoveryResult RecoverAndMergePayload(const SyncSnapshot& local,
     out.discarded_entries = parsed.skipped_invalid_items;
     out.salvaged_entries = parsed.snapshot.bookmarks.size() +
                            parsed.snapshot.settings.size() +
-                           parsed.snapshot.custom_rules.size();
+                           parsed.snapshot.custom_rules.size() +
+                           parsed.snapshot.device_tabs.size();
     out.status = parsed.skipped_invalid_items == 0
                      ? RecoveryStatus::kClean
                      : RecoveryStatus::kRecoveredPartial;
@@ -1389,6 +1927,26 @@ RecoveryResult RecoverAndMergePayload(const SyncSnapshot& local,
         salvaged.custom_rules[id] = std::move(r);
       },
       &out.salvaged_entries, &out.discarded_entries);
+
+  SalvageArrayEntries(
+      remote_payload, "\"device_tabs\"", kMaxSyncedDevices * 4,
+      [&](const JsonValue& obj) {
+        return DecodeDeviceTabSet(obj, &out.discarded_entries);
+      },
+      [&](DeviceTabSet d) {
+        const std::string id = d.device_id;
+        salvaged.device_revisions[d.rev.device_id] =
+            std::max(salvaged.device_revisions[d.rev.device_id], d.rev.counter);
+        auto existing = salvaged.device_tabs.find(id);
+        if (existing == salvaged.device_tabs.end() ||
+            CompareRevision(d.rev, existing->second.rev) > 0 ||
+            (CompareRevision(d.rev, existing->second.rev) == 0 &&
+             CompareDeviceTabSetTie(d, existing->second) > 0)) {
+          salvaged.device_tabs[id] = std::move(d);
+        }
+      },
+      &out.salvaged_entries, &out.discarded_entries);
+  out.discarded_entries += EnforceDeviceTabsCap(&salvaged.device_tabs);
 
   if (out.salvaged_entries == 0) {
     out.status = RecoveryStatus::kFallbackToLocal;

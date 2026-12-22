@@ -137,6 +137,26 @@ class ProbeSession:
         assert ok == "OK", res
         return from_hex(dev_hex).decode("utf-8")
 
+    def create_ex(
+        self,
+        name: str,
+        *,
+        iters: int = FAST_ITERS,
+        state_path: Path | None = None,
+        min_live: int = 5,
+        max_drop: float = 0.50,
+        max_retries: int = 4,
+        expiry_ms: int = 14 * 24 * 60 * 60 * 1000,
+    ) -> str:
+        res = self.cmd(
+            f"CREATE_EX {name} {iters} "
+            f"{to_hex(str(state_path) if state_path else '')} "
+            f"{min_live} {max_drop} {max_retries} {expiry_ms}"
+        )
+        ok, dev_hex = res.split(" ", 1)
+        assert ok == "OK", res
+        return from_hex(dev_hex).decode("utf-8")
+
     def set_clock(self, name: str, ts_ms: int) -> None:
         assert self.cmd(f"SET_CLOCK {name} {ts_ms}") == "OK"
 
@@ -194,6 +214,38 @@ class ProbeSession:
 
     def delete_rule(self, name: str, rid: str) -> bool:
         return self.cmd(f"DELETE_RULE {name} {to_hex(rid)}") == "OK"
+
+    def set_open_tabs(
+        self,
+        name: str,
+        tabs: list[dict],
+        *,
+        device_label: str = "",
+    ) -> bool:
+        parts = [f"SET_OPEN_TABS {name} {to_hex(device_label)} {len(tabs)}"]
+        for t in tabs:
+            parts.append(
+                f"{to_hex(t['url'])} {to_hex(t.get('title', ''))} "
+                f"{int(bool(t.get('pinned', False)))} "
+                f"{to_hex(t.get('workspace_id', ''))} "
+                f"{to_hex(t.get('workspace_name', ''))} "
+                f"{int(bool(t.get('off_the_record', False)))}"
+            )
+        return self.cmd(" ".join(parts)) == "OK"
+
+    def clear_open_tabs(self, name: str) -> bool:
+        return self.cmd(f"CLEAR_OPEN_TABS {name}") == "OK"
+
+    def get_remote_tabs(self, name: str) -> list[dict]:
+        raw = from_hex(self.cmd(f"GET_REMOTE_TABS {name}")).decode("utf-8")
+        return json.loads(raw)
+
+    def prune_expired_tabs(
+        self, name: str, cutoff_ms: int, *, preserve_local: bool = True
+    ) -> int:
+        return int(
+            self.cmd(f"PRUNE_EXPIRED_TABS {name} {cutoff_ms} {int(preserve_local)}")
+        )
 
     def prune(self, name: str, cutoff_ms: int) -> int:
         return int(self.cmd(f"PRUNE {name} {cutoff_ms}"))
@@ -1118,6 +1170,281 @@ class FolderSyncServiceSimulationTest(unittest.TestCase):
             self.assertEqual([b["id"] for b in doc_a["bookmarks"]], ["bm-safe"])
             self.assertEqual(doc_a["settings"], [])
 
+    def test_two_device_encrypted_open_tab_sync_isolation_and_privacy(self) -> None:
+        with make_temp_dir() as tmp, self.session() as s:
+            root = Path(tmp)
+            folder = root / "cloud"
+            folder.mkdir()
+            pw = "open-tabs-encrypted-passphrase"
+
+            s.create("a")
+            s.create("b")
+            s.set_device_id("a", "dev-laptop")
+            s.set_device_id("b", "dev-desktop")
+            s.set_folder("a", folder)
+            s.set_folder("b", folder)
+            s.set_pass("a", pw)
+            s.set_pass("b", pw)
+
+            # Seed bookmarks so wipe-guard is armed (6 bookmarks >= min_live=5).
+            s.set_clock("a", 1000)
+            for i in range(1, 7):
+                self.assertTrue(
+                    s.upsert_bm(
+                        "a", f"bm-{i}", f"https://bm{i}.example.invalid/", f"BM {i}"
+                    )
+                )
+
+            # Device A sets open tabs containing:
+            #   - pinned workspace tab
+            #   - URL with embedded credentials (must be stripped!)
+            #   - internal chrome:// and file:// tabs (must be dropped!)
+            #   - OTR/incognito tab (STRICTLY NEVER synced!)
+            self.assertTrue(
+                s.set_open_tabs(
+                    "a",
+                    [
+                        {
+                            "url": "https://docs-canary-a1.example.invalid/handbook",
+                            "title": "Team\tHandbook\r\n",
+                            "pinned": True,
+                            "workspace_id": "work",
+                            "workspace_name": "Work",
+                        },
+                        {
+                            "url": "https://alice:SuperSecretCred99@portal-canary.example.invalid/home",
+                            "title": "Portal Home",
+                            "pinned": False,
+                            "workspace_id": "work",
+                            "workspace_name": "Work",
+                        },
+                        {"url": "chrome://settings", "title": "Settings"},
+                        {"url": "file:///c:/users/jd/private.txt", "title": "Local"},
+                        {
+                            "url": "https://incognito-only-canary.example.invalid/secret",
+                            "title": "IncognitoSecretTitle",
+                            "off_the_record": True,
+                        },
+                    ],
+                    device_label="Work Laptop",
+                )
+            )
+
+            # Device B sets its own distinct open tabs.
+            s.set_clock("b", 1500)
+            self.assertTrue(
+                s.set_open_tabs(
+                    "b",
+                    [
+                        {
+                            "url": "https://research-canary-b1.example.invalid/paper",
+                            "title": "Research Paper",
+                            "pinned": False,
+                            "workspace_id": "research",
+                            "workspace_name": "Research",
+                        },
+                        {
+                            "url": "https://news-canary-b2.example.invalid/today",
+                            "title": "Daily News",
+                            "pinned": True,
+                            "workspace_id": "default",
+                            "workspace_name": "Personal",
+                        },
+                    ],
+                    device_label="Home Desktop",
+                )
+            )
+
+            # Sync A -> B -> A so both vault and .bak are written and converged.
+            st_a1 = s.sync("a")
+            self.assertEqual(st_a1["state"], "synced")
+            self.assertTrue(st_a1["wrote_remote_vault"])
+
+            st_b1 = s.sync("b")
+            self.assertEqual(st_b1["state"], "merged_remote_changes")
+            self.assertTrue(st_b1["wrote_remote_vault"])
+            self.assertEqual(st_b1["remote_device_count"], 1)
+            self.assertEqual(st_b1["remote_open_tab_count"], 2)
+
+            st_a2 = s.sync("a")
+            self.assertEqual(st_a2["state"], "merged_remote_changes")
+            self.assertFalse(st_a2["wrote_remote_vault"])
+            self.assertEqual(st_a2["remote_device_count"], 1)
+            self.assertEqual(st_a2["remote_open_tab_count"], 2)
+
+            # Device B sees ONLY Device A's sanitized non-OTR tabs.
+            remote_for_b = s.get_remote_tabs("b")
+            self.assertEqual(len(remote_for_b), 1)
+            self.assertEqual(remote_for_b[0]["device_id"], "dev-laptop")
+            self.assertEqual(remote_for_b[0]["device_label"], "Work Laptop")
+            self.assertEqual(
+                remote_for_b[0]["tabs"],
+                [
+                    {
+                        "url": "https://docs-canary-a1.example.invalid/handbook",
+                        "title": "Team Handbook",
+                        "pinned": True,
+                        "workspace_id": "work",
+                        "workspace_name": "Work",
+                    },
+                    {
+                        "url": "https://portal-canary.example.invalid/home",
+                        "title": "Portal Home",
+                        "pinned": False,
+                        "workspace_id": "work",
+                        "workspace_name": "Work",
+                    },
+                ],
+            )
+
+            # Device A sees ONLY Device B's tabs (never its own).
+            remote_for_a = s.get_remote_tabs("a")
+            self.assertEqual(len(remote_for_a), 1)
+            self.assertEqual(remote_for_a[0]["device_id"], "dev-desktop")
+            self.assertEqual(remote_for_a[0]["device_label"], "Home Desktop")
+            self.assertEqual(
+                [t["url"] for t in remote_for_a[0]["tabs"]],
+                [
+                    "https://research-canary-b1.example.invalid/paper",
+                    "https://news-canary-b2.example.invalid/today",
+                ],
+            )
+
+            # Device A closing ALL of its tabs NEVER overwrites Device B's tabs
+            # and NEVER triggers accidental-wipe guard!
+            s.set_clock("a", 3000)
+            self.assertTrue(s.set_open_tabs("a", []))
+            st_a_close = s.sync("a")
+            self.assertEqual(st_a_close["state"], "synced")
+            self.assertFalse(st_a_close["wipe_guard_triggered"])
+
+            s.set_clock("b", 3100)
+            st_b_after = s.sync("b")
+            self.assertEqual(st_b_after["state"], "merged_remote_changes")
+            self.assertFalse(st_b_after["wipe_guard_triggered"])
+            # Device A now has 0 tabs -> omitted from B's remote open tabs.
+            self.assertEqual(s.get_remote_tabs("b"), [])
+            # Device B's own tabs survived untouched on A!
+            self.assertEqual(len(s.get_remote_tabs("a")), 1)
+            self.assertEqual(len(s.get_remote_tabs("a")[0]["tabs"]), 2)
+
+            # ZERO plaintext leak on disk in both boring-sync.vault and .bak!
+            for fname in (VAULT_NAME, BACKUP_NAME):
+                raw = (folder / fname).read_bytes()
+                self.assertTrue(raw.startswith(b"BSYNC01\x00"), fname)
+                for needle in (
+                    pw.encode("utf-8"),
+                    b"docs-canary-a1",
+                    b"portal-canary",
+                    b"SuperSecretCred99",
+                    b"incognito-only-canary",
+                    b"IncognitoSecretTitle",
+                    b"research-canary-b1",
+                    b"news-canary-b2",
+                    b"Work Laptop",
+                    b"Home Desktop",
+                    b"device_tabs",
+                ):
+                    self.assertNotIn(
+                        needle, raw, f"plaintext leak {needle!r} in {fname}"
+                    )
+
+    def test_open_tab_sync_v1_compat_tombstones_and_expiry(self) -> None:
+        with make_temp_dir() as tmp, self.session() as s:
+            folder = Path(tmp) / "cloud"
+            folder.mkdir()
+            pw = "tabs-expiry-passphrase"
+            vault_path = folder / VAULT_NAME
+
+            # 1. Seed a legacy v1 vault omitting "device_tabs".
+            v1_payload = json.dumps(
+                {
+                    "schema_version": 1,
+                    "origin_device_id": "dev-legacy",
+                    "snapshot_revision": 1,
+                    "updated_at_ms": 1000,
+                    "device_revisions": {"dev-legacy": 1},
+                    "bookmarks": [
+                        {
+                            "id": "bm-v1",
+                            "url": "https://legacy.example.invalid/",
+                            "title": "Legacy",
+                            "folder": "bar",
+                            "pos": 0,
+                            "deleted": False,
+                            "rev": {"ts": 1000, "c": 1, "dev": "dev-legacy"},
+                        }
+                    ],
+                    "settings": [],
+                    "custom_rules": [],
+                }
+            )
+            s.write_raw_encrypted(vault_path, pw, v1_payload)
+
+            # Create two devices with 60s expiry window for deterministic test.
+            s.create_ex("a", expiry_ms=60_000)
+            s.create_ex("b", expiry_ms=60_000)
+            s.create_ex("c", expiry_ms=60_000)
+            s.set_device_id("a", "dev-a")
+            s.set_device_id("b", "dev-b")
+            s.set_device_id("c", "dev-c")
+            for dev in ("a", "b", "c"):
+                s.set_folder(dev, folder)
+                s.set_pass(dev, pw)
+
+            base_ts = 1_700_000_000_000
+            s.set_clock("a", base_ts)
+            s.set_open_tabs(
+                "a",
+                [{"url": "https://a.example.invalid/", "title": "A"}],
+                device_label="Device A",
+            )
+            st_a = s.sync("a")
+            self.assertEqual(st_a["state"], "merged_remote_changes")
+            self.assertEqual([b["id"] for b in s.get_doc("a")["bookmarks"]], ["bm-v1"])
+
+            s.set_clock("b", base_ts + 1000)
+            s.set_open_tabs(
+                "b",
+                [{"url": "https://b.example.invalid/", "title": "B"}],
+                device_label="Device B",
+            )
+            self.assertEqual(s.sync("b")["state"], "merged_remote_changes")
+            self.assertEqual(len(s.get_remote_tabs("b")), 1)
+
+            # Device C syncs to capture stale copy, then goes offline.
+            s.set_clock("c", base_ts + 2000)
+            self.assertEqual(s.sync("c")["state"], "merged_remote_changes")
+            self.assertEqual(len(s.get_remote_tabs("c")), 2)
+
+            # 2. Device A tombstones its open tabs; stale Device C cannot
+            #    resurrect them when reconnecting.
+            s.set_clock("a", base_ts + 5000)
+            self.assertTrue(s.clear_open_tabs("a"))
+            self.assertEqual(s.sync("a")["state"], "merged_remote_changes")
+
+            s.set_clock("c", base_ts + 6000)
+            self.assertEqual(s.sync("c")["state"], "merged_remote_changes")
+            self.assertEqual(
+                [d["device_id"] for d in s.get_remote_tabs("c")], ["dev-b"]
+            )
+
+            # 3. Advance clock past the 60s expiry window: vanished Device B
+            #    automatically expires cleanly during Device C's sync!
+            s.set_clock("c", base_ts + 120_000)
+            s.set_open_tabs(
+                "c",
+                [{"url": "https://c-fresh.example.invalid/", "title": "C Fresh"}],
+                device_label="Device C",
+            )
+            st_c_exp = s.sync("c")
+            self.assertTrue(st_c_exp["ok"])
+            self.assertTrue(st_c_exp["wrote_remote_vault"])
+            # Device B (last updated at base_ts + 1000) expired; only C remains.
+            self.assertEqual(s.get_remote_tabs("c"), [])
+            doc_c = s.get_doc("c")
+            self.assertEqual([d["device_id"] for d in doc_c["device_tabs"]], ["dev-c"])
+
 
 class FolderSyncServiceSourceContractTest(unittest.TestCase):
     def test_build_gn_wires_service_and_keeps_legacy_folder_copy(self) -> None:
@@ -1179,6 +1506,11 @@ class FolderSyncServiceSourceContractTest(unittest.TestCase):
             "Lock(",
             "RotatePassphrase(",
             "SyncNow(",
+            "SetLocalOpenTabs(",
+            "ClearLocalOpenTabs(",
+            "GetRemoteDeviceTabs(",
+            "SanitizeSyncOpenTabs(",
+            "IsOffTheRecord(",
         ):
             self.assertIn(needle, h + cc, needle)
 

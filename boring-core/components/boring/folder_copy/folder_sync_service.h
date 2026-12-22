@@ -107,6 +107,10 @@ struct SyncStatus {
   size_t merged_live_settings = 0;
   size_t local_live_rules = 0;
   size_t merged_live_rules = 0;
+  size_t local_live_device_tab_sets = 0;
+  size_t merged_live_device_tab_sets = 0;
+  size_t remote_device_count = 0;
+  size_t remote_open_tab_count = 0;
   SyncAuditMetadata audit;
 
   bool ok() const {
@@ -120,6 +124,9 @@ struct FolderSyncOptions {
   EncryptOptions encrypt_options;
   MergeOptions merge_options;
   size_t max_conflict_retries = kDefaultMaxConflictRetries;
+  // Expiry window (ms) for pruning stale/vanished device open-tab sets during
+  // sync. Set to 0 to disable automatic expiry.
+  int64_t device_tabs_expiry_ms = kDefaultDeviceTabsExpiryMs;
   // Optional profile-local path for persisting device_id, audit metadata, and
   // local revision tombstones. Never placed in the shared sync folder and
   // never stores any passphrase material.
@@ -183,6 +190,16 @@ class FolderSyncEngine {
 
   bool UpsertCustomRule(std::string_view id, std::string_view rule_text);
   bool DeleteCustomRule(std::string_view id);
+
+  // Per-device encrypted open-tab sync. Strictly discards OTR/incognito tabs,
+  // drops non-HTTP(S) URLs, strips credentials, and bounds to
+  // kMaxSyncedTabsPerDevice.
+  bool SetLocalOpenTabs(const std::vector<SyncOpenTab>& tabs,
+                        std::string_view device_label = {});
+  bool ClearLocalOpenTabs();
+  std::vector<DeviceTabSet> GetRemoteDeviceTabs() const;
+  size_t PruneExpiredDeviceTabSets(int64_t cutoff_timestamp_ms,
+                                   bool preserve_local_device = true);
 
   const SyncDocument& local_document() const { return local_doc_; }
   void SetLocalDocument(SyncDocument doc);
@@ -302,6 +319,13 @@ class FolderSyncService : public base::SupportsUserData::Data,
   void SyncNow(bool force_allow_wipe = false,
                base::OnceCallback<void(SyncStatus)> callback = {});
 
+  // Per-device open-tab sync API (encrypted inside boring-sync.vault; zero
+  // OTR/incognito tabs and zero plaintext URLs on disk in the sync folder).
+  void SetLocalOpenTabs(std::vector<SyncOpenTab> tabs,
+                        std::string_view device_label = {});
+  void ClearLocalOpenTabs();
+  std::vector<DeviceTabSet> GetRemoteDeviceTabs() const;
+
   const SyncStatus& last_status() const { return last_status_; }
   const SyncAuditMetadata& audit() const { return last_status_.audit; }
 
@@ -324,6 +348,12 @@ class FolderSyncService : public base::SupportsUserData::Data,
   struct SyncCycleReply {
     SyncStatus status;
     SyncDocument merged_document;
+    std::vector<DeviceTabSet> remote_device_tabs;
+  };
+
+  struct LocalStateLoadReply {
+    SyncAuditMetadata audit;
+    std::vector<DeviceTabSet> remote_device_tabs;
   };
 
   struct ScopedSecretString {
@@ -342,7 +372,7 @@ class FolderSyncService : public base::SupportsUserData::Data,
                     bookmarks::BookmarkModel* bookmark_model);
 
   void Init();
-  void OnLocalStateLoaded(SyncAuditMetadata loaded_audit);
+  void OnLocalStateLoaded(LocalStateLoadReply loaded);
   void Notify();
   void ScheduleSync(base::TimeDelta delay);
   void OnAutoSyncPrefChanged();
@@ -390,6 +420,10 @@ class FolderSyncService : public base::SupportsUserData::Data,
   bool sync_again_ = false;
   bool sync_again_force_wipe_ = false;
   bool applying_remote_changes_ = false;
+  bool has_local_open_tabs_ = false;
+  std::string local_device_label_;
+  std::vector<SyncOpenTab> local_open_tabs_;
+  std::vector<DeviceTabSet> remote_device_tabs_;
   SyncStatus last_status_;
 
   base::OneShotTimer debounce_timer_;

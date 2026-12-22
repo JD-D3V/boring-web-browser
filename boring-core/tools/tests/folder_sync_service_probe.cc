@@ -140,6 +140,14 @@ std::string StatusToJson(const fc::SyncStatus& s) {
   out.append(std::to_string(s.local_live_rules));
   out.append(",\"merged_live_rules\":");
   out.append(std::to_string(s.merged_live_rules));
+  out.append(",\"local_live_device_tab_sets\":");
+  out.append(std::to_string(s.local_live_device_tab_sets));
+  out.append(",\"merged_live_device_tab_sets\":");
+  out.append(std::to_string(s.merged_live_device_tab_sets));
+  out.append(",\"remote_device_count\":");
+  out.append(std::to_string(s.remote_device_count));
+  out.append(",\"remote_open_tab_count\":");
+  out.append(std::to_string(s.remote_open_tab_count));
   out.append(",\"audit\":{\"device_id\":");
   AppendJsonStr(s.audit.device_id, &out);
   out.append(",\"last_sync_time_ms\":");
@@ -163,6 +171,44 @@ std::string StatusToJson(const fc::SyncStatus& s) {
   out.append(",\"concurrent_retry_count\":");
   out.append(std::to_string(s.audit.concurrent_retry_count));
   out.append("}}");
+  return out;
+}
+
+std::string RemoteTabsToJson(const std::vector<fc::DeviceTabSet>& devices) {
+  std::string out;
+  out.push_back('[');
+  for (size_t i = 0; i < devices.size(); ++i) {
+    if (i > 0) {
+      out.push_back(',');
+    }
+    const fc::DeviceTabSet& d = devices[i];
+    out.append("{\"device_id\":");
+    AppendJsonStr(d.device_id, &out);
+    out.append(",\"device_label\":");
+    AppendJsonStr(d.device_label, &out);
+    out.append(",\"updated_at_ms\":");
+    out.append(std::to_string(d.updated_at_ms));
+    out.append(",\"tabs\":[");
+    for (size_t j = 0; j < d.tabs.size(); ++j) {
+      if (j > 0) {
+        out.push_back(',');
+      }
+      const fc::SyncOpenTab& t = d.tabs[j];
+      out.append("{\"url\":");
+      AppendJsonStr(t.url, &out);
+      out.append(",\"title\":");
+      AppendJsonStr(t.title, &out);
+      out.append(",\"pinned\":");
+      out.append(t.pinned ? "true" : "false");
+      out.append(",\"workspace_id\":");
+      AppendJsonStr(t.workspace_id, &out);
+      out.append(",\"workspace_name\":");
+      AppendJsonStr(t.workspace_name, &out);
+      out.push_back('}');
+    }
+    out.append("]}");
+  }
+  out.push_back(']');
   return out;
 }
 
@@ -208,6 +254,29 @@ int main() {
       opts.merge_options.min_live_items_for_wipe_guard = min_live;
       opts.merge_options.max_drop_ratio = max_drop;
       opts.max_conflict_retries = max_retries;
+      opts.local_state_path_utf8 = FromHexStr(state_path_hex);
+      opts.clock_ms = [raw]() { return raw->clock_ms; };
+      slot->engine = std::make_unique<fc::FolderSyncEngine>(std::move(opts));
+      const std::string dev_id = slot->engine->device_id();
+      devices[name] = std::move(slot);
+      std::cout << "OK " << ToHexStr(dev_id) << "\n";
+    } else if (op == "CREATE_EX") {
+      std::string name, state_path_hex;
+      uint32_t iters = 1000;
+      size_t min_live = 5;
+      double max_drop = 0.50;
+      size_t max_retries = fc::kDefaultMaxConflictRetries;
+      int64_t expiry_ms = fc::kDefaultDeviceTabsExpiryMs;
+      in >> name >> iters >> state_path_hex >> min_live >> max_drop >>
+          max_retries >> expiry_ms;
+      auto slot = std::make_unique<DeviceSlot>();
+      DeviceSlot* raw = slot.get();
+      fc::FolderSyncOptions opts;
+      opts.encrypt_options.pbkdf2_iterations = iters;
+      opts.merge_options.min_live_items_for_wipe_guard = min_live;
+      opts.merge_options.max_drop_ratio = max_drop;
+      opts.max_conflict_retries = max_retries;
+      opts.device_tabs_expiry_ms = expiry_ms;
       opts.local_state_path_utf8 = FromHexStr(state_path_hex);
       opts.clock_ms = [raw]() { return raw->clock_ms; };
       slot->engine = std::make_unique<fc::FolderSyncEngine>(std::move(opts));
@@ -354,6 +423,66 @@ int main() {
       }
       std::cout << (d->engine->DeleteCustomRule(FromHexStr(id_hex)) ? "OK"
                                                                     : "ERR")
+                << "\n";
+    } else if (op == "SET_OPEN_TABS") {
+      std::string name, label_hex;
+      size_t count = 0;
+      in >> name >> label_hex >> count;
+      DeviceSlot* d = get(name);
+      if (!d) {
+        std::cout << "NO_DEVICE\n";
+        continue;
+      }
+      std::vector<fc::SyncOpenTab> tabs;
+      tabs.reserve(count);
+      for (size_t i = 0; i < count; ++i) {
+        std::string url_hex, title_hex, ws_id_hex, ws_name_hex;
+        int pinned = 0;
+        int otr = 0;
+        in >> url_hex >> title_hex >> pinned >> ws_id_hex >> ws_name_hex >> otr;
+        fc::SyncOpenTab t;
+        t.url = FromHexStr(url_hex);
+        t.title = FromHexStr(title_hex);
+        t.pinned = pinned != 0;
+        t.workspace_id = FromHexStr(ws_id_hex);
+        t.workspace_name = FromHexStr(ws_name_hex);
+        t.off_the_record = otr != 0;
+        tabs.push_back(std::move(t));
+      }
+      const bool ok =
+          d->engine->SetLocalOpenTabs(tabs, FromHexStr(label_hex));
+      std::cout << (ok ? "OK" : "ERR") << "\n";
+    } else if (op == "CLEAR_OPEN_TABS") {
+      std::string name;
+      in >> name;
+      DeviceSlot* d = get(name);
+      if (!d) {
+        std::cout << "NO_DEVICE\n";
+        continue;
+      }
+      std::cout << (d->engine->ClearLocalOpenTabs() ? "OK" : "ERR") << "\n";
+    } else if (op == "GET_REMOTE_TABS") {
+      std::string name;
+      in >> name;
+      DeviceSlot* d = get(name);
+      if (!d) {
+        std::cout << "NO_DEVICE\n";
+        continue;
+      }
+      std::cout << ToHexStr(RemoteTabsToJson(d->engine->GetRemoteDeviceTabs()))
+                << "\n";
+    } else if (op == "PRUNE_EXPIRED_TABS") {
+      std::string name;
+      int64_t cutoff = 0;
+      int preserve_local = 1;
+      in >> name >> cutoff >> preserve_local;
+      DeviceSlot* d = get(name);
+      if (!d) {
+        std::cout << "NO_DEVICE\n";
+        continue;
+      }
+      std::cout << d->engine->PruneExpiredDeviceTabSets(cutoff,
+                                                        preserve_local != 0)
                 << "\n";
     } else if (op == "PRUNE") {
       std::string name;

@@ -65,8 +65,9 @@ def make_snapshot(
     bookmarks: list[dict] | None = None,
     settings: list[dict] | None = None,
     rules: list[dict] | None = None,
+    device_tabs: list[dict] | None = None,
 ) -> dict:
-    return {
+    snap: dict = {
         "schema_version": 1,
         "origin_device_id": origin,
         "snapshot_revision": rev,
@@ -75,6 +76,52 @@ def make_snapshot(
         "bookmarks": bookmarks or [],
         "settings": settings or [],
         "custom_rules": rules or [],
+    }
+    if device_tabs is not None:
+        snap["device_tabs"] = device_tabs
+    return snap
+
+
+def open_tab(
+    url: str = "https://example.invalid/",
+    title: str = "Example",
+    *,
+    pinned: bool = False,
+    workspace_id: str = "",
+    workspace_name: str = "",
+    extra: dict | None = None,
+) -> dict:
+    item: dict = {
+        "url": url,
+        "title": title,
+        "pinned": pinned,
+        "workspace_id": workspace_id,
+        "workspace_name": workspace_name,
+    }
+    if extra:
+        item.update(extra)
+    return item
+
+
+def device_tab_set(
+    device_id: str,
+    tabs: list[dict] | None = None,
+    *,
+    label: str = "My Device",
+    updated_at: int = 1000,
+    deleted: bool = False,
+    ts: int | None = None,
+    c: int = 1,
+    dev: str | None = None,
+) -> dict:
+    eff_ts = updated_at if ts is None else ts
+    return {
+        "device_id": device_id,
+        "device_label": "" if deleted else label,
+        "updated_at_ms": updated_at,
+        "deleted": deleted,
+        "rev": {"ts": eff_ts, "c": c, "dev": dev or device_id},
+        "tabs": [] if deleted else (tabs or []),
     }
 
 
@@ -215,6 +262,36 @@ class FolderSyncProbeTest(unittest.TestCase):
             "wipe_triggered": int(parts[7]),
         }
         return parts[0], stats, json.loads(from_hex(parts[8]).decode("utf-8"))
+
+    def merge_expiry(
+        self,
+        local: dict,
+        remote: dict,
+        *,
+        enable_guard: bool = True,
+        force_wipe: bool = False,
+        min_live: int = 5,
+        max_drop: float = 0.50,
+        expiry_cutoff: int = 0,
+    ) -> tuple[str, dict[str, int], dict]:
+        (line,) = self.ask(
+            f"MERGE_EXPIRY {int(enable_guard)} {int(force_wipe)} {min_live} "
+            f"{max_drop} {expiry_cutoff} "
+            f"{to_hex(json.dumps(local))} {to_hex(json.dumps(remote))}"
+        )
+        parts = line.split(" ")
+        self.assertEqual(len(parts), 10, line)
+        stats = {
+            "local_bm": int(parts[1]),
+            "merged_bm": int(parts[2]),
+            "local_dev_tabs": int(parts[3]),
+            "merged_dev_tabs": int(parts[4]),
+            "expired_pruned": int(parts[5]),
+            "conflicts": int(parts[6]),
+            "tombstones": int(parts[7]),
+            "wipe_triggered": int(parts[8]),
+        }
+        return parts[0], stats, json.loads(from_hex(parts[9]).decode("utf-8"))
 
     def recover(
         self,
@@ -804,6 +881,441 @@ class FolderSyncProbeTest(unittest.TestCase):
         self.assertEqual(
             [s["key"] for s in snap_m["settings"]],
             ["boring.protection.stop_takeovers"],
+        )
+
+    # --- Per-device encrypted open-tab sync & privacy tests --------------
+
+    def test_v1_vault_backwards_compatibility_omits_and_parses_device_tabs(
+        self,
+    ) -> None:
+        # Legacy v1 vault omits "device_tabs" completely.
+        v1 = make_snapshot(
+            origin="dev-legacy",
+            rev=2,
+            updated_at=1000,
+            bookmarks=[
+                bm("b1", "https://v1.example/", "V1", ts=1000, c=1, dev="dev-legacy")
+            ],
+        )
+        self.assertNotIn("device_tabs", v1)
+        (parse_line,) = self.ask(f"PARSE {to_hex(json.dumps(v1))}")
+        p_status, skipped, out_hex = parse_line.split(" ", 2)
+        self.assertEqual(p_status, "ok")
+        self.assertEqual(int(skipped), 0)
+        round_tripped = json.loads(from_hex(out_hex).decode("utf-8"))
+        self.assertEqual(round_tripped, v1)
+        self.assertNotIn("device_tabs", round_tripped)
+
+        # Merging a legacy v1 snapshot with a snapshot carrying device_tabs
+        # upgrades smoothly without losing v1 bookmarks.
+        v1_plus_tabs = make_snapshot(
+            origin="dev-modern",
+            rev=3,
+            updated_at=2000,
+            device_tabs=[
+                device_tab_set(
+                    "dev-modern",
+                    [
+                        open_tab(
+                            "https://tabs.example.invalid/doc",
+                            "Docs",
+                            pinned=True,
+                            workspace_id="work",
+                            workspace_name="Work",
+                        )
+                    ],
+                    label="Work Laptop",
+                    updated_at=2000,
+                    c=3,
+                )
+            ],
+        )
+        st1, _, m1 = self.merge(v1, v1_plus_tabs)
+        st2, _, m2 = self.merge(v1_plus_tabs, v1)
+        self.assertEqual((st1, st2), ("ok", "ok"))
+        self.assertEqual(m1, m2)
+        self.assertEqual([b["id"] for b in m1["bookmarks"]], ["b1"])
+        self.assertEqual(len(m1["device_tabs"]), 1)
+        self.assertEqual(m1["device_tabs"][0]["device_id"], "dev-modern")
+        self.assertTrue(m1["device_tabs"][0]["tabs"][0]["pinned"])
+        self.assertEqual(m1["device_tabs"][0]["tabs"][0]["workspace_id"], "work")
+        self.assertEqual(m1["device_tabs"][0]["tabs"][0]["workspace_name"], "Work")
+
+    def test_open_tab_sanitization_strips_credentials_and_drops_otr_and_bad_urls(
+        self,
+    ) -> None:
+        # Credential stripping + lowercase scheme/host + preserving query '@'.
+        good_cases = [
+            (
+                "HTTPS://alice:hunter2@Portal.Example.Invalid:8443/app?email=bob@x.invalid#s",
+                "https://portal.example.invalid:8443/app?email=bob@x.invalid#s",
+            ),
+            (
+                "http://user:pw@extra@Sub.Example.Invalid/path",
+                "http://sub.example.invalid/path",
+            ),
+            (
+                "https://u:p@[2001:DB8::1]:8443/v6",
+                "https://[2001:db8::1]:8443/v6",
+            ),
+        ]
+        for raw, expected in good_cases:
+            (line,) = self.ask(f"SANITIZE_URL {to_hex(raw)}")
+            self.assertTrue(line.startswith("OK "), f"{raw!r} -> {line!r}")
+            cleaned = from_hex(line.split(" ", 1)[1]).decode("utf-8")
+            self.assertEqual(cleaned, expected)
+
+        bad_urls = [
+            "",
+            "chrome://settings",
+            "chrome-extension://nngceckbapebfimnlniiiahkandclblb/popup.html",
+            "about:blank",
+            "file:///c:/windows/win.ini",
+            "javascript:alert(1)",
+            "data:text/html,<h1>x</h1>",
+            "ftp://files.example.invalid/pub",
+            "view-source:https://example.invalid/",
+            "https://user:pass\\@evil.invalid/",
+            "https://user:pass@/no-host",
+            "https://example.invalid:99999/badport",
+            "https://bad host.invalid/",
+            "https://example.invalid/a\r\nb",
+            "https://example.invalid/" + ("a" * 2100),
+        ]
+        for bad in bad_urls:
+            (line,) = self.ask(f"SANITIZE_URL {to_hex(bad)}")
+            self.assertEqual(line, "REJECT", f"expected reject for {bad!r}")
+
+        # OTR/incognito tab strictly rejected; normal tab sanitized.
+        (otr_res,) = self.ask(
+            f"SANITIZE_TAB {to_hex('https://private.example.invalid/')} "
+            f"{to_hex('Private')} 0 {to_hex('w')} {to_hex('Work')} 1"
+        )
+        self.assertEqual(otr_res, "REJECT")
+
+        (ok_tab,) = self.ask(
+            f"SANITIZE_TAB {to_hex('https://user:secret@docs.example.invalid/p')} "
+            f"{to_hex('  Line1\r\n\tLine2\x07  ')} 1 "
+            f"{to_hex(' work ')} {to_hex('  Work\nSpace  ')} 0"
+        )
+        parts = ok_tab.split(" ")
+        self.assertEqual(parts[0], "OK", ok_tab)
+        self.assertEqual(
+            from_hex(parts[1]).decode("utf-8"), "https://docs.example.invalid/p"
+        )
+        self.assertEqual(from_hex(parts[2]).decode("utf-8"), "Line1 Line2")
+        self.assertEqual(parts[3], "1")
+        self.assertEqual(from_hex(parts[4]).decode("utf-8"), "work")
+        self.assertEqual(from_hex(parts[5]).decode("utf-8"), "Work Space")
+
+        # JSON payloads smuggling OTR flags or disallowed URLs drop them cleanly.
+        dirty = make_snapshot(
+            origin="dev-a",
+            rev=1,
+            updated_at=2000,
+            device_tabs=[
+                device_tab_set(
+                    "dev-a",
+                    [
+                        open_tab(
+                            "https://u:pw@clean.example.invalid/ok",
+                            "Clean\nTitle",
+                            pinned=True,
+                        ),
+                        open_tab(
+                            "https://otr1.example.invalid/",
+                            "OTR 1",
+                            extra={"off_the_record": True},
+                        ),
+                        open_tab(
+                            "https://otr2.example.invalid/",
+                            "OTR 2",
+                            extra={"incognito": True},
+                        ),
+                        open_tab(
+                            "https://otr3.example.invalid/",
+                            "OTR 3",
+                            extra={"otr": True},
+                        ),
+                        open_tab("chrome://settings", "Settings"),
+                        open_tab("file:///c:/secret.txt", "Secret File"),
+                    ],
+                    label="  My\tLaptop\r\n",
+                    updated_at=2000,
+                    c=1,
+                )
+            ],
+        )
+        (parse_line,) = self.ask(f"PARSE {to_hex(json.dumps(dirty))}")
+        p_status, skipped, out_hex = parse_line.split(" ", 2)
+        self.assertEqual(p_status, "ok")
+        self.assertEqual(int(skipped), 5)
+        parsed = json.loads(from_hex(out_hex).decode("utf-8"))
+        self.assertEqual(len(parsed["device_tabs"]), 1)
+        dev = parsed["device_tabs"][0]
+        self.assertEqual(dev["device_label"], "My Laptop")
+        self.assertEqual(len(dev["tabs"]), 1)
+        self.assertEqual(dev["tabs"][0]["url"], "https://clean.example.invalid/ok")
+        self.assertEqual(dev["tabs"][0]["title"], "Clean Title")
+        self.assertNotIn("u:pw", from_hex(out_hex).decode("utf-8"))
+        self.assertNotIn("otr1", from_hex(out_hex).decode("utf-8"))
+
+    def test_device_tabs_lww_per_device_isolation_and_bounds(self) -> None:
+        # Device A updates its own tabs while Device B updates its own tabs:
+        # neither device EVER overwrites the other's open-tab set.
+        snap_a = make_snapshot(
+            origin="dev-a",
+            rev=5,
+            updated_at=5000,
+            device_revs={"dev-a": 5, "dev-b": 1},
+            device_tabs=[
+                device_tab_set(
+                    "dev-a",
+                    [open_tab("https://a-new.example.invalid/", "A New", pinned=True)],
+                    label="Laptop A",
+                    updated_at=5000,
+                    c=5,
+                ),
+                device_tab_set(
+                    "dev-b",
+                    [open_tab("https://b-old.example.invalid/", "B Old")],
+                    label="Desktop B",
+                    updated_at=1000,
+                    c=1,
+                ),
+            ],
+        )
+        snap_b = make_snapshot(
+            origin="dev-b",
+            rev=4,
+            updated_at=4500,
+            device_revs={"dev-a": 1, "dev-b": 4},
+            device_tabs=[
+                device_tab_set(
+                    "dev-a",
+                    [open_tab("https://a-old.example.invalid/", "A Old")],
+                    label="Laptop A",
+                    updated_at=1000,
+                    c=1,
+                ),
+                device_tab_set(
+                    "dev-b",
+                    [
+                        open_tab("https://b-new-1.example.invalid/", "B New 1"),
+                        open_tab("https://b-new-2.example.invalid/", "B New 2"),
+                    ],
+                    label="Desktop B",
+                    updated_at=4500,
+                    c=4,
+                ),
+            ],
+        )
+
+        st_ab, stats_ab, m_ab = self.merge(snap_a, snap_b)
+        st_ba, _, m_ba = self.merge(snap_b, snap_a)
+        self.assertEqual((st_ab, st_ba), ("ok", "ok"))
+        self.assertEqual(m_ab, m_ba)
+        self.assertEqual(stats_ab["conflicts"], 2)
+        by_dev = {d["device_id"]: d for d in m_ab["device_tabs"]}
+        self.assertEqual(set(by_dev.keys()), {"dev-a", "dev-b"})
+        self.assertEqual(
+            [t["url"] for t in by_dev["dev-a"]["tabs"]],
+            ["https://a-new.example.invalid/"],
+        )
+        self.assertEqual(
+            [t["url"] for t in by_dev["dev-b"]["tabs"]],
+            [
+                "https://b-new-1.example.invalid/",
+                "https://b-new-2.example.invalid/",
+            ],
+        )
+
+        # Bounded tabs per device (kMaxSyncedTabsPerDevice = 100).
+        many_tabs = [
+            open_tab(f"https://tab{i:03d}.example.invalid/", f"Tab {i}")
+            for i in range(120)
+        ]
+        oversized_tabs = make_snapshot(
+            origin="dev-many",
+            rev=1,
+            updated_at=1000,
+            device_tabs=[device_tab_set("dev-many", many_tabs, updated_at=1000)],
+        )
+        (p_line,) = self.ask(f"PARSE {to_hex(json.dumps(oversized_tabs))}")
+        p_st, skipped, p_hex = p_line.split(" ", 2)
+        self.assertEqual(p_st, "ok")
+        self.assertEqual(int(skipped), 20)
+        parsed_many = json.loads(from_hex(p_hex).decode("utf-8"))
+        self.assertEqual(len(parsed_many["device_tabs"][0]["tabs"]), 100)
+
+        # Bounded synced devices (kMaxSyncedDevices = 16), keeping 16 freshest
+        # commutatively across merge.
+        devs_1 = [
+            device_tab_set(
+                f"dev-{i:02d}",
+                [open_tab(f"https://d{i}.example.invalid/", f"D{i}")],
+                updated_at=1000 + i * 100,
+                c=1,
+            )
+            for i in range(10)
+        ]
+        devs_2 = [
+            device_tab_set(
+                f"dev-{i:02d}",
+                [open_tab(f"https://d{i}.example.invalid/", f"D{i}")],
+                updated_at=1000 + i * 100,
+                c=1,
+            )
+            for i in range(10, 20)
+        ]
+        s1 = make_snapshot(origin="dev-09", rev=1, updated_at=1900, device_tabs=devs_1)
+        s2 = make_snapshot(origin="dev-19", rev=1, updated_at=2900, device_tabs=devs_2)
+        _, _, capped_12 = self.merge(s1, s2)
+        _, _, capped_21 = self.merge(s2, s1)
+        self.assertEqual(capped_12, capped_21)
+        kept_ids = [d["device_id"] for d in capped_12["device_tabs"]]
+        self.assertEqual(len(kept_ids), 16)
+        self.assertEqual(kept_ids, [f"dev-{i:02d}" for i in range(4, 20)])
+
+    def test_device_tabs_tombstones_expiry_and_wipe_guard_isolation(self) -> None:
+        # 1. Closing 50 open tabs (50 -> 0) and expiring 8 vanished devices MUST
+        #    NEVER trigger accidental-wipe guard!
+        many_devs = [
+            device_tab_set(
+                f"vanished-{i:02d}",
+                [open_tab(f"https://v{i}.example.invalid/", f"V{i}") for _ in range(5)],
+                updated_at=1000 + i,
+                c=1,
+            )
+            for i in range(8)
+        ]
+        local_tabs = make_snapshot(
+            origin="dev-a",
+            rev=10,
+            updated_at=5000,
+            bookmarks=[
+                bm(f"b{i}", f"https://bm{i}.example.invalid/", f"BM {i}", ts=1000, c=i)
+                for i in range(6)
+            ],
+            device_tabs=[
+                device_tab_set(
+                    "dev-a",
+                    [
+                        open_tab(f"https://a{i}.example.invalid/", f"A{i}")
+                        for i in range(50)
+                    ],
+                    updated_at=5000,
+                    c=5,
+                ),
+                *many_devs,
+            ],
+        )
+        remote_closed = make_snapshot(
+            origin="dev-a",
+            rev=11,
+            updated_at=9000,
+            device_tabs=[
+                device_tab_set("dev-a", [], updated_at=9000, c=6),
+            ],
+        )
+        st, stats, merged = self.merge_expiry(
+            local_tabs, remote_closed, expiry_cutoff=5000
+        )
+        self.assertEqual(st, "ok")
+        self.assertEqual(stats["wipe_triggered"], 0)
+        self.assertEqual(stats["expired_pruned"], 8)
+        self.assertEqual(stats["merged_bm"], 6)
+        self.assertEqual([d["device_id"] for d in merged["device_tabs"]], ["dev-a"])
+        self.assertEqual(merged["device_tabs"][0]["tabs"], [])
+
+        # 2. Conversely, having 50 live open tabs MUST NOT mask a bookmark wipe!
+        remote_bm_wipe = make_snapshot(
+            origin="dev-b",
+            rev=20,
+            updated_at=9500,
+            bookmarks=[
+                bm(f"b{i}", deleted=True, ts=9500, c=20 + i, dev="dev-b")
+                for i in range(5)
+            ],
+        )
+        st_w, stats_w, _ = self.merge(local_tabs, remote_bm_wipe)
+        self.assertEqual(st_w, "blocked_accidental_wipe")
+        self.assertEqual(stats_w["wipe_triggered"], 1)
+
+        # 3. Device tombstone prevents resurrection and PruneTombstones cleans it.
+        tomb_snap = make_snapshot(
+            origin="dev-a",
+            rev=12,
+            updated_at=10000,
+            device_tabs=[
+                device_tab_set("dev-a", deleted=True, updated_at=10000, ts=10000, c=7)
+            ],
+        )
+        st_t, stats_t, merged_t = self.merge(merged, tomb_snap)
+        self.assertEqual(st_t, "ok")
+        self.assertEqual(stats_t["tombstones"], 1)
+        self.assertTrue(merged_t["device_tabs"][0]["deleted"])
+
+        (prune_line,) = self.ask(f"PRUNE 12000 {to_hex(json.dumps(merged_t))}")
+        removed_s, pruned_hex = prune_line.split(" ", 1)
+        self.assertEqual(int(removed_s), 1)
+        pruned = json.loads(from_hex(pruned_hex).decode("utf-8"))
+        self.assertNotIn("device_tabs", pruned)
+
+        # 4. PruneExpiredDeviceTabs preserves specified local device while
+        #    pruning stale remote devices.
+        (exp_line,) = self.ask(
+            f"PRUNE_EXPIRED_TABS 6000 {to_hex('dev-a')} {to_hex(json.dumps(local_tabs))}"
+        )
+        exp_removed, exp_hex = exp_line.split(" ", 1)
+        self.assertEqual(int(exp_removed), 8)
+        exp_snap = json.loads(from_hex(exp_hex).decode("utf-8"))
+        self.assertEqual([d["device_id"] for d in exp_snap["device_tabs"]], ["dev-a"])
+
+    def test_device_tabs_truncated_payload_salvage(self) -> None:
+        local = make_snapshot(origin="dev-local", rev=1, updated_at=1000)
+        remote = make_snapshot(
+            origin="dev-r",
+            rev=2,
+            updated_at=2000,
+            device_tabs=[
+                device_tab_set(
+                    "dev-good",
+                    [
+                        open_tab("https://salvaged-tab.example.invalid/", "Good Tab"),
+                        open_tab(
+                            "https://otr-drop.example.invalid/",
+                            "OTR",
+                            extra={"off_the_record": True},
+                        ),
+                    ],
+                    label="Good Device",
+                    updated_at=2000,
+                    c=1,
+                ),
+                device_tab_set(
+                    "dev-cut",
+                    [open_tab("https://cut.example.invalid/", "Cut")],
+                    label="Cut Device",
+                    updated_at=2000,
+                    c=2,
+                ),
+            ],
+        )
+        raw = json.dumps(remote, separators=(",", ":"))
+        cut_at = raw.index('"dev-cut"') + 12
+        rec_st, parse_st, merge_st, salvaged, discarded, snap = self.recover(
+            local, raw[:cut_at]
+        )
+        self.assertEqual(rec_st, "recovered_partial")
+        self.assertEqual(parse_st, "truncated")
+        self.assertEqual(merge_st, "ok")
+        self.assertEqual(salvaged, 1)
+        self.assertGreaterEqual(discarded, 2)
+        self.assertEqual([d["device_id"] for d in snap["device_tabs"]], ["dev-good"])
+        self.assertEqual(
+            [t["url"] for t in snap["device_tabs"][0]["tabs"]],
+            ["https://salvaged-tab.example.invalid/"],
         )
 
 

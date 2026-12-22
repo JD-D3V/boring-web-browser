@@ -8,6 +8,8 @@ source_set("password_hygiene") {
   sources = [
     "hibp_k_anon.cc",
     "hibp_k_anon.h",
+    "passkey_diagnostics.cc",
+    "passkey_diagnostics.h",
     "password_strength.cc",
     "password_strength.h",
   ]

@@ -6,8 +6,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace boring::folder_copy {
 
@@ -25,6 +28,14 @@ inline constexpr size_t kMaxSyncBookmarks = 50000;
 inline constexpr size_t kMaxSyncSettings = 500;
 inline constexpr size_t kMaxSyncCustomRules = 20000;
 inline constexpr size_t kMaxSyncStringBytes = 32 * 1024;
+inline constexpr size_t kMaxSyncedTabsPerDevice = 100;
+inline constexpr size_t kMaxSyncedDevices = 16;
+inline constexpr size_t kMaxSyncedTabUrlBytes = 2048;
+inline constexpr size_t kMaxSyncedTabTitleBytes = 256;
+inline constexpr size_t kMaxDeviceLabelBytes = 64;
+inline constexpr size_t kMaxWorkspaceMetaBytes = 64;
+inline constexpr int64_t kDefaultDeviceTabsExpiryMs =
+    14LL * 24LL * 60LL * 60LL * 1000LL;
 
 // Logical hybrid revision for LWW conflict resolution.
 // Total order: (timestamp_ms, counter, device_id).
@@ -68,6 +79,30 @@ struct SyncCustomRule {
   bool operator==(const SyncCustomRule& other) const = default;
 };
 
+struct SyncOpenTab {
+  std::string url;
+  std::string title;
+  bool pinned = false;
+  std::string workspace_id;
+  std::string workspace_name;
+  // Privacy guard: input-only marker. Tabs with off_the_record == true are
+  // always discarded during sanitization, serialization, and decoding.
+  bool off_the_record = false;
+
+  bool operator==(const SyncOpenTab& other) const = default;
+};
+
+struct DeviceTabSet {
+  std::string device_id;
+  std::string device_label;
+  int64_t updated_at_ms = 0;
+  std::vector<SyncOpenTab> tabs;
+  bool deleted = false;
+  ItemRevision rev;
+
+  bool operator==(const DeviceTabSet& other) const = default;
+};
+
 struct SyncSnapshot {
   uint32_t schema_version = kSyncSchemaVersion;
   std::string origin_device_id;
@@ -78,6 +113,9 @@ struct SyncSnapshot {
   std::map<std::string, SyncBookmark> bookmarks;
   std::map<std::string, SyncSetting> settings;
   std::map<std::string, SyncCustomRule> custom_rules;
+  // Optional per-device open-tab sets keyed by device_id. Omitted when empty
+  // during serialization so v1 vaults remain strictly backwards-compatible.
+  std::map<std::string, DeviceTabSet> device_tabs;
 
   bool operator==(const SyncSnapshot& other) const = default;
 };
@@ -95,6 +133,9 @@ struct MergeOptions {
   size_t min_live_items_for_wipe_guard = 5;
   // Reject merge if live items drop by at least this fraction (default 50%).
   double max_drop_ratio = 0.50;
+  // Optional expiry cutoff (Unix epoch ms). When > 0, device_tabs entries
+  // strictly older than this cutoff are pruned after merging.
+  int64_t device_tabs_expiry_cutoff_ms = 0;
 };
 
 struct MergeStats {
@@ -104,8 +145,11 @@ struct MergeStats {
   size_t merged_live_settings = 0;
   size_t local_live_rules = 0;
   size_t merged_live_rules = 0;
+  size_t local_live_device_tab_sets = 0;
+  size_t merged_live_device_tab_sets = 0;
   size_t conflicts_resolved = 0;
   size_t tombstones_applied = 0;
+  size_t expired_device_tab_sets_pruned = 0;
   bool wipe_guard_triggered = false;
 };
 
@@ -150,9 +194,21 @@ struct RecoveryResult {
   size_t discarded_entries = 0;
 };
 
-// Validation helpers.
+// Validation and open-tab sanitization helpers.
 bool IsAllowedSyncBookmarkUrl(std::string_view url);
 bool IsBlockedSensitiveSettingKey(std::string_view key);
+// Validates HTTP/HTTPS-only URLs, strips embedded userinfo credentials
+// (user:pass@), rejects control characters/whitespace/backslashes in authority,
+// and bounds length to kMaxSyncedTabUrlBytes.
+std::optional<std::string> SanitizeSyncedTabUrl(std::string_view raw_url);
+std::string SanitizeSyncedTabText(std::string_view raw, size_t max_bytes);
+// Sanitizes a single open tab; returns std::nullopt for OTR/incognito tabs or
+// disallowed/invalid URLs.
+std::optional<SyncOpenTab> SanitizeSyncOpenTab(const SyncOpenTab& raw);
+// Sanitizes and bounds a list of open tabs to kMaxSyncedTabsPerDevice,
+// stripping all OTR/incognito tabs and invalid URLs.
+std::vector<SyncOpenTab> SanitizeSyncOpenTabs(
+    std::span<const SyncOpenTab> raw_tabs);
 
 // Increments |device_id|'s monotonic revision counter in |snapshot| and returns
 // a fresh ItemRevision stamped with |now_ms|.
@@ -163,10 +219,18 @@ ItemRevision NextRevision(SyncSnapshot* snapshot,
 size_t CountLiveBookmarks(const SyncSnapshot& snapshot);
 size_t CountLiveSettings(const SyncSnapshot& snapshot);
 size_t CountLiveCustomRules(const SyncSnapshot& snapshot);
+size_t CountLiveDeviceTabSets(const SyncSnapshot& snapshot);
 
 // Removes deletion tombstones strictly older than |cutoff_timestamp_ms|.
 // Returns the number of tombstones removed.
 size_t PruneTombstones(SyncSnapshot* snapshot, int64_t cutoff_timestamp_ms);
+
+// Removes stale/vanished device tab sets (live or tombstoned) whose activity
+// timestamp is strictly older than |cutoff_timestamp_ms|. Never prunes
+// |preserve_device_id| when non-empty. Returns the count removed.
+size_t PruneExpiredDeviceTabs(SyncSnapshot* snapshot,
+                              int64_t cutoff_timestamp_ms,
+                              std::string_view preserve_device_id = {});
 
 // Deterministic CRDT/LWW merge of |local| and |remote|.
 // When accidental-wipe guard triggers (and |options.force_allow_wipe| is

@@ -203,6 +203,81 @@ std::string RunSelfTest() {
   if (!(idemp == ab_c)) {
     return "FAIL idempotence";
   }
+
+  // Open-tab URL sanitization & OTR exclusion.
+  const auto clean_cred = fc::SanitizeSyncedTabUrl(
+      "HTTPS://alice:secret@Example.Invalid:8443/path?email=bob@x.invalid#top");
+  if (!clean_cred ||
+      *clean_cred != "https://example.invalid:8443/path?email=bob@x.invalid#top") {
+    return "FAIL sanitize_tab_url_cred";
+  }
+  const auto clean_v6 =
+      fc::SanitizeSyncedTabUrl("https://u:p@[2001:DB8::1]:443/v6");
+  if (!clean_v6 || *clean_v6 != "https://[2001:db8::1]:443/v6") {
+    return "FAIL sanitize_tab_url_ipv6";
+  }
+  if (fc::SanitizeSyncedTabUrl("chrome://settings").has_value() ||
+      fc::SanitizeSyncedTabUrl("chrome-extension://abcd/x.html").has_value() ||
+      fc::SanitizeSyncedTabUrl("file:///c:/win.ini").has_value() ||
+      fc::SanitizeSyncedTabUrl("javascript:alert(1)").has_value() ||
+      fc::SanitizeSyncedTabUrl("https://u:p\\@evil.invalid/").has_value() ||
+      fc::SanitizeSyncedTabUrl("https://u:p@/empty-host").has_value()) {
+    return "FAIL sanitize_tab_url_reject";
+  }
+  fc::SyncOpenTab otr_tab;
+  otr_tab.url = "https://private.example.invalid/";
+  otr_tab.title = "Secret";
+  otr_tab.off_the_record = true;
+  if (fc::SanitizeSyncOpenTab(otr_tab).has_value()) {
+    return "FAIL sanitize_otr_reject";
+  }
+
+  // Algebraic CRDT laws with per-device open tabs across 3 devices.
+  fc::SyncSnapshot ta = a;
+  fc::SyncSnapshot tb = b;
+  fc::SyncSnapshot tc = c;
+  fc::DeviceTabSet d_a;
+  d_a.device_id = "dev-a";
+  d_a.device_label = "Laptop";
+  d_a.updated_at_ms = 2000;
+  d_a.rev = fc::NextRevision(&ta, "dev-a", 2000);
+  d_a.tabs.push_back({"https://a.example.invalid/", "A", true, "work", "Work",
+                      false});
+  ta.device_tabs["dev-a"] = d_a;
+
+  fc::DeviceTabSet d_b;
+  d_b.device_id = "dev-b";
+  d_b.device_label = "Desktop";
+  d_b.updated_at_ms = 2100;
+  d_b.rev = fc::NextRevision(&tb, "dev-b", 2100);
+  d_b.tabs.push_back({"https://b.example.invalid/", "B", false, "default",
+                      "Personal", false});
+  tb.device_tabs["dev-b"] = d_b;
+
+  fc::DeviceTabSet d_a_newer;
+  d_a_newer.device_id = "dev-a";
+  d_a_newer.device_label = "Laptop";
+  d_a_newer.updated_at_ms = 2200;
+  d_a_newer.rev = fc::NextRevision(&tc, "dev-a", 2200);
+  d_a_newer.tabs.push_back({"https://a2.example.invalid/", "A2", false, "", "",
+                            false});
+  tc.device_tabs["dev-a"] = d_a_newer;
+
+  const auto tab_ab = fc::MergeSnapshots(ta, tb, no_guard).merged;
+  const auto tab_ba = fc::MergeSnapshots(tb, ta, no_guard).merged;
+  if (!(tab_ab == tab_ba) || tab_ab.device_tabs.size() != 2) {
+    return "FAIL device_tabs_commutativity";
+  }
+  const auto tab_ab_c = fc::MergeSnapshots(tab_ab, tc, no_guard).merged;
+  const auto tab_bc = fc::MergeSnapshots(tb, tc, no_guard).merged;
+  const auto tab_a_bc = fc::MergeSnapshots(ta, tab_bc, no_guard).merged;
+  if (!(tab_ab_c == tab_a_bc)) {
+    return "FAIL device_tabs_associativity";
+  }
+  const auto tab_idemp = fc::MergeSnapshots(tab_ab_c, tab_ab_c, no_guard).merged;
+  if (!(tab_idemp == tab_ab_c)) {
+    return "FAIL device_tabs_idempotence";
+  }
   return "OK";
 }
 
@@ -368,6 +443,81 @@ int main() {
       const size_t removed = fc::PruneTombstones(&parsed.snapshot, cutoff);
       std::cout << removed << " "
                 << ToHexStr(fc::SerializeSnapshot(parsed.snapshot)) << "\n";
+    } else if (op == "PRUNE_EXPIRED_TABS") {
+      int64_t cutoff = 0;
+      std::string preserve_hex, json_hex;
+      in >> cutoff >> preserve_hex >> json_hex;
+      auto parsed = fc::ParseSnapshot(FromHexStr(json_hex));
+      if (!parsed.ok()) {
+        std::cout << "BAD_INPUT\n";
+        continue;
+      }
+      const size_t removed = fc::PruneExpiredDeviceTabs(
+          &parsed.snapshot, cutoff, FromHexStr(preserve_hex));
+      std::cout << removed << " "
+                << ToHexStr(fc::SerializeSnapshot(parsed.snapshot)) << "\n";
+    } else if (op == "MERGE_EXPIRY") {
+      int enable_guard = 1;
+      int force_wipe = 0;
+      size_t min_live = 5;
+      double max_drop = 0.5;
+      int64_t expiry_cutoff = 0;
+      std::string local_hex, remote_hex;
+      in >> enable_guard >> force_wipe >> min_live >> max_drop >>
+          expiry_cutoff >> local_hex >> remote_hex;
+      const auto local = fc::ParseSnapshot(FromHexStr(local_hex));
+      const auto remote = fc::ParseSnapshot(FromHexStr(remote_hex));
+      if (!local.ok() || !remote.ok()) {
+        std::cout << "BAD_INPUT\n";
+        continue;
+      }
+      fc::MergeOptions opts;
+      opts.enable_wipe_guard = enable_guard != 0;
+      opts.force_allow_wipe = force_wipe != 0;
+      opts.min_live_items_for_wipe_guard = min_live;
+      opts.max_drop_ratio = max_drop;
+      opts.device_tabs_expiry_cutoff_ms = expiry_cutoff;
+      const auto res = fc::MergeSnapshots(local.snapshot, remote.snapshot, opts);
+      std::cout << MergeStatusName(res.status) << " "
+                << res.stats.local_live_bookmarks << " "
+                << res.stats.merged_live_bookmarks << " "
+                << res.stats.local_live_device_tab_sets << " "
+                << res.stats.merged_live_device_tab_sets << " "
+                << res.stats.expired_device_tab_sets_pruned << " "
+                << res.stats.conflicts_resolved << " "
+                << res.stats.tombstones_applied << " "
+                << (res.stats.wipe_guard_triggered ? 1 : 0) << " "
+                << ToHexStr(fc::SerializeSnapshot(res.merged)) << "\n";
+    } else if (op == "SANITIZE_URL") {
+      std::string url_hex;
+      in >> url_hex;
+      const auto clean = fc::SanitizeSyncedTabUrl(FromHexStr(url_hex));
+      if (clean) {
+        std::cout << "OK " << ToHexStr(*clean) << "\n";
+      } else {
+        std::cout << "REJECT\n";
+      }
+    } else if (op == "SANITIZE_TAB") {
+      std::string url_hex, title_hex, ws_id_hex, ws_name_hex;
+      int pinned = 0;
+      int otr = 0;
+      in >> url_hex >> title_hex >> pinned >> ws_id_hex >> ws_name_hex >> otr;
+      fc::SyncOpenTab raw;
+      raw.url = FromHexStr(url_hex);
+      raw.title = FromHexStr(title_hex);
+      raw.pinned = pinned != 0;
+      raw.workspace_id = FromHexStr(ws_id_hex);
+      raw.workspace_name = FromHexStr(ws_name_hex);
+      raw.off_the_record = otr != 0;
+      const auto clean = fc::SanitizeSyncOpenTab(raw);
+      if (clean) {
+        std::cout << "OK " << ToHexStr(clean->url) << " "
+                  << ToHexStr(clean->title) << " " << (clean->pinned ? 1 : 0)
+                  << " " << ToHexStr(clean->workspace_id) << " "
+                  << ToHexStr(clean->workspace_name) << "\n";
+      } else {
+        std::cout << "REJECT\n";
+      }
     } else if (op == "SELF_TEST") {
       std::cout << RunSelfTest() << "\n";
     } else {

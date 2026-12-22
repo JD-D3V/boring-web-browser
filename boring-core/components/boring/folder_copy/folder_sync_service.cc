@@ -64,7 +64,6 @@ namespace {
 
 constexpr uint32_t kLocalStateVersion = 1;
 constexpr size_t kMaxLocalStateBytes = kMaxSyncPayloadBytes + 16 * 1024;
-constexpr size_t kMaxFolderDepth = 16;
 
 void CleanseString(std::string* s) {
   if (!s) {
@@ -302,7 +301,8 @@ size_t CountDocumentChanges(const SyncDocument& before,
                             const SyncDocument& after) {
   return CountChangedEntries(before.bookmarks, after.bookmarks) +
          CountChangedEntries(before.settings, after.settings) +
-         CountChangedEntries(before.custom_rules, after.custom_rules);
+         CountChangedEntries(before.custom_rules, after.custom_rules) +
+         CountChangedEntries(before.device_tabs, after.device_tabs);
 }
 
 void AppendEscapedJsonString(std::string_view s, std::string* out) {
@@ -503,6 +503,7 @@ constexpr char kSyncServiceUserDataKey[] = "boring-folder-sync-service";
 constexpr base::TimeDelta kSyncDebounce = base::Seconds(3);
 constexpr base::TimeDelta kSyncPollInterval = base::Seconds(30);
 constexpr size_t kMaxCustomRulesPrefBytes = 32 * 1024;
+constexpr size_t kMaxFolderDepth = 16;
 
 std::string TrimRuleLine(std::string_view line) {
   return std::string(base::TrimWhitespaceASCII(line, base::TRIM_ALL));
@@ -862,6 +863,118 @@ bool FolderSyncEngine::DeleteCustomRule(std::string_view id) {
   return true;
 }
 
+bool FolderSyncEngine::SetLocalOpenTabs(const std::vector<SyncOpenTab>& tabs,
+                                        std::string_view device_label) {
+  if (!IsValidDeviceId(audit_.device_id)) {
+    return false;
+  }
+  const std::string& dev_id = audit_.device_id;
+  const auto existing = local_doc_.device_tabs.find(dev_id);
+  const ItemRevision* prev_rev =
+      existing != local_doc_.device_tabs.end() ? &existing->second.rev
+                                               : nullptr;
+
+  std::string clean_label =
+      SanitizeSyncedTabText(device_label, kMaxDeviceLabelBytes);
+  if (clean_label.empty() && existing != local_doc_.device_tabs.end() &&
+      !existing->second.deleted && !existing->second.device_label.empty()) {
+    clean_label = existing->second.device_label;
+  }
+
+  DeviceTabSet entry;
+  entry.device_id = dev_id;
+  entry.device_label = std::move(clean_label);
+  entry.tabs = SanitizeSyncOpenTabs(tabs);
+  entry.deleted = false;
+  entry.rev = NextItemRevision(prev_rev);
+  entry.updated_at_ms = entry.rev.timestamp_ms;
+  local_doc_.device_tabs[dev_id] = std::move(entry);
+
+  // Enforce kMaxSyncedDevices while always keeping this device's own tab set.
+  while (local_doc_.device_tabs.size() > kMaxSyncedDevices) {
+    auto oldest = local_doc_.device_tabs.end();
+    for (auto it = local_doc_.device_tabs.begin();
+         it != local_doc_.device_tabs.end(); ++it) {
+      if (it->first == dev_id) {
+        continue;
+      }
+      if (oldest == local_doc_.device_tabs.end()) {
+        oldest = it;
+        continue;
+      }
+      const int64_t ts_it =
+          std::max(it->second.updated_at_ms, it->second.rev.timestamp_ms);
+      const int64_t ts_old = std::max(oldest->second.updated_at_ms,
+                                      oldest->second.rev.timestamp_ms);
+      if (ts_it < ts_old ||
+          (ts_it == ts_old &&
+           CompareRevision(it->second.rev, oldest->second.rev) < 0) ||
+          (ts_it == ts_old &&
+           CompareRevision(it->second.rev, oldest->second.rev) == 0 &&
+           it->first < oldest->first)) {
+        oldest = it;
+      }
+    }
+    if (oldest == local_doc_.device_tabs.end()) {
+      break;
+    }
+    local_doc_.device_tabs.erase(oldest);
+  }
+
+  PersistLocalStateIfConfigured();
+  return true;
+}
+
+bool FolderSyncEngine::ClearLocalOpenTabs() {
+  if (!IsValidDeviceId(audit_.device_id)) {
+    return false;
+  }
+  const std::string& dev_id = audit_.device_id;
+  const auto existing = local_doc_.device_tabs.find(dev_id);
+  const ItemRevision* prev_rev =
+      existing != local_doc_.device_tabs.end() ? &existing->second.rev
+                                               : nullptr;
+  DeviceTabSet tombstone;
+  tombstone.device_id = dev_id;
+  tombstone.deleted = true;
+  tombstone.rev = NextItemRevision(prev_rev);
+  tombstone.updated_at_ms = tombstone.rev.timestamp_ms;
+  local_doc_.device_tabs[dev_id] = std::move(tombstone);
+  PersistLocalStateIfConfigured();
+  return true;
+}
+
+std::vector<DeviceTabSet> FolderSyncEngine::GetRemoteDeviceTabs() const {
+  std::vector<DeviceTabSet> remote;
+  for (const auto& [dev_id, entry] : local_doc_.device_tabs) {
+    if (dev_id == audit_.device_id || entry.deleted || entry.tabs.empty()) {
+      continue;
+    }
+    remote.push_back(entry);
+  }
+  std::sort(remote.begin(), remote.end(),
+            [](const DeviceTabSet& a, const DeviceTabSet& b) {
+              if (a.updated_at_ms != b.updated_at_ms) {
+                return a.updated_at_ms > b.updated_at_ms;
+              }
+              return a.device_id < b.device_id;
+            });
+  return remote;
+}
+
+size_t FolderSyncEngine::PruneExpiredDeviceTabSets(int64_t cutoff_timestamp_ms,
+                                                   bool preserve_local_device) {
+  const std::string_view preserve =
+      preserve_local_device ? std::string_view(audit_.device_id)
+                            : std::string_view();
+  const size_t removed =
+      PruneExpiredDeviceTabs(&local_doc_, cutoff_timestamp_ms, preserve);
+  if (removed > 0) {
+    PersistLocalStateIfConfigured();
+  }
+  return removed;
+}
+
 void FolderSyncEngine::SetLocalDocument(SyncDocument doc) {
   local_doc_ = std::move(doc);
   if (local_doc_.origin_device_id.empty()) {
@@ -976,6 +1089,13 @@ FolderSyncEngine::RemoteReadOutcome FolderSyncEngine::ReadAndMergeRemote(
 
   MergeOptions merge_opts = options_.merge_options;
   merge_opts.force_allow_wipe = force_allow_wipe;
+  const int64_t now_ms = NowMs();
+  if (merge_opts.device_tabs_expiry_cutoff_ms <= 0 &&
+      options_.device_tabs_expiry_ms > 0 &&
+      now_ms > options_.device_tabs_expiry_ms) {
+    merge_opts.device_tabs_expiry_cutoff_ms =
+        now_ms - options_.device_tabs_expiry_ms;
+  }
 
   auto try_recover_from_backup =
       [&](const SyncDocument& base_doc,
@@ -1081,6 +1201,10 @@ FolderSyncEngine::RemoteReadOutcome FolderSyncEngine::ReadAndMergeRemote(
     out.merge_stats.merged_live_settings = out.merge_stats.local_live_settings;
     out.merge_stats.local_live_rules = CountLiveCustomRules(local_doc_);
     out.merge_stats.merged_live_rules = out.merge_stats.local_live_rules;
+    out.merge_stats.local_live_device_tab_sets =
+        CountLiveDeviceTabSets(local_doc_);
+    out.merge_stats.merged_live_device_tab_sets =
+        out.merge_stats.local_live_device_tab_sets;
     return out;
   }
 
@@ -1171,7 +1295,8 @@ FolderSyncEngine::RemoteReadOutcome FolderSyncEngine::ReadAndMergeRemote(
   const std::string merged_json = SerializeSnapshot(out.merged_doc);
   const std::string remote_json = SerializeSnapshot(out.remote_snapshot);
   out.need_write = (merged_json != remote_json) ||
-                   (strict_parse.skipped_invalid_items > 0);
+                   (strict_parse.skipped_invalid_items > 0) ||
+                   (out.merge_stats.expired_device_tab_sets_pruned > 0);
   return out;
 }
 
@@ -1186,6 +1311,14 @@ SyncStatus FolderSyncEngine::MakeStatus(SyncState state,
   s.merged_live_settings = s.local_live_settings;
   s.local_live_rules = CountLiveCustomRules(local_doc_);
   s.merged_live_rules = s.local_live_rules;
+  s.local_live_device_tab_sets = CountLiveDeviceTabSets(local_doc_);
+  s.merged_live_device_tab_sets = s.local_live_device_tab_sets;
+  for (const auto& [dev_id, entry] : local_doc_.device_tabs) {
+    if (dev_id != audit_.device_id && !entry.deleted && !entry.tabs.empty()) {
+      ++s.remote_device_count;
+      s.remote_open_tab_count += entry.tabs.size();
+    }
+  }
   s.audit = audit_;
   return s;
 }
@@ -1227,6 +1360,10 @@ SyncStatus FolderSyncEngine::SyncNow(bool force_allow_wipe) {
       err.merged_live_settings = read.merge_stats.merged_live_settings;
       err.local_live_rules = read.merge_stats.local_live_rules;
       err.merged_live_rules = read.merge_stats.merged_live_rules;
+      err.local_live_device_tab_sets =
+          read.merge_stats.local_live_device_tab_sets;
+      err.merged_live_device_tab_sets =
+          read.merge_stats.merged_live_device_tab_sets;
       last_status_ = err;
       return last_status_;
     }
@@ -1267,6 +1404,10 @@ SyncStatus FolderSyncEngine::SyncNow(bool force_allow_wipe) {
       ok.merged_live_settings = read.merge_stats.merged_live_settings;
       ok.local_live_rules = read.merge_stats.local_live_rules;
       ok.merged_live_rules = read.merge_stats.merged_live_rules;
+      ok.local_live_device_tab_sets =
+          read.merge_stats.local_live_device_tab_sets;
+      ok.merged_live_device_tab_sets =
+          read.merge_stats.merged_live_device_tab_sets;
       last_status_ = ok;
       return last_status_;
     }
@@ -1371,6 +1512,10 @@ SyncStatus FolderSyncEngine::SyncNow(bool force_allow_wipe) {
     ok.merged_live_settings = read.merge_stats.merged_live_settings;
     ok.local_live_rules = read.merge_stats.local_live_rules;
     ok.merged_live_rules = read.merge_stats.merged_live_rules;
+    ok.local_live_device_tab_sets =
+        read.merge_stats.local_live_device_tab_sets;
+    ok.merged_live_device_tab_sets =
+        read.merge_stats.merged_live_device_tab_sets;
     last_status_ = ok;
     return last_status_;
   }
@@ -1833,7 +1978,10 @@ void FolderSyncService::Init() {
             [](FolderSyncEngine* engine, std::string path) {
               engine->SetLocalStatePath(path);
               engine->LoadLocalState(path);
-              return engine->audit();
+              LocalStateLoadReply reply;
+              reply.audit = engine->audit();
+              reply.remote_device_tabs = engine->GetRemoteDeviceTabs();
+              return reply;
             },
             base::Unretained(engine_.get()), state_path),
         base::BindOnce(&FolderSyncService::OnLocalStateLoaded,
@@ -1862,9 +2010,18 @@ void FolderSyncService::Init() {
   }
 }
 
-void FolderSyncService::OnLocalStateLoaded(SyncAuditMetadata loaded_audit) {
+void FolderSyncService::OnLocalStateLoaded(LocalStateLoadReply loaded) {
+  bool changed = false;
   if (last_status_.audit.sync_count == 0) {
-    last_status_.audit = std::move(loaded_audit);
+    last_status_.audit = std::move(loaded.audit);
+    changed = true;
+  }
+  if (unlocked_ && !sync_dir_.empty() && remote_device_tabs_.empty() &&
+      !loaded.remote_device_tabs.empty()) {
+    remote_device_tabs_ = std::move(loaded.remote_device_tabs);
+    changed = true;
+  }
+  if (changed) {
     Notify();
   }
 }
@@ -1891,6 +2048,16 @@ base::DictValue FolderSyncService::UiState() const {
   state.Set("mergedItems", static_cast<int>(last_status_.merged_items));
   state.Set("wipeGuardTriggered", last_status_.wipe_guard_triggered);
   state.Set("recoveredFromBackup", last_status_.recovered_from_backup);
+  size_t remote_devices = 0;
+  size_t remote_tabs = 0;
+  if (unlocked_ && !sync_dir_.empty()) {
+    remote_devices = remote_device_tabs_.size();
+    for (const DeviceTabSet& dev : remote_device_tabs_) {
+      remote_tabs += dev.tabs.size();
+    }
+  }
+  state.Set("remoteDeviceCount", static_cast<int>(remote_devices));
+  state.Set("remoteTabCount", static_cast<int>(remote_tabs));
   return state;
 }
 
@@ -1920,10 +2087,12 @@ void FolderSyncService::SetSyncDir(const base::FilePath& dir) {
           base::Unretained(engine_.get()), utf8));
 
   if (sync_dir_.empty()) {
+    remote_device_tabs_.clear();
     last_status_.state = SyncState::kDisabled;
     last_status_.message =
         "Folder sync is turned off. Pick a sync folder to begin.";
   } else if (!unlocked_) {
+    remote_device_tabs_.clear();
     last_status_.state = SyncState::kLocked;
     last_status_.message =
         "Folder sync is locked. Enter your sync passphrase to unlock.";
@@ -1988,6 +2157,7 @@ void FolderSyncService::Lock() {
   unlocked_ = false;
   sync_again_ = false;
   sync_again_force_wipe_ = false;
+  remote_device_tabs_.clear();
   debounce_timer_.Stop();
   poll_timer_.Stop();
   io_task_runner_->PostTask(
@@ -2113,6 +2283,59 @@ void FolderSyncService::SyncNow(bool force_allow_wipe,
       base::BindOnce(&FolderSyncService::OnSyncCycleDone,
                      weak_factory_.GetWeakPtr(), requested_dir,
                      std::move(callback)));
+}
+
+void FolderSyncService::SetLocalOpenTabs(std::vector<SyncOpenTab> tabs,
+                                         std::string_view device_label) {
+  if (browser_context_ && browser_context_->IsOffTheRecord()) {
+    return;
+  }
+  std::vector<SyncOpenTab> clean_tabs = SanitizeSyncOpenTabs(tabs);
+  std::string clean_label =
+      SanitizeSyncedTabText(device_label, kMaxDeviceLabelBytes);
+  if (clean_label.empty() && !local_device_label_.empty()) {
+    clean_label = local_device_label_;
+  }
+  if (has_local_open_tabs_ && clean_tabs == local_open_tabs_ &&
+      clean_label == local_device_label_) {
+    return;
+  }
+  has_local_open_tabs_ = true;
+  local_open_tabs_ = std::move(clean_tabs);
+  local_device_label_ = std::move(clean_label);
+
+  io_task_runner_->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](FolderSyncEngine* engine, std::vector<SyncOpenTab> sanitized_tabs,
+             std::string label) {
+            engine->SetLocalOpenTabs(sanitized_tabs, label);
+          },
+          base::Unretained(engine_.get()), local_open_tabs_,
+          local_device_label_));
+  ScheduleSync(kSyncDebounce);
+}
+
+void FolderSyncService::ClearLocalOpenTabs() {
+  if (browser_context_ && browser_context_->IsOffTheRecord()) {
+    return;
+  }
+  has_local_open_tabs_ = false;
+  local_open_tabs_.clear();
+  io_task_runner_->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](FolderSyncEngine* engine) {
+                       engine->ClearLocalOpenTabs();
+                     },
+                     base::Unretained(engine_.get())));
+  ScheduleSync(kSyncDebounce);
+}
+
+std::vector<DeviceTabSet> FolderSyncService::GetRemoteDeviceTabs() const {
+  if (!unlocked_ || sync_dir_.empty()) {
+    return {};
+  }
+  return remote_device_tabs_;
 }
 
 void FolderSyncService::Notify() {
@@ -2324,6 +2547,7 @@ FolderSyncService::SyncCycleReply FolderSyncService::RunSyncOnIoSequence(
   SyncCycleReply reply;
   reply.status = engine->SyncNow(force_allow_wipe);
   reply.merged_document = engine->local_document();
+  reply.remote_device_tabs = engine->GetRemoteDeviceTabs();
   return reply;
 }
 
@@ -2336,6 +2560,7 @@ FolderSyncService::SyncCycleReply FolderSyncService::RunRotateOnIoSequence(
   SyncCycleReply reply;
   reply.status = engine->RotatePassphrase(new_passphrase.value);
   reply.merged_document = engine->local_document();
+  reply.remote_device_tabs = engine->GetRemoteDeviceTabs();
   return reply;
 }
 
@@ -2487,8 +2712,11 @@ void FolderSyncService::OnSyncCycleDone(
     return;
   }
   last_status_ = reply.status;
-  if (reply.status.ok() && reply.status.remote_changed_local) {
-    ApplyMergedDocumentToBrowser(reply.merged_document);
+  if (reply.status.ok()) {
+    remote_device_tabs_ = std::move(reply.remote_device_tabs);
+    if (reply.status.remote_changed_local) {
+      ApplyMergedDocumentToBrowser(reply.merged_document);
+    }
   }
   Notify();
   if (callback) {
@@ -2518,8 +2746,11 @@ void FolderSyncService::OnRotatePassphraseDone(
     return;
   }
   last_status_ = reply.status;
-  if (reply.status.ok() && reply.status.remote_changed_local) {
-    ApplyMergedDocumentToBrowser(reply.merged_document);
+  if (reply.status.ok()) {
+    remote_device_tabs_ = std::move(reply.remote_device_tabs);
+    if (reply.status.remote_changed_local) {
+      ApplyMergedDocumentToBrowser(reply.merged_document);
+    }
   }
   Notify();
   if (callback) {
