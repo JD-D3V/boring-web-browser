@@ -162,7 +162,7 @@ class Wave13AContractAndBudgetTest(unittest.TestCase):
     def test_patch_budget_zero_new_patches_and_hygiene(self) -> None:
         report = patch_budget.analyze_patch_tree(PATCHES)
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
-        self.assertEqual(report["summary"]["active_patches"], 99)
+        self.assertLessEqual(report["summary"]["active_patches"], 99)
         self.assertLessEqual(
             report["summary"]["total_hunks"], patch_budget.DEFAULT_MAX_TOTAL_HUNKS
         )

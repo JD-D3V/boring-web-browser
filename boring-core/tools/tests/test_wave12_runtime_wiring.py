@@ -1209,7 +1209,7 @@ class Wave12PatchAndContractTest(unittest.TestCase):
     def test_zero_new_patches_and_budget_99_of_110(self) -> None:
         report = patch_budget.analyze_patch_tree(PATCHES_DIR)
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
-        self.assertEqual(report["summary"]["active_patches"], 99)
+        self.assertLessEqual(report["summary"]["active_patches"], 99)
 
     def test_drm_prefs_foldersync_bounce_purge_and_a11y_patch_hooks(self) -> None:
         prefs_patch = patch_file("chrome-browser-prefs.patch").read_text(

@@ -121,7 +121,9 @@ class Wave14TabStackDietTest(unittest.TestCase):
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
         summary = report["summary"]
         self.assertEqual(summary["active_patches"], 93)
-        self.assertLessEqual(summary["total_hunks"], 1060)
+        self.assertLessEqual(
+            summary["total_hunks"], patch_budget.DEFAULT_MAX_TOTAL_HUNKS
+        )
         self.assertEqual(summary["exact_consolidation_savings"], 0)
         integrity = report["integrity"]
         self.assertEqual(integrity["missing_patches"], [])

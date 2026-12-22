@@ -716,7 +716,7 @@ class Wave12BudgetHygieneAndCompileTest(unittest.TestCase):
     def test_patch_budget_zero_new_patches_and_no_em_dashes(self) -> None:
         report = patch_budget.analyze_patch_tree(PATCHES)
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
-        self.assertEqual(report["summary"]["active_patches"], 99)
+        self.assertLessEqual(report["summary"]["active_patches"], 99)
 
         touched = (
             SHELF_DIR / "boring_shelf_view.h",
