@@ -1,7 +1,7 @@
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -242,6 +242,9 @@
+@@ -257,6 +257,9 @@
  #include "components/autofill/core/common/autofill_features.h"
  #include "components/autofill/core/common/autofill_switches.h"
  #include "components/blocked_content/popup_blocker.h"
@@ -11,10 +11,18 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
  #include "components/captive_portal/core/buildflags.h"
  #include "components/content_settings/browser/page_specific_content_settings.h"
  #include "components/content_settings/browser/ui/javascript_optimizer_setting.h"
-@@ -6289,6 +6292,12 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
+@@ -270,6 +273,7 @@
+ #include "components/contextual_tasks/public/utils.h"
+ #include "components/custom_handlers/protocol_handler_registry.h"
+ #include "components/custom_handlers/protocol_handler_throttle.h"
++#include "components/boring/guards/clipboard_guard.h"
+ #include "components/embedder_support/content_settings_utils.h"
+ #include "components/embedder_support/origin_trials/origin_trials_settings_storage.h"
+ #include "components/embedder_support/switches.h"
+@@ -6407,6 +6411,12 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
      result.push_back(std::move(glic_throttle));
    }
-
+ 
 +  auto boring_adblock_throttle =
 +      boring::AdblockThrottle::MaybeCreate(request, browser_context);
 +  if (boring_adblock_throttle) {
@@ -24,7 +32,7 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
    return result;
  }
  
-@@ -6604,6 +6613,12 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
+@@ -6996,6 +7006,12 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
      bool is_for_network_service) {
@@ -37,3 +45,26 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    auto* web_request_api =
        extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(
+@@ -8469,6 +8485,22 @@ void ChromeContentBrowserClient::IsClipboardCopyAllowedByPolicy(
+   callback =
+       glic::WrapClipboardCopyAllowedCallback(source, data, std::move(callback));
+ 
++  // boring: test only. With --boring-guards-test-clipboard, copies are
++  // logged and dropped instead of written to the real clipboard.
++  if (boring::guards::SwallowClipboardCopyForTest(source, metadata, data)) {
++    return;
++  }
++
++  // boring: the ClickFix guard. A page that copies a command for the
++  // person to paste into Windows gets a harmless line on the clipboard
++  // instead, and a warning bar. See components/boring/guards.
++  if (std::optional<std::u16string> replacement =
++          boring::guards::CheckClipboardCopy(source, metadata, data)) {
++    std::move(callback).Run(metadata.format_type, data,
++                            std::move(replacement));
++    return;
++  }
++
+ #if BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
+   enterprise_data_protection::IsClipboardCopyAllowedByPolicy(
+       source, metadata, data, std::move(callback));

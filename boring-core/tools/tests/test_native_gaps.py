@@ -22,6 +22,7 @@ def text(subdir, name):
 class NativeGapsTest(unittest.TestCase):
     def test_address_bar_stays_chromiums_full_pill_at_34(self):
         self.assertNotIn("kFieldCornerRadius", text("", "omnibox-shape.patch"))
+        self.assertNotIn("kFieldCornerRadius", text(NEWEST, "omnibox-shape.patch"))
         for d in SETS:
             self.assertNotIn("kLocationBarHeight", text(d, "toolbar-buttons.patch"))
 
@@ -48,8 +49,8 @@ class NativeGapsTest(unittest.TestCase):
             CORE.parent / "design" / "v7" / "icons-dotted" / "index.html"
         ).read_text(encoding="utf-8")
         self.assertIn("box-shadow:0 0 0 3px var(--accent-soft)", mock)
-        self.assertIn("location-bar-focus-glow.patch", text("", "series").split())
-        t = text(NEWEST, "location-bar-focus-glow.patch")
+        self.assertIn("omnibox-shape.patch", text("", "series").split())
+        t = text(NEWEST, "omnibox-shape.patch")
         self.assertIn("SetHaloThickness(3.0f)", t)
         self.assertIn(
             "SetHaloInset(-3.0f)", t

@@ -611,7 +611,8 @@ def test_active_repository_passes_patch_budget_gate():
     md = patch_budget.format_markdown(report, top=10)
     assert "**PASS**" in md
     assert "Top 10 Highest Rebase-Risk Patches" in md
-    assert "Top 10 Consolidation Candidates" in md
+    cand_top = min(10, summary["consolidation_candidate_count"])
+    assert f"Top {cand_top} Consolidation Candidates" in md
 
 
 if __name__ == "__main__":

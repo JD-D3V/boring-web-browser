@@ -1,7 +1,22 @@
 diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
 --- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
 +++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
-@@ -272,7 +272,16 @@ LocationBarView::LocationBarView(BrowserWindowInterface* browser,
+@@ -11,11 +11,14 @@
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/metrics/field_trial_params.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/time/time.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+@@ -272,7 +275,16 @@ LocationBarView::LocationBarView(BrowserWindowInterface* browser,
                   !full_popup_completed_first_paint;
          }));
      views::FocusRing::Get(this)->SetOutsetFocusRingDisabled(true);
@@ -19,7 +34,44 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  
  #if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
      if (features::IsOsLevelGeolocationPermissionSupportEnabled()) {
-@@ -1550,11 +1559,16 @@ void LocationBarView::RefreshBackground() {
+@@ -563,6 +575,24 @@ void LocationBarView::Init() {
+   hover_animation_.SetSlideDuration(base::Milliseconds(200));
+ 
+   is_initialized_ = true;
++
++  // boring: test hook. Photographing the focused address bar and its
++  // glow means focusing it without sending input to the desktop, as
++  // --boring-open-app-menu does for the main menu. Does nothing unless
++  // the switch is given.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "boring-focus-omnibox")) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](base::WeakPtr<LocationBarView> bar) {
++              if (bar) {
++                bar->FocusLocation(true, false);
++              }
++            },
++            weak_factory_.GetWeakPtr()),
++        base::Seconds(4));
++  }
+ }
+ 
+ bool LocationBarView::IsInitialized() const {
+@@ -1539,18 +1569,27 @@ void LocationBarView::RefreshBackground() {
+     background_color_ = gfx::Tween::ColorValueBetween(opacity, normal, hovered);
+   }
+ 
+-  SkColor border_color = SK_ColorTRANSPARENT;
++  // boring: the address bar is a field, and a field has an edge. Chromium
++  // leaves it borderless and relies on a fill that differs from the
++  // toolbar; ours is page white on a band that is nearly white, so
++  // without this line there is nothing to see.
++  SkColor border_color = color_provider->GetColor(kColorLocationBarBorder);
+   if (high_contrast) {
+     // High contrast schemes get a border stroke even on a rounded omnibox.
+     border_color =
          is_caret_visible
              ? color_provider->GetColor(kColorOmniboxResultsBackground)
              : color_provider->GetColor(kColorLocationBarBorder);

@@ -1,9 +1,11 @@
+diff --git a/chrome/app/vector_icons/BUILD.gn b/chrome/app/vector_icons/BUILD.gn
 --- a/chrome/app/vector_icons/BUILD.gn
 +++ b/chrome/app/vector_icons/BUILD.gn
-@@ -60,6 +60,58 @@
+@@ -58,6 +58,59 @@ aggregate_vector_icons("chrome_vector_icons") {
+     "bookmarks_side_panel_old.icon",
      "bookmarks_side_panel_refresh_old.icon",
      "boring_menu.icon",
-     "boring_protection.icon",
++    "boring_protection.icon",
 +    # boring: the compiled UI icon set, written by tools/icon_map.py.
 +    "boring_account.icon",
 +    "boring_back.icon",

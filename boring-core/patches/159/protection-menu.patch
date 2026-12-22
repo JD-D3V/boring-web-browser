@@ -10,10 +10,21 @@ diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
  
  // Spell-check
  #define IDC_SPELLCHECK_SUGGESTION_0     41000
+@@ -395,6 +397,10 @@
+ #define IDC_CONTENT_CONTEXT_USE_PASSKEY_FROM_ANOTHER_DEVICE 50194
+ // Listen to this page context menu.
+ #define IDC_CONTENT_CONTEXT_LISTEN_TO_THIS_PAGE 50195
++// boring: open this page in reader view.
++#define IDC_CONTENT_CONTEXT_BORING_READER 50196
++// boring: summarise this page with the AI service the user picked.
++#define IDC_CONTENT_CONTEXT_BORING_SUMMARIZE 50197
+ // Open with items.
+ #define IDC_CONTENT_CONTEXT_OPEN_WITH1 50200
+ // Context menu items that provide fast access to input methods.
 diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/toolbar/app_menu_model.cc
 --- a/chrome/browser/ui/toolbar/app_menu_model.cc
 +++ b/chrome/browser/ui/toolbar/app_menu_model.cc
-@@ -2351,6 +2351,13 @@ void AppMenuModel::Build() {
+@@ -2359,6 +2359,13 @@ void AppMenuModel::Build() {
  #endif
  #endif
  
@@ -30,7 +41,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
 diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
 --- a/chrome/browser/ui/browser_command_controller.cc
 +++ b/chrome/browser/ui/browser_command_controller.cc
-@@ -1348,6 +1348,10 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -1350,6 +1350,10 @@ void BrowserCommandController::HandleCommandWithDisposition(
      case IDC_OPTIONS:
        ShowSettings(webui::GetBrowserForOpeningWebUi(browser_));
        break;
@@ -41,7 +52,7 @@ diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui
      case IDC_EDIT_SEARCH_ENGINES:
        ShowSearchEngineSettings(webui::GetBrowserForOpeningWebUi(browser_));
        break;
-@@ -2183,6 +2187,8 @@ void BrowserCommandController::UpdateSharedCommandsForIncognitoAvailability(
+@@ -2182,6 +2186,8 @@ void BrowserCommandController::UpdateSharedCommandsForIncognitoAvailability(
                                          !forced_incognito && !is_guest);
    command_updater->UpdateCommandEnabled(IDC_OPTIONS,
                                          !forced_incognito || is_guest);

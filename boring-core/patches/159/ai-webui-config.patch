@@ -1,7 +1,7 @@
 diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
 --- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
 +++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
-@@ -60,6 +60,10 @@
+@@ -60,10 +60,15 @@
  #include "chrome/browser/ui/webui/ungoogled_first_run.h"
  #include "chrome/browser/ui/webui/usb_internals/usb_internals_ui.h"
  #include "chrome/browser/ui/webui/version/version_ui.h"
@@ -12,7 +12,12 @@ diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/u
  #include "components/enterprise/buildflags/buildflags.h"
  #include "components/safe_browsing/buildflags.h"
  #include "components/security_interstitials/content/connection_help_ui.h"
-@@ -251,6 +255,10 @@ void RegisterChromeWebUIConfigs() {
+ #include "components/security_interstitials/content/known_interception_disclosure_ui.h"
++#include "components/boring/scam/takeover/takeover_ui.h"
+ #include "components/webui/user_actions/user_actions_ui.h"
+ #include "content/public/browser/webui_config_map.h"
+ #include "extensions/buildflags/buildflags.h"
+@@ -271,9 +276,14 @@ void RegisterChromeWebUIConfigs() {
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
    auto& map = content::WebUIConfigMap::GetInstance();
@@ -23,10 +28,14 @@ diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/u
    map.AddWebUIConfig(std::make_unique<AccessibilityUIConfig>());
    map.AddWebUIConfig(std::make_unique<AutofillInternalsUIConfig>());
    map.AddWebUIConfig(std::make_unique<BluetoothInternalsUIConfig>());
++  map.AddWebUIConfig(std::make_unique<boring::BoringTakeoverUIConfig>());
+   map.AddWebUIConfig(
+       std::make_unique<browser_actuator::BrowserActuatorInternalsUIConfig>());
+   map.AddWebUIConfig(std::make_unique<chrome_urls::ChromeUrlsUIConfig>());
 diff --git a/chrome/browser/ui/webui/BUILD.gn b/chrome/browser/ui/webui/BUILD.gn
 --- a/chrome/browser/ui/webui/BUILD.gn
 +++ b/chrome/browser/ui/webui/BUILD.gn
-@@ -96,6 +96,10 @@ source_set("configs") {
+@@ -92,9 +92,14 @@ source_set("configs") {
      "//chrome/browser/ui/webui/translate_internals",
      "//chrome/browser/ui/webui/usb_internals",
      "//chrome/browser/ui/webui/version",
@@ -37,3 +46,7 @@ diff --git a/chrome/browser/ui/webui/BUILD.gn b/chrome/browser/ui/webui/BUILD.gn
      "//components/lens:buildflags",
      "//components/notebooks/internals/webui",
      "//components/webui/user_actions",
++    "//components/boring/scam/takeover",
+     "//skia",
+     "//third_party/abseil-cpp:absl",
+     "//ui/webui:buildflags",

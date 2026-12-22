@@ -578,14 +578,23 @@ class PrivacyShieldsThrottleContractTest(unittest.TestCase):
         ):
             self.assertIn(needle, source)
 
-        # ZERO Chromium patches added or edited for PrivacyShieldsThrottle.
+        # ZERO new Chromium patch files added for PrivacyShieldsThrottle; it is
+        # wired strictly inside existing chrome-browser-navigation-throttles.patch.
         if PATCHES_DIR.is_dir():
             for patch in PATCHES_DIR.rglob("*.patch"):
-                self.assertNotIn(
-                    "PrivacyShieldsThrottle",
-                    patch.read_text(encoding="utf-8"),
-                    str(patch),
-                )
+                self.assertNotIn("privacy-shields", patch.name.lower(), str(patch))
+                if patch.name == "chrome-browser-navigation-throttles.patch":
+                    self.assertIn(
+                        "boring::PrivacyShieldsThrottle::MaybeCreateAndAdd(registry);",
+                        patch.read_text(encoding="utf-8"),
+                        str(patch),
+                    )
+                else:
+                    self.assertNotIn(
+                        "PrivacyShieldsThrottle",
+                        patch.read_text(encoding="utf-8"),
+                        str(patch),
+                    )
 
         # Cross-check read-only Chromium 159 headers when present.
         nav_throttle_h = (

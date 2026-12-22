@@ -31,7 +31,7 @@ sys.path.insert(0, str(TOOLS))
 from newest_set import NEWEST  # noqa: E402
 from newest_set import patch as patch_file  # noqa: E402
 
-HOOK = patch_file("location-bar-test-hook.patch")
+HOOK = patch_file("omnibox-shape.patch")
 
 
 def added(text):
@@ -121,13 +121,10 @@ class FocusHookTest(unittest.TestCase):
     def setUp(self):
         self.text = HOOK.read_text(encoding="utf-8")
 
-    def test_in_series_after_the_glow(self):
+    def test_in_series_with_the_glow(self):
         names = [ln.strip() for ln in SERIES.read_text().splitlines()]
-        self.assertIn("location-bar-test-hook.patch", names)
-        self.assertLess(
-            names.index("location-bar-focus-glow.patch"),
-            names.index("location-bar-test-hook.patch"),
-        )
+        self.assertIn("omnibox-shape.patch", names)
+        self.assertIn("SetHaloThickness(3.0f)", self.text)
 
     def test_only_runs_with_the_switch(self):
         body = added(self.text)

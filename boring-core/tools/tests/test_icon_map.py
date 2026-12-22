@@ -263,7 +263,7 @@ class IconMapTest(unittest.TestCase):
 
 
 SVG = TOOLS.parents[1] / "design" / "v7" / "icons-dotted" / "icons.svg"
-PATCH = patch_file("compiled-icons.patch")
+PATCH = patch_file("protection-icon.patch")
 
 
 def compiled_symbols():
@@ -363,13 +363,14 @@ class CompiledSetTest(unittest.TestCase):
 
     def test_build_gn_patch_lists_every_new_icon_of_ours_once(self):
         added = re.findall(r'^\+    "(boring_\w+)\.icon",$', PATCH.read_text(), re.M)
-        want = sorted(set(icon_map.OURS) - {"boring_menu", "boring_protection"})
-        self.assertEqual(added, want)
+        want = sorted(set(icon_map.OURS) - {"boring_menu"})
+        self.assertEqual(len(added), len(set(added)))
+        self.assertEqual(sorted(added), want)
         self.assertIn("# boring:", PATCH.read_text())
 
     def test_series_applies_the_patch(self):
         series = (TOOLS.parent / "patches" / "series").read_text().split()
-        self.assertIn("compiled-icons.patch", series)
+        self.assertIn("protection-icon.patch", series)
 
     def test_pristine_read_only_never_creates_or_mutates_store(self):
         with tempfile.TemporaryDirectory() as tmp:

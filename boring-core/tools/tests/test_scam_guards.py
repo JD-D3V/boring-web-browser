@@ -552,9 +552,16 @@ class GuardWiring(unittest.TestCase):
 
     def test_patches_are_in_the_series(self):
         series = text_of("patches", "series").split()
-        for name in ("scam-guards-clipboard.patch", "scam-guards-download.patch"):
+        for name in ("chrome-browser-client.patch", "scam-guards-download.patch"):
             self.assertIn(name, series)
             self.assertTrue(os.path.exists(os.path.join(CORE, "patches", name)))
+        from newest_set import patch as patch_file
+
+        client_patch = patch_file("chrome-browser-client.patch").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("boring::guards::CheckClipboardCopy(", client_patch)
+        self.assertIn("boring::guards::SwallowClipboardCopyForTest(", client_patch)
 
     def test_one_pref_on_by_default(self):
         self.assertIn(

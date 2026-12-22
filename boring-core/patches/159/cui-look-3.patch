@@ -177,7 +177,56 @@ diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/
 diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
 --- a/chrome/browser/ui/views/frame/BUILD.gn
 +++ b/chrome/browser/ui/views/frame/BUILD.gn
-@@ -551,7 +551,14 @@ source_set("horizontal_tab_strip_region_view") {
+@@ -486,6 +486,19 @@ source_set("horizontal_tab_strip_region_view") {
+     "../boring/boring_earlier_popup.h",
+     "../boring/boring_earlier_tabs_service.cc",
+     "../boring/boring_earlier_tabs_service.h",
++    # boring: Wave 4-10 native Views overlays (workspaces, containers, media, command palette).
++    "../boring/boring_command_palette_popup.cc",
++    "../boring/boring_command_palette_popup.h",
++    "../boring/boring_container_badge.cc",
++    "../boring/boring_container_badge.h",
++    "../boring/boring_container_menu.cc",
++    "../boring/boring_container_menu.h",
++    "../boring/boring_media_popup.cc",
++    "../boring/boring_media_popup.h",
++    "../boring/boring_workspace_menu.cc",
++    "../boring/boring_workspace_menu.h",
++    "../boring/boring_workspace_strip.cc",
++    "../boring/boring_workspace_strip.h",
+     "horizontal_tab_strip_region_view.cc",
+   ]
+   public_deps = [
+@@ -545,6 +558,28 @@ source_set("horizontal_tab_strip_region_view") {
+     "//ui/base/clipboard",
+     "//ui/base/dragdrop:types",
+     "//ui/compositor",
+     "//ui/gfx/geometry",
++    # boring: Wave 4-10 Views overlay dependencies.
++    "//cc/paint",
++    "//chrome/app:command_ids",
++    "//chrome/browser/bookmarks",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/ui/color:color_headers",
++    "//chrome/browser/ui/tabs:tab_enums",
++    "//chrome/browser/ui/tabs:tab_strip_model_observer",
++    "//components/bookmarks/browser",
++    "//components/boring/command_palette",
++    "//components/boring/containers",
++    "//components/boring/media",
++    "//components/boring/workspaces",
++    "//content/public/browser",
++    "//skia",
++    "//ui/accessibility:ax_base",
++    "//ui/accessibility:ax_enums_mojo",
++    "//ui/color",
++    "//ui/events",
++    "//ui/gfx",
++    "//ui/menus",
++    "//ui/native_theme",
+   ]
+ }
+@@ -551,7 +586,14 @@ source_set("horizontal_tab_strip_region_view") {
  
  source_set("vertical_tab_strip_region_view") {
    public = [ "vertical_tab_strip_region_view.h" ]
@@ -193,7 +242,7 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
    public_deps = [
      ":base_tab_strip_region_view",
      "//base",
-@@ -594,6 +601,13 @@ source_set("vertical_tab_strip_region_view") {
+@@ -594,6 +636,13 @@ source_set("vertical_tab_strip_region_view") {
      "//ui/base/dragdrop:types",
      "//ui/compositor",
      "//ui/display",
