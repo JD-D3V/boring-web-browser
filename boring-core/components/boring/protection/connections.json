@@ -86,6 +86,17 @@
         "components/boring/passport/registry_check.cc",
         "components/boring/passport/registry_check.h"
       ]
+    },
+    {
+      "id": "translate_models",
+      "label": "On-device translation models",
+      "why": "Only when you press Translate on a page whose language files are not yet on this device. Downloads the verified Bergamot/Opus-MT language files over HTTPS and checks their SHA-256 hashes before saving them locally. Pages are always translated on your device; no page text is ever sent. No account, no cookie.",
+      "code": [
+        "components/boring/translate/model_store.cc",
+        "components/boring/translate/model_store.h",
+        "components/boring/translate/translate_tab_helper.cc",
+        "components/boring/translate/translate_tab_helper.h"
+      ]
     }
   ]
 }

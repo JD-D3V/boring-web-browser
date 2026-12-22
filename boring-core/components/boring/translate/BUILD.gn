@@ -1,9 +1,27 @@
 # Copyright 2026 boring. BSD style license.
 
-# Private on-device page translation foundation (Bergamot / Opus-MT compatible).
-# Pure offline language detection, verified language-pair model registry, and
-# local disk store with explicit user-request download gating.
-source_set("translate") {
+# Embeds dom_translator.js and bergamot_bridge.js into a generated header so
+# Node.js tests exercise the exact JS files shipped to the isolated world.
+action("scripts") {
+  script = "//components/boring/assistance/embed_scripts.py"
+  sources = [
+    "bergamot_bridge.js",
+    "dom_translator.js",
+  ]
+  outputs = [ "$target_gen_dir/translate_scripts.h" ]
+  args = [
+    rebase_path(outputs[0], root_build_dir),
+    "kTranslateDomScript=" + rebase_path("dom_translator.js", root_build_dir),
+    "kTranslateBergamotBridgeScript=" +
+        rebase_path("bergamot_bridge.js", root_build_dir),
+  ]
+}
+
+# Pure offline language detection, verified language-pair model registry,
+# local disk store, and Translate UI bar state machine. Kept free of
+# content/ WebContents dependencies so standalone C++20 probes compile the
+# exact production sources directly.
+source_set("translate_core") {
   sources = [
     "language_detector.cc",
     "language_detector.h",
@@ -11,9 +29,28 @@ source_set("translate") {
     "model_registry.h",
     "model_store.cc",
     "model_store.h",
+    "translate_bar_state.cc",
+    "translate_bar_state.h",
   ]
   deps = [
     "//base",
     "//third_party/boringssl",
+  ]
+}
+
+# Private on-device page translation runtime (TabHelper + isolated-world DOM
+# bridge + core offline engine). Zero automatic network requests.
+source_set("translate") {
+  sources = [
+    "translate_tab_helper.cc",
+    "translate_tab_helper.h",
+  ]
+  public_deps = [ ":translate_core" ]
+  deps = [
+    ":scripts",
+    "//base",
+    "//content/public/browser",
+    "//content/public/common",
+    "//url",
   ]
 }

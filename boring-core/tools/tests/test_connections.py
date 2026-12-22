@@ -36,6 +36,10 @@ COPIED = [
     "components/boring/passport/rdap_bootstrap.inc",
     "components/boring/passport/registry_check.cc",
     "components/boring/passport/registry_check.h",
+    "components/boring/translate/model_store.cc",
+    "components/boring/translate/model_store.h",
+    "components/boring/translate/translate_tab_helper.cc",
+    "components/boring/translate/translate_tab_helper.h",
     "chromium_src/chrome/browser/boring/privacy_bridge.cc",
     "patches/154/privacy-defaults.patch",
     "patches/157/privacy-defaults.patch",
@@ -116,13 +120,17 @@ class ConnectionsCheck(unittest.TestCase):
         # net_audit knows hosts from "connections" alone, so a registry it ever
         # saw would be unexplained and fail the run. It never starts the test
         # hook that could press the button either.
-        servers = set(re.findall(
-            r"https://([^/]+)/", (CORE / entry["hosts_file"]).read_text(encoding="utf-8")))
+        servers = set(
+            re.findall(
+                r"https://([^/]+)/",
+                (CORE / entry["hosts_file"]).read_text(encoding="utf-8"),
+            )
+        )
         known = {h for e in data["connections"] for h in e["hosts"]}
         self.assertGreater(len(servers), 100)
         self.assertFalse(servers & known)
         audit = (TOOLS / "net_audit.py").read_text(encoding="utf-8")
-        self.assertIn(")[\"connections\"]", audit.replace("'", '"'))
+        self.assertIn(')["connections"]', audit.replace("'", '"'))
         self.assertNotIn("boring-passport-test", audit)
         self.assertNotIn("user_connections", audit)
 
@@ -205,6 +213,26 @@ class ConnectionsCheck(unittest.TestCase):
         self.assertIn("trackers hidden behind a", branch)
         self.assertIn("need secure mode", branch)
         self.assertIn('!privacy.dns_mode.empty() && privacy.dns_mode != "off"', branch)
+
+    def test_translate_models_is_opt_in_user_connection_only(self):
+        data = json.loads((CORE / JSON_REL).read_text(encoding="utf-8"))
+        entry = next(
+            e for e in data["user_connections"] if e["id"] == "translate_models"
+        )
+        self.assertTrue(entry["why"].startswith("Only when you press Translate"))
+        self.assertNotIn("—", entry["why"])
+        self.assertNotIn("translate_models", [e["id"] for e in data["connections"]])
+        self.assertIn(
+            entry["why"],
+            (CORE / check_connections.HEADER_REL).read_text(encoding="utf-8"),
+        )
+        # Claimed translate files may not hide an unlisted remote host literal.
+        self.append(
+            "components/boring/translate/translate_tab_helper.cc",
+            '\nconstexpr char kSneaky[] = "https://models.unlisted.example.net/x";\n',
+        )
+        errors = check_connections.check(self.tmp)
+        self.assertTrue(any("models.unlisted.example.net" in e for e in errors), errors)
 
 
 if __name__ == "__main__":
