@@ -56,7 +56,9 @@ inline constexpr char kConnectionsJson[] = R"json({
       "scenario": "lists",
       "code": [
         "components/boring/lists/list_updater.cc",
-        "components/boring/lists/list_updater.h"
+        "components/boring/lists/list_updater.h",
+        "components/boring/lists/scriptlet_updater.cc",
+        "components/boring/lists/scriptlet_updater.h"
       ]
     },
     {
@@ -140,6 +142,16 @@ inline constexpr char kConnectionsJson[] = R"json({
       "code": [
         "components/boring/password_hygiene/hibp_client.cc",
         "components/boring/password_hygiene/hibp_client.h"
+      ]
+    },
+    {
+      "id": "self_host_sync",
+      "label": "Self-hosted sync server",
+      "hosts": [],
+      "why": "Only when you configure and turn on your own self-hosted sync server in Settings. Connects only to the address you enter, sending end-to-end encrypted data with the token you provide. Never runs in private windows and sends nothing by default. No third-party account, no cookie.",
+      "code": [
+        "components/boring/sync/self_host_sync_client.cc",
+        "components/boring/sync/self_host_sync_client.h"
       ]
     }
   ]

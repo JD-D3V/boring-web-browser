@@ -165,6 +165,17 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   registry->RegisterListPref(prefs::kBoringLnaAllowlist);
   registry->RegisterListPref(prefs::kBoringFingerprintAllowlist);
   registry->RegisterBooleanPref(prefs::kBoringDohCaptivePortalBanner, true);
+  // Signed scriptlet hot-updates, ephemeral site storage, and opt-in
+  // self-hosted sync metadata: per-profile, never synced, and never holds any
+  // bearer token or secret material.
+  registry->RegisterBooleanPref(prefs::kBoringScriptletHotUpdates, true);
+  registry->RegisterBooleanPref(prefs::kBoringEphemeralGlobal, false);
+  registry->RegisterListPref(prefs::kBoringEphemeralSites);
+  registry->RegisterListPref(prefs::kBoringEphemeralKeepSites);
+  registry->RegisterStringPref(prefs::kBoringSelfHostSyncUrl, std::string());
+  registry->RegisterBooleanPref(prefs::kBoringSelfHostSyncEnabled, false);
+  registry->RegisterStringPref(prefs::kBoringSelfHostSyncLastStatus,
+                               std::string());
 }
 
 void MigrateObsoleteProfilePrefs(PrefService* prefs) {

@@ -244,6 +244,38 @@ inline constexpr char kBoringDohCaptivePortalBanner[] =
 inline constexpr char kBoringWebAppInstallApis[] =
     "boring.features.web_app_install_apis";
 
+// Signed uBO scriptlet hot-updates: downloads reviewed, ECDSA-signed scriptlet
+// updates separately from daily filter lists. On by default. Per profile and
+// never synced.
+inline constexpr char kBoringScriptletHotUpdates[] =
+    "boring.lists.scriptlet_hot_updates";
+
+// Ephemeral "Forget me when I close this site" storage: when enabled globally,
+// clears cookies, DOM storage, and cache shortly after the last tab for a site
+// closes unless the site is in kBoringEphemeralKeepSites. Off by default. Per
+// profile and never synced.
+inline constexpr char kBoringEphemeralGlobal[] =
+    "boring.privacy.ephemeral_global";
+
+// Per-site opt-in list (eTLD+1 keys) whose site data is cleared shortly after
+// the last tab for that site closes. Per profile and never synced.
+inline constexpr char kBoringEphemeralSites[] = "boring.privacy.ephemeral_sites";
+
+// Per-site opt-out list (eTLD+1 keys) kept signed in even when
+// kBoringEphemeralGlobal is enabled. Per profile and never synced.
+inline constexpr char kBoringEphemeralKeepSites[] =
+    "boring.privacy.ephemeral_keep_sites";
+
+// Opt-in self-hosted sync server settings: endpoint URL, enabled switch, and
+// non-secret last-known status message. Bearer tokens are stored separately
+// encrypted with Windows DPAPI and never written to prefs. Per profile and
+// never synced.
+inline constexpr char kBoringSelfHostSyncUrl[] = "boring.sync.self_host_url";
+inline constexpr char kBoringSelfHostSyncEnabled[] =
+    "boring.sync.self_host_enabled";
+inline constexpr char kBoringSelfHostSyncLastStatus[] =
+    "boring.sync.self_host_last_status";
+
 }  // namespace prefs
 
 // Maximum entries stored in each per-site privacy allowlist pref.

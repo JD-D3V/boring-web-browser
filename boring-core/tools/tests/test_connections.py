@@ -27,6 +27,10 @@ COPIED = [
     "components/boring/core/boring_prefs.h",
     "components/boring/lists/list_updater.cc",
     "components/boring/lists/list_updater.h",
+    "components/boring/lists/scriptlet_updater.cc",
+    "components/boring/lists/scriptlet_updater.h",
+    "components/boring/sync/self_host_sync_client.cc",
+    "components/boring/sync/self_host_sync_client.h",
     "components/boring/adblock/custom_rules.cc",
     "components/boring/update/browser_updater.cc",
     "components/boring/ai/ai_summary_service.cc",
@@ -252,8 +256,12 @@ class ConnectionsCheck(unittest.TestCase):
             self.assertNotIn(eid, auto_ids)
             entry = user_by_id[eid]
             self.assertEqual(entry.get("hosts"), expected_github_hosts)
-            self.assertIn("components/boring/translate/pack_downloader.h", entry["code"])
-            self.assertIn("components/boring/translate/pack_downloader.cc", entry["code"])
+            self.assertIn(
+                "components/boring/translate/pack_downloader.h", entry["code"]
+            )
+            self.assertIn(
+                "components/boring/translate/pack_downloader.cc", entry["code"]
+            )
             self.assertNotIn("\u2014", entry["why"])
 
         self.assertNotIn("hibp_breach_check", auto_ids)
@@ -275,6 +283,43 @@ class ConnectionsCheck(unittest.TestCase):
         )
         errors = check_connections.check(self.tmp)
         self.assertTrue(any("evil.unlisted.example.net" in e for e in errors), errors)
+
+    def test_scriptlet_updater_and_self_host_sync_disclosures(self):
+        data = json.loads((CORE / JSON_REL).read_text(encoding="utf-8"))
+        auto_by_id = {e["id"]: e for e in data["connections"]}
+        user_by_id = {e["id"]: e for e in data["user_connections"]}
+
+        lists_entry = auto_by_id["blocking_lists"]
+        self.assertIn(
+            "components/boring/lists/scriptlet_updater.h", lists_entry["code"]
+        )
+        self.assertIn(
+            "components/boring/lists/scriptlet_updater.cc", lists_entry["code"]
+        )
+
+        self.assertNotIn("self_host_sync", auto_by_id)
+        sync_entry = user_by_id["self_host_sync"]
+        self.assertEqual(sync_entry.get("hosts"), [])
+        self.assertEqual(
+            sorted(sync_entry["code"]),
+            [
+                "components/boring/sync/self_host_sync_client.cc",
+                "components/boring/sync/self_host_sync_client.h",
+            ],
+        )
+        self.assertNotIn("\u2014", sync_entry["why"])
+        self.assertIn(
+            sync_entry["why"],
+            (CORE / check_connections.HEADER_REL).read_text(encoding="utf-8"),
+        )
+
+        # User-supplied sync client code must still reject hardcoded remote hosts.
+        self.append(
+            "components/boring/sync/self_host_sync_client.cc",
+            '\nconstexpr char kBad[] = "https://sync.unlisted.example.net/v1";\n',
+        )
+        errors = check_connections.check(self.tmp)
+        self.assertTrue(any("sync.unlisted.example.net" in e for e in errors), errors)
 
 
 if __name__ == "__main__":
