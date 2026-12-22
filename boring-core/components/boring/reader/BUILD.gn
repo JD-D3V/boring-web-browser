@@ -1,15 +1,33 @@
 # Copyright 2026 boring. BSD style license.
 
+# Pure C++20 Reader Mode typography, theme, print-to-PDF CSS, and TTS speed
+# preferences model. Kept free of Chromium headers so standalone C++20 probes
+# and Chromium 159 builds compile and exercise the exact same production code.
+source_set("reader_prefs") {
+  sources = [
+    "reader_prefs.cc",
+    "reader_prefs.h",
+  ]
+}
+
 static_library("reader") {
   sources = [
     "reader_scroll_keeper.cc",
     "reader_scroll_keeper.h",
   ]
+
+  public_deps = [ ":reader_prefs" ]
+
   deps = [
     "//base",
     "//components/web_distiller/core",
     "//content/public/browser",
     "//content/public/common",
     "//url",
+  ]
+
+  data = [
+    "reader_outline.js",
+    "reader_tts.js",
   ]
 }
