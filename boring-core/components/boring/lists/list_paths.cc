@@ -13,11 +13,13 @@
 #include "base/notreached.h"
 #include "base/path_service.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "components/boring/lists/list_versions.h"
+#include "crypto/sha2.h"
 
 namespace boring {
 
@@ -29,6 +31,10 @@ constexpr base::FilePath::CharType kListDir[] = FILE_PATH_LITERAL("boring");
 constexpr base::FilePath::CharType kDownloadDir[] = FILE_PATH_LITERAL("lists");
 constexpr base::FilePath::CharType kRegionalDir[] =
     FILE_PATH_LITERAL("regional");
+constexpr base::FilePath::CharType kScriptletsSubdir[] =
+    FILE_PATH_LITERAL("scriptlets");
+constexpr base::FilePath::CharType kScriptletMarkerName[] =
+    FILE_PATH_LITERAL("verified-marker");
 constexpr char kRegionalPath[] = "regional/";
 
 // Keep downloaded lists somewhere else. The smoke test points
@@ -369,6 +375,112 @@ std::vector<RegionalListInfo> ReadRegionalIndex() {
     lists.push_back(std::move(info));
   }
   return lists;
+}
+
+base::FilePath GetDownloadedScriptletsDir() {
+  const base::FilePath dir = GetDownloadedListDir();
+  return dir.empty() ? base::FilePath() : dir.Append(kScriptletsSubdir);
+}
+
+base::FilePath GetDownloadedScriptletPath() {
+  const base::FilePath dir = GetDownloadedScriptletsDir();
+  return dir.empty() ? base::FilePath() : dir.AppendASCII(kResourcesFile);
+}
+
+base::FilePath GetScriptletMarkerPath() {
+  const base::FilePath dir = GetDownloadedScriptletsDir();
+  return dir.empty() ? base::FilePath() : dir.Append(kScriptletMarkerName);
+}
+
+std::string ReadScriptletMarker() {
+  std::string text;
+  const base::FilePath path = GetScriptletMarkerPath();
+  if (path.empty() ||
+      !base::ReadFileToStringWithMaxSize(path, &text, kMaxMarkerBytes)) {
+    return std::string();
+  }
+  return text;
+}
+
+int GetShippedScriptletVersion() {
+  const int today = Today();
+  int floor_version = GetShippedListVersion();
+  const base::DictValue sources = ReadShippedSources();
+  const base::DictValue* entry = sources.FindDict(kResourcesFile);
+  if (!entry) {
+    return floor_version;
+  }
+  if (const std::optional<int> explicit_version = VersionOf(entry, today)) {
+    floor_version = std::max(floor_version, *explicit_version);
+  }
+  if (const std::string* fetched = entry->FindString("fetched")) {
+    base::Time fetched_time;
+    if (base::Time::FromString(fetched->c_str(), &fetched_time) &&
+        !fetched_time.is_null()) {
+      const int fetched_day = ListDayNumber(
+          fetched_time.InMillisecondsSinceUnixEpoch() / 1000);
+      if (IsRealListVersion(fetched_day, today)) {
+        floor_version = std::max(floor_version, fetched_day);
+      }
+    }
+  }
+  return floor_version;
+}
+
+std::string GetShippedScriptletTag() {
+  const base::DictValue sources = ReadShippedSources();
+  const base::DictValue* entry = sources.FindDict(kResourcesFile);
+  const base::ListValue* list = entry ? entry->FindList("sources") : nullptr;
+  if (!list || list->empty()) {
+    return std::string();
+  }
+  const base::DictValue* first = (*list)[0].GetIfDict();
+  const std::string* tag = first ? first->FindString("tag") : nullptr;
+  return tag ? *tag : std::string();
+}
+
+base::FilePath GetVerifiedScriptletPath() {
+  const base::FilePath path = GetDownloadedScriptletPath();
+  if (path.empty()) {
+    return base::FilePath();
+  }
+  const std::string marker = ReadScriptletMarker();
+  if (marker.empty() || MarkerValue(marker, "verified") != "1") {
+    return base::FilePath();
+  }
+  int version = 0;
+  if (!base::StringToInt(MarkerValue(marker, kMarkerVersionKey), &version)) {
+    return base::FilePath();
+  }
+  const int today = Today();
+  if (!IsRealListVersion(version, today) ||
+      version <= GetShippedScriptletVersion()) {
+    return base::FilePath();
+  }
+  int64_t expected_size = 0;
+  if (!base::StringToInt64(MarkerValue(marker, "size"), &expected_size) ||
+      expected_size <= 0 ||
+      static_cast<size_t>(expected_size) > kMaxScriptletBytes) {
+    return base::FilePath();
+  }
+  const std::string expected_sha256 =
+      base::ToLowerASCII(MarkerValue(marker, "sha256"));
+  if (expected_sha256.size() != 64) {
+    return base::FilePath();
+  }
+  std::string body;
+  if (!base::ReadFileToStringWithMaxSize(path, &body, kMaxScriptletBytes)) {
+    return base::FilePath();
+  }
+  if (static_cast<int64_t>(body.size()) != expected_size) {
+    return base::FilePath();
+  }
+  const std::string actual_sha256 =
+      base::HexEncodeLower(crypto::SHA256HashString(body));
+  if (actual_sha256 != expected_sha256) {
+    return base::FilePath();
+  }
+  return path;
 }
 
 }  // namespace boring

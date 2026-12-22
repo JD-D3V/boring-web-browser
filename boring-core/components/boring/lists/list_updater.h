@@ -116,6 +116,14 @@ class ListUpdater {
   // in Protection, or the command line did.
   static bool IsEnabled(const PrefService* prefs);
 
+  // Shared ECDSA P-256 verification against this build's pinned publishing
+  // keys (plus --boring-list-key when `feed_url` is localhost). Used by both
+  // ListUpdater and ScriptletUpdater so key pinning stays in one place.
+  static bool HasUsableKeyForFeed(const GURL& feed_url);
+  static bool VerifySignedManifest(const std::string& manifest,
+                                   const std::string& signature_file,
+                                   const GURL& feed_url);
+
  private:
   friend class base::NoDestructor<ListUpdater>;
 

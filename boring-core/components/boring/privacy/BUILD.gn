@@ -15,6 +15,15 @@ source_set("privacy_shields_v2") {
   ]
 }
 
+# Pure C++20 ephemeral site policy & ref-count core (zero content/ or base/).
+source_set("privacy_core") {
+  sources = [
+    "ephemeral_policy.cc",
+    "ephemeral_policy.h",
+  ]
+  deps = [ ":privacy_shields_v2" ]
+}
+
 # GetPrivacyState() is declared here and defined in
 # chrome/browser/boring/privacy_bridge.cc. See privacy_state.h.
 #
@@ -31,6 +40,8 @@ static_library("privacy") {
     "debounce_brave.inc",
     "debounce_throttle.cc",
     "debounce_throttle.h",
+    "ephemeral_site_cleaner.cc",
+    "ephemeral_site_cleaner.h",
     "privacy_shields_throttle.cc",
     "privacy_shields_throttle.h",
     "privacy_state.h",
@@ -40,8 +51,14 @@ static_library("privacy") {
     "tracking_params.h",
   ]
   public_deps = [ ":privacy_shields_v2" ]
+  public_deps += [ ":privacy_core" ]
   deps = [
     "//base",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/tab_list",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/tabs:tab_strip_model_observer",
     "//components/boring/core",
     "//components/prefs",
     "//components/user_prefs",

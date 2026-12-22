@@ -165,6 +165,10 @@ class AdblockService {
   // file on disk has changed. Cheap to call often, from any thread.
   void EnsureLoading();
 
+  // Re-checks verified scriptlets vs shipped resources.json on load_runner_
+  // and hot-swaps all active engines via adblock_use_resources(). Thread safe.
+  void ReloadResources();
+
   // Starts building the optional engines `lists` names, if they are not
   // built or on their way. Called when a profile's prefs are read, which
   // happens before its first page, so the cookie and regional lists are
@@ -251,6 +255,7 @@ class AdblockService {
 
   // Runs on load_runner_ only, so two loads never race.
   void LoadOnBackgroundThread();
+  void ReloadResourcesOnBackgroundThread();
   void LoadResources();
   void LoadMain();
   void LoadCookies();
@@ -288,6 +293,7 @@ class AdblockService {
   // every engine built, or null. Never freed while the service lives:
   // the service itself is never destroyed.
   void* resources_ = nullptr;
+  base::FilePath resources_path_;
   int64_t resources_mtime_us_ = 0;
 
   mutable base::Lock lock_;

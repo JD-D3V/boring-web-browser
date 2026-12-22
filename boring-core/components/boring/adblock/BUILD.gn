@@ -38,12 +38,33 @@ copy("adblock_dll") {
   outputs = [ "$root_out_dir/boring_adblock.dll" ]
 }
 
+# Leaf DLL loader target shared with components/boring/lists (ScriptletUpdater
+# pre-install parse validation) without creating a GN dependency cycle.
+source_set("ffi") {
+  sources = [
+    "adblock_ffi.cc",
+    "adblock_ffi.h",
+  ]
+  deps = [
+    ":buildflags",
+    "//base",
+  ]
+  data_deps = [ ":adblock_dll" ]
+
+  # WinVerifyTrust checks the engine is signed before we load it, and
+  # crypt32 reads back who signed it.
+  if (is_win) {
+    libs = [
+      "crypt32.lib",
+      "wintrust.lib",
+    ]
+  }
+}
+
 static_library("browser") {
   sources = [
     "adblock_checker_impl.cc",
     "adblock_checker_impl.h",
-    "adblock_ffi.cc",
-    "adblock_ffi.h",
     "adblock_redirect_proxy.cc",
     "adblock_redirect_proxy.h",
     "adblock_service.cc",
@@ -65,6 +86,7 @@ static_library("browser") {
     "startup_cache.cc",
     "startup_cache.h",
   ]
+  public_deps = [ ":ffi" ]
   deps = [
     ":buildflags",
     "//base",
@@ -84,15 +106,6 @@ static_library("browser") {
     "//url",
   ]
   data_deps = [ ":adblock_dll" ]
-
-  # WinVerifyTrust checks the engine is signed before we load it, and
-  # crypt32 reads back who signed it.
-  if (is_win) {
-    libs = [
-      "crypt32.lib",
-      "wintrust.lib",
-    ]
-  }
 }
 
 static_library("renderer") {

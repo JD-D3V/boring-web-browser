@@ -36,6 +36,7 @@
 #include "components/boring/adblock/startup_cache.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/lists/list_paths.h"
+#include "components/boring/lists/scriptlet_updater.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
@@ -369,9 +370,27 @@ AdblockService* AdblockService::GetInstance() {
 
 AdblockService::AdblockService()
     : load_runner_(base::ThreadPool::CreateSequencedTaskRunner(
-          {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {}
+          {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {
+  // Hot-swap scriptlets across all active engines immediately whenever
+  // ScriptletUpdater installs a verified signed bundle.
+  ScriptletUpdater::GetInstance()->AddUpdateCallback(base::BindRepeating(
+      &AdblockService::ReloadResources, base::Unretained(this)));
+}
 
 AdblockService::~AdblockService() = default;
+
+void AdblockService::ReloadResources() {
+  load_runner_->PostTask(
+      FROM_HERE,
+      base::BindOnce(&AdblockService::ReloadResourcesOnBackgroundThread,
+                     base::Unretained(this)));
+}
+
+void AdblockService::ReloadResourcesOnBackgroundThread() {
+  resources_mtime_us_ = 0;
+  resources_path_.clear();
+  LoadResources();
+}
 
 // static
 bool AdblockService::IsDisabled() {
@@ -449,39 +468,92 @@ void AdblockService::LoadOnBackgroundThread() {
 }
 
 void AdblockService::LoadResources() {
-  // Only ever the copy that shipped with the browser. Scriptlets are
-  // code that runs in pages, so they change with a signed browser
-  // update and never with a list download, whatever the download
-  // folder holds.
-  const base::FilePath path = GetShippedListPath(ListKind::kResources);
-  const int64_t mtime_us = WrittenAtUs(path);
-  if (mtime_us == 0 || mtime_us == resources_mtime_us_) {
-    return;  // Missing, or nothing has changed since we read it.
+  const BoringLibrary* lib = GetBoringLibrary();
+  if (!lib) {
+    return;
   }
+
+  // Prefer a verified ECDSA-signed hot-update scriptlet bundle when present
+  // and newer than shipped; fall back unconditionally to the shipped copy if
+  // missing, older, hash-mismatched, or unparseable.
+  const base::FilePath verified_path = GetVerifiedScriptletPath();
+  const base::FilePath shipped_path = GetShippedListPath(ListKind::kResources);
+
+  auto try_parse_file = [lib](const base::FilePath& candidate) -> void* {
+    if (candidate.empty()) {
+      return nullptr;
+    }
+    void* parsed = nullptr;
+    base::MemoryMappedFile mapped;
+    if (mapped.Initialize(candidate) && mapped.IsValid() &&
+        !mapped.bytes().empty()) {
+      parsed =
+          lib->resources_new(mapped.bytes().data(), mapped.bytes().size());
+    } else {
+      std::string json;
+      if (base::ReadFileToString(candidate, &json) && !json.empty()) {
+        parsed = lib->resources_new(
+            reinterpret_cast<const unsigned char*>(json.data()), json.size());
+      }
+    }
+    if (parsed && lib->resources_count(parsed) == 0) {
+      lib->resources_free(parsed);
+      return nullptr;
+    }
+    return parsed;
+  };
+
+  const base::FilePath target_path =
+      !verified_path.empty() ? verified_path : shipped_path;
+  const int64_t target_mtime_us = WrittenAtUs(target_path);
+  if (target_mtime_us == 0) {
+    if (!verified_path.empty() && !shipped_path.empty()) {
+      // Verified copy disappeared between check and stat; fall back to shipped.
+      const int64_t shipped_mtime_us = WrittenAtUs(shipped_path);
+      if (shipped_mtime_us == 0 ||
+          (shipped_path == resources_path_ &&
+           shipped_mtime_us == resources_mtime_us_)) {
+        return;
+      }
+    } else {
+      return;
+    }
+  } else if (target_path == resources_path_ &&
+             target_mtime_us == resources_mtime_us_) {
+    return;  // Nothing has changed since we read it.
+  }
+
+  base::FilePath loaded_path = target_path;
+  int64_t loaded_mtime_us = target_mtime_us;
+  void* parsed = try_parse_file(target_path);
+  if (!parsed && !verified_path.empty() && !shipped_path.empty() &&
+      verified_path != shipped_path) {
+    LOG(WARNING) << "boring adblock: verified scriptlet bundle "
+                 << verified_path
+                 << " could not be parsed, falling back to shipped copy";
+    const int64_t shipped_mtime_us = WrittenAtUs(shipped_path);
+    if (shipped_path == resources_path_ &&
+        shipped_mtime_us == resources_mtime_us_) {
+      return;
+    }
+    loaded_path = shipped_path;
+    loaded_mtime_us = shipped_mtime_us;
+    parsed = try_parse_file(shipped_path);
+  }
+
   // Remember it even when it turns out broken, so a bad file is not
   // parsed again on every refresh.
-  resources_mtime_us_ = mtime_us;
+  resources_path_ = loaded_path;
+  resources_mtime_us_ = loaded_mtime_us;
 
-  const BoringLibrary* lib = GetBoringLibrary();
-  void* parsed = nullptr;
-  base::MemoryMappedFile mapped;
-  if (mapped.Initialize(path) && mapped.IsValid() && !mapped.bytes().empty()) {
-    parsed = lib->resources_new(mapped.bytes().data(), mapped.bytes().size());
-  } else {
-    std::string json;
-    if (base::ReadFileToString(path, &json) && !json.empty()) {
-      parsed = lib->resources_new(
-          reinterpret_cast<const unsigned char*>(json.data()), json.size());
-    }
-  }
   if (!parsed) {
     // Blocking does not need them. Keep whatever was loaded before.
-    LOG(WARNING) << "boring adblock: " << path << " could not be read, "
+    LOG(WARNING) << "boring adblock: " << loaded_path << " could not be read, "
                  << "scriptlets and $redirect stay as they were";
     return;
   }
   VLOG(1) << "boring adblock: " << lib->resources_count(parsed)
-          << " scriptlets and stubs";
+          << " scriptlets and stubs from " << loaded_path;
 
   if (resources_) {
     lib->resources_free(resources_);

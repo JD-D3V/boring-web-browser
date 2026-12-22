@@ -180,7 +180,7 @@ std::string KeyIdFor(base::span<const uint8_t> spki) {
 
 // The extra key a test may name on the command line, empty when there
 // is none to honour.
-std::vector<uint8_t> TestKey() {
+std::vector<uint8_t> TestKeyForFeed(const GURL& feed_url) {
   const base::CommandLine* command_line =
       base::CommandLine::ForCurrentProcess();
   if (!command_line->HasSwitch(kTestKeySwitch)) {
@@ -190,7 +190,7 @@ std::vector<uint8_t> TestKey() {
   // is honoured only for a server on this machine. Without this, a
   // shortcut with an extra switch on it would be enough to make a
   // browser trust somebody else's lists.
-  if (!net::IsLocalhost(ListUpdater::GetFeedUrl())) {
+  if (!feed_url.is_valid() || !net::IsLocalhost(feed_url)) {
     return {};
   }
   const std::optional<std::vector<uint8_t>> spki =
@@ -198,9 +198,14 @@ std::vector<uint8_t> TestKey() {
   return spki.value_or(std::vector<uint8_t>());
 }
 
+std::vector<uint8_t> TestKey() {
+  return TestKeyForFeed(ListUpdater::GetFeedUrl());
+}
+
 // The SubjectPublicKeyInfo of the key with this name, empty when we do
 // not trust a key by that name.
-std::vector<uint8_t> TrustedKeyNamed(std::string_view id) {
+std::vector<uint8_t> TrustedKeyNamed(std::string_view id,
+                                     const GURL& feed_url) {
   for (const TrustedKey& key : kTrustedKeys) {
     if (key.id != id) {
       continue;
@@ -211,7 +216,7 @@ std::vector<uint8_t> TrustedKeyNamed(std::string_view id) {
       return *spki;
     }
   }
-  const std::vector<uint8_t> test_key = TestKey();
+  const std::vector<uint8_t> test_key = TestKeyForFeed(feed_url);
   if (!test_key.empty() && KeyIdFor(test_key) == id) {
     return test_key;
   }
@@ -249,7 +254,8 @@ bool HasUsableKey() {
 // find out which key to look up, but nothing in it is believed: a name
 // we do not know, or a signature that does not verify, both end here.
 bool ManifestIsSigned(const std::string& manifest,
-                      const std::string& signature_file) {
+                      const std::string& signature_file,
+                      const GURL& feed_url = ListUpdater::GetFeedUrl()) {
   const std::optional<base::DictValue> parsed =
       base::JSONReader::ReadDict(signature_file, base::JSON_PARSE_RFC);
   if (!parsed) {
@@ -263,7 +269,7 @@ bool ManifestIsSigned(const std::string& manifest,
     return false;
   }
 
-  const std::vector<uint8_t> spki = TrustedKeyNamed(*key_id);
+  const std::vector<uint8_t> spki = TrustedKeyNamed(*key_id, feed_url);
   if (spki.empty()) {
     return false;
   }
@@ -389,6 +395,18 @@ bool ListUpdater::IsEnabled(const PrefService* prefs) {
   }
   // No prefs means nobody has said otherwise, so the default stands.
   return !prefs || prefs->GetBoolean(prefs::kListUpdates);
+}
+
+// static
+bool ListUpdater::HasUsableKeyForFeed(const GURL& feed_url) {
+  return HasBuiltInKey() || !TestKeyForFeed(feed_url).empty();
+}
+
+// static
+bool ListUpdater::VerifySignedManifest(const std::string& manifest,
+                                       const std::string& signature_file,
+                                       const GURL& feed_url) {
+  return ManifestIsSigned(manifest, signature_file, feed_url);
 }
 
 void ListUpdater::MaybeCheck(

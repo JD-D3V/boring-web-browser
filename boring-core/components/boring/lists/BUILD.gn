@@ -8,9 +8,12 @@ static_library("lists") {
     "list_updater.h",
     "list_versions.cc",
     "list_versions.h",
+    "scriptlet_updater.cc",
+    "scriptlet_updater.h",
   ]
   deps = [
     "//base",
+    "//components/boring/adblock:ffi",
     "//components/boring/core",
     "//components/prefs",
     "//crypto",

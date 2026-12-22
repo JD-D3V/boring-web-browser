@@ -36,7 +36,9 @@
 #include "components/boring/folder_copy/folder_sync_service.h"
 #include "components/boring/lists/list_paths.h"
 #include "components/boring/lists/list_updater.h"
+#include "components/boring/lists/scriptlet_updater.h"
 #include "components/boring/performance/never_sleep_sites.h"
+#include "components/boring/privacy/ephemeral_policy.h"
 #include "components/boring/privacy/privacy_state.h"
 #include "components/boring/protection/apps_data.h"
 #include "components/boring/protection/connections_data.h"
@@ -550,6 +552,17 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
       <span class="state-value loading" id="lists-state">Starting</span></div>
     <p id="lists-age"></p>
   </div>
+  <label class="setting-row" for="scriptlet-updates">
+    <span><strong>Signed scriptlet updates</strong>
+      <p id="scriptlet-updates-desc">Updates uBlock Origin site-fix scriptlets
+      between browser releases using signed, reviewed bundles.</p></span>
+    <input class="switch" type="checkbox" id="scriptlet-updates">
+  </label>
+  <div class="state-row" id="scriptlet-status-row">
+    <div class="state-line"><strong>Active scriptlets</strong>
+      <span class="state-value loading" id="scriptlet-state">Shipped</span></div>
+    <p id="scriptlet-desc"></p>
+  </div>
 
   <label class="setting-row" for="hide-cookies">
     <span><strong>Block cookie banners</strong>
@@ -632,6 +645,16 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
       aria-label="Fingerprint shield site exceptions"></div>
   <div id="lna-allowlist-box" role="region"
       aria-label="Local network access exceptions"></div>
+  <label class="setting-row" for="ephemeral-global">
+    <span><strong>Forget sites when closed</strong>
+      <p>Clears cookies, site storage, and cache 5 seconds after the last tab
+      for a site closes. Sites in Keep signed in below are left alone.</p></span>
+    <input class="switch" type="checkbox" id="ephemeral-global">
+  </label>
+  <div id="ephemeral-sites-box" role="region"
+      aria-label="Sites forgotten when closed"></div>
+  <div id="ephemeral-keep-sites-box" role="region"
+      aria-label="Sites kept signed in"></div>
 
   <label class="setting-row" for="stop-takeovers">
     <span><strong>Stop screen takeovers</strong>
@@ -2994,6 +3017,108 @@ function showPrivacyControls(pc) {
   }
 }
 
+function showScriptletStatus(st) {
+  if (!st) { return; }
+  var toggle = el('scriptlet-updates');
+  if (toggle) {
+    toggle.checked = !!st.enabled;
+    toggle.disabled = !st.available;
+  }
+  var badge = el('scriptlet-state');
+  var desc = el('scriptlet-desc');
+  if (!badge || !desc) { return; }
+
+  var tagText = st.activeTag ? ('uBlock Origin ' + st.activeTag) :
+      'Built-in scriptlets';
+  var verText = st.activeVersion > 0 ? (' (version ' + st.activeVersion + ')') : '';
+  if (!st.available) {
+    badge.className = 'state-value loading';
+    badge.textContent = 'Shipped';
+    desc.textContent = tagText + verText +
+        '. Updates arrive when you install a newer browser version.';
+    return;
+  }
+  if (st.usingHotUpdate) {
+    badge.className = 'state-value';
+    badge.textContent = 'Updated';
+    desc.textContent = tagText + verText +
+        ', signed hot-update active.';
+  } else {
+    badge.className = 'state-value' + (st.enabled ? '' : ' loading');
+    badge.textContent = st.enabled ? 'Shipped' : 'Off';
+    desc.textContent = tagText + verText + ', shipped with this browser.' +
+        (st.enabled ? '' : ' Automatic scriptlet updates are turned off.');
+  }
+  if (st.outcome === 'signature' || st.outcome === 'content' ||
+      st.outcome === 'manifest') {
+    badge.className = 'state-value warn';
+    desc.textContent += ' Last check was refused (' + st.outcome + ').';
+  }
+}
+
+function showEphemeralSiteStatus(text, clearInput) {
+  var status = el('ephemeral-sites-status');
+  if (status) { status.textContent = text || ''; }
+  var input = el('ephemeral-sites-input');
+  if (clearInput && input) { input.value = ''; }
+}
+
+function showEphemeralKeepSiteStatus(text, clearInput) {
+  var status = el('ephemeral-keep-sites-status');
+  if (status) { status.textContent = text || ''; }
+  var input = el('ephemeral-keep-sites-input');
+  if (clearInput && input) { input.value = ''; }
+}
+
+function showEphemeralStorage(ep) {
+  if (!ep) { return; }
+  var toggle = el('ephemeral-global');
+  if (toggle) {
+    toggle.checked = !!ep.globalEnabled;
+  }
+
+  var forgetBox = el('ephemeral-sites-box');
+  if (forgetBox) {
+    if (!forgetBox.firstChild) {
+      buildAllowlistBox(forgetBox, {
+        prefix: 'ephemeral-sites',
+        title: 'Forget these sites when closed',
+        desc: 'Clear cookies, site storage, and cache 5 seconds after the ' +
+            'last tab for these sites closes, even when Forget sites when ' +
+            'closed is off.',
+        placeholder: 'example.com',
+        buttonLabel: 'Add site',
+        addMessage: 'addEphemeralSite',
+        emptyMsg: 'Enter a public website domain, such as example.com.',
+      });
+    }
+    renderAllowlistEntries(
+        'ephemeral-sites', ep.ephemeralSites || [],
+        'removeEphemeralSite',
+        function(host) { return 'Stopped forgetting ' + host + ' on close.'; });
+  }
+
+  var keepBox = el('ephemeral-keep-sites-box');
+  if (keepBox) {
+    if (!keepBox.firstChild) {
+      buildAllowlistBox(keepBox, {
+        prefix: 'ephemeral-keep-sites',
+        title: 'Keep these sites signed in',
+        desc: 'Never clear cookies or storage on close for these sites, ' +
+            'even when Forget sites when closed is turned on.',
+        placeholder: 'example.com',
+        buttonLabel: 'Add site',
+        addMessage: 'addEphemeralKeepSite',
+        emptyMsg: 'Enter a public website domain, such as example.com.',
+      });
+    }
+    renderAllowlistEntries(
+        'ephemeral-keep-sites', ep.keepSites || [],
+        'removeEphemeralKeepSite',
+        function(host) { return 'Removed ' + host + ' from Keep signed in.'; });
+  }
+}
+
 var pollTimer = null;
 
 function load(s) {
@@ -3037,6 +3162,12 @@ function load(s) {
   }
   if (s.privacyControls) {
     showPrivacyControls(s.privacyControls);
+  }
+  if (s.scriptletStatus) {
+    showScriptletStatus(s.scriptletStatus);
+  }
+  if (s.ephemeralStorage) {
+    showEphemeralStorage(s.ephemeralStorage);
   }
 
   el('stop-takeovers').checked = s.stopTakeovers;
@@ -3132,6 +3263,18 @@ el('hide-cookies').addEventListener('change', function(e) {
   say(e.target.checked ? 'Cookie banners blocked.' : 'Cookie banners allowed.');
 });
 
+el('scriptlet-updates').addEventListener('change', function(e) {
+  chrome.send('setScriptletHotUpdates', [e.target.checked]);
+  say(e.target.checked ? 'Signed scriptlet updates on.'
+                       : 'Signed scriptlet updates off.');
+});
+
+el('ephemeral-global').addEventListener('change', function(e) {
+  chrome.send('setEphemeralGlobal', [e.target.checked]);
+  say(e.target.checked ? 'Sites will be forgotten when closed.'
+                       : 'Forget sites when closed turned off.');
+});
+
 document.querySelectorAll('input[name="level"]').forEach(function(radio) {
   radio.addEventListener('change', function(e) {
     var aggressive = e.target.value === '1';
@@ -3201,6 +3344,10 @@ window.showSessionRecovery = showSessionRecovery;
 window.showPasswordHealth = showPasswordHealth;
 window.showBreachCheck = showBreachCheck;
 window.showPasskeyHealth = showPasskeyHealth;
+window.showScriptletStatus = showScriptletStatus;
+window.showEphemeralStorage = showEphemeralStorage;
+window.showEphemeralSiteStatus = showEphemeralSiteStatus;
+window.showEphemeralKeepSiteStatus = showEphemeralKeepSiteStatus;
 chrome.send('getProtection');
 )SCRIPT";
 
@@ -3547,6 +3694,34 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         base::BindRepeating(
             &ProtectionMessageHandler::HandleCheckPasswordBreaches,
             base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "setScriptletHotUpdates",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleSetScriptletHotUpdates,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "setEphemeralGlobal",
+        base::BindRepeating(&ProtectionMessageHandler::HandleSetEphemeralGlobal,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "addEphemeralSite",
+        base::BindRepeating(&ProtectionMessageHandler::HandleAddEphemeralSite,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "removeEphemeralSite",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleRemoveEphemeralSite,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "addEphemeralKeepSite",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleAddEphemeralKeepSite,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "removeEphemeralKeepSite",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleRemoveEphemeralKeepSite,
+            base::Unretained(this)));
   }
 
   // The list of sites can change from the shield while this page is
@@ -3614,6 +3789,23 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         registrar_.Add(
             pref,
             base::BindRepeating(&ProtectionMessageHandler::SendPrivacyControls,
+                                base::Unretained(this)));
+      }
+    }
+    if (prefs->FindPreference(prefs::kBoringScriptletHotUpdates)) {
+      registrar_.Add(
+          prefs::kBoringScriptletHotUpdates,
+          base::BindRepeating(
+              &ProtectionMessageHandler::RequestScriptletStatus,
+              base::Unretained(this)));
+    }
+    for (const char* pref : {prefs::kBoringEphemeralGlobal,
+                             prefs::kBoringEphemeralSites,
+                             prefs::kBoringEphemeralKeepSites}) {
+      if (prefs->FindPreference(pref)) {
+        registrar_.Add(
+            pref,
+            base::BindRepeating(&ProtectionMessageHandler::SendEphemeralStorage,
                                 base::Unretained(this)));
       }
     }
@@ -4655,6 +4847,9 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
       ListUpdater::GetInstance()->MaybeCheck(
           prefs, context->GetDefaultStoragePartition()
                      ->GetURLLoaderFactoryForBrowserProcess());
+      ScriptletUpdater::GetInstance()->MaybeCheck(
+          prefs, context->GetDefaultStoragePartition()
+                     ->GetURLLoaderFactoryForBrowserProcess());
     }
     base::DictValue out;
     out.Set("scam",
@@ -4710,9 +4905,12 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     out.Set("neverSleep", NeverSleepSites());
     out.Set("readingComfort", ReadingComfortValue());
     out.Set("privacyControls", PrivacyControlsValue());
+    out.Set("scriptletStatus", ScriptletStatusBaseValue(prefs));
+    out.Set("ephemeralStorage", EphemeralStorageValue());
     AllowJavascript();
     web_ui()->CallJavascriptFunctionUnsafe("loadProtection", out);
     LoadRegionalIndex();
+    RequestScriptletStatus();
     if (!password_health_requested_) {
       password_health_requested_ = true;
       RequestPasswordAuditInternal();
@@ -5339,6 +5537,193 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
                                  /*allow_ip_literals=*/true);
     }
     SendPrivacyControls();
+  }
+
+  base::DictValue ScriptletStatusBaseValue(const PrefService* prefs) {
+    base::DictValue out;
+    out.Set("enabled", ScriptletUpdater::IsEnabled(prefs));
+    out.Set("available", ScriptletUpdater::CanUpdate());
+    out.Set("usingHotUpdate", false);
+    out.Set("activeVersion", 0);
+    out.Set("activeTag", std::string());
+    out.Set("shippedVersion", 0);
+    out.Set("shippedTag", std::string());
+    out.Set("outcome", std::string());
+    return out;
+  }
+
+  void RequestScriptletStatus() {
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+        base::BindOnce(&ScriptletUpdater::ReadStatus),
+        base::BindOnce(&ProtectionMessageHandler::OnScriptletStatusLoaded,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void OnScriptletStatusLoaded(ScriptletUpdater::Status status) {
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    const PrefService* prefs = GetPrefs();
+    base::DictValue out = ScriptletStatusBaseValue(prefs);
+    out.Set("usingHotUpdate", status.using_hot_update);
+    out.Set("activeVersion", status.active_version);
+    out.Set("activeTag", status.active_tag);
+    out.Set("shippedVersion", status.shipped_version);
+    out.Set("shippedTag", status.shipped_tag);
+    out.Set("downloadedVersion", status.downloaded_version);
+    out.Set("downloadedTag", status.downloaded_tag);
+    out.Set("outcome", status.outcome);
+    web_ui()->CallJavascriptFunctionUnsafe("showScriptletStatus", out);
+  }
+
+  void HandleSetScriptletHotUpdates(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs && args.size() == 1 && args[0].is_bool() &&
+        prefs->FindPreference(prefs::kBoringScriptletHotUpdates)) {
+      prefs->SetBoolean(prefs::kBoringScriptletHotUpdates, args[0].GetBool());
+    }
+    if (prefs && ScriptletUpdater::IsEnabled(prefs)) {
+      content::BrowserContext* context =
+          web_ui()->GetWebContents()->GetBrowserContext();
+      if (!context->IsOffTheRecord()) {
+        ScriptletUpdater::GetInstance()->MaybeCheck(
+            prefs, context->GetDefaultStoragePartition()
+                       ->GetURLLoaderFactoryForBrowserProcess());
+      }
+    }
+    RequestScriptletStatus();
+  }
+
+  base::ListValue ReadNormalizedEphemeralList(const PrefService* prefs,
+                                              const char* pref_name) {
+    base::ListValue out;
+    if (!prefs || !prefs->FindPreference(pref_name)) {
+      return out;
+    }
+    std::vector<std::string> sorted;
+    for (const base::Value& item : prefs->GetList(pref_name)) {
+      if (!item.is_string()) {
+        continue;
+      }
+      const std::string normalized =
+          privacy::NormalizeEphemeralSite(item.GetString());
+      if (!normalized.empty()) {
+        sorted.push_back(normalized);
+      }
+    }
+    std::sort(sorted.begin(), sorted.end());
+    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+    for (const std::string& site : sorted) {
+      out.Append(site);
+    }
+    return out;
+  }
+
+  base::DictValue EphemeralStorageValue() {
+    const PrefService* prefs = GetPrefs();
+    base::DictValue out;
+    out.Set("globalEnabled",
+            prefs && prefs->FindPreference(prefs::kBoringEphemeralGlobal) &&
+                prefs->GetBoolean(prefs::kBoringEphemeralGlobal));
+    out.Set("ephemeralSites",
+            ReadNormalizedEphemeralList(prefs, prefs::kBoringEphemeralSites));
+    out.Set("keepSites", ReadNormalizedEphemeralList(
+                             prefs, prefs::kBoringEphemeralKeepSites));
+    return out;
+  }
+
+  void SendEphemeralStorage() {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showEphemeralStorage",
+                                             EphemeralStorageValue());
+    }
+  }
+
+  void HandleSetEphemeralGlobal(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs && args.size() == 1 && args[0].is_bool() &&
+        prefs->FindPreference(prefs::kBoringEphemeralGlobal)) {
+      prefs->SetBoolean(prefs::kBoringEphemeralGlobal, args[0].GetBool());
+    }
+    SendEphemeralStorage();
+  }
+
+  void HandleAddEphemeralSiteToPref(const base::ListValue& args,
+                                    const char* target_pref,
+                                    const char* opposite_pref,
+                                    const char* status_js_fn) {
+    AllowJavascript();
+    PrefService* prefs = GetPrefs();
+    std::string status_text =
+        "Enter a public website domain, such as example.com.";
+    bool clear_input = false;
+    if (prefs && args.size() == 1 && args[0].is_string() &&
+        prefs->FindPreference(target_pref)) {
+      const std::string normalized =
+          privacy::NormalizeEphemeralSite(args[0].GetString());
+      if (!normalized.empty()) {
+        const base::ListValue& current = prefs->GetList(target_pref);
+        const bool already_present = current.contains(normalized);
+        if (!already_present &&
+            current.size() >= privacy::kMaxEphemeralSiteEntries) {
+          status_text =
+              "The site list is full (500 entries max). Remove one first.";
+        } else {
+          if (!already_present) {
+            ScopedListPrefUpdate update(prefs, target_pref);
+            update->Append(normalized);
+          }
+          if (opposite_pref && prefs->FindPreference(opposite_pref) &&
+              prefs->GetList(opposite_pref).contains(normalized)) {
+            ScopedListPrefUpdate opposite(prefs, opposite_pref);
+            opposite->EraseValue(base::Value(normalized));
+          }
+          status_text = already_present ? (normalized + " is already listed.")
+                                        : ("Added " + normalized + ".");
+          clear_input = true;
+        }
+      }
+    }
+    web_ui()->CallJavascriptFunctionUnsafe(
+        status_js_fn, base::Value(status_text), base::Value(clear_input));
+    SendEphemeralStorage();
+  }
+
+  void HandleRemoveEphemeralSiteFromPref(const base::ListValue& args,
+                                         const char* target_pref) {
+    PrefService* prefs = GetPrefs();
+    if (prefs && args.size() == 1 && args[0].is_string() &&
+        prefs->FindPreference(target_pref)) {
+      const std::string normalized =
+          privacy::NormalizeEphemeralSite(args[0].GetString());
+      ScopedListPrefUpdate update(prefs, target_pref);
+      update->EraseValue(base::Value(args[0].GetString()));
+      if (!normalized.empty()) {
+        update->EraseValue(base::Value(normalized));
+      }
+    }
+    SendEphemeralStorage();
+  }
+
+  void HandleAddEphemeralSite(const base::ListValue& args) {
+    HandleAddEphemeralSiteToPref(args, prefs::kBoringEphemeralSites,
+                                 prefs::kBoringEphemeralKeepSites,
+                                 "showEphemeralSiteStatus");
+  }
+
+  void HandleRemoveEphemeralSite(const base::ListValue& args) {
+    HandleRemoveEphemeralSiteFromPref(args, prefs::kBoringEphemeralSites);
+  }
+
+  void HandleAddEphemeralKeepSite(const base::ListValue& args) {
+    HandleAddEphemeralSiteToPref(args, prefs::kBoringEphemeralKeepSites,
+                                 prefs::kBoringEphemeralSites,
+                                 "showEphemeralKeepSiteStatus");
+  }
+
+  void HandleRemoveEphemeralKeepSite(const base::ListValue& args) {
+    HandleRemoveEphemeralSiteFromPref(args, prefs::kBoringEphemeralKeepSites);
   }
 
   PrefChangeRegistrar registrar_;

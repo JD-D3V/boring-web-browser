@@ -1,0 +1,153 @@
+# Publish reviewed, ECDSA-signed uBlock Origin scriptlet hot-update bundles.
+#
+# Strictly manual (workflow_dispatch only) and strictly separate from the daily
+# filter-list release ("lists" never carries resources.json).
+#
+# Two-job isolation matches lists.yml:
+#   1. build   - builds resources.json from the pinned uBO tag/SHA-256/commit in
+#                get_ubo_resources.py, runs strict schema + allowlist +
+#                forbidden-API lint + real Rust boring_resources_new parse check,
+#                and uploads an unsigned bundle artifact. Never sees any key.
+#   2. publish - runs on main only inside the reviewer-gated "lists" environment,
+#                checks strict monotonic version > published scriptlets release,
+#                re-validates and signs scriptlets.json with BORING_LIST_SIGNING_KEY,
+#                and uploads resources.json before scriptlets.json + .sig.
+
+name: scriptlets
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DIST: ${{ github.workspace }}/dist-scriptlets
+      PREV: ${{ github.workspace }}/prev-scriptlets
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build boring_adblock library for boring_resources_new check
+        working-directory: boring-core/rust
+        run: cargo build --release --locked --lib
+
+      - name: Fetch currently published scriptlets bundle if present
+        run: |
+          mkdir -p "$PREV"
+          if gh release view scriptlets >/dev/null 2>&1; then
+            gh release download scriptlets -D "$PREV" --clobber
+            ls -l "$PREV"
+          else
+            echo "no scriptlets release yet, this is the first run"
+          fi
+
+      - name: Build and validate scriptlets bundle (unsigned)
+        working-directory: boring-core/tools
+        env:
+          BORING_ADBLOCK_LIB: ${{ github.workspace }}/boring-core/rust/target/release/libboring_adblock.so
+        run: >-
+          python publish_scriptlets.py
+          --out "$DIST"
+          --previous "$PREV"
+          --unsigned
+          --require-engine-check
+
+      - name: Verify staged scriptlets files and 2 MB cap
+        run: |
+          for f in resources.json scriptlets.json NOTICES-uBlock-resources.txt; do
+            test -s "$DIST/$f" || { echo "missing $f in $DIST"; exit 1; }
+          done
+          size=$(wc -c < "$DIST/resources.json")
+          if [ "$size" -gt 2097152 ]; then
+            echo "resources.json exceeds 2 MB cap ($size bytes)"
+            exit 1
+          fi
+          ls -l "$DIST"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scriptlets-bundle
+          path: dist-scriptlets/
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: lists
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DIST: ${{ github.workspace }}/dist-scriptlets
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: scriptlets-bundle
+          path: dist-scriptlets/
+
+      - name: Verify bundle version strictly exceeds published scriptlets release
+        run: |
+          if gh release view scriptlets -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+             && gh release download scriptlets -R "$GITHUB_REPOSITORY" -p scriptlets.json -O published-scriptlets.json --clobber; then
+            ours=$(jq -r .version "$DIST/scriptlets.json")
+            theirs=$(jq -r .version published-scriptlets.json)
+            echo "this scriptlets bundle is $ours, published is $theirs"
+            if [ "$ours" -le "$theirs" ]; then
+              echo "::error title=Scriptlets not published::Published scriptlets version $theirs is already >= $ours."
+              exit 1
+            fi
+          else
+            echo "no scriptlets release published yet"
+          fi
+
+      - name: Sign scriptlets manifest
+        working-directory: boring-core/tools
+        env:
+          BORING_LIST_SIGNING_KEY: ${{ secrets.BORING_LIST_SIGNING_KEY }}
+        run: python publish_scriptlets.py --sign-bundle "$DIST"
+
+      - name: Create scriptlets release if missing
+        run: |
+          if ! gh release view scriptlets -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create scriptlets -R "$GITHUB_REPOSITORY" \
+              --title "Signed uBlock Origin scriptlet updates" \
+              --notes "Reviewed, ECDSA-signed uBlock Origin scriptlet and redirect resource updates. Published manually and kept strictly separate from daily filter lists." \
+              --latest=false
+          fi
+
+      - name: Upload scriptlets bundle in fail-closed order
+        run: |
+          set -euo pipefail
+          gh release upload scriptlets -R "$GITHUB_REPOSITORY" --clobber \
+            "$DIST/resources.json" \
+            "$DIST/NOTICES-uBlock-resources.txt"
+          gh release upload scriptlets -R "$GITHUB_REPOSITORY" --clobber \
+            "$DIST/scriptlets.json" \
+            "$DIST/scriptlets.json.sig"

@@ -146,6 +146,34 @@ struct RegionalListInfo {
 // index reads as none. Looks at the disk.
 std::vector<RegionalListInfo> ReadRegionalIndex();
 
+// Hard upper bound on a downloaded signed scriptlet bundle (2 MB).
+inline constexpr size_t kMaxScriptletBytes = 2 * 1024 * 1024;
+
+// Dedicated folder for reviewed, ECDSA-signed scriptlet hot-updates:
+// <DownloadedListDir>/scriptlets. Kept strictly separate from daily filter
+// list downloads so GetDownloadTarget("resources.json") stays refused.
+base::FilePath GetDownloadedScriptletsDir();
+base::FilePath GetDownloadedScriptletPath();
+base::FilePath GetScriptletMarkerPath();
+std::string ReadScriptletMarker();
+
+// Shipped scriptlet version floor derived from boring\sources.json (at least
+// GetShippedListVersion() so a browser update always supersedes an older
+// downloaded scriptlet bundle). Looks at the disk.
+int GetShippedScriptletVersion();
+
+// Shipped uBlock Origin release tag recorded in boring\sources.json for
+// resources.json, or empty when unknown. Looks at the disk.
+std::string GetShippedScriptletTag();
+
+// Returns <DownloadedListDir>/scriptlets/resources.json ONLY when a verified
+// marker is present (verified == "1"), version is strictly newer than the
+// shipped copy, size <= kMaxScriptletBytes, and the file's exact byte size and
+// SHA-256 match the verified marker. Returns an empty path otherwise so
+// callers fall back unconditionally to GetShippedListPath(ListKind::kResources).
+// Looks at the disk.
+base::FilePath GetVerifiedScriptletPath();
+
 }  // namespace boring
 
 #endif  // COMPONENTS_BORING_LISTS_LIST_PATHS_H_
