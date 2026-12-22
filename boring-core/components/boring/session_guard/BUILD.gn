@@ -1,0 +1,30 @@
+# Copyright 2026 boring. BSD style license.
+
+# Pure C++20 Crash-Safe Session Recovery & Crash-Loop Guard core:
+#   - Bounded session snapshot model with strict HTTP/HTTPS URL sanitization,
+#     credential stripping, incognito/OTR exclusion, deterministic JSON
+#     serialization, partial-corruption salvage, and kNewerSchemaVersion guard
+#   - Rolling atomic backup store (<profile>/boring_session_backup.json +
+#     boring_session_backup.prev.json) with automatic fallback on primary loss
+#   - Crash-loop detector (CrashLoopTracker) transitioning to
+#     kOfferSafeRestorePicker after rapid repeated crashes
+#   - Forget-this-session atomic overwrite and deletion guarantee
+#     (PurgeForForgetSession)
+#
+# Kept free of Chromium headers and external dependencies so offline unit
+# probes and Chromium 159 builds compile and exercise the exact same
+# production sources directly.
+source_set("session_guard_core") {
+  sources = [
+    "session_recovery_store.cc",
+    "session_recovery_store.h",
+    "session_snapshot.cc",
+    "session_snapshot.h",
+  ]
+}
+
+# Chromium 159 component target for Crash-Safe Session Recovery & Crash-Loop
+# Guard. Zero Chromium patches required.
+source_set("session_guard") {
+  public_deps = [ ":session_guard_core" ]
+}
