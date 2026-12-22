@@ -66,7 +66,8 @@ jobs:
             boring-core/components/boring/translate/test_bergamot_bridge.js \
             boring-core/components/boring/screenshot/test_region_selector.js \
             boring-core/components/boring/media/test_pip_controls.js \
-            boring-core/components/boring/reader/test_reader_ergonomics.js
+            boring-core/components/boring/reader/test_reader_ergonomics.js \
+            boring-core/components/boring/accessibility/test_high_contrast_helper.js
 
   # The adblock engine the browser links in. Pure Rust, no Chromium tree, so
   # a Linux runner is enough and starts faster than a Windows one. --locked
