@@ -1,0 +1,14 @@
+# Copyright 2026 boring. BSD style license.
+
+# Pure C++20 Anti-Pastejacking detector and Sensitive Clipboard Auto-Clear
+# policy engine. Compiles standalone without Chromium headers and inside
+# Chromium 159 with BoringSSL OPENSSL_cleanse memory scrubbing. Zero Chromium
+# patches and zero network calls.
+source_set("clipboard_shield") {
+  sources = [
+    "clipboard_shield.cc",
+    "clipboard_shield.h",
+  ]
+
+  deps = [ "//third_party/boringssl" ]
+}
