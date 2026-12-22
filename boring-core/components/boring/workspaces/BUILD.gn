@@ -1,14 +1,27 @@
 # Copyright 2026 boring. BSD style license.
 
-# Patch-free Workspace state model and deterministic JSON persistence store
-# ready for Side Rail / Shelf integration.
-# Pure standard C++20 with no Chromium headers so tools/tests/workspaces_probe.cc
-# compiles and exercises the exact production code directly.
+# Patch-free Workspace state model, deterministic JSON persistence store, and
+# Chromium 159 Profile KeyedService controller ready for Side Rail / Shelf
+# integration.
+#
+# workspace_model.{h,cc}, workspace_store.{h,cc}, and WorkspaceCoordinator in
+# workspace_controller.{h,cc} are pure standard C++20 (when built with
+# BORING_WORKSPACES_STANDALONE) so offline unit probes compile and exercise
+# the exact production code directly.
 static_library("workspaces") {
   sources = [
+    "workspace_controller.cc",
+    "workspace_controller.h",
     "workspace_model.cc",
     "workspace_model.h",
     "workspace_store.cc",
     "workspace_store.h",
+  ]
+  deps = [
+    "//base",
+    "//chrome/browser/profiles:profile",
+    "//components/keyed_service/content",
+    "//components/keyed_service/core",
+    "//content/public/browser",
   ]
 }
