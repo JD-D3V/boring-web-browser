@@ -385,23 +385,41 @@ diff --git a/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc b/chrom
 diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.h b/chrome/browser/ui/views/location_bar/location_bar_view.h
 --- a/chrome/browser/ui/views/location_bar/location_bar_view.h
 +++ b/chrome/browser/ui/views/location_bar/location_bar_view.h
-@@ -184,6 +184,9 @@ class LocationBarView
+@@ -52,6 +52,7 @@
+ #include "services/device/public/cpp/geolocation/geolocation_system_permission_manager.h"
+ #endif  // BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
+ 
++class BoringContainerBadge;
+ class BrowserWindowInterface;
+ class CommandUpdater;
+ class ContentSettingBubbleModelDelegate;
+@@ -184,6 +185,16 @@ class LocationBarView
  
    OmniboxViewViews* omnibox_view() { return omnibox_view_; }
  
 +  // boring: the Bar's shortcut hint, for its test hook.
 +  std::u16string boring_bar_hint_text() const;
 +
++  // boring: refreshes the Cookie Container badge from the active tab's live
++  // StoragePartitionConfig.
++  void RefreshBoringContainerBadge(content::WebContents* contents);
++  BoringContainerBadge* boring_container_badge() {
++    return boring_container_badge_;
++  }
++
    const OmniboxController* GetOmniboxController() const;
  
    PermissionDashboardView* permission_dashboard_view() {
-@@ -611,6 +614,10 @@ class LocationBarView
+@@ -611,6 +614,13 @@ class LocationBarView
    // A label to show the AI Mode hint text.
    raw_ptr<views::Label> ai_mode_hint_label_ = nullptr;
  
 +  // boring: the Bar's shortcut hint at the field's end, "Ctrl+K", and
 +  // "Esc to close" while the field has focus.
 +  raw_ptr<views::Label> boring_bar_hint_ = nullptr;
++
++  // boring: Cookie Container pill badge (hidden on default Personal).
++  raw_ptr<BoringContainerBadge> boring_container_badge_ = nullptr;
 +
    // Animation to change whole location bar background color on hover.
    gfx::SlideAnimation hover_animation_{this};
@@ -417,7 +435,25 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
  #include "chrome/browser/ui/layout_constants.h"
  #include "chrome/browser/ui/lens/lens_overlay_entry_point_controller.h"
-@@ -526,6 +527,17 @@ void LocationBarView::Init() {
+@@ -125,6 +126,17 @@
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/render_widget_host_view.h"
++#include "chrome/browser/ui/navigator/browser_navigator.h"  // boring: containers
++#include "chrome/browser/ui/navigator/browser_navigator_params.h"  // boring: containers
++#include "chrome/browser/ui/views/boring/boring_container_badge.h"  // boring: containers
++#include "chrome/browser/ui/views/boring/boring_container_menu.h"  // boring: containers
++#include "components/boring/containers/container_model.h"  // boring: containers
++#include "components/boring/containers/container_partition_router.h"  // boring: containers
++#include "components/boring/containers/container_service.h"  // boring: containers
++#include "content/public/browser/render_frame_host.h"  // boring: containers
++#include "content/public/browser/site_instance.h"  // boring: containers
++#include "content/public/browser/storage_partition.h"  // boring: containers
++#include "content/public/browser/storage_partition_config.h"  // boring: containers
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "services/device/public/cpp/device_features.h"
+@@ -526,6 +538,151 @@ void LocationBarView::Init() {
    ai_mode_hint_label->SetVisible(false);
    ai_mode_hint_label_ = AddChildView(std::move(ai_mode_hint_label));
  
@@ -432,6 +468,140 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
 +  boring_bar_hint->SetElideBehavior(gfx::NO_ELIDE);  // whole or not at all
 +  boring_bar_hint_ = AddChildView(std::move(boring_bar_hint));
 +
++  // boring: Cookie Container badge pill + menu delegate (hidden on default
++  // Personal container, LayoutWidth() == 0).
++  class BoringLocationBarContainerDelegate final
++      : public BoringContainerMenu::Delegate {
++   public:
++    BoringLocationBarContainerDelegate(
++        base::WeakPtr<LocationBarView> location_bar,
++        BrowserWindowInterface* browser,
++        Profile* profile)
++        : location_bar_(std::move(location_bar)),
++          browser_(browser),
++          profile_(profile) {}
++
++    void OnRequestOpenCurrentSiteInContainer(
++        const std::string& container_id) override {
++      if (!browser_ || !profile_) {
++        return;
++      }
++      content::WebContents* current =
++          location_bar_ ? location_bar_->GetWebContents() : nullptr;
++      if (!current && browser_->GetTabStripModel()) {
++        current = browser_->GetTabStripModel()->GetActiveWebContents();
++      }
++      const GURL target_url =
++          current ? current->GetLastCommittedURL() : GURL();
++      if (!target_url.is_valid() || !target_url.SchemeIsHTTPOrHTTPS()) {
++        return;
++      }
++      boring::containers::ContainerService* service =
++          boring::containers::ContainerService::GetForBrowserContext(profile_);
++      const content::StoragePartitionConfig config =
++          service
++              ? service->BuildPartitionConfigForContainer(profile_,
++                                                          container_id)
++              : boring::containers::CreateContainerPartitionConfig(
++                    profile_, container_id,
++                    /*in_memory=*/profile_->IsOffTheRecord());
++      if (config.is_default()) {
++        NavigateParams nav_params(browser_, target_url,
++                                  ui::PAGE_TRANSITION_LINK);
++        nav_params.disposition =
++            ui::mojom::WindowOpenDisposition::kNewForegroundTab;
++        nav_params.referrer = content::Referrer();
++        nav_params.user_gesture = true;
++        Navigate(&nav_params);
++        return;
++      }
++      scoped_refptr<content::SiteInstance> site_instance =
++          content::SiteInstance::CreateForFixedStoragePartition(
++              profile_, target_url, config);
++      if (!site_instance) {
++        return;
++      }
++      content::WebContents::CreateParams create_params(
++          profile_, std::move(site_instance));
++      create_params.opener_suppressed = true;
++      std::unique_ptr<content::WebContents> new_contents =
++          content::WebContents::Create(create_params);
++      if (!new_contents) {
++        return;
++      }
++      base::WeakPtr<content::WebContents> weak_contents =
++          new_contents->GetWeakPtr();
++      NavigateParams nav_params(browser_, std::move(new_contents));
++      nav_params.disposition =
++          ui::mojom::WindowOpenDisposition::kNewForegroundTab;
++      nav_params.transition = ui::PAGE_TRANSITION_LINK;
++      nav_params.user_gesture = true;
++      Navigate(&nav_params);
++      if (weak_contents &&
++          nav_params.navigated_or_inserted_contents == weak_contents.get()) {
++        content::NavigationController::LoadURLParams load_params(target_url);
++        load_params.transition_type = ui::PAGE_TRANSITION_LINK;
++        load_params.referrer = content::Referrer();
++        weak_contents->GetController().LoadURLWithParams(load_params);
++      }
++    }
++
++    void OnRequestAlwaysOpenSiteInContainer(const std::string& host,
++                                            const std::string& container_id,
++                                            bool enable) override {
++      if (!profile_ || profile_->IsOffTheRecord()) {
++        return;
++      }
++      boring::containers::ContainerService* service =
++          boring::containers::ContainerService::GetForBrowserContext(profile_);
++      if (!service) {
++        return;
++      }
++      if (enable) {
++        service->SetSiteRule(host, container_id);
++      } else {
++        service->RemoveSiteRule(host);
++      }
++      if (location_bar_) {
++        location_bar_->RefreshBoringContainerBadge(
++            location_bar_->GetWebContents());
++      }
++    }
++
++    void OnRequestClearContainerSiteData(
++        const std::string& container_id) override {
++      if (!profile_) {
++        return;
++      }
++      boring::containers::ClearContainerStorageData(
++          profile_, container_id, base::DoNothing(), /*remove_mask=*/0,
++          /*in_memory=*/profile_->IsOffTheRecord());
++    }
++
++    void OnRequestManageContainers() override {
++      if (!browser_) {
++        return;
++      }
++      NavigateParams nav_params(browser_, GURL("chrome://boring-protection"),
++                                ui::PAGE_TRANSITION_LINK);
++      nav_params.disposition =
++          ui::mojom::WindowOpenDisposition::kNewForegroundTab;
++      Navigate(&nav_params);
++    }
++
++   private:
++    base::WeakPtr<LocationBarView> location_bar_;
++    raw_ptr<BrowserWindowInterface> browser_;
++    raw_ptr<Profile> profile_;
++  };
++  boring_container_badge_ = AddChildView(std::make_unique<BoringContainerBadge>(
++      std::make_unique<BoringLocationBarContainerDelegate>(
++          weak_factory_.GetWeakPtr(), browser_, profile_)));
++  if (profile_) {
++    boring_container_badge_->SetAllowSiteRuleEdits(
++        !profile_->IsOffTheRecord());
++  }
++
    // Initialize the location entry. We do this to avoid a black flash which is
    // visible when the location entry has just been initialized.
    Update(nullptr);
@@ -445,7 +615,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  bool LocationBarView::IsInitialized() const {
-@@ -951,6 +966,23 @@ void LocationBarView::Layout(PassKey) {
+@@ -951,6 +966,34 @@ void LocationBarView::Layout(PassKey) {
                    LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding)
              : trailing_decorations_edge_padding);
    }
@@ -468,7 +638,27 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
 +  }
    add_trailing_decoration(ai_mode_hint_label_, /*intra_item_padding=*/0,
                            /*edge_padding=*/trailing_decorations_edge_padding);
++  // boring: Cookie Container badge pill (LayoutWidth() == 0 on Personal).
++  if (boring_container_badge_ &&
++      boring_container_badge_->LayoutWidth() > 0) {
++    const int badge_height = BoringContainerBadge::kHeight;
++    const int badge_y = std::max(0, (height() - badge_height) / 2);
++    trailing_decorations.AddDecoration(
++        badge_y, badge_height, /*auto_collapse=*/false, /*max_fraction=*/0,
++        /*intra_item_padding=*/6,
++        /*edge_padding=*/trailing_decorations_edge_padding,
++        boring_container_badge_);
++  }
    for (ContentSettingImageView* view :
+@@ -1154,5 +1304,8 @@ void LocationBarView::Update(WebContents* contents) {
+   RefreshPageActionContainerViewAndIconsVisibility(
+       /*should_hide_page_actions=*/ShouldHidePageActionIcons());
+ 
++  // boring: keep Cookie Container badge synced to the active live partition.
++  RefreshBoringContainerBadge(contents ? contents : GetWebContents());
++
+   OnChangedImpl(/*suppress_animations=*/skip_redundant_updates &&
+                 contents != nullptr);  // NOTE: Triggers layout.
 @@ -2350,8 +2382,11 @@ void LocationBarView::OnOmniboxFocused() {
    if (OmniboxPopupView* popup_view = GetOmniboxPopupView()) {
      if (OmniboxPopupHost* popup_host = popup_view->popup_host()) {
@@ -481,7 +671,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  void LocationBarView::OpenOmniboxPopup(bool query_zps) {
-@@ -2213,6 +2248,14 @@ void LocationBarView::OnOmniboxBlurred() {
+@@ -2213,6 +2248,51 @@ void LocationBarView::OnOmniboxBlurred() {
    RefreshAiModePageAction();
  
    location_icon_view_->Update(false, false);
@@ -493,16 +683,60 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
 +// boring: the Bar's hint, for its test hook.
 +std::u16string LocationBarView::boring_bar_hint_text() const {
 +  return std::u16string(boring_bar_hint_->GetText());
++}
++
++// boring: updates Cookie Container badge from the active tab's live
++// RenderFrameHost StoragePartitionConfig.
++void LocationBarView::RefreshBoringContainerBadge(
++    content::WebContents* contents) {
++  if (!boring_container_badge_) {
++    return;
++  }
++  if (!contents || !profile_ || is_popup_mode_) {
++    boring_container_badge_->SetContainerState(
++        {}, boring::containers::kDefaultContainerId, "");
++    return;
++  }
++  boring_container_badge_->SetAllowSiteRuleEdits(!profile_->IsOffTheRecord());
++  content::RenderFrameHost* rfh = contents->GetPrimaryMainFrame();
++  content::StoragePartition* partition =
++      rfh ? rfh->GetStoragePartition() : nullptr;
++  std::string active_container_id(boring::containers::kDefaultContainerId);
++  if (partition) {
++    active_container_id =
++        boring::containers::ContainerService::
++            ContainerIdForStoragePartitionConfig(partition->GetConfig());
++  }
++  const GURL& url = contents->GetLastCommittedURL();
++  const std::string host =
++      (url.is_valid() && url.SchemeIsHTTPOrHTTPS()) ? url.HostNoBrackets()
++                                                    : std::string();
++  if (auto* service =
++          boring::containers::ContainerService::GetForBrowserContext(
++              profile_)) {
++    boring_container_badge_->SetContainerStateFromModel(
++        service->model(), active_container_id, host);
++  } else {
++    boring_container_badge_->SetContainerState(
++        {}, boring::containers::kDefaultContainerId, host);
++  }
  }
  
  bool LocationBarView::IsFullWebUiOmniboxReady() const {
 diff --git a/chrome/browser/ui/views/location_bar/BUILD.gn b/chrome/browser/ui/views/location_bar/BUILD.gn
 --- a/chrome/browser/ui/views/location_bar/BUILD.gn
 +++ b/chrome/browser/ui/views/location_bar/BUILD.gn
-@@ -87,6 +87,11 @@ source_set("impl") {
+@@ -87,6 +87,18 @@ source_set("impl") {
      sources += [
        # boring: the search engine menu on the address bar's engine icon.
        "../boring/boring_popup.h",
++
++      # boring: Cookie Container omnibox badge & menu (moved here from
++      # frame/BUILD.gn to prevent any GN cycle with location_bar).
++      "../boring/boring_container_badge.cc",
++      "../boring/boring_container_badge.h",
++      "../boring/boring_container_menu.cc",
++      "../boring/boring_container_menu.h",
 +
 +      # boring: the Bar's test hook.
 +      "../boring/boring_bar_test.cc",
@@ -511,6 +745,18 @@ diff --git a/chrome/browser/ui/views/location_bar/BUILD.gn b/chrome/browser/ui/v
        "../boring/boring_search_engine_menu.cc",
        "../boring/boring_search_engine_menu.h",
        "content_setting_image_view.cc",
+@@ -141,7 +152,11 @@ source_set("impl") {
+       "//chrome/browser/ui/color:color_headers",
+       "//chrome/browser/ui/contextual_search",
+       "//chrome/browser/ui/find_bar",
+       "//chrome/browser/ui/lens",
++      "//cc/paint",
++      "//chrome/browser/ui/navigator",
++      "//components/boring/containers",
++      "//ui/menus",
+       "//chrome/browser/ui/omnibox",
+       "//chrome/browser/ui/passwords",
+       "//chrome/browser/ui/record_replay",
 diff --git a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
 --- a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
 +++ b/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc

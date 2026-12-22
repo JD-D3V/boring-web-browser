@@ -9,23 +9,164 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
  #include "base/i18n/break_iterator.h"
  #include "base/i18n/rtl.h"
  #include "base/logging.h"
-@@ -59,7 +60,12 @@
+@@ -59,7 +60,17 @@
  #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
  #include "chrome/browser/devtools/devtools_window.h"
  #include "chrome/browser/dictation/features.h"
 +#include "chrome/browser/reader_mode/tab_utils.h"
  #include "chrome/browser/download/download_prefs.h"
 +#include "chrome/common/chrome_isolated_world_ids.h"
++#include "components/boring/containers/container_model.h"
++#include "components/boring/containers/container_partition_router.h"
++#include "components/boring/containers/container_service.h"
++#include "content/public/browser/site_instance.h"
++#include "content/public/browser/storage_partition_config.h"
 +#include "components/boring/ai/ai_prefs.h"
 +#include "components/boring/ai/ai_summary_service.h"
 +#include "components/boring/reader/reader_scroll_keeper.h"
  #include "chrome/browser/download/download_stats.h"
  #include "chrome/browser/enterprise/data_protection/data_protection_clipboard_utils.h"
  #include "chrome/browser/enterprise/isolated_mode/isolated_mode_settings_service_factory.h"
-@@ -2671,9 +2677,93 @@ bool RenderViewContextMenu::IsFullPagePlugin() const {
+@@ -2068,7 +2079,8 @@ void RenderViewContextMenu::AppendLinkItems() {
+       menu_model_.AddItemWithStringId(
+           IDC_CONTENT_CONTEXT_OPENLINKNEWTAB,
+           in_app ? IDS_CONTENT_CONTEXT_OPENLINKNEWTAB_INAPP
+                  : IDS_CONTENT_CONTEXT_OPENLINKNEWTAB);
++      BoringAppendContainerLinkItems();
+     }
+ 
+     if (show_open_in_new_window) {
+@@ -2671,9 +2683,220 @@ bool RenderViewContextMenu::IsFullPagePlugin() const {
            (!embedder_web_contents_ || !embedder_web_contents_->IsSavable()));
  }
  
++namespace {
++// boring: command IDs for the "Open link in container" submenu (53400 submenu
++// + 53401..53464 for up to kMaxContainers = 64 entries, disjoint from
++// chrome/app/chrome_command_ids.h).
++constexpr int kBoringOpenLinkInContainerSubmenuId = 53400;
++constexpr int kBoringOpenLinkInContainerFirstId = 53401;
++constexpr int kBoringOpenLinkInContainerLastId = 53464;
++}  // namespace
++
++void RenderViewContextMenu::BoringAppendContainerLinkItems() {
++  boring_container_ids_.clear();
++  boring_container_submenu_model_.reset();
++  if (!params_.link_url.is_valid() || !params_.link_url.SchemeIsHTTPOrHTTPS()) {
++    return;
++  }
++  Profile* boring_profile = GetProfile();
++  if (!boring_profile || boring_profile->IsOffTheRecord()) {
++    return;
++  }
++#if BUILDFLAG(IS_CHROMEOS)
++  if (IsCaptivePortalProfile(boring_profile)) {
++    return;
++  }
++#endif
++  boring::containers::ContainerService* service =
++      boring::containers::ContainerService::GetForBrowserContext(
++          boring_profile);
++  if (!service) {
++    return;
++  }
++  const auto& containers = service->model().containers();
++  if (containers.empty()) {
++    return;
++  }
++  boring_container_submenu_model_ = std::make_unique<ui::SimpleMenuModel>(this);
++  const size_t max_entries = static_cast<size_t>(
++      kBoringOpenLinkInContainerLastId - kBoringOpenLinkInContainerFirstId + 1);
++  for (const boring::containers::Container& container : containers) {
++    if (boring_container_ids_.size() >= max_entries) {
++      break;
++    }
++    const int cmd_id = kBoringOpenLinkInContainerFirstId +
++                       static_cast<int>(boring_container_ids_.size());
++    boring_container_ids_.push_back(container.id);
++    boring_container_submenu_model_->AddItem(cmd_id,
++                                             base::UTF8ToUTF16(container.name));
++  }
++  if (!boring_container_ids_.empty()) {
++    menu_model_.AddSubMenu(kBoringOpenLinkInContainerSubmenuId,
++                           u"Open link in container",
++                           boring_container_submenu_model_.get());
++  }
++}
++
++void RenderViewContextMenu::BoringOpenLinkInContainer(
++    const std::string& container_id) {
++  if (!params_.link_url.is_valid() || !params_.link_url.SchemeIsHTTPOrHTTPS()) {
++    return;
++  }
++  Profile* boring_profile = GetProfile();
++  if (!boring_profile || boring_profile->IsOffTheRecord()) {
++    return;
++  }
++#if BUILDFLAG(IS_CHROMEOS)
++  if (IsCaptivePortalProfile(boring_profile)) {
++    return;
++  }
++#endif
++  BrowserWindowInterface* browser = GetBrowser();
++  if (!browser) {
++    browser = FindNormalBrowser(boring_profile);
++  }
++  if (!browser) {
++    return;
++  }
++  boring::containers::ContainerService* service =
++      boring::containers::ContainerService::GetForBrowserContext(
++          boring_profile);
++  if (!service) {
++    return;
++  }
++  const content::StoragePartitionConfig partition_config =
++      service->BuildPartitionConfigForContainer(boring_profile, container_id);
++  if (partition_config.is_default()) {
++    // SiteInstance::CreateForFixedStoragePartition() CHECKs
++    // !partition_config.is_default(), so open the default ("Personal")
++    // container via standard navigation.
++    NavigateParams nav_params(browser, params_.link_url,
++                              ui::PAGE_TRANSITION_LINK);
++    nav_params.disposition =
++        ui::mojom::WindowOpenDisposition::kNewForegroundTab;
++    nav_params.referrer = content::Referrer();
++    nav_params.user_gesture = true;
++    nav_params.window_action = NavigateParams::WindowAction::kShowWindow;
++    Navigate(&nav_params);
++    return;
++  }
++  scoped_refptr<content::SiteInstance> site_instance =
++      content::SiteInstance::CreateForFixedStoragePartition(
++          boring_profile, params_.link_url, partition_config);
++  if (!site_instance) {
++    return;
++  }
++  content::WebContents::CreateParams create_params(boring_profile,
++                                                   std::move(site_instance));
++  create_params.opener_suppressed = true;
++  std::unique_ptr<content::WebContents> contents =
++      content::WebContents::Create(create_params);
++  if (!contents) {
++    return;
++  }
++  base::WeakPtr<content::WebContents> weak_contents = contents->GetWeakPtr();
++  NavigateParams nav_params(browser, std::move(contents));
++  nav_params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
++  nav_params.transition = ui::PAGE_TRANSITION_LINK;
++  nav_params.user_gesture = true;
++  nav_params.window_action = NavigateParams::WindowAction::kShowWindow;
++  Navigate(&nav_params);
++  if (weak_contents &&
++      nav_params.navigated_or_inserted_contents == weak_contents.get()) {
++    content::NavigationController::LoadURLParams load_params(params_.link_url);
++    load_params.transition_type = ui::PAGE_TRANSITION_LINK;
++    load_params.referrer = content::Referrer();
++    weak_contents->GetController().LoadURLWithParams(load_params);
++  }
++}
++
 +void RenderViewContextMenu::BoringSummarizePage() {
 +  content::RenderFrameHost* frame = GetRenderFrameHost();
 +  if (!frame) {
@@ -116,7 +257,27 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    const bool glic_below_search =
        base::FeatureList::IsEnabled(features::kGlicContextMenuBelowSearch);
  
-@@ -3774,6 +3864,10 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+@@ -3747,6 +3945,19 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+   bool isolated_mode_enabled =
+       enterprise_isolated_mode::IsolatedModeReplacesIncognito(GetProfile());
+ 
++  if (id == kBoringOpenLinkInContainerSubmenuId ||
++      (id >= kBoringOpenLinkInContainerFirstId &&
++       id <= kBoringOpenLinkInContainerLastId)) {
++    Profile* boring_profile = GetProfile();
++    return navigation_allowed && boring_profile &&
++           !boring_profile->IsOffTheRecord() &&
++           params_.link_url.is_valid() &&
++           params_.link_url.SchemeIsHTTPOrHTTPS() &&
++           (id == kBoringOpenLinkInContainerSubmenuId ||
++            static_cast<size_t>(id - kBoringOpenLinkInContainerFirstId) <
++                boring_container_ids_.size());
++  }
++
+   switch (id) {
+     case IDC_BACK:
+       return embedder_web_contents_->GetController().CanGoBack();
+@@ -3774,6 +3986,10 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
      case IDC_SAVE_PAGE:
        return IsSavePageEnabled();
  
@@ -127,7 +288,26 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
      case IDC_CONTENT_CONTEXT_RELOADFRAME:
        return params_.is_subframe &&
               params_.frame_url.DeprecatedGetOriginAsURL() !=
-@@ -4393,6 +4487,14 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+@@ -4117,8 +4333,18 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+   if (id >= IDC_OPEN_LINK_IN_PROFILE_FIRST &&
+       id <= IDC_OPEN_LINK_IN_PROFILE_LAST) {
+     ExecOpenLinkInProfile(id - IDC_OPEN_LINK_IN_PROFILE_FIRST);
+     return;
+   }
+ 
++  if (id >= kBoringOpenLinkInContainerFirstId &&
++      id <= kBoringOpenLinkInContainerLastId) {
++    const size_t idx =
++        static_cast<size_t>(id - kBoringOpenLinkInContainerFirstId);
++    if (idx < boring_container_ids_.size()) {
++      BoringOpenLinkInContainer(boring_container_ids_[idx]);
++    }
++    return;
++  }
++
+   switch (id) {
+     case IDC_CONTENT_CONTEXT_OPENLINKNEWTAB: {
+@@ -4393,6 +4619,14 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
        ExecPartialTranslate();
        break;
  
@@ -155,10 +335,13 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.h b/chrome/browser/renderer_context_menu/render_view_context_menu.h
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.h
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.h
-@@ -352,6 +352,11 @@ class RenderViewContextMenu
+@@ -352,6 +352,14 @@ class RenderViewContextMenu
    void AppendPluginItems();
    bool IsFullPagePlugin() const;
    void AppendPageItems();
++  // boring: appends "Open link in container" submenu for HTTP(S) links.
++  void BoringAppendContainerLinkItems();
++  void BoringOpenLinkInContainer(const std::string& container_id);
 +  // boring: puts this page aside for a summary and opens the page where
 +  // the person confirms where it would be sent.
 +  void BoringSummarizePage();
@@ -167,13 +350,25 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.h b/c
    void AppendExitFullscreenItem();
    void AppendCopyItem();
    void AppendLinkToTextItems();
+@@ -670,6 +678,10 @@ class RenderViewContextMenu
+   const bool is_paste_and_match_style_enabled_;
+ 
+   std::unique_ptr<ui::SimpleMenuModel> send_tab_to_self_submenu_;
++
++  // boring: submenu model and container IDs for "Open link in container".
++  std::unique_ptr<ui::SimpleMenuModel> boring_container_submenu_model_;
++  std::vector<std::string> boring_container_ids_;
+ 
+   //  Used for CTR metrics of menu item for opening Glic.
+   bool glic_item_shown_ = false;
 diff --git a/chrome/browser/renderer_context_menu/BUILD.gn b/chrome/browser/renderer_context_menu/BUILD.gn
 --- a/chrome/browser/renderer_context_menu/BUILD.gn
 +++ b/chrome/browser/renderer_context_menu/BUILD.gn
-@@ -127,6 +127,9 @@ source_set("impl") {
+@@ -127,6 +127,10 @@ source_set("impl") {
        "//chrome/browser/custom_handlers",
        "//chrome/browser/devtools",
        "//chrome/browser/dictation",
++      "//components/boring/containers",
 +      "//chrome/browser/reader_mode",
 +      "//components/boring/ai",
 +      "//components/boring/reader",

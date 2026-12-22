@@ -190,8 +190,9 @@ bool BoringContainerMenu::IsCommandIdEnabled(int command_id) const {
       return delegate_ != nullptr && !current_host_.empty() &&
              !containers_.empty();
     case kAlwaysOpenSiteInContainer:
-      return delegate_ != nullptr && !current_host_.empty() &&
-             !active_container_.id.empty() && !active_container_.is_default &&
+      return delegate_ != nullptr && allow_site_rule_edits_ &&
+             !current_host_.empty() && !active_container_.id.empty() &&
+             !active_container_.is_default &&
              active_container_.id != boring::containers::kDefaultContainerId;
     case kClearContainerSiteData:
       // Never clear Chromium's standard default storage partition from the
@@ -218,8 +219,8 @@ void BoringContainerMenu::ExecuteCommand(int command_id, int /*event_flags*/) {
     return;
   }
   if (command_id == kAlwaysOpenSiteInContainer) {
-    if (!current_host_.empty() && !active_container_.id.empty() &&
-        !active_container_.is_default &&
+    if (allow_site_rule_edits_ && !current_host_.empty() &&
+        !active_container_.id.empty() && !active_container_.is_default &&
         active_container_.id != boring::containers::kDefaultContainerId) {
       const bool enable = !active_container_.is_site_rule_target;
       delegate_->OnRequestAlwaysOpenSiteInContainer(

@@ -103,6 +103,12 @@ class BoringContainerMenu : public ui::SimpleMenuModel::Delegate {
   bool IsRunning() const;
   void Cancel();
 
+  // Controls whether the "Always open this site in <Container>" toggle is
+  // enabled. Disabled in off-the-record contexts so OTR never persists site
+  // auto-open rules.
+  void SetAllowSiteRuleEdits(bool allow) { allow_site_rule_edits_ = allow; }
+  bool allow_site_rule_edits() const { return allow_site_rule_edits_; }
+
   // Exposed for inspection/testing of command enablement and labels without
   // opening a native menu HWND.
   const ui::SimpleMenuModel* menu_model() const { return menu_model_.get(); }
@@ -120,6 +126,7 @@ class BoringContainerMenu : public ui::SimpleMenuModel::Delegate {
   void OnMenuClosed();
 
   const raw_ptr<Delegate> delegate_;
+  bool allow_site_rule_edits_ = true;
   std::vector<BoringContainerItem> containers_;
   BoringContainerItem active_container_;
   std::string current_host_;

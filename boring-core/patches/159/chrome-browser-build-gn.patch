@@ -15,13 +15,14 @@ diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
      "browser_about_handler.cc",
      "browser_process_impl.cc",
      "chrome_browser_field_trials.cc",
-@@ -1292,6 +1299,17 @@ source_set("core") {
+@@ -1292,6 +1299,18 @@ source_set("core") {
      "//components/application_locale_storage",
      "//components/autofill/content/browser",
      "//components/blocked_content",
 +    "//components/boring/adblock:browser",
 +    "//components/boring/adblock/mojom",
 +    "//components/boring/ai",
++    "//components/boring/containers",
 +    "//components/boring/core",
 +    "//components/boring/lists",
 +    "//components/boring/newtab",

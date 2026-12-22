@@ -12,12 +12,14 @@ source_set("containers_core") {
   ]
 }
 
-# Chromium 159 StoragePartitionConfig router and explicit partition storage
-# cleanup helpers for isolated Cookie Containers. Zero Chromium patches.
+# Chromium 159 StoragePartitionConfig router, per-BrowserContext cached service,
+# and explicit partition storage cleanup helpers for isolated Cookie Containers.
 source_set("containers") {
   sources = [
     "container_partition_router.cc",
     "container_partition_router.h",
+    "container_service.cc",
+    "container_service.h",
   ]
 
   public_deps = [

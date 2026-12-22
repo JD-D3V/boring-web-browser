@@ -1,17 +1,19 @@
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -257,6 +257,9 @@
+@@ -257,6 +257,11 @@
  #include "components/autofill/core/common/autofill_features.h"
  #include "components/autofill/core/common/autofill_switches.h"
  #include "components/blocked_content/popup_blocker.h"
 +#include "components/boring/adblock/adblock_redirect_proxy.h"
 +#include "components/boring/adblock/adblock_throttle.h"
++#include "components/boring/containers/container_partition_router.h"
++#include "components/boring/containers/container_service.h"
 +#include "components/boring/core/boring_prefs.h"
  #include "components/captive_portal/core/buildflags.h"
  #include "components/content_settings/browser/page_specific_content_settings.h"
  #include "components/content_settings/browser/ui/javascript_optimizer_setting.h"
-@@ -270,6 +273,7 @@
+@@ -270,6 +275,7 @@
  #include "components/contextual_tasks/public/utils.h"
  #include "components/custom_handlers/protocol_handler_registry.h"
  #include "components/custom_handlers/protocol_handler_throttle.h"
@@ -19,7 +21,29 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
  #include "components/embedder_support/content_settings_utils.h"
  #include "components/embedder_support/origin_trials/origin_trials_settings_storage.h"
  #include "components/embedder_support/switches.h"
-@@ -6407,6 +6411,12 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
+@@ -1868,6 +1874,21 @@ ChromeContentBrowserClient::GetStoragePartitionConfigForSite(
+     return iwa_url_info.storage_partition_config(browser_context);
+   }
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE) && !BUILDFLAG(IS_ANDROID)
++
++  // boring: Cookie Containers site auto-open StoragePartition routing.
++  // Strictly after extension and IWA checks so extensions, IWAs, and WebUI
++  // are never hijacked; ContainerService caches the model in memory for zero
++  // disk I/O on the navigation hot path.
++  if (browser_context && site.is_valid() && site.SchemeIsHTTPOrHTTPS()) {
++    if (auto* container_service =
++            boring::containers::ContainerService::GetForBrowserContext(
++                browser_context)) {
++      return boring::containers::ResolveStoragePartitionConfigForUrl(
++          browser_context, container_service->model(), site,
++          /*current_container_id=*/"",
++          /*in_memory=*/browser_context->IsOffTheRecord());
++    }
++  }
+ 
+   return default_storage_partition_config;
+ }
+@@ -6407,6 +6428,12 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
      result.push_back(std::move(glic_throttle));
    }
  
@@ -32,7 +56,7 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
    return result;
  }
  
-@@ -6996,6 +7006,12 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
+@@ -6996,6 +7023,12 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
      bool is_for_network_service) {
@@ -45,7 +69,7 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    auto* web_request_api =
        extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(
-@@ -8469,6 +8485,22 @@ void ChromeContentBrowserClient::IsClipboardCopyAllowedByPolicy(
+@@ -8469,6 +8502,22 @@ void ChromeContentBrowserClient::IsClipboardCopyAllowedByPolicy(
    callback =
        glic::WrapClipboardCopyAllowedCallback(source, data, std::move(callback));
  

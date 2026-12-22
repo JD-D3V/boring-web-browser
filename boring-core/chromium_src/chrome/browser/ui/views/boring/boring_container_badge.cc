@@ -187,6 +187,19 @@ BoringContainerBadge::BoringContainerBadge(
     BoringContainerMenu::Delegate* menu_delegate)
     : views::Button(views::Button::PressedCallback()),
       menu_(std::make_unique<BoringContainerMenu>(menu_delegate)) {
+  InitializeView();
+}
+
+BoringContainerBadge::BoringContainerBadge(
+    std::unique_ptr<BoringContainerMenu::Delegate> owned_menu_delegate)
+    : views::Button(views::Button::PressedCallback()),
+      owned_menu_delegate_(std::move(owned_menu_delegate)),
+      menu_(
+          std::make_unique<BoringContainerMenu>(owned_menu_delegate_.get())) {
+  InitializeView();
+}
+
+void BoringContainerBadge::InitializeView() {
   SetCallback(base::BindRepeating(&BoringContainerBadge::OnPressed,
                                   base::Unretained(this)));
   set_context_menu_controller(this);
@@ -234,6 +247,7 @@ BoringContainerBadge::~BoringContainerBadge() {
     menu_->Cancel();
   }
   menu_.reset();
+  owned_menu_delegate_.reset();
 }
 
 // static
@@ -334,6 +348,12 @@ void BoringContainerBadge::CancelMenu() {
   }
   GetViewAccessibility().SetIsCollapsed();
   UpdateLook();
+}
+
+void BoringContainerBadge::SetAllowSiteRuleEdits(bool allow) {
+  if (menu_) {
+    menu_->SetAllowSiteRuleEdits(allow);
+  }
 }
 
 gfx::Size BoringContainerBadge::CalculatePreferredSize(

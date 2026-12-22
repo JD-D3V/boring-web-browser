@@ -205,17 +205,14 @@ diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/
 diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
 --- a/chrome/browser/ui/views/frame/BUILD.gn
 +++ b/chrome/browser/ui/views/frame/BUILD.gn
-@@ -486,6 +486,19 @@ source_set("horizontal_tab_strip_region_view") {
+@@ -486,6 +486,16 @@ source_set("horizontal_tab_strip_region_view") {
      "../boring/boring_earlier_popup.h",
      "../boring/boring_earlier_tabs_service.cc",
      "../boring/boring_earlier_tabs_service.h",
-+    # boring: Wave 4-10 native Views overlays (workspaces, containers, media, command palette).
++    # boring: Wave 4-10 native Views overlays (workspaces, media, command palette).
++    # Container badge/menu live in chrome/browser/ui/views/location_bar/BUILD.gn (bar.patch).
 +    "../boring/boring_command_palette_popup.cc",
 +    "../boring/boring_command_palette_popup.h",
-+    "../boring/boring_container_badge.cc",
-+    "../boring/boring_container_badge.h",
-+    "../boring/boring_container_menu.cc",
-+    "../boring/boring_container_menu.h",
 +    "../boring/boring_media_popup.cc",
 +    "../boring/boring_media_popup.h",
 +    "../boring/boring_workspace_menu.cc",
@@ -225,7 +222,7 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
      "horizontal_tab_strip_region_view.cc",
    ]
    public_deps = [
-@@ -546,12 +559,49 @@ source_set("horizontal_tab_strip_region_view") {
+@@ -546,12 +556,49 @@ source_set("horizontal_tab_strip_region_view") {
      "//ui/base/dragdrop:types",
      "//ui/compositor",
      "//ui/gfx/geometry",

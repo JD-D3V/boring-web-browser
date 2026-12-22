@@ -38,6 +38,8 @@ class BoringContainerBadge : public views::Button,
   static constexpr int kMaxNameWidth = 104;
 
   explicit BoringContainerBadge(BoringContainerMenu::Delegate* menu_delegate);
+  explicit BoringContainerBadge(
+      std::unique_ptr<BoringContainerMenu::Delegate> owned_menu_delegate);
   BoringContainerBadge(const BoringContainerBadge&) = delete;
   BoringContainerBadge& operator=(const BoringContainerBadge&) = delete;
   ~BoringContainerBadge() override;
@@ -70,6 +72,7 @@ class BoringContainerBadge : public views::Button,
 
   void ShowMenu(ui::mojom::MenuSourceType source_type);
   void CancelMenu();
+  void SetAllowSiteRuleEdits(bool allow);
 
   // views::Button:
   gfx::Size CalculatePreferredSize(
@@ -87,6 +90,7 @@ class BoringContainerBadge : public views::Button,
       const gfx::Point& point,
       ui::mojom::MenuSourceType source_type) override;
 
+  void InitializeView();
   void OnPressed();
   void OnMenuClosed();
   void UpdateLook();
@@ -97,6 +101,9 @@ class BoringContainerBadge : public views::Button,
 
   raw_ptr<views::View> dot_view_ = nullptr;
   raw_ptr<views::Label> name_label_ = nullptr;
+  // Declared before `menu_` so the menu is always destroyed before an owned
+  // delegate (zero dangling raw_ptr during LocationBarView teardown).
+  std::unique_ptr<BoringContainerMenu::Delegate> owned_menu_delegate_;
   std::unique_ptr<BoringContainerMenu> menu_;
   base::WeakPtrFactory<BoringContainerBadge> weak_factory_{this};
 };

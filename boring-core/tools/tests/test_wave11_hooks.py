@@ -75,16 +75,19 @@ CONSOLIDATED_OR_MODIFIED_PATCHES = (
 VIEWS_OVERLAY_FILES = (
     "boring_command_palette_popup.cc",
     "boring_command_palette_popup.h",
-    "boring_container_badge.cc",
-    "boring_container_badge.h",
-    "boring_container_menu.cc",
-    "boring_container_menu.h",
     "boring_media_popup.cc",
     "boring_media_popup.h",
     "boring_workspace_menu.cc",
     "boring_workspace_menu.h",
     "boring_workspace_strip.cc",
     "boring_workspace_strip.h",
+)
+
+LOCATION_BAR_CONTAINER_OVERLAY_FILES = (
+    "boring_container_badge.cc",
+    "boring_container_badge.h",
+    "boring_container_menu.cc",
+    "boring_container_menu.h",
 )
 
 VIEWS_OVERLAY_COMPONENT_DEPS = (
@@ -320,11 +323,23 @@ class Wave11LiveHooksTest(unittest.TestCase):
         self.assertTrue(frame_gn)
         self.assertIn('source_set("horizontal_tab_strip_region_view")', frame_gn)
 
-        # All 12 overlay files (6 .cc/.h pairs) exist on disk and are added to BUILD.gn.
+        # Remaining 8 overlay files (4 .cc/.h pairs) exist on disk and are added to frame/BUILD.gn.
         for filename in VIEWS_OVERLAY_FILES:
             with self.subTest(overlay=filename):
                 self.assertTrue((VIEWS_BORING / filename).is_file())
                 self.assertIn(f'+    "../boring/{filename}",', frame_gn)
+
+        # Container badge/menu moved cleanly from frame/BUILD.gn into location_bar/BUILD.gn (bar.patch)
+        # so LocationBarView mounts BoringContainerBadge with zero GN cycle and zero duplicate entries.
+        bar = patch_file("bar.patch").read_text(encoding="utf-8")
+        loc_gn = extract_file_diff(bar, "chrome/browser/ui/views/location_bar/BUILD.gn")
+        self.assertTrue(loc_gn)
+        for filename in LOCATION_BAR_CONTAINER_OVERLAY_FILES:
+            with self.subTest(location_bar_overlay=filename):
+                self.assertTrue((VIEWS_BORING / filename).is_file())
+                self.assertNotIn(f'"../boring/{filename}"', frame_gn)
+                self.assertIn(f'"../boring/{filename}"', loc_gn)
+        self.assertIn('"//components/boring/containers"', loc_gn)
 
         # All 4 component deps exist in boring-core/components/boring/ and are added.
         for dep in VIEWS_OVERLAY_COMPONENT_DEPS:
