@@ -18,11 +18,22 @@ copy("winsparkle_notices") {
   outputs = [ "$root_out_dir/NOTICES-WinSparkle.txt" ]
 }
 
+# Pure C++20 automatic update verification, downgrade protection, URL pinning,
+# and recovery policy. Kept free of Chromium headers so standalone C++20 probes
+# and Chromium 159 builds compile and exercise the exact same production code.
+source_set("update_policy") {
+  sources = [
+    "update_policy.cc",
+    "update_policy.h",
+  ]
+}
+
 static_library("update") {
   sources = [
     "browser_updater.cc",
     "browser_updater.h",
   ]
+  public_deps = [ ":update_policy" ]
   deps = [
     "//base",
     "//components/boring/core",

@@ -26,6 +26,7 @@
 #include "base/task/thread_pool.h"
 #include "base/win/registry.h"
 #include "components/boring/core/boring_release.h"
+#include "components/boring/update/update_policy.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -124,16 +125,25 @@ bool Bind(base::NativeLibrary lib, const char* name, Fn* out) {
 }
 
 bool IsEd25519Key(const std::string& base64) {
+  if (!update::IsValidEd25519PublicKeyBase64(base64)) {
+    return false;
+  }
   const std::optional<std::vector<uint8_t>> key = base::Base64Decode(base64);
-  return key && key->size() == 32;
+  return key && key->size() == update::kEd25519PublicKeyBytes;
 }
 
 GURL FeedUrl() {
   const base::CommandLine* command_line =
       base::CommandLine::ForCurrentProcess();
   if (command_line->HasSwitch(kFeedUrlSwitch)) {
-    GURL url(command_line->GetSwitchValueASCII(kFeedUrlSwitch));
-    if (url.is_valid() && net::IsLocalhost(url)) {
+    const std::string raw_url =
+        command_line->GetSwitchValueASCII(kFeedUrlSwitch);
+    GURL url(raw_url);
+    if (url.is_valid() && net::IsLocalhost(url) &&
+        update::ValidateFeedUrl(raw_url, /*allow_localhost_http=*/true) ==
+            update::UpdatePolicyDecision::kAllow &&
+        update::ValidateFeedUrl(url.spec(), /*allow_localhost_http=*/true) ==
+            update::UpdatePolicyDecision::kAllow) {
       return url;
     }
   }
@@ -246,6 +256,12 @@ void Configure(Loaded loaded) {
   const Api& api = updater.api;
 
   const GURL feed = FeedUrl();
+  const bool allow_local_feed = net::IsLocalhost(feed);
+  if (update::ValidateFeedUrl(feed.spec(), allow_local_feed) !=
+      update::UpdatePolicyDecision::kAllow) {
+    updater.state = BrowserUpdater::State::kNoKey;
+    return;
+  }
   const std::string key = KeyToTrust(feed);
   // Checked again here, not only before loading, because the test key
   // decides it too. A key WinSparkle does not accept means no updates:
