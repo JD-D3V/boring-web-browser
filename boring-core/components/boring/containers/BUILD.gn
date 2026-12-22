@@ -1,0 +1,31 @@
+# Copyright 2026 boring. BSD style license.
+
+# Pure C++20 Cookie Container state model and deterministic JSON store.
+# Kept free of content/ and Chromium headers so offline unit probes compile
+# and exercise the exact production sources directly.
+source_set("containers_core") {
+  sources = [
+    "container_model.cc",
+    "container_model.h",
+    "container_store.cc",
+    "container_store.h",
+  ]
+}
+
+# Chromium 159 StoragePartitionConfig router and explicit partition storage
+# cleanup helpers for isolated Cookie Containers. Zero Chromium patches.
+source_set("containers") {
+  sources = [
+    "container_partition_router.cc",
+    "container_partition_router.h",
+  ]
+
+  public_deps = [
+    ":containers_core",
+    "//base",
+    "//content/public/browser",
+    "//url",
+  ]
+
+  deps = [ "//third_party/blink/public/common" ]
+}
