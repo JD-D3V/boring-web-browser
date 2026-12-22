@@ -36,6 +36,7 @@ static_library("guards") {
   ]
   inputs = [ "remote_access_tools.inc" ]
   deps = [
+    ":scripts",
     "//base",
     "//components/boring/clipboard_shield",
     "//components/boring/core",
@@ -48,11 +49,26 @@ static_library("guards") {
     "//components/user_prefs",
     "//components/vector_icons",
     "//content/public/browser",
+    "//content/public/common",
     "//net",
     "//ui/base",
     "//ui/base/clipboard",
     "//ui/base/ime",
     "//ui/display/types",
     "//url",
+  ]
+}
+
+# Embeds the isolated-world fake-CAPTCHA / notification Allow-trap extractor as
+# a plain header while keeping notification_trap_detect.js directly testable in
+# Node.js (test_notification_trap_detect.js).
+action("scripts") {
+  script = "//components/boring/assistance/embed_scripts.py"
+  sources = [ "notification_trap_detect.js" ]
+  outputs = [ "$target_gen_dir/notification_trap_scripts.h" ]
+  args = [
+    rebase_path(outputs[0], root_build_dir),
+    "kNotificationTrapDetectScript=" +
+        rebase_path("notification_trap_detect.js", root_build_dir),
   ]
 }

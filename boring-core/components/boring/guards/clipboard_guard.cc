@@ -25,6 +25,8 @@
 #include "base/timer/timer.h"
 #include "components/boring/guards/guard_infobar.h"
 #include "components/boring/guards/guards_policy.h"
+#include "components/boring/guards/notification_guard_tab_helper.h"
+#include "components/boring/guards/qr_url_guard.h"
 #include "components/boring/scam/takeover/takeover_tab_helper.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_frame_host.h"
@@ -271,6 +273,94 @@ clipboard_shield::CopyContext ExtractCopyContext(
   return copy_context;
 }
 
+bool LooksLikeSingleUrlPayload(std::string_view raw) {
+  while (!raw.empty() && static_cast<unsigned char>(raw.front()) <= 0x20) {
+    raw.remove_prefix(1);
+  }
+  while (!raw.empty() && static_cast<unsigned char>(raw.back()) <= 0x20) {
+    raw.remove_suffix(1);
+  }
+  if (raw.size() < 5 || raw.size() > 2048) {
+    return false;
+  }
+
+  // Extract lowercased scheme while stripping ASCII tab/CR/LF control chars
+  // (matching WHATWG URL parsing and qr_url_guard.cc).
+  std::string scheme;
+  size_t colon = std::string_view::npos;
+  for (size_t i = 0; i < raw.size() && scheme.size() <= 16; ++i) {
+    const char c = raw[i];
+    if (c == '\t' || c == '\r' || c == '\n') {
+      continue;
+    }
+    if (c == ':') {
+      colon = i;
+      break;
+    }
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (!scheme.empty() &&
+         ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'))) {
+      scheme.push_back((c >= 'A' && c <= 'Z')
+                           ? static_cast<char>(c - 'A' + 'a')
+                           : c);
+    } else {
+      return false;
+    }
+  }
+  if (colon == std::string_view::npos || scheme.empty()) {
+    return false;
+  }
+
+  if (scheme == "javascript" || scheme == "data" || scheme == "blob" ||
+      scheme == "file" || scheme == "vbscript" || scheme == "view-source") {
+    return raw.find("\n\n") == std::string_view::npos;
+  }
+  if (scheme == "http" || scheme == "https") {
+    if (colon + 3 >= raw.size() || raw[colon + 1] != '/' ||
+        raw[colon + 2] != '/') {
+      return false;
+    }
+    for (char c : raw) {
+      if (static_cast<unsigned char>(c) <= 0x20) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+bool IsPrivateIpOnlyUrlDanger(const DestinationRiskReport& report) {
+  if (report.level != DestinationRiskLevel::kDanger) {
+    return false;
+  }
+  const uint32_t raw_ip_bit =
+      static_cast<uint32_t>(DestinationRiskFlag::kRawIpHost);
+  if (report.flags != raw_ip_bit) {
+    return false;
+  }
+  const std::string_view h = report.host;
+  if (h == "127.0.0.1" || h == "::1" || h == "[::1]" ||
+      h.starts_with("127.") || h.starts_with("10.") ||
+      h.starts_with("192.168.") || h.starts_with("169.254.")) {
+    return true;
+  }
+  if (h.starts_with("172.")) {
+    const size_t dot = h.find('.', 4);
+    if (dot != std::string_view::npos && dot > 4 && dot <= 6) {
+      int second = 0;
+      for (size_t i = 4; i < dot; ++i) {
+        if (h[i] < '0' || h[i] > '9') {
+          return false;
+        }
+        second = second * 10 + (h[i] - '0');
+      }
+      return second >= 16 && second <= 31;
+    }
+  }
+  return false;
+}
+
 #endif  // !defined(BORING_CLIPBOARD_GUARD_STANDALONE)
 
 }  // namespace
@@ -396,6 +486,17 @@ std::optional<std::u16string> CheckClipboardCopy(
 
   if (assessment.blocked) {
     return base::UTF8ToUTF16(assessment.replacement_text);
+  }
+
+  // Inspect single-URL / suspicious copied payloads (data:, javascript:,
+  // @-credential spoofs, open-redirect chains, punycode spoofs) through the
+  // tab's QR/URL destination guard.
+  if (!assessment.show_warning && LooksLikeSingleUrlPayload(text_utf8)) {
+    const DestinationRiskReport preview = AnalyzeDestinationUrl(text_utf8);
+    const bool show_url_bar = !IsPrivateIpOnlyUrlDanger(preview);
+    NotificationGuardTabHelper::InspectDestinationUrl(
+        web_contents, text_utf8, /*is_qr_payload=*/false,
+        /*show_infobar_on_danger=*/show_url_bar);
   }
 
   if (assessment.auto_clear_plan.active) {

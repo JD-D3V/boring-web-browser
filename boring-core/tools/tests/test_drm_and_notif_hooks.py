@@ -221,20 +221,139 @@ def _write_chromium_stubs(root: Path, *, mock_win_shell: bool) -> None:
         "base/functional/bind.h": textwrap.dedent(
             """\
             #pragma once
+            #include <tuple>
+            #include <utility>
             #include "base/functional/callback.h"
             #include "base/memory/weak_ptr.h"
             namespace base {
-            template <typename T, typename... Args>
-            OnceCallback<void(Args...)> BindOnce(void (T::*method)(Args...),
-                                                 WeakPtr<T> weak) {
-              return OnceCallback<void(Args...)>(
-                  [method, weak](Args... args) {
-                    if (T* ptr = weak.get()) {
-                      (ptr->*method)(std::forward<Args>(args)...);
-                    }
-                  });
+            template <typename T, typename... MethodArgs, typename... BoundArgs>
+            auto BindOnce(void (T::*method)(MethodArgs...),
+                          WeakPtr<T> weak,
+                          BoundArgs&&... bound) {
+              auto captured = std::make_tuple(std::forward<BoundArgs>(bound)...);
+              if constexpr (sizeof...(MethodArgs) == sizeof...(BoundArgs)) {
+                return OnceCallback<void()>(
+                    [method, weak, cap = std::move(captured)]() mutable {
+                      if (T* ptr = weak.get()) {
+                        std::apply(
+                            [ptr, method](auto&&... args) {
+                              (ptr->*method)(std::forward<decltype(args)>(args)...);
+                            },
+                            std::move(cap));
+                      }
+                    });
+              } else {
+                using TailTuple = std::tuple<MethodArgs...>;
+                using Unbound = std::tuple_element_t<sizeof...(BoundArgs), TailTuple>;
+                return OnceCallback<void(Unbound)>(
+                    [method, weak, cap = std::move(captured)](Unbound u) mutable {
+                      if (T* ptr = weak.get()) {
+                        std::apply(
+                            [ptr, method, &u](auto&&... args) {
+                              (ptr->*method)(std::forward<decltype(args)>(args)...,
+                                             std::move(u));
+                            },
+                            std::move(cap));
+                      }
+                    });
+              }
             }
             }  // namespace base
+            """
+        ),
+        "base/location.h": textwrap.dedent(
+            """\
+            #pragma once
+            namespace base {
+            struct Location {};
+            }  // namespace base
+            #define FROM_HERE ::base::Location{}
+            """
+        ),
+        "base/strings/strcat.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <initializer_list>
+            #include <string>
+            #include <string_view>
+            namespace base {
+            inline std::string StrCat(std::initializer_list<std::string_view> pieces) {
+              std::string out;
+              for (std::string_view p : pieces) {
+                out.append(p);
+              }
+              return out;
+            }
+            }  // namespace base
+            """
+        ),
+        "base/time/time.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <cstdint>
+            namespace base {
+            class TimeDelta {
+             public:
+              constexpr TimeDelta() = default;
+              explicit constexpr TimeDelta(int64_t ms) : ms_(ms) {}
+              constexpr int64_t InMilliseconds() const { return ms_; }
+             private:
+              int64_t ms_ = 0;
+            };
+            constexpr TimeDelta Milliseconds(int64_t ms) { return TimeDelta(ms); }
+            constexpr TimeDelta Seconds(int64_t s) { return TimeDelta(s * 1000); }
+            }  // namespace base
+            """
+        ),
+        "base/task/single_thread_task_runner.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include "base/functional/callback.h"
+            #include "base/location.h"
+            #include "base/time/time.h"
+            namespace base {
+            class SingleThreadTaskRunner {
+             public:
+              static SingleThreadTaskRunner* GetCurrentDefault() {
+                static SingleThreadTaskRunner runner;
+                return &runner;
+              }
+              bool PostDelayedTask(const Location&, OnceClosure, TimeDelta) {
+                return true;
+              }
+            };
+            }  // namespace base
+            """
+        ),
+        "content/public/common/isolated_world_ids.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <cstdint>
+            namespace content {
+            inline constexpr int32_t ISOLATED_WORLD_ID_CONTENT_END = 1;
+            }  // namespace content
+            """
+        ),
+        "net/base/url_util.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <string>
+            #include "url/gurl.h"
+            namespace net {
+            inline bool IsLocalhost(const GURL& url) {
+              const std::string h = url.HostNoBrackets();
+              return h == "localhost" || h == "127.0.0.1" || h == "::1";
+            }
+            }  // namespace net
+            """
+        ),
+        "components/boring/guards/notification_trap_scripts.h": textwrap.dedent(
+            """\
+            #pragma once
+            namespace boring {
+            inline constexpr char kNotificationTrapDetectScript[] =
+                "({extractTrapText:function(){return {text:'',headline:'',hasOverlay:false,isCompactPage:false};}})";
+            }  // namespace boring
             """
         ),
         "base/functional/callback_helpers.h": textwrap.dedent(
@@ -359,24 +478,59 @@ def _write_chromium_stubs(root: Path, *, mock_win_shell: bool) -> None:
             """\
             #pragma once
             #include <algorithm>
+            #include <map>
+            #include <optional>
             #include <string>
             #include <string_view>
             #include <vector>
             namespace base {
+            class DictValue {
+             public:
+              void Set(std::string key, std::string value) {
+                strings_[std::move(key)] = std::move(value);
+              }
+              void Set(std::string key, const char* value) {
+                strings_[std::move(key)] = value ? std::string(value) : std::string();
+              }
+              void Set(std::string key, bool value) {
+                bools_[std::move(key)] = value;
+              }
+              const std::string* FindString(std::string_view key) const {
+                auto it = strings_.find(std::string(key));
+                return it != strings_.end() ? &it->second : nullptr;
+              }
+              std::optional<bool> FindBool(std::string_view key) const {
+                auto it = bools_.find(std::string(key));
+                return it != bools_.end() ? std::optional<bool>(it->second)
+                                          : std::nullopt;
+              }
+             private:
+              std::map<std::string, std::string> strings_;
+              std::map<std::string, bool> bools_;
+            };
             class Value {
              public:
               Value() = default;
-              explicit Value(std::string s) : str_(std::move(s)) {}
-              const std::string* GetIfString() const { return &str_; }
+              explicit Value(std::string s) : str_(std::move(s)), is_str_(true) {}
+              explicit Value(DictValue d) : dict_(std::move(d)), is_dict_(true) {}
+              const std::string* GetIfString() const {
+                return is_str_ ? &str_ : nullptr;
+              }
+              const DictValue* GetIfDict() const {
+                return is_dict_ ? &dict_ : nullptr;
+              }
              private:
               std::string str_;
+              DictValue dict_;
+              bool is_str_ = false;
+              bool is_dict_ = false;
             };
             class ListValue {
              public:
               void Append(std::string_view v) { items_.emplace_back(std::string(v)); }
               bool contains(std::string_view v) const {
                 return std::any_of(items_.begin(), items_.end(), [&](const Value& item) {
-                  return *item.GetIfString() == v;
+                  return item.GetIfString() && *item.GetIfString() == v;
                 });
               }
               auto begin() const { return items_.begin(); }
@@ -414,6 +568,8 @@ def _write_chromium_stubs(root: Path, *, mock_win_shell: bool) -> None:
                 }
                 return host_;
               }
+              bool operator==(const GURL& other) const { return spec_ == other.spec_; }
+              bool operator!=(const GURL& other) const { return spec_ != other.spec_; }
              private:
               void Parse() {
                 const size_t colon = spec_.find("://");
@@ -709,16 +865,35 @@ def _write_chromium_stubs(root: Path, *, mock_win_shell: bool) -> None:
         "content/public/browser/render_frame_host.h": textwrap.dedent(
             """\
             #pragma once
+            #include <cstdint>
+            #include <string>
+            #include <string_view>
+            #include "base/functional/callback.h"
+            #include "base/values.h"
             namespace content {
             class RenderFrameHost {
              public:
+              using JavaScriptResultCallback = base::OnceCallback<void(base::Value)>;
               virtual ~RenderFrameHost() = default;
               virtual bool IsErrorDocument() const { return is_error_; }
+              virtual bool IsRenderFrameLive() const { return live_; }
               virtual RenderFrameHost* GetOutermostMainFrame() {
                 return outermost_ ? outermost_ : this;
               }
+              virtual void ExecuteJavaScriptInIsolatedWorld(
+                  std::u16string_view,
+                  JavaScriptResultCallback callback,
+                  int32_t world_id) {
+                last_world_id_ = world_id;
+                ++js_calls_;
+                last_js_callback_ = std::move(callback);
+              }
               bool is_error_ = false;
+              bool live_ = true;
               RenderFrameHost* outermost_ = nullptr;
+              int32_t last_world_id_ = 0;
+              int js_calls_ = 0;
+              JavaScriptResultCallback last_js_callback_;
             };
             }  // namespace content
             """
@@ -726,17 +901,25 @@ def _write_chromium_stubs(root: Path, *, mock_win_shell: bool) -> None:
         "content/public/browser/navigation_handle.h": textwrap.dedent(
             """\
             #pragma once
+            #include <cstdint>
+            #include <vector>
             #include "url/gurl.h"
             namespace content {
             class NavigationHandle {
              public:
               virtual ~NavigationHandle() = default;
+              virtual int64_t GetNavigationId() const { return navigation_id_; }
               virtual const GURL& GetURL() { return url_; }
+              virtual const std::vector<GURL>& GetRedirectChain() {
+                return redirect_chain_;
+              }
               virtual bool IsInPrimaryMainFrame() const { return primary_; }
               virtual bool HasCommitted() const { return committed_; }
               virtual bool IsSameDocument() const { return same_doc_; }
               virtual bool IsErrorPage() const { return error_page_; }
+              int64_t navigation_id_ = 0;
               GURL url_;
+              std::vector<GURL> redirect_chain_;
               bool primary_ = true;
               bool committed_ = true;
               bool same_doc_ = false;
@@ -805,7 +988,9 @@ def _write_chromium_stubs(root: Path, *, mock_win_shell: bool) -> None:
             class WebContentsObserver {
              public:
               virtual ~WebContentsObserver() = default;
+              virtual void DidStartNavigation(NavigationHandle*) {}
               virtual void DidFinishNavigation(NavigationHandle*) {}
+              virtual void DocumentOnLoadCompletedInPrimaryMainFrame() {}
               virtual void OnDidAddMessageToConsole(
                   RenderFrameHost*,
                   blink::mojom::ConsoleMessageLevel,
@@ -1636,17 +1821,23 @@ class Chromium159HeaderContractTest(unittest.TestCase):
         # Generated headers verified via their generator BUILD.gn instead.
         generated_headers = {
             "components/vector_icons/vector_icons.h",
+            "components/boring/guards/notification_trap_scripts.h",
         }
         for path in new_files:
             text = path.read_text(encoding="utf-8")
             for m in re.finditer(r'^\s*#\s*include\s+"([^"]+)"', text, re.MULTILINE):
                 inc = m.group(1)
-                if inc.startswith("components/boring/"):
+                if inc in generated_headers:
+                    if inc == "components/vector_icons/vector_icons.h":
+                        gn = self._read_cr("components/vector_icons/BUILD.gn")
+                        self.assertIn('"play_arrow.icon"', gn)
+                        self.assertIn('"error_filled.icon"', gn)
+                    elif inc == "components/boring/guards/notification_trap_scripts.h":
+                        gn = (GUARDS_DIR / "BUILD.gn").read_text(encoding="utf-8")
+                        self.assertIn("notification_trap_scripts.h", gn)
+                        self.assertIn("kNotificationTrapDetectScript=", gn)
+                elif inc.startswith("components/boring/"):
                     self.assertTrue((CORE / inc).is_file(), f"{path.name}: {inc}")
-                elif inc in generated_headers:
-                    gn = self._read_cr("components/vector_icons/BUILD.gn")
-                    self.assertIn('"play_arrow.icon"', gn)
-                    self.assertIn('"error_filled.icon"', gn)
                 else:
                     self.assertTrue(
                         (CHROMIUM_SRC / inc).is_file(),

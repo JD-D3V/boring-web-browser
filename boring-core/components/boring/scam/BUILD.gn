@@ -1,11 +1,22 @@
 # Copyright 2026 boring. BSD style license.
 
+# Pure C++20 brand lookalike and login/payment impersonation core. Kept in its
+# own source_set so //components/boring/scam/phone can depend on it without a
+# circular dependency on //components/boring/scam.
+source_set("login_impersonation") {
+  sources = [
+    "login_impersonation.cc",
+    "login_impersonation.h",
+    "lookalike_brands.cc",
+    "lookalike_brands.h",
+  ]
+  inputs = [ "lookalike_brands.inc" ]
+}
+
 static_library("scam") {
   sources = [
     "lookalike_blocking_page.cc",
     "lookalike_blocking_page.h",
-    "lookalike_brands.cc",
-    "lookalike_brands.h",
     "lookalike_navigation_throttle.cc",
     "lookalike_navigation_throttle.h",
     "quad9_answer.cc",
@@ -25,13 +36,13 @@ static_library("scam") {
     "warning_page.cc",
     "warning_page.h",
   ]
-  # lookalike_brands.cc is plain C++ (tools/tests/test_lookalike.py builds it
-  # alone) and includes its list. So is quad9_answer.cc (test_quad9_answer.py).
-  inputs = [ "lookalike_brands.inc" ]
+  # lookalike_brands.cc, login_impersonation.cc, and quad9_answer.cc are plain
+  # C++ so tools/tests can build them alone without Chromium.
   # chrome/browser already depends on this target. The scam guards and the
   # phone number banner ride along with it rather than adding a line to
   # chrome/browser/BUILD.gn, which several patches edit.
   public_deps = [
+    ":login_impersonation",
     "//components/boring/guards",
     "//components/boring/scam/phone",
   ]

@@ -6,12 +6,17 @@
 # header, with the script the assistance component already has for that.
 action("scripts") {
   script = "//components/boring/assistance/embed_scripts.py"
-  sources = [ "phone_scam_detect.js" ]
+  sources = [
+    "../login_impersonation_detect.js",
+    "phone_scam_detect.js",
+  ]
   outputs = [ "$target_gen_dir/phone_scam_scripts.h" ]
   args = [
     rebase_path(outputs[0], root_build_dir),
     "kPhoneScamDetectScript=" +
         rebase_path("phone_scam_detect.js", root_build_dir),
+    "kLoginImpersonationDetectScript=" +
+        rebase_path("../login_impersonation_detect.js", root_build_dir),
   ]
 }
 
@@ -25,10 +30,17 @@ static_library("phone") {
   deps = [
     ":scripts",
     "//base",
+    "//chrome/browser/lookalikes",
+    "//chrome/browser/profiles:profile",
+    "//components/boring/core",
     "//components/boring/guards",
+    "//components/boring/scam:login_impersonation",
     "//components/boring/scam/takeover",
+    "//components/lookalikes/core",
+    "//components/url_formatter",
     "//content/public/browser",
     "//content/public/common",
+    "//net",
     "//ui/display/types",
     "//url",
   ]

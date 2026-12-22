@@ -3,10 +3,14 @@
 #ifndef COMPONENTS_BORING_SCAM_PHONE_PHONE_SCAM_TAB_HELPER_H_
 #define COMPONENTS_BORING_SCAM_PHONE_PHONE_SCAM_TAB_HELPER_H_
 
+#include <string>
+
 #include "base/memory/weak_ptr.h"
 #include "base/values.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
+
+class GURL;
 
 namespace content {
 class NavigationHandle;
@@ -14,14 +18,19 @@ class NavigationHandle;
 
 namespace boring {
 
-// Looks at each page of one tab for the tech support scam pop-up: a
-// scary warning that shows a phone number. When it finds one it puts a
-// quiet bar on the tab and marks the tab as one that looked like a scam,
-// the same signal the takeover detector sets, so the scam guards use their
-// strong wording from then on.
+// Looks at each page of one tab for:
+//   1. Tech support scam pop-ups (a scary warning that shows a phone number),
+//      via phone_scam_detect.js.
+//   2. Fake banking / credential-harvesting login and payment-form brand
+//      impersonation, via login_impersonation_detect.js + login_impersonation.h.
 //
-// The page is read by phone_scam_detect.js in an isolated world, in this
-// tab's own process. Nothing is sent anywhere. Covered by the "Warn about
+// When either fires it puts a quiet bar on the tab before the user acts and
+// marks the tab as one that looked like a scam, the same signal the takeover
+// detector sets, so the scam guards and Passport risk explainer surface the
+// warning consistently.
+//
+// Scripts run in an isolated world in this tab's own process and never read
+// form input values. Nothing is sent anywhere. Covered by the "Warn about
 // scam tricks" switch.
 class PhoneScamTabHelper
     : public content::WebContentsObserver,
@@ -42,7 +51,9 @@ class PhoneScamTabHelper
   // after the tab has moved on is dropped.
   void Scan(int document);
   void OnScanned(int document, base::Value result);
+  void OnLoginScanned(int document, GURL scanned_url, base::Value result);
   void Warn();
+  void WarnWithMessage(std::u16string message);
 
   int document_ = 0;
   // The bar has gone up for this document.

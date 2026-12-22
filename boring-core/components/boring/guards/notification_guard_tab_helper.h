@@ -3,10 +3,12 @@
 #ifndef COMPONENTS_BORING_GUARDS_NOTIFICATION_GUARD_TAB_HELPER_H_
 #define COMPONENTS_BORING_GUARDS_NOTIFICATION_GUARD_TAB_HELPER_H_
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 
 #include "base/memory/weak_ptr.h"
+#include "base/values.h"
 #include "components/boring/guards/notification_guard.h"
 #include "components/boring/guards/qr_url_guard.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -109,7 +111,7 @@ class NotificationGuardTabHelper
   void RecordNotificationPromptDismissed();
 
   // Allows lookalike checks on this tab to feed into notification gating.
-  void MarkLookalikeOriginDetected() { detected_lookalike_ = true; }
+  void MarkLookalikeOriginDetected();
 
   bool HasWarnedForCurrentDocument() const { return warned_for_document_; }
   const NotificationPermissionVerdict& last_permission_verdict() const {
@@ -120,14 +122,19 @@ class NotificationGuardTabHelper
   }
 
   // content::WebContentsObserver:
+  void DidStartNavigation(
+      content::NavigationHandle* navigation_handle) override;
   void DidFinishNavigation(
       content::NavigationHandle* navigation_handle) override;
+  void DocumentOnLoadCompletedInPrimaryMainFrame() override;
 
  private:
   friend class content::WebContentsUserData<NotificationGuardTabHelper>;
 
   explicit NotificationGuardTabHelper(content::WebContents* web_contents);
 
+  void ScanPageForNotificationTrap(int document);
+  void OnTrapScriptResult(int document, base::Value result);
   SiteFamiliarity DetermineSiteFamiliarity(const GURL& url) const;
   bool IsUnfamiliarOrSuspiciousTab(const GURL& url) const;
   void ShowGuardNoticeIfNeeded(std::u16string message);
@@ -139,6 +146,9 @@ class NotificationGuardTabHelper
   NotificationPermissionVerdict last_permission_verdict_;
   DestinationRiskReport last_risk_report_;
 
+  int document_ = 0;
+  int64_t active_navigation_id_ = 0;
+  int64_t pending_lookalike_nav_id_ = 0;
   bool detected_lookalike_ = false;
   bool detected_punycode_spoof_ = false;
   bool tab_marked_suspicious_ = false;
@@ -147,6 +157,7 @@ class NotificationGuardTabHelper
   std::string last_site_key_;
 
   base::WeakPtr<GuardInfoBarDelegate> active_infobar_;
+  base::WeakPtrFactory<NotificationGuardTabHelper> weak_factory_{this};
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };
 

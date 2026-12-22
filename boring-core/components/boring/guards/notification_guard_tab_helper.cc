@@ -3,23 +3,35 @@
 #include "components/boring/guards/notification_guard_tab_helper.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
+#include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/location.h"
+#include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
+#include "base/values.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/guards/guard_infobar.h"
 #include "components/boring/guards/guards_policy.h"
+#include "components/boring/guards/notification_trap_scripts.h"
 #include "components/boring/scam/takeover/takeover_policy.h"
 #include "components/boring/scam/takeover/takeover_tab_helper.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/isolated_world_ids.h"
+#include "net/base/url_util.h"
 #include "ui/display/types/display_constants.h"
 #include "url/gurl.h"
 
@@ -30,6 +42,75 @@ namespace {
 
 // Cap cached visible page text to match notification_guard.cc's scan limit.
 constexpr size_t kMaxCachedPageTextBytes = 64 * 1024;
+constexpr size_t kMaxTrapDomTextBytes = 16 * 1024;
+constexpr size_t kMaxTrapHeadlineBytes = 512;
+
+// Isolated world matching ISOLATED_WORLD_ID_CHROME_INTERNAL (below chrome/).
+constexpr int32_t kBoringWorldId = content::ISOLATED_WORLD_ID_CONTENT_END + 3;
+
+// Fake-CAPTCHA overlays frequently appear shortly after initial load.
+constexpr base::TimeDelta kTrapSecondLook = base::Milliseconds(2500);
+
+std::string BuildTrapDetectScript() {
+  return base::StrCat({"(function() {\nvar detector =\n",
+                       kNotificationTrapDetectScript,
+                       "\nreturn detector.extractTrapText(document, window);"
+                       "\n})()"});
+}
+
+bool IsPrivateOrLoopbackIp(std::string_view host) {
+  if (host == "localhost" || host == "::1" || host == "[::1]") {
+    return true;
+  }
+  std::array<int, 4> ip{};
+  int idx = 0;
+  size_t pos = 0;
+  while (pos < host.size() && idx < 4) {
+    size_t start = pos;
+    int val = 0;
+    while (pos < host.size() && host[pos] >= '0' && host[pos] <= '9') {
+      val = val * 10 + (host[pos] - '0');
+      if (val > 255) {
+        return false;
+      }
+      ++pos;
+    }
+    if (pos == start || pos - start > 3) {
+      return false;
+    }
+    ip[idx++] = val;
+    if (pos == host.size()) {
+      break;
+    }
+    if (host[pos] != '.') {
+      return false;
+    }
+    ++pos;
+    if (pos == host.size()) {
+      return false;
+    }
+  }
+  if (idx != 4 || pos != host.size()) {
+    return false;
+  }
+  return ip[0] == 127 || ip[0] == 10 || ip[0] == 0 ||
+         (ip[0] == 192 && ip[1] == 168) ||
+         (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) ||
+         (ip[0] == 169 && ip[1] == 254);
+}
+
+bool IsLocalRawIpOnlyDanger(const GURL& hop,
+                            const DestinationRiskReport& report) {
+  if (report.level != DestinationRiskLevel::kDanger) {
+    return false;
+  }
+  const uint32_t raw_ip_bit =
+      static_cast<uint32_t>(DestinationRiskFlag::kRawIpHost);
+  if (report.flags != raw_ip_bit) {
+    return false;
+  }
+  return net::IsLocalhost(hop) || IsPrivateOrLoopbackIp(hop.HostNoBrackets());
+}
 
 // Calm, plain-language notices (no em dashes).
 constexpr char16_t kCaptchaTrapNotice[] =
@@ -330,15 +411,53 @@ void NotificationGuardTabHelper::RecordNotificationPromptDismissed() {
   ++prior_dismissals_;
 }
 
-void NotificationGuardTabHelper::DidFinishNavigation(
+void NotificationGuardTabHelper::MarkLookalikeOriginDetected() {
+  detected_lookalike_ = true;
+  if (active_navigation_id_ != 0) {
+    pending_lookalike_nav_id_ = active_navigation_id_;
+  }
+}
+
+void NotificationGuardTabHelper::DidStartNavigation(
     content::NavigationHandle* navigation_handle) {
   if (!navigation_handle || !navigation_handle->IsInPrimaryMainFrame() ||
-      !navigation_handle->HasCommitted() ||
       navigation_handle->IsSameDocument()) {
     return;
   }
+  active_navigation_id_ = navigation_handle->GetNavigationId();
+}
 
+void NotificationGuardTabHelper::DidFinishNavigation(
+    content::NavigationHandle* navigation_handle) {
+  if (!navigation_handle || !navigation_handle->IsInPrimaryMainFrame()) {
+    return;
+  }
+  const int64_t nav_id = navigation_handle->GetNavigationId();
+  if (!navigation_handle->HasCommitted()) {
+    if (nav_id != 0 && nav_id == active_navigation_id_) {
+      active_navigation_id_ = 0;
+    }
+    if (nav_id != 0 && nav_id == pending_lookalike_nav_id_) {
+      pending_lookalike_nav_id_ = 0;
+    }
+    return;
+  }
+  if (navigation_handle->IsSameDocument()) {
+    return;
+  }
+
+  const bool lookalike_from_nav =
+      (nav_id != 0 && nav_id == pending_lookalike_nav_id_);
+  if (nav_id != 0 && nav_id == active_navigation_id_) {
+    active_navigation_id_ = 0;
+  }
+  if (nav_id != 0 && nav_id == pending_lookalike_nav_id_) {
+    pending_lookalike_nav_id_ = 0;
+  }
+
+  ++document_;
   ResetForNewDocument();
+  detected_lookalike_ = lookalike_from_nav;
 
   if (navigation_handle->IsErrorPage()) {
     return;
@@ -357,20 +476,110 @@ void NotificationGuardTabHelper::DidFinishNavigation(
     last_site_key_ = new_site;
   }
 
-  const DestinationRiskReport report = AnalyzeDestinationUrl(url.spec());
-  last_risk_report_ = report;
-  if (HasRiskFlag(report, DestinationRiskFlag::kPunycodeOrIdnSpoof)) {
-    detected_punycode_spoof_ = true;
+  // Walk every hop in the redirect chain (plus the final committed URL) so
+  // open-redirect chains, data:/javascript: hops, credential-in-URL spoofs,
+  // public raw-IP hops, and punycode spoofs are inspected immediately.
+  std::vector<GURL> hops = navigation_handle->GetRedirectChain();
+  if (hops.empty() || hops.back() != url) {
+    hops.push_back(url);
   }
-  if ((HasRiskFlag(report, DestinationRiskFlag::kPunycodeOrIdnSpoof) ||
-       HasRiskFlag(report, DestinationRiskFlag::kCredentialInUrl)) &&
-      IsEnabled(web_contents()->GetBrowserContext())) {
-    tab_marked_suspicious_ = true;
-    const std::u16string notice =
-        !report.summary.empty()
-            ? base::UTF8ToUTF16(report.summary)
-            : std::u16string(kDangerousDestinationFallbackNotice);
-    ShowGuardNoticeIfNeeded(notice);
+
+  DestinationRiskReport highest_report;
+  for (const GURL& hop : hops) {
+    if (!hop.is_valid()) {
+      continue;
+    }
+    const DestinationRiskReport preview = AnalyzeDestinationUrl(hop.spec());
+    const bool suppress_local_ip_bar = IsLocalRawIpOnlyDanger(hop, preview);
+    const DestinationRiskReport hop_report = InspectDestinationUrl(
+        hop.spec(), /*is_qr_payload=*/false,
+        /*show_infobar_on_danger=*/!suppress_local_ip_bar);
+
+    if (HasRiskFlag(hop_report, DestinationRiskFlag::kPunycodeOrIdnSpoof)) {
+      detected_punycode_spoof_ = true;
+      tab_marked_suspicious_ = true;
+    }
+    if (HasRiskFlag(hop_report, DestinationRiskFlag::kCredentialInUrl) ||
+        (hop_report.level == DestinationRiskLevel::kDanger &&
+         !suppress_local_ip_bar)) {
+      tab_marked_suspicious_ = true;
+    }
+    if (static_cast<int>(hop_report.level) >
+            static_cast<int>(highest_report.level) ||
+        (hop_report.level == highest_report.level &&
+         hop_report.reasons.size() > highest_report.reasons.size())) {
+      highest_report = hop_report;
+    }
+  }
+  last_risk_report_ = std::move(highest_report);
+}
+
+void NotificationGuardTabHelper::DocumentOnLoadCompletedInPrimaryMainFrame() {
+  ScanPageForNotificationTrap(document_);
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&NotificationGuardTabHelper::ScanPageForNotificationTrap,
+                     weak_factory_.GetWeakPtr(), document_),
+      kTrapSecondLook);
+}
+
+void NotificationGuardTabHelper::ScanPageForNotificationTrap(int document) {
+  content::WebContents* contents = web_contents();
+  if (document != document_ || warned_for_document_ ||
+      detected_trap_.is_trap || !contents ||
+      !IsEnabled(contents->GetBrowserContext())) {
+    return;
+  }
+  content::RenderFrameHost* frame = contents->GetPrimaryMainFrame();
+  const GURL& url = contents->GetLastCommittedURL();
+  if (!frame || !frame->IsRenderFrameLive() || frame->IsErrorDocument() ||
+      !url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+    return;
+  }
+  frame->ExecuteJavaScriptInIsolatedWorld(
+      base::UTF8ToUTF16(BuildTrapDetectScript()),
+      base::BindOnce(&NotificationGuardTabHelper::OnTrapScriptResult,
+                     weak_factory_.GetWeakPtr(), document),
+      kBoringWorldId);
+}
+
+void NotificationGuardTabHelper::OnTrapScriptResult(int document,
+                                                    base::Value result) {
+  if (document != document_ || warned_for_document_) {
+    return;
+  }
+  const base::DictValue* dict = result.GetIfDict();
+  if (!dict) {
+    return;
+  }
+  std::string page_text;
+  if (const std::string* raw_text = dict->FindString("text")) {
+    page_text = raw_text->substr(
+        0, std::min(raw_text->size(), kMaxTrapDomTextBytes));
+  }
+  std::string headline;
+  if (const std::string* raw_headline = dict->FindString("headline")) {
+    headline = raw_headline->substr(
+        0, std::min(raw_headline->size(), kMaxTrapHeadlineBytes));
+  }
+  if (page_text.empty() && headline.empty()) {
+    return;
+  }
+
+  const bool has_overlay = dict->FindBool("hasOverlay").value_or(false);
+  const bool is_compact = dict->FindBool("isCompactPage").value_or(false);
+  if (has_overlay || is_compact ||
+      ClassifyNotificationPermissionTrap(page_text).is_trap) {
+    OnSuspiciousPageText(page_text, headline);
+    return;
+  }
+
+  // On long ordinary editorial pages with no overlay, cache the bounded text
+  // for notification permission gating without running the short-payload lure
+  // classifier over a full article body.
+  if (!page_text.empty() && !detected_trap_.is_trap) {
+    const size_t keep = std::min(page_text.size(), kMaxCachedPageTextBytes);
+    observed_page_text_.assign(page_text.data(), keep);
   }
 }
 

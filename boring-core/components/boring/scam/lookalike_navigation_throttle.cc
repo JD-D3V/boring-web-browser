@@ -15,6 +15,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/guards/guards_policy.h"
+#include "components/boring/guards/notification_guard_tab_helper.h"
 #include "components/boring/scam/lookalike_blocking_page.h"
 #include "components/boring/scam/lookalike_brands.h"
 #include "components/lookalikes/core/lookalike_url_util.h"
@@ -211,7 +212,14 @@ LookalikeNavigationThrottle::Check() {
   } else {
     found = FindLookalike(url, {});
   }
-  if (!found || IsLookalikeAllowed(context, found->site)) {
+  if (!found) {
+    return content::NavigationThrottle::PROCEED;
+  }
+  if (auto* notification_guard =
+          guards::NotificationGuardTabHelper::FromWebContents(contents)) {
+    notification_guard->MarkLookalikeOriginDetected();
+  }
+  if (IsLookalikeAllowed(context, found->site)) {
     return content::NavigationThrottle::PROCEED;
   }
   // A page being loaded ahead of time has no one to show a warning to.
