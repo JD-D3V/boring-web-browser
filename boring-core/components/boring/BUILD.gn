@@ -1,0 +1,93 @@
+# Copyright 2026 boring. BSD style license.
+
+import("//testing/test.gni")
+
+# Pure C++20 / base+BoringSSL core sources from modules whose subdir BUILD.gn
+# targets bundle browser-layer files (for example guard_infobar.cc referencing
+# CreateConfirmInfoBar() in chrome/browser, or media_hub_controller.cc
+# referencing ProfileKeyedServiceFactory). Compiling only the pure core sources
+# here keeps boring_unittests fast, self-contained, and free of //chrome/browser
+# or //content link dependencies with zero Chromium patches.
+source_set("boring_pure_core_unittests_support") {
+  testonly = true
+
+  sources = [
+    "folder_copy/folder_sync_crypto.cc",
+    "folder_copy/folder_sync_crypto.h",
+    "folder_copy/folder_sync_merge.cc",
+    "folder_copy/folder_sync_merge.h",
+    "guards/notification_guard.cc",
+    "guards/notification_guard.h",
+    "guards/qr_url_guard.cc",
+    "guards/qr_url_guard.h",
+    "guards/remote_access_tools.cc",
+    "guards/remote_access_tools.h",
+    "guards/shell_command.cc",
+    "guards/shell_command.h",
+    "media/media_hub_model.cc",
+    "media/media_hub_model.h",
+    "passport/passport_words.cc",
+    "passport/passport_words.h",
+    "passport/registry_rules.cc",
+    "passport/registry_rules.h",
+    "passport/risk_explainer.cc",
+    "passport/risk_explainer.h",
+    "scam/lookalike_brands.cc",
+    "scam/lookalike_brands.h",
+    "scam/quad9_answer.cc",
+    "scam/quad9_answer.h",
+    "workspaces/workspace_model.cc",
+    "workspaces/workspace_model.h",
+    "workspaces/workspace_store.cc",
+    "workspaces/workspace_store.h",
+  ]
+
+  inputs = [
+    "guards/remote_access_tools.inc",
+    "passport/rdap_bootstrap.inc",
+    "scam/lookalike_brands.inc",
+  ]
+
+  deps = [
+    "//base",
+    "//third_party/boringssl",
+  ]
+}
+
+# Native in-tree Chromium GTest binary covering Boring Browser's core modules.
+# Build and run with:
+#   ninja -C out\Default components/boring:boring_unittests
+#   out\Default\boring_unittests.exe
+test("boring_unittests") {
+  sources = [
+    "earlier/earlier_store_unittest.cc",
+    "unittests/boring_core_unittests.cc",
+    "unittests/boring_scam_guards_unittests.cc",
+    "unittests/boring_sync_containers_unittests.cc",
+  ]
+
+  deps = [
+    ":boring_pure_core_unittests_support",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//components/boring/accessibility:accessibility",
+    "//components/boring/clipboard_shield:clipboard_shield",
+    "//components/boring/command_palette:command_palette_core",
+    "//components/boring/containers:containers_core",
+    "//components/boring/downloads:downloads_core",
+    "//components/boring/earlier:earlier",
+    "//components/boring/password_hygiene:password_hygiene",
+    "//components/boring/privacy:privacy_shields_v2",
+    "//components/boring/reader:reader_prefs",
+    "//components/boring/session_guard:session_guard_core",
+    "//components/boring/translate:translate_core",
+    "//components/boring/webstore:webstore_integrity",
+    "//testing/gtest",
+    "//third_party/boringssl",
+    "//url",
+  ]
+
+  if (is_win) {
+    deps += [ "//components/boring/update:update_policy" ]
+  }
+}
