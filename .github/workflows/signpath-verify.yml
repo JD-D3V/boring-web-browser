@@ -1,0 +1,462 @@
+# Verify SHA-256 checksums, GitHub SLSA build provenance, and Windows
+# Authenticode signatures on a published Boring Browser release.
+#
+# Runs on GitHub-hosted windows-latest with strictly read-only permissions so
+# anyone (maintainers, users, or SignPath Foundation reviewers) can audit a
+# release's integrity independently of the self-hosted build machine.
+#
+# Pre-SignPath releases (unsigned) and pre-attestation releases (published
+# before actions/attest-build-provenance was enabled in release.yml) are
+# reported transparently without hiding missing proofs. Pass
+# require_attestation=true and/or require_signed=true to turn either check
+# into a hard gate.
+
+name: signpath-verify
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to verify (e.g. v159.0.8154.58.1); leave blank for the newest browser release"
+        required: false
+        type: string
+        default: ""
+      require_attestation:
+        description: "Fail if GitHub SLSA provenance attestations are absent (leave false for pre-attestation releases)"
+        required: false
+        type: boolean
+        default: false
+      require_signed:
+        description: "Fail if Windows Authenticode signatures are NotSigned (enable once SignPath Foundation signing is active)"
+        required: false
+        type: boolean
+        default: false
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  verify:
+    name: Verify Release Integrity & Signatures
+    # Skip the daily blocking-lists release tag; this workflow audits browser binaries.
+    if: github.event_name != 'release' || github.event.release.tag_name != 'lists'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EVENT_NAME: ${{ github.event_name }}
+      EVENT_RELEASE_TAG: ${{ github.event.release.tag_name }}
+      INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+      REQUIRE_ATTESTATION: ${{ inputs.require_attestation == true }}
+      REQUIRE_SIGNED: ${{ inputs.require_signed == true }}
+      WORK_DIR: ${{ runner.temp }}\release-verify
+      EXTRACT_DIR: ${{ runner.temp }}\release-verify-zip
+      RESULTS_JSON: ${{ runner.temp }}\verify-results.json
+    steps:
+      - name: Resolve release tag
+        id: resolve
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = ''
+          if ($env:EVENT_NAME -eq 'release') {
+            $tag = $env:EVENT_RELEASE_TAG.Trim()
+          } elseif ($env:INPUT_RELEASE_TAG -and $env:INPUT_RELEASE_TAG.Trim()) {
+            $tag = $env:INPUT_RELEASE_TAG.Trim()
+          } else {
+            # Pick the newest published non-draft browser release (including prereleases,
+            # excluding the rolling 'lists' tag).
+            $raw = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=30"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to list repository releases via GitHub API."
+            }
+            $releases = $raw | ConvertFrom-Json
+            $picked = $releases | Where-Object {
+              -not $_.draft -and $_.tag_name -ne 'lists' -and $_.tag_name -match '^v\d'
+            } | Select-Object -First 1
+            if (-not $picked) {
+              throw "No published browser release found. Pass release_tag explicitly."
+            }
+            $tag = [string]$picked.tag_name
+          }
+
+          if ($tag -notmatch '^[A-Za-z0-9._+-]+$') {
+            throw "Invalid release tag format: '$tag'"
+          }
+          if ($tag -eq 'lists') {
+            throw "Refusing to verify rolling blocklist tag 'lists' with binary verifier."
+          }
+
+          Write-Host "Target release tag: $tag"
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "release_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Download release checksums and packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath $env:WORK_DIR) {
+            Remove-Item -LiteralPath $env:WORK_DIR -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $env:WORK_DIR -Force | Out-Null
+
+          gh release download $env:RELEASE_TAG `
+            -R $env:GITHUB_REPOSITORY `
+            -D $env:WORK_DIR `
+            -p 'SHA256SUMS.txt' `
+            -p '*installer*.exe' `
+            -p '*windows*.zip' `
+            -p 'build-info.json' `
+            --clobber
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to download release assets for $env:RELEASE_TAG"
+          }
+
+          $sumsPath = Join-Path $env:WORK_DIR 'SHA256SUMS.txt'
+          if (-not (Test-Path -LiteralPath $sumsPath -PathType Leaf)) {
+            throw "SHA256SUMS.txt is missing from release $env:RELEASE_TAG"
+          }
+          if ((Get-Item -LiteralPath $sumsPath).Length -le 0) {
+            throw "SHA256SUMS.txt is empty in release $env:RELEASE_TAG"
+          }
+
+          # Ensure every file named inside SHA256SUMS.txt is downloaded.
+          $lines = Get-Content -LiteralPath $sumsPath -Encoding utf8
+          foreach ($rawLine in $lines) {
+            $line = $rawLine.Trim()
+            if (-not $line -or $line.StartsWith('#')) { continue }
+            if ($line -notmatch '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+              throw "Malformed line in SHA256SUMS.txt: '$line'"
+            }
+            $assetName = $Matches[2].Trim()
+            if ($assetName -notmatch '^[A-Za-z0-9._-]+$' -or $assetName -eq '.' -or $assetName -eq '..' -or $assetName.Contains('..')) {
+              throw "Unsafe asset filename in SHA256SUMS.txt: '$assetName'"
+            }
+            $localPath = Join-Path $env:WORK_DIR $assetName
+            if (-not (Test-Path -LiteralPath $localPath -PathType Leaf)) {
+              Write-Host "Downloading additional checksummed asset: $assetName"
+              gh release download $env:RELEASE_TAG `
+                -R $env:GITHUB_REPOSITORY `
+                -D $env:WORK_DIR `
+                -p $assetName `
+                --clobber
+              if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $localPath -PathType Leaf)) {
+                throw "Checksummed asset '$assetName' could not be downloaded from $env:RELEASE_TAG"
+              }
+            }
+          }
+
+          Get-ChildItem -LiteralPath $env:WORK_DIR -File | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Verify SHA-256 hashes, SLSA provenance, and Authenticode signatures
+        id: verify_all
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $requireAttest = ($env:REQUIRE_ATTESTATION -eq 'true')
+          $requireSigned = ($env:REQUIRE_SIGNED -eq 'true')
+          $sumsPath = Join-Path $env:WORK_DIR 'SHA256SUMS.txt'
+
+          $failures = [System.Collections.Generic.List[string]]::new()
+          $hashResults = [System.Collections.Generic.List[object]]::new()
+          $attestResults = [System.Collections.Generic.List[object]]::new()
+          $sigResults = [System.Collections.Generic.List[object]]::new()
+          $verifiedFiles = [System.Collections.Generic.List[string]]::new()
+
+          # 1. Verify every SHA-256 hash in SHA256SUMS.txt
+          $sumLines = Get-Content -LiteralPath $sumsPath -Encoding utf8
+          foreach ($rawLine in $sumLines) {
+            $line = $rawLine.Trim()
+            if (-not $line -or $line.StartsWith('#')) { continue }
+            if ($line -notmatch '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+              $failures.Add("Malformed SHA256SUMS.txt line: $line")
+              continue
+            }
+            $expected = $Matches[1].ToLowerInvariant()
+            $assetName = $Matches[2].Trim()
+            if ($assetName -notmatch '^[A-Za-z0-9._-]+$' -or $assetName.Contains('..')) {
+              $failures.Add("Unsafe filename in SHA256SUMS.txt: $assetName")
+              continue
+            }
+            $assetPath = Join-Path $env:WORK_DIR $assetName
+            if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
+              $hashResults.Add([ordered]@{
+                file = $assetName
+                expected = $expected
+                computed = 'MISSING'
+                status = 'FAIL'
+              })
+              $failures.Add("Missing file listed in SHA256SUMS.txt: $assetName")
+              continue
+            }
+            $computed = (Get-FileHash -Algorithm SHA256 -LiteralPath $assetPath).Hash.ToLowerInvariant()
+            $match = ($computed -eq $expected)
+            $hashResults.Add([ordered]@{
+              file = $assetName
+              expected = $expected
+              computed = $computed
+              status = if ($match) { 'PASS' } else { 'FAIL' }
+            })
+            if ($match) {
+              $verifiedFiles.Add($assetName)
+            } else {
+              $failures.Add("SHA-256 mismatch for $assetName (expected $expected, got $computed)")
+            }
+          }
+
+          if ($hashResults.Count -eq 0) {
+            $failures.Add("SHA256SUMS.txt contained zero checksum entries.")
+          }
+
+          # Verify that downloaded installer/zip artifacts are covered by SHA256SUMS.txt
+          $pkgFiles = @(Get-ChildItem -LiteralPath $env:WORK_DIR -File | Where-Object {
+            $_.Name -like '*installer*.exe' -or $_.Name -like '*windows*.zip'
+          })
+          if ($pkgFiles.Count -eq 0) {
+            $failures.Add("No installer (.exe) or portable zip (.zip) package found in release $env:RELEASE_TAG.")
+          }
+          foreach ($pkg in $pkgFiles) {
+            if (-not $verifiedFiles.Contains($pkg.Name)) {
+              $failures.Add("Package file $($pkg.Name) is not covered by SHA256SUMS.txt.")
+            }
+          }
+
+          # 2. Verify GitHub SLSA provenance attestations via gh attestation verify
+          $attestTargets = [System.Collections.Generic.List[string]]::new()
+          foreach ($fname in $verifiedFiles) {
+            $attestTargets.Add($fname)
+          }
+          if (-not $attestTargets.Contains('SHA256SUMS.txt')) {
+            $attestTargets.Add('SHA256SUMS.txt')
+          }
+
+          foreach ($fname in $attestTargets) {
+            $fpath = Join-Path $env:WORK_DIR $fname
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $output = & gh attestation verify $fpath `
+              --repo $env:GITHUB_REPOSITORY `
+              --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/release.yml" 2>&1
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = $prevPref
+            $text = (($output | ForEach-Object { $_.ToString() }) -join ' ').Trim()
+            if ($text.Length -gt 240) {
+              $text = $text.Substring(0, 237) + '...'
+            }
+
+            if ($code -eq 0) {
+              $attestResults.Add([ordered]@{
+                file = $fname
+                status = 'VERIFIED'
+                detail = if ($text) { $text } else { 'SLSA provenance verified against release.yml' }
+              })
+            } elseif ($text -match '(?i)no attestations? found|HTTP 404|not found') {
+              if ($requireAttest) {
+                $attestResults.Add([ordered]@{
+                  file = $fname
+                  status = 'FAIL'
+                  detail = 'No SLSA provenance attestation found (require_attestation=true)'
+                })
+                $failures.Add("Missing required SLSA attestation for $fname")
+              } else {
+                $attestResults.Add([ordered]@{
+                  file = $fname
+                  status = 'PRE-ATTESTATION'
+                  detail = 'No attestation published for this release (tolerated because require_attestation=false)'
+                })
+              }
+            } else {
+              $attestResults.Add([ordered]@{
+                file = $fname
+                status = 'FAIL'
+                detail = if ($text) { $text } else { "gh attestation verify exited with code $code" }
+              })
+              $failures.Add("SLSA attestation verification error for ${fname}: $text")
+            }
+          }
+
+          # 3. Check Windows Authenticode signature status on installer and inner zip binaries
+          function Inspect-Signature {
+            param(
+              [string]$TargetPath,
+              [string]$DisplayName,
+              [string]$Scope
+            )
+            $sig = Get-AuthenticodeSignature -LiteralPath $TargetPath
+            $status = [string]$sig.Status
+            $signer = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { 'none' }
+            $timestamper = if ($sig.TimeStamperCertificate) { [string]$sig.TimeStamperCertificate.Subject } else { 'none' }
+
+            $verdict = ''
+            if ($status -eq 'Valid') {
+              $verdict = 'SIGNED (Valid)'
+            } elseif ($status -eq 'NotSigned') {
+              if ($requireSigned) {
+                $verdict = 'FAIL (NotSigned)'
+                $failures.Add("Unsigned binary rejected because require_signed=true: $DisplayName ($Scope)")
+              } else {
+                $verdict = 'UNSIGNED (NotSigned)'
+              }
+            } else {
+              $verdict = "FAIL ($status)"
+              $failures.Add("Invalid Authenticode signature on $DisplayName ($Scope): $status ($($sig.StatusMessage))")
+            }
+
+            $sigResults.Add([ordered]@{
+              target = $DisplayName
+              scope = $Scope
+              status = $status
+              verdict = $verdict
+              signer = $signer
+              timestamper = $timestamper
+            })
+          }
+
+          $installers = @(Get-ChildItem -LiteralPath $env:WORK_DIR -File -Filter '*installer*.exe')
+          foreach ($inst in $installers) {
+            Inspect-Signature -TargetPath $inst.FullName -DisplayName $inst.Name -Scope 'Installer'
+          }
+
+          $zips = @(Get-ChildItem -LiteralPath $env:WORK_DIR -File -Filter '*windows*.zip')
+          if ($zips.Count -gt 0) {
+            if (Test-Path -LiteralPath $env:EXTRACT_DIR) {
+              Remove-Item -LiteralPath $env:EXTRACT_DIR -Recurse -Force
+            }
+            New-Item -ItemType Directory -Path $env:EXTRACT_DIR -Force | Out-Null
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $wantedBins = @('chrome.exe', 'chrome.dll', 'chrome_elf.dll', 'boring_adblock.dll', 'setup.exe')
+
+            foreach ($zipFile in $zips) {
+              $destRoot = Join-Path $env:EXTRACT_DIR ($zipFile.BaseName)
+              New-Item -ItemType Directory -Path $destRoot -Force | Out-Null
+              $archive = [System.IO.Compression.ZipFile]::OpenRead($zipFile.FullName)
+              try {
+                foreach ($entry in $archive.Entries) {
+                  $segments = @($entry.FullName -split '[\\/]' | Where-Object { $_ })
+                  if ($segments.Count -eq 0 -or $segments.Count -gt 2) {
+                    continue
+                  }
+                  $leaf = $segments[-1]
+                  if (-not ($wantedBins -contains $leaf.ToLowerInvariant())) {
+                    continue
+                  }
+                  $safeDest = Join-Path $destRoot $leaf
+                  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $safeDest, $true)
+                  Inspect-Signature -TargetPath $safeDest -DisplayName $leaf -Scope "Portable Zip ($($zipFile.Name))"
+                }
+              } finally {
+                $archive.Dispose()
+              }
+            }
+          }
+
+          $signedCount = @($sigResults | Where-Object { $_.status -eq 'Valid' }).Count
+          $unsignedCount = @($sigResults | Where-Object { $_.status -eq 'NotSigned' }).Count
+          $badSigCount = @($sigResults | Where-Object { $_.status -ne 'Valid' -and $_.status -ne 'NotSigned' }).Count
+          if ($signedCount -gt 0 -and $unsignedCount -gt 0) {
+            Write-Host "::warning::Mixed Authenticode signing state detected ($signedCount signed, $unsignedCount unsigned)."
+            if ($requireSigned) {
+              $failures.Add("Inconsistent signing state: $signedCount signed vs $unsignedCount unsigned binaries.")
+            }
+          }
+
+          $summaryObj = [ordered]@{
+            release_tag = $env:RELEASE_TAG
+            repository = $env:GITHUB_REPOSITORY
+            require_attestation = $requireAttest
+            require_signed = $requireSigned
+            hashes = $hashResults
+            attestations = $attestResults
+            signatures = $sigResults
+            signing_summary = if ($badSigCount -gt 0) {
+              'INVALID_SIGNATURES'
+            } elseif ($signedCount -gt 0 -and $unsignedCount -eq 0) {
+              'SIGNED'
+            } elseif ($signedCount -gt 0 -and $unsignedCount -gt 0) {
+              'PARTIALLY_SIGNED'
+            } else {
+              'UNSIGNED'
+            }
+            failures = $failures
+            passed = ($failures.Count -eq 0)
+          }
+          $summaryObj | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $env:RESULTS_JSON -Encoding utf8
+
+          if ($failures.Count -gt 0) {
+            foreach ($f in $failures) {
+              Write-Host "::error::$f"
+            }
+            exit 1
+          }
+          Write-Host "Release verification passed (signing state: $($summaryObj.signing_summary))."
+
+      - name: Publish structured verification summary
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Esc-Md([string]$v) {
+            if ($null -eq $v) { return 'n/a' }
+            return ($v -replace '[\r\n]+', ' ' -replace '\|', '\|').Trim()
+          }
+
+          $lines = [System.Collections.Generic.List[string]]::new()
+          if (-not (Test-Path -LiteralPath $env:RESULTS_JSON -PathType Leaf)) {
+            $lines.Add("## Release Verification Summary ($($env:RELEASE_TAG))")
+            $lines.Add("")
+            $lines.Add("Verification stopped before producing structured results. Check step logs above.")
+            $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            exit 0
+          }
+
+          $res = Get-Content -LiteralPath $env:RESULTS_JSON -Raw -Encoding utf8 | ConvertFrom-Json
+          $overall = if ($res.passed) { 'PASS' } else { 'FAIL' }
+
+          $lines.Add("## Release Verification Summary: ``$($res.release_tag)``")
+          $lines.Add("")
+          $lines.Add("- **Overall verdict**: **$overall**")
+          $lines.Add("- **Repository**: ``$($res.repository)``")
+          $lines.Add("- **Authenticode state**: **$($res.signing_summary)**")
+          $lines.Add("- **Strict gates**: ``require_attestation=$($res.require_attestation)``, ``require_signed=$($res.require_signed)``")
+          $lines.Add("")
+
+          $lines.Add("### 1. SHA-256 Checksum Verification")
+          $lines.Add("")
+          $lines.Add("| File | Expected SHA-256 | Computed SHA-256 | Status |")
+          $lines.Add("| :--- | :--- | :--- | :--- |")
+          foreach ($h in @($res.hashes)) {
+            $lines.Add("| ``$(Esc-Md $h.file)`` | ``$(Esc-Md $h.expected)`` | ``$(Esc-Md $h.computed)`` | **$(Esc-Md $h.status)** |")
+          }
+          $lines.Add("")
+
+          $lines.Add("### 2. GitHub SLSA Provenance Attestations")
+          $lines.Add("")
+          $lines.Add("| File | Status | Detail |")
+          $lines.Add("| :--- | :--- | :--- |")
+          foreach ($a in @($res.attestations)) {
+            $lines.Add("| ``$(Esc-Md $a.file)`` | **$(Esc-Md $a.status)** | $(Esc-Md $a.detail) |")
+          }
+          $lines.Add("")
+
+          $lines.Add("### 3. Windows Authenticode Signature Status")
+          $lines.Add("")
+          $lines.Add("| Binary | Scope | Status | Verdict | Signer | Timestamper |")
+          $lines.Add("| :--- | :--- | :--- | :--- | :--- | :--- |")
+          foreach ($s in @($res.signatures)) {
+            $lines.Add("| ``$(Esc-Md $s.target)`` | $(Esc-Md $s.scope) | ``$(Esc-Md $s.status)`` | **$(Esc-Md $s.verdict)** | $(Esc-Md $s.signer) | $(Esc-Md $s.timestamper) |")
+          }
+
+          $failList = @($res.failures)
+          if ($failList.Count -gt 0) {
+            $lines.Add("")
+            $lines.Add("### Failures")
+            $lines.Add("")
+            foreach ($f in $failList) {
+              $lines.Add("- $(Esc-Md $f)")
+            }
+          }
+
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
