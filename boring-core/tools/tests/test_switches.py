@@ -26,6 +26,10 @@ WELCOME = BORING / "welcome" / "welcome_ui.cc"
 # reads once and clears.
 OLD_PREF = "boring.senior_safe_mode"
 
+# Official BIP-39 English dictionary entry inside clipboard_shield.cc (word
+# #1562 of the 2,048-word BIP-39 spec, unrelated to the retired mode name).
+BIP39_WORDLIST_ENTRY = '"seminar", "senior", "sense"'
+
 LINES = {
     "Stop screen takeovers": "Stops a page from locking your screen or keyboard "
     "with fake alerts.",
@@ -50,6 +54,8 @@ class NamedModeIsGoneTest(unittest.TestCase):
             if path.suffix not in {".cc", ".h", ".gn", ".html", ".ts", ".js"}:
                 continue
             text = read(path).replace(OLD_PREF, "")
+            if path == BORING / "clipboard_shield" / "clipboard_shield.cc":
+                text = text.replace(BIP39_WORDLIST_ENTRY, "", 1)
             self.assertNotRegex(text, r"(?i)senior", str(path))
 
     def test_no_patch_set_names_the_old_mode(self):
