@@ -1,6 +1,7 @@
-# Run the Python tool tests.
+# Run the Python tool tests, isolated-world JS suites, Rust engine tests,
+# and Go sync-server tests.
 #
-# These are offline and take a second, so they run on GitHub's free
+# These are offline and take a few seconds, so they run on GitHub's free
 # cloud runners on every push, next to lint.yml. Nothing here touches
 # the build tree or the self hosted machine.
 #
@@ -8,11 +9,11 @@
 # skip itself (the E:\ung-* default paths do not exist there) and a test
 # that needs a data file from the tree must ship its own copy.
 #
-# Windows only. The browser is Windows only, and several of these tests
-# reach for Windows things: signtool under the SDK, msvcrt file locking,
-# drive letters. The POSIX branches exist so the code reads sensibly
-# elsewhere, not because anything runs there, and a green tick on a
-# platform we do not ship would be worth nothing.
+# The tools job runs on Windows only. The browser is Windows only, and
+# several of these tests reach for Windows things: signtool under the SDK,
+# msvcrt file locking, drive letters. The POSIX branches exist so the code
+# reads sensibly elsewhere, not because anything runs there, and a green
+# tick on a platform we do not ship would be worth nothing.
 
 name: tests
 
@@ -20,6 +21,9 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   tools:
@@ -35,11 +39,34 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test runner
-        run: python -m pip install pytest pytest-xdist
+        run: python -m pip install pytest pytest-xdist pyyaml
       - name: Check the list of connections
         run: python boring-core/tools/check_connections.py
+      - name: Enforce Chromium patch-diet budget
+        run: python boring-core/tools/patch_budget.py --check
+      - name: Run strict security and privacy source audit
+        run: python boring-core/tools/security_audit.py --repo . --strict
       - name: Run the tests
         run: pytest -n auto boring-core/tools/tests -v
+
+  # Isolated-world JS test suites (pure Node.js built-ins, no Chromium tree).
+  js:
+    name: JS (node --test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run isolated-world JS test suites
+        run: |
+          node --test \
+            boring-core/components/boring/scam/phone/test_phone_scam_detect.js \
+            boring-core/components/boring/translate/test_dom_translator.js \
+            boring-core/components/boring/translate/test_bergamot_bridge.js \
+            boring-core/components/boring/screenshot/test_region_selector.js \
+            boring-core/components/boring/media/test_pip_controls.js \
+            boring-core/components/boring/reader/test_reader_ergonomics.js
 
   # The adblock engine the browser links in. Pure Rust, no Chromium tree, so
   # a Linux runner is enough and starts faster than a Windows one. --locked
@@ -56,8 +83,12 @@ jobs:
 
   # The optional sync server. Pure Go, no Chromium tree.
   go:
-    name: Go (go test)
-    runs-on: ubuntu-latest
+    name: Go (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     defaults:
       run:
         working-directory: sync-server
@@ -67,4 +98,9 @@ jobs:
         with:
           go-version-file: sync-server/go.mod
           cache-dependency-path: sync-server/go.sum
-      - run: go test ./...
+      - name: Go vet
+        run: go vet ./...
+      - name: Go test (race)
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -count=1 ./...

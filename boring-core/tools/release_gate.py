@@ -5,7 +5,9 @@ Runs each verification stage once in non-conflicting waves and caches passed
 stages in release-gate-state.json keyed by sha256(chrome.exe, chrome.dll,
 boring_adblock.dll) plus the repository's git tree hash:
 
-  Wave A (parallel):  unit + look (icon_identity) || headless (smoke_all --jobs 8)
+  Wave A (parallel):  unit (connections, patch_budget, security_audit, pytest)
+                      + look (icon_identity)
+                      || headless (smoke_all --jobs 8, compat_matrix, check_site_breakage)
   Wave B (serial):    window (run_window_pass, skips 4-net-audit)
   Wave C (parallel):  net (net_audit --all --seconds 90 --jobs 8) || package
 
@@ -338,6 +340,33 @@ def build_stage_plans(
             env_overrides=dict(base_env),
         ),
         CommandSpec(
+            label="patch_budget",
+            argv=[
+                sys.executable,
+                str(HERE / "patch_budget.py"),
+                "--check",
+            ],
+            cwd=REPO,
+            env_overrides=dict(base_env),
+        ),
+        CommandSpec(
+            label="security_audit",
+            argv=[
+                sys.executable,
+                str(HERE / "security_audit.py"),
+                "--out-dir",
+                str(out_dir),
+                "--repo",
+                str(REPO),
+                "--json",
+                str(logs_dir / "security-audit.json"),
+                "--markdown",
+                "-",
+            ],
+            cwd=REPO,
+            env_overrides=dict(base_env),
+        ),
+        CommandSpec(
             label="pytest",
             argv=[
                 sys.executable,
@@ -356,6 +385,7 @@ def build_stage_plans(
     # NEVER overlap with the window stage.
     headless_env = dict(base_env)
     headless_env["BORING_ALLOW_HEADFUL"] = None
+    headless_chrome = str(out_dir / "chrome.exe")
     headless_cmds = [
         CommandSpec(
             label="smoke_all (headless)",
@@ -368,7 +398,38 @@ def build_stage_plans(
                 str(max(1, int(headless_jobs))),
             ],
             cwd=HERE,
-            env_overrides=headless_env,
+            env_overrides=dict(headless_env),
+        ),
+        CommandSpec(
+            label="compat_matrix (headless)",
+            argv=[
+                sys.executable,
+                str(HERE / "compat_matrix.py"),
+                "--browser",
+                headless_chrome,
+                "--json",
+                str(logs_dir / "compat-matrix.json"),
+                "--markdown",
+                str(logs_dir / "compat-matrix.md"),
+            ],
+            cwd=HERE,
+            env_overrides=dict(headless_env),
+        ),
+        CommandSpec(
+            label="check_site_breakage (headless)",
+            argv=[
+                sys.executable,
+                str(HERE / "check_site_breakage.py"),
+                "--headless",
+                "--browser",
+                headless_chrome,
+                "--json",
+                str(logs_dir / "site-breakage.json"),
+                "--markdown",
+                str(logs_dir / "site-breakage.md"),
+            ],
+            cwd=HERE,
+            env_overrides=dict(headless_env),
         ),
     ]
 

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Unit tests for boring-core/tools/release_gate.py."""
+"""Unit tests for boring-core/tools/release_gate.py and CI workflow gate contracts."""
+
+from __future__ import annotations
 
 import contextlib
 import io
@@ -10,11 +12,31 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+try:
+    import yaml  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - bare environment without PyYAML
+    yaml = None
+
 TOOLS = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[3]
+WORKFLOWS = REPO / ".github" / "workflows"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
+import check_site_breakage  # noqa: E402
+import compat_matrix  # noqa: E402
+import patch_budget  # noqa: E402
 import release_gate  # noqa: E402
+import security_audit  # noqa: E402
+
+EXPECTED_JS_TEST_SUITES: tuple[str, ...] = (
+    "boring-core/components/boring/scam/phone/test_phone_scam_detect.js",
+    "boring-core/components/boring/translate/test_dom_translator.js",
+    "boring-core/components/boring/translate/test_bergamot_bridge.js",
+    "boring-core/components/boring/screenshot/test_region_selector.js",
+    "boring-core/components/boring/media/test_pip_controls.js",
+    "boring-core/components/boring/reader/test_reader_ergonomics.js",
+)
 
 
 class ReleaseGateTest(unittest.TestCase):
@@ -369,6 +391,479 @@ class ReleaseGateTest(unittest.TestCase):
         saved = json.loads(self.state_file.read_text(encoding="utf-8"))
         for stage in release_gate.STAGES:
             self.assertEqual(saved["stages"][stage]["status"], "pass")
+
+    def test_unit_stage_wires_patch_budget_and_security_audit(self):
+        plans = release_gate.build_stage_plans(
+            self.tree, self.out, self.logs_dir, jobs=8, net_seconds=90
+        )
+        unit_cmds = plans["unit"].commands
+        self.assertEqual(
+            [c.label for c in unit_cmds],
+            ["check_connections", "patch_budget", "security_audit", "pytest"],
+        )
+
+        by_label = {c.label: c for c in unit_cmds}
+
+        budget_spec = by_label["patch_budget"]
+        self.assertEqual(Path(budget_spec.argv[1]).name, "patch_budget.py")
+        self.assertEqual(budget_spec.argv[2:], ["--check"])
+        self.assertEqual(budget_spec.cwd, release_gate.REPO)
+        parsed_budget = patch_budget.build_parser().parse_args(budget_spec.argv[2:])
+        self.assertTrue(parsed_budget.check)
+
+        audit_spec = by_label["security_audit"]
+        self.assertEqual(Path(audit_spec.argv[1]).name, "security_audit.py")
+        self.assertEqual(audit_spec.cwd, release_gate.REPO)
+        self.assertNotIn("--strict", audit_spec.argv)
+        parsed_audit = security_audit.build_parser().parse_args(audit_spec.argv[2:])
+        self.assertEqual(parsed_audit.out_dir, self.out)
+        self.assertEqual(parsed_audit.repo, release_gate.REPO)
+        self.assertEqual(
+            parsed_audit.json_out, str(self.logs_dir / "security-audit.json")
+        )
+        self.assertEqual(parsed_audit.markdown_out, "-")
+        self.assertFalse(parsed_audit.strict)
+
+    def test_headless_stage_wires_compat_matrix_and_site_breakage_strictly_headless(
+        self,
+    ):
+        plans = release_gate.build_stage_plans(
+            self.tree, self.out, self.logs_dir, jobs=8, net_seconds=90
+        )
+        headless_cmds = plans["headless"].commands
+        self.assertEqual(
+            [c.label for c in headless_cmds],
+            [
+                "smoke_all (headless)",
+                "compat_matrix (headless)",
+                "check_site_breakage (headless)",
+            ],
+        )
+        self.assertFalse(release_gate._stage_uses_headful(plans["headless"]))
+
+        # Every headless command must strip BORING_ALLOW_HEADFUL using its own env copy.
+        env_ids = set()
+        for spec in headless_cmds:
+            with self.subTest(command=spec.label):
+                self.assertIn("BORING_ALLOW_HEADFUL", spec.env_overrides)
+                self.assertIsNone(spec.env_overrides["BORING_ALLOW_HEADFUL"])
+                applied = release_gate.apply_env_overrides(
+                    {"BORING_ALLOW_HEADFUL": "1"}, spec.env_overrides
+                )
+                self.assertNotIn("BORING_ALLOW_HEADFUL", applied)
+                env_ids.add(id(spec.env_overrides))
+        self.assertEqual(len(env_ids), len(headless_cmds))
+
+        by_label = {c.label: c for c in headless_cmds}
+
+        compat_spec = by_label["compat_matrix (headless)"]
+        self.assertEqual(Path(compat_spec.argv[1]).name, "compat_matrix.py")
+        self.assertNotIn("--headful", compat_spec.argv)
+        self.assertNotIn("--no-headless", compat_spec.argv)
+        parsed_compat = compat_matrix.parse_args(compat_spec.argv[2:])
+        self.assertEqual(Path(parsed_compat.browser), self.out / "chrome.exe")
+        self.assertEqual(parsed_compat.json_out, self.logs_dir / "compat-matrix.json")
+        self.assertEqual(parsed_compat.md_out, self.logs_dir / "compat-matrix.md")
+
+        breakage_spec = by_label["check_site_breakage (headless)"]
+        self.assertEqual(Path(breakage_spec.argv[1]).name, "check_site_breakage.py")
+        self.assertIn("--headless", breakage_spec.argv)
+        self.assertNotIn("--headful", breakage_spec.argv)
+        self.assertNotIn("--no-headless", breakage_spec.argv)
+        parsed_breakage = check_site_breakage.parse_args(breakage_spec.argv[2:])
+        self.assertTrue(parsed_breakage.headless)
+        self.assertFalse(parsed_breakage.headful)
+        self.assertFalse(parsed_breakage.no_headless)
+        self.assertEqual(Path(parsed_breakage.browser), self.out / "chrome.exe")
+        self.assertEqual(parsed_breakage.json_out, self.logs_dir / "site-breakage.json")
+        self.assertEqual(parsed_breakage.md_out, self.logs_dir / "site-breakage.md")
+
+    def test_dry_run_displays_all_new_gate_commands(self):
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                release_gate, "compute_git_tree_hash", return_value="tree-dry-new"
+            ),
+            contextlib.redirect_stdout(out_buf),
+        ):
+            rc = release_gate.main(
+                [
+                    "--tree",
+                    str(self.tree),
+                    "--out-dir",
+                    r"out\Default",
+                    "--stage",
+                    "all",
+                    "--dry-run",
+                    "--logs-dir",
+                    str(self.logs_dir),
+                ],
+                runner=lambda _s, _l: 99,
+            )
+        self.assertEqual(rc, 0)
+        printed = out_buf.getvalue()
+        for expected in (
+            "(patch_budget)",
+            "patch_budget.py --check",
+            "(security_audit)",
+            "security_audit.py --out-dir",
+            "(compat_matrix (headless))",
+            "compat_matrix.py --browser",
+            "(check_site_breakage (headless))",
+            "check_site_breakage.py --headless --browser",
+        ):
+            self.assertIn(expected, printed)
+
+    def test_new_unit_gate_failures_propagate_short_circuit_and_resume(self):
+        cases = (
+            ("patch_budget", ["security_audit", "pytest"]),
+            ("security_audit", ["pytest"]),
+        )
+        for failing_label, skipped_after in cases:
+            with self.subTest(failing_gate=failing_label):
+                state_path = self.root / f"state-{failing_label}.json"
+                fail_state = {"fail": True}
+                ran: list[str] = []
+
+                def fake_runner(
+                    spec,
+                    _log,
+                    *,
+                    target=failing_label,
+                    log=ran,
+                    flag=fail_state,
+                ):
+                    log.append(spec.label)
+                    if flag["fail"] and spec.label == target:
+                        return 1
+                    return 0
+
+                argv = [
+                    "--tree",
+                    str(self.tree),
+                    "--out-dir",
+                    r"out\Default",
+                    "--stage",
+                    "unit,net",
+                    "--state-file",
+                    str(state_path),
+                    "--logs-dir",
+                    str(self.logs_dir / failing_label),
+                ]
+                with mock.patch.object(
+                    release_gate, "compute_git_tree_hash", return_value="tree-unit-fail"
+                ):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        rc1 = release_gate.main(argv, runner=fake_runner)
+                    self.assertEqual(rc1, 1)
+                    self.assertIn("check_connections", ran)
+                    self.assertIn(failing_label, ran)
+                    for skipped in skipped_after:
+                        self.assertNotIn(skipped, ran)
+                    self.assertNotIn("net_audit", ran)
+
+                    saved1 = json.loads(state_path.read_text(encoding="utf-8"))
+                    self.assertEqual(saved1["stages"]["unit"]["status"], "fail")
+                    self.assertEqual(saved1["stages"]["unit"]["exit_code"], 1)
+                    self.assertNotIn("net", saved1["stages"])
+
+                    # Fixing the failing gate re-runs unit cleanly and proceeds to net.
+                    fail_state["fail"] = False
+                    ran.clear()
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        rc2 = release_gate.main(argv, runner=fake_runner)
+                    self.assertEqual(rc2, 0)
+                    self.assertEqual(
+                        ran,
+                        [
+                            "check_connections",
+                            "patch_budget",
+                            "security_audit",
+                            "pytest",
+                            "net_audit",
+                        ],
+                    )
+                    saved2 = json.loads(state_path.read_text(encoding="utf-8"))
+                    self.assertEqual(saved2["stages"]["unit"]["status"], "pass")
+                    self.assertEqual(saved2["stages"]["net"]["status"], "pass")
+
+    def test_new_headless_gate_failures_propagate_and_preserve_unit_cache(self):
+        cases = (
+            ("compat_matrix (headless)", ["check_site_breakage (headless)"]),
+            ("check_site_breakage (headless)", []),
+        )
+        for idx, (failing_label, skipped_after) in enumerate(cases):
+            with self.subTest(failing_gate=failing_label):
+                state_path = self.root / f"state-headless-{idx}.json"
+                fail_state = {"fail": True}
+                ran: list[str] = []
+
+                def fake_runner(
+                    spec,
+                    _log,
+                    *,
+                    target=failing_label,
+                    log=ran,
+                    flag=fail_state,
+                ):
+                    log.append(spec.label)
+                    if flag["fail"] and spec.label == target:
+                        return 1
+                    return 0
+
+                argv = [
+                    "--tree",
+                    str(self.tree),
+                    "--out-dir",
+                    r"out\Default",
+                    "--stage",
+                    "unit,headless,net",
+                    "--state-file",
+                    str(state_path),
+                    "--logs-dir",
+                    str(self.logs_dir / f"headless-{idx}"),
+                ]
+                with mock.patch.object(
+                    release_gate, "compute_git_tree_hash", return_value="tree-hl-fail"
+                ):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        rc1 = release_gate.main(argv, runner=fake_runner)
+                    self.assertEqual(rc1, 1)
+                    self.assertIn("patch_budget", ran)
+                    self.assertIn("security_audit", ran)
+                    self.assertIn("smoke_all (headless)", ran)
+                    self.assertIn(failing_label, ran)
+                    for skipped in skipped_after:
+                        self.assertNotIn(skipped, ran)
+                    self.assertNotIn("net_audit", ran)
+
+                    saved1 = json.loads(state_path.read_text(encoding="utf-8"))
+                    self.assertEqual(saved1["stages"]["unit"]["status"], "pass")
+                    self.assertEqual(saved1["stages"]["headless"]["status"], "fail")
+                    self.assertNotIn("net", saved1["stages"])
+
+                    # Resuming skips cached unit and runs all headless gates + net.
+                    fail_state["fail"] = False
+                    ran.clear()
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        rc2 = release_gate.main(argv, runner=fake_runner)
+                    self.assertEqual(rc2, 0)
+                    self.assertNotIn("patch_budget", ran)
+                    self.assertNotIn("security_audit", ran)
+                    self.assertNotIn("pytest", ran)
+                    self.assertEqual(
+                        ran,
+                        [
+                            "smoke_all (headless)",
+                            "compat_matrix (headless)",
+                            "check_site_breakage (headless)",
+                            "net_audit",
+                        ],
+                    )
+                    saved2 = json.loads(state_path.read_text(encoding="utf-8"))
+                    self.assertEqual(saved2["stages"]["headless"]["status"], "pass")
+                    self.assertEqual(saved2["stages"]["net"]["status"], "pass")
+
+    def test_keep_going_runs_other_waves_after_security_audit_failure(self):
+        ran: list[str] = []
+
+        def fake_runner(spec, _log):
+            ran.append(spec.label)
+            return 1 if spec.label == "security_audit" else 0
+
+        argv = [
+            "--tree",
+            str(self.tree),
+            "--out-dir",
+            r"out\Default",
+            "--stage",
+            "unit,headless,net",
+            "--keep-going",
+            "--logs-dir",
+            str(self.logs_dir),
+        ]
+        with (
+            mock.patch.object(
+                release_gate, "compute_git_tree_hash", return_value="tree-kg"
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            rc = release_gate.main(argv, runner=fake_runner)
+
+        self.assertEqual(rc, 1)
+        self.assertIn("security_audit", ran)
+        self.assertNotIn("pytest", ran)
+        self.assertIn("compat_matrix (headless)", ran)
+        self.assertIn("check_site_breakage (headless)", ran)
+        self.assertIn("net_audit", ran)
+        saved = json.loads(self.state_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved["stages"]["unit"]["status"], "fail")
+        self.assertEqual(saved["stages"]["headless"]["status"], "pass")
+        self.assertEqual(saved["stages"]["net"]["status"], "pass")
+
+
+class CIWorkflowContractTest(unittest.TestCase):
+    """Offline YAML contract checks for .github/workflows/{tests.yml,lint.yml}."""
+
+    @classmethod
+    def _load_workflow(cls, filename: str) -> tuple[str, dict]:
+        path = WORKFLOWS / filename
+        if not path.is_file():
+            raise AssertionError(f"missing workflow file: {path}")
+        raw = path.read_text(encoding="utf-8")
+        if yaml is None:
+            raise unittest.SkipTest("PyYAML is required for YAML contract validation")
+        parsed = yaml.safe_load(raw)
+        if not isinstance(parsed, dict):
+            raise AssertionError(f"workflow {filename} did not parse to a YAML mapping")
+        return raw, parsed
+
+    @staticmethod
+    def _step_runs(job: dict) -> list[str]:
+        return [
+            step["run"]
+            for step in job.get("steps", [])
+            if isinstance(step, dict) and isinstance(step.get("run"), str)
+        ]
+
+    def test_workflows_parse_cleanly_and_keep_least_privilege_permissions(self):
+        for filename in ("tests.yml", "lint.yml"):
+            with self.subTest(workflow=filename):
+                raw, doc = self._load_workflow(filename)
+                self.assertNotIn("\u2014", raw)
+                self.assertIn("name", doc)
+                # PyYAML (YAML 1.1) parses unquoted `on:` as boolean True.
+                triggers = doc.get("on") if "on" in doc else doc.get(True)
+                self.assertIsInstance(triggers, dict)
+                for event in ("push", "pull_request", "workflow_dispatch"):
+                    self.assertIn(event, triggers)
+
+                self.assertEqual(doc.get("permissions"), {"contents": "read"})
+                jobs = doc.get("jobs", {})
+                self.assertIsInstance(jobs, dict)
+                self.assertTrue(jobs)
+                for job_id, job in jobs.items():
+                    with self.subTest(job=job_id):
+                        job_perms = job.get("permissions")
+                        if job_perms is not None:
+                            self.assertIsInstance(job_perms, dict)
+                            for scope, level in job_perms.items():
+                                self.assertNotEqual(
+                                    level,
+                                    "write",
+                                    f"{filename}:{job_id} must not grant {scope}: write",
+                                )
+
+    def test_tests_workflow_wires_budget_security_js_rust_and_go_gates(self):
+        _, doc = self._load_workflow("tests.yml")
+        jobs = doc["jobs"]
+
+        # 1. Windows tools job: connections + patch budget + strict security audit + pytest.
+        tools = jobs["tools"]
+        self.assertEqual(tools["strategy"]["matrix"]["os"], ["windows-latest"])
+        tools_runs = self._step_runs(tools)
+        tools_joined = "\n".join(tools_runs)
+        self.assertIn("pytest", tools_joined)
+        self.assertIn("pytest-xdist", tools_joined)
+        self.assertIn("pyyaml", tools_joined)
+        self.assertIn("python boring-core/tools/check_connections.py", tools_joined)
+        self.assertIn("python boring-core/tools/patch_budget.py --check", tools_joined)
+        self.assertIn(
+            "python boring-core/tools/security_audit.py --repo . --strict",
+            tools_joined,
+        )
+        self.assertIn("pytest -n auto boring-core/tools/tests -v", tools_joined)
+
+        # 2. Dedicated Node.js job covering all 6 isolated-world test suites.
+        js_job = jobs["js"]
+        self.assertEqual(js_job["runs-on"], "ubuntu-latest")
+        uses = [
+            step.get("uses", "")
+            for step in js_job.get("steps", [])
+            if isinstance(step, dict)
+        ]
+        self.assertTrue(
+            any(u.startswith("actions/setup-node@") for u in uses),
+            f"expected actions/setup-node in js job steps: {uses}",
+        )
+        js_runs = "\n".join(self._step_runs(js_job))
+        self.assertIn("node --test", js_runs)
+        for rel_suite in EXPECTED_JS_TEST_SUITES:
+            with self.subTest(js_suite=rel_suite):
+                self.assertIn(rel_suite, js_runs)
+                self.assertTrue(
+                    (REPO / rel_suite).is_file(),
+                    f"referenced JS test suite missing on disk: {rel_suite}",
+                )
+
+        # 3. Rust engine test job preserved on ubuntu-latest with --locked.
+        rust_job = jobs["rust"]
+        self.assertEqual(rust_job["runs-on"], "ubuntu-latest")
+        self.assertEqual(
+            rust_job["defaults"]["run"]["working-directory"], "boring-core/rust"
+        )
+        self.assertIn("cargo test --locked", "\n".join(self._step_runs(rust_job)))
+
+        # 4. Go sync-server job on ubuntu-latest and windows-latest with vet + -race.
+        go_job = jobs["go"]
+        self.assertEqual(go_job["defaults"]["run"]["working-directory"], "sync-server")
+        go_matrix_os = go_job["strategy"]["matrix"]["os"]
+        self.assertIn("ubuntu-latest", go_matrix_os)
+        self.assertIn("windows-latest", go_matrix_os)
+        go_runs = "\n".join(self._step_runs(go_job))
+        self.assertIn("go vet ./...", go_runs)
+        self.assertIn("go test -race -count=1 ./...", go_runs)
+        race_steps = [
+            s
+            for s in go_job.get("steps", [])
+            if isinstance(s, dict)
+            and isinstance(s.get("run"), str)
+            and "go test -race -count=1 ./..." in s["run"]
+        ]
+        self.assertEqual(len(race_steps), 1)
+        self.assertEqual(race_steps[0].get("env", {}).get("CGO_ENABLED"), "1")
+
+    def test_lint_workflow_wires_policy_gates_go_vet_and_preserves_linters(self):
+        _, doc = self._load_workflow("lint.yml")
+        jobs = doc["jobs"]
+
+        # Existing pinned linters preserved on ubuntu-latest.
+        self.assertEqual(jobs["cpp"]["runs-on"], "ubuntu-latest")
+        self.assertIn("clang-format==23.1.0", "\n".join(self._step_runs(jobs["cpp"])))
+
+        self.assertEqual(jobs["rust"]["runs-on"], "ubuntu-latest")
+        rust_runs = "\n".join(self._step_runs(jobs["rust"]))
+        self.assertIn("cargo fmt --check", rust_runs)
+        self.assertIn("cargo clippy --all-targets -- -D warnings", rust_runs)
+
+        go_job = jobs["go"]
+        self.assertEqual(go_job["runs-on"], "ubuntu-latest")
+        self.assertIn("go vet ./...", "\n".join(self._step_runs(go_job)))
+        go_uses = [
+            step.get("uses", "")
+            for step in go_job.get("steps", [])
+            if isinstance(step, dict)
+        ]
+        self.assertTrue(
+            any(u.startswith("golangci/golangci-lint-action@") for u in go_uses)
+        )
+
+        py_job = jobs["python"]
+        self.assertEqual(py_job["runs-on"], "ubuntu-latest")
+        py_runs = "\n".join(self._step_runs(py_job))
+        self.assertIn("ruff==0.16.5", py_runs)
+        self.assertIn("ruff format --check .", py_runs)
+        self.assertIn("ruff check .", py_runs)
+
+        # Policy gate job enforces patch budget ceiling + strict security audit.
+        policy = jobs["policy"]
+        self.assertEqual(policy["runs-on"], "ubuntu-latest")
+        policy_runs = "\n".join(self._step_runs(policy))
+        self.assertIn("python boring-core/tools/patch_budget.py --check", policy_runs)
+        self.assertIn(
+            "python boring-core/tools/security_audit.py --repo . --strict",
+            policy_runs,
+        )
 
 
 if __name__ == "__main__":
