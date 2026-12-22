@@ -92,10 +92,7 @@ def cpp_function_body(source: str, signature: str) -> str:
     raise AssertionError(f"Unclosed brace for {signature}")
 
 
-def find_chromium_159_gen_dir() -> Path | None:
-    primary = CHROMIUM_159_OUT / "gen"
-    if (primary / "base" / "debug" / "debugging_buildflags.h").is_file():
-        return None
+def find_chromium_159_fallback_gen_dir() -> Path | None:
     if (
         CHROMIUM_159_FALLBACK_GEN / "base" / "debug" / "debugging_buildflags.h"
     ).is_file():
@@ -364,13 +361,11 @@ class Chromium159CompileCheckTest(unittest.TestCase):
     def test_all_modified_cc_files_pass_chromium_159_clang_cl_zs_wx(self) -> None:
         if not (CHROMIUM_159_OUT / "build.ninja").is_file():
             self.skipTest(f"Chromium 159 build.ninja not found in {CHROMIUM_159_OUT}")
-        gen_include = find_chromium_159_gen_dir()
-        if (
-            gen_include is None
-            and not (
-                CHROMIUM_159_OUT / "gen" / "base" / "debug" / "debugging_buildflags.h"
-            ).is_file()
-        ):
+        primary_gen_ready = (
+            CHROMIUM_159_OUT / "gen" / "base" / "debug" / "debugging_buildflags.h"
+        ).is_file()
+        fallback_gen = find_chromium_159_fallback_gen_dir()
+        if not primary_gen_ready and fallback_gen is None:
             self.skipTest("Chromium 159 generated buildflags headers not present")
 
         for src, like_obj in self.TARGETS:
@@ -384,16 +379,15 @@ class Chromium159CompileCheckTest(unittest.TestCase):
                     cmd = cmd[cmd.index("--") + 1 :]
                 if "/" in cmd[0] or os.sep in cmd[0]:
                     cmd[0] = str((CHROMIUM_159_OUT / cmd[0]).resolve())
-                if gen_include is not None:
-                    remapped: list[str] = []
+                if fallback_gen is not None:
+                    chained: list[str] = []
                     for arg in cmd:
+                        chained.append(arg)
                         if arg in ("-Igen", "/Igen"):
-                            remapped.append(f"-I{gen_include.as_posix()}")
+                            chained.append(f"-I{fallback_gen.as_posix()}")
                         elif arg.startswith(("-Igen/", "/Igen/")):
-                            remapped.append(f"-I{(gen_include / arg[6:]).as_posix()}")
-                        else:
-                            remapped.append(arg)
-                    cmd = remapped
+                            chained.append(f"-I{(fallback_gen / arg[6:]).as_posix()}")
+                    cmd = chained
                 if "/WX" not in cmd and "-Werror" not in cmd:
                     cmd.append("/WX")
 
