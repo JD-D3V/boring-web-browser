@@ -11,7 +11,6 @@
     "boring-core/patches/*/chrome-browser-receiver-bindings.patch",
     "boring-core/patches/*/chrome-renderer-build-gn.patch",
     "boring-core/patches/*/chrome-renderer-throttle-provider.patch",
-    "boring-core/patches/*/chrome-ui-build-gn.patch",
     "boring-core/patches/*/chrome-ui-tab-helpers.patch",
     "boring-core/patches/*/package-boring-files.patch",
     "boring-core/patches/*/feature-defaults.patch",
@@ -22,7 +21,6 @@
     "boring-core/patches/chrome-browser-receiver-bindings.patch",
     "boring-core/patches/chrome-renderer-build-gn.patch",
     "boring-core/patches/chrome-renderer-throttle-provider.patch",
-    "boring-core/patches/chrome-ui-build-gn.patch",
     "boring-core/patches/chrome-ui-tab-helpers.patch",
     "boring-core/patches/package-boring-files.patch",
     "boring-core/components/boring/core/",
@@ -322,7 +320,8 @@
       "glob": "boring-core/patches/*ai-webui*.patch",
       "smokes": [
         "smoke_ai.py",
-        "smoke_ai_ui.py"
+        "smoke_ai_ui.py",
+        "smoke_takeover.py"
       ]
     },
     {
@@ -426,7 +425,7 @@
       ]
     },
     {
-      "glob": "boring-core/patches/*compiled-icons*.patch",
+      "glob": "boring-core/patches/*protection-icon*.patch",
       "smokes": [
         "smoke_icons.py",
         "smoke_toolbar.py",
