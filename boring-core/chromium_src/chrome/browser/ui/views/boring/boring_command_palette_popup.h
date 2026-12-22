@@ -1,0 +1,152 @@
+// Copyright 2026 boring. BSD style license.
+
+#ifndef CHROME_BROWSER_UI_VIEWS_BORING_BORING_COMMAND_PALETTE_POPUP_H_
+#define CHROME_BROWSER_UI_VIEWS_BORING_BORING_COMMAND_PALETTE_POPUP_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "components/boring/command_palette/command_palette_model.h"
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#include "ui/views/controls/textfield/textfield_controller.h"
+#include "ui/views/widget/widget.h"
+
+class BrowserWindowInterface;
+
+namespace views {
+class Button;
+class Label;
+class ScrollView;
+class Textfield;
+class View;
+}  // namespace views
+
+// Keyboard-first Quick-Command Palette bubble (Ctrl+K / Ctrl+Shift+P).
+//
+// Renders a 16px rounded solid opaque satin surface
+// (`boring_ui::kPopupCornerRadius` + `boring_ui::CreateSatinPopupBackground`)
+// with a focused search Textfield, active prefix-filter pill (`>`, `@`, `#`,
+// `*`), live ranked results list (category pill, title, host/context subtitle,
+// and shortcut hint), and keyboard Up/Down/PageUp/PageDown/Tab/Enter/Escape
+// navigation.
+//
+// Safe lifetime guarantees:
+//   - `delegate_` is declared before `widget_` so BubbleDialogDelegate always
+//     outlives its Widget during teardown.
+//   - `owner_widget_` is held via `base::WeakPtr<views::Widget>` (never raw).
+//   - `search_field_->SetController(nullptr)` and all child view raw pointers
+//     are cleared before `widget_.reset()` and `delegate_.reset()`.
+//   - Every action callback and close notification guards `this` with
+//     `base::WeakPtr<BoringCommandPalettePopup>` and copies item payloads by
+//     value before invoking `ActionDelegate`.
+class BoringCommandPalettePopup : public views::TextfieldController {
+ public:
+  // Optional delegate receiving dispatched command palette activations.
+  // When omitted, BoringCommandPalettePopup executes supported browser
+  // actions directly via BrowserWindowInterface and profile services.
+  class ActionDelegate {
+   public:
+    virtual ~ActionDelegate() = default;
+    virtual void OnActivateOpenTab(uint64_t tab_id) = 0;
+    virtual void OnReopenEarlierTab(const std::string& earlier_id) = 0;
+    virtual void OnOpenBookmark(const std::string& bookmark_id) = 0;
+    virtual void OnSwitchWorkspace(const std::string& workspace_id) = 0;
+    virtual void OnMoveCurrentTabToWorkspace(
+        const std::string& workspace_id) = 0;
+    virtual void OnOpenInContainer(const std::string& container_id) = 0;
+    virtual void OnClearContainerCookies(const std::string& container_id) = 0;
+    virtual void OnExecuteBuiltinAction(
+        boring::command_palette::BuiltinActionId action_id) = 0;
+  };
+
+  // `closed` is posted asynchronously once the popup closes so the owner may
+  // safely destroy this object from that callback.
+  BoringCommandPalettePopup(
+      views::View* anchor,
+      BrowserWindowInterface* browser,
+      base::OnceClosure closed,
+      ActionDelegate* action_delegate = nullptr,
+      std::optional<boring::command_palette::CommandPaletteModel>
+          initial_model = std::nullopt);
+  BoringCommandPalettePopup(const BoringCommandPalettePopup&) = delete;
+  BoringCommandPalettePopup& operator=(const BoringCommandPalettePopup&) =
+      delete;
+  ~BoringCommandPalettePopup() override;
+
+  // Opens (or refocuses) the palette. Pass "> " for Ctrl+Shift+P actions mode.
+  void Show(std::string_view initial_query = "");
+  void Close();
+  bool IsShowing() const;
+
+  // Updates the live search text and re-ranks results immediately.
+  void SetQuery(std::string_view query);
+
+  // Replaces the backing model snapshot and re-runs the current query.
+  void RefreshModel(boring::command_palette::CommandPaletteModel model);
+
+  // Detaches the external ActionDelegate before the delegate is destroyed.
+  void ClearActionDelegate();
+
+  size_t selected_index() const { return selected_index_; }
+  const std::vector<boring::command_palette::SearchResult>& current_results()
+      const {
+    return current_results_;
+  }
+  const boring::command_palette::ParsedQuery& last_parsed_query() const {
+    return last_parsed_query_;
+  }
+
+  // views::TextfieldController:
+  void ContentsChanged(views::Textfield* sender,
+                       const std::u16string& new_contents) override;
+  bool HandleKeyEvent(views::Textfield* sender,
+                      const ui::KeyEvent& key_event) override;
+
+ private:
+  void PopulateModelFromBrowser();
+  void UpdateResults(std::string_view raw_query);
+  void RebuildResultsList();
+  void MoveSelectionBy(int delta, bool wrap = true);
+  void ApplyRowSelectionStates();
+  void ActivateSelectedResult();
+  void ActivateResultAt(size_t index);
+  void DispatchFallbackAction(const boring::command_palette::PaletteItem& item);
+  void DetachChildReferences();
+  void OnCloseRequested(views::Widget::ClosedReason reason);
+
+  const raw_ptr<BrowserWindowInterface> browser_;
+  raw_ptr<ActionDelegate> action_delegate_;
+  base::WeakPtr<views::Widget> owner_widget_;
+  base::OnceClosure closed_;
+
+  boring::command_palette::CommandPaletteModel model_;
+  boring::command_palette::ParsedQuery last_parsed_query_;
+  std::vector<boring::command_palette::SearchResult> current_results_;
+  size_t selected_index_ = 0;
+
+  // The delegate must outlive the widget, so it is declared first and
+  // destroyed last (matching BoringMediaPopup and BoringEarlierPopup).
+  std::unique_ptr<views::BubbleDialogDelegate> delegate_;
+  std::unique_ptr<views::Widget> widget_;
+
+  raw_ptr<views::View> contents_ = nullptr;
+  raw_ptr<views::Textfield> search_field_ = nullptr;
+  raw_ptr<views::View> scope_pill_container_ = nullptr;
+  raw_ptr<views::Label> scope_pill_label_ = nullptr;
+  raw_ptr<views::Label> status_label_ = nullptr;
+  raw_ptr<views::ScrollView> scroll_view_ = nullptr;
+  raw_ptr<views::View> results_container_ = nullptr;
+  std::vector<raw_ptr<views::Button>> row_buttons_;
+
+  base::WeakPtrFactory<BoringCommandPalettePopup> weak_factory_{this};
+};
+
+#endif  // CHROME_BROWSER_UI_VIEWS_BORING_BORING_COMMAND_PALETTE_POPUP_H_

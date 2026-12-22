@@ -1,0 +1,990 @@
+// Copyright 2026 boring. BSD style license.
+
+#include "chrome/browser/ui/views/boring/boring_command_palette_popup.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "base/functional/bind.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
+#include "chrome/app/chrome_command_ids.h"
+#include "chrome/app/vector_icons/vector_icons.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+#include "chrome/browser/ui/views/boring/boring_earlier_tabs_service.h"
+#include "chrome/browser/ui/views/boring/boring_popup.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/browser/bookmark_node.h"
+#include "components/boring/containers/container_model.h"
+#include "components/boring/media/media_hub_controller.h"
+#include "components/boring/workspaces/workspace_controller.h"
+#include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/web_contents.h"
+#include "ui/accessibility/ax_enums.mojom.h"
+#include "ui/base/base_window.h"
+#include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/models/image_model.h"
+#include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/color/color_provider.h"
+#include "ui/events/event.h"
+#include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/gfx/font.h"
+#include "ui/gfx/font_list.h"
+#include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/range/range.h"
+#include "ui/gfx/vector_icon_types.h"
+#include "ui/native_theme/native_theme.h"
+#include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/background.h"
+#include "ui/views/border.h"
+#include "ui/views/bubble/bubble_border.h"
+#include "ui/views/controls/button/button.h"
+#include "ui/views/controls/focus_ring.h"
+#include "ui/views/controls/highlight_path_generator.h"
+#include "ui/views/controls/image_view.h"
+#include "ui/views/controls/label.h"
+#include "ui/views/controls/scroll_view.h"
+#include "ui/views/controls/separator.h"
+#include "ui/views/controls/textfield/textfield.h"
+#include "ui/views/layout/box_layout.h"
+#include "ui/views/layout/box_layout_view.h"
+#include "ui/views/view.h"
+
+namespace {
+
+namespace cp = boring::command_palette;
+
+constexpr int kPopupWidth = 560;
+constexpr int kPopupMargin = 10;
+constexpr int kMaxResultsHeight = 360;
+constexpr int kRowIconSize = 15;
+constexpr int kSearchIconSize = 16;
+constexpr int kPageJumpStep = 5;
+constexpr size_t kMaxIndexedBookmarks = 512;
+
+void SetLabelFont(views::Label* label, int size, gfx::Font::Weight weight) {
+  const gfx::FontList base = label->font_list();
+  label->SetFontList(
+      base.DeriveWithSizeDelta(size - base.GetFontSize())
+          .DeriveWithWeight(weight));
+}
+
+int64_t NowEpochMs() {
+  return base::Time::Now().InMillisecondsSinceUnixEpoch();
+}
+
+cp::TabId TabIdFromInterface(const tabs::TabInterface* tab) {
+  if (!tab) {
+    return cp::kInvalidTabId;
+  }
+  const int32_t raw = tab->GetHandle().raw_value();
+  return raw > 0 ? static_cast<cp::TabId>(raw) : cp::kInvalidTabId;
+}
+
+const gfx::VectorIcon& VectorIconForItem(const cp::PaletteItem& item) {
+  switch (item.kind) {
+    case cp::ItemKind::kOpenTab:
+      return kBoringTabIcon;
+    case cp::ItemKind::kEarlierTab:
+      return kBoringClockIcon;
+    case cp::ItemKind::kBookmark:
+      return kBoringMarkIcon;
+    case cp::ItemKind::kWorkspaceSwitch:
+    case cp::ItemKind::kWorkspaceMoveTab:
+      return kBoringFolderIcon;
+    case cp::ItemKind::kContainerOpen:
+      return kBoringBoxIcon;
+    case cp::ItemKind::kContainerClearCookies:
+      return kBoringEraseIcon;
+    case cp::ItemKind::kQuickAction:
+      switch (item.action_id) {
+        case cp::BuiltinActionId::kCaptureScreenshotRegion:
+        case cp::BuiltinActionId::kCaptureScreenshotFullPage:
+          return kBoringSaveIcon;
+        case cp::BuiltinActionId::kTranslatePage:
+          return kBoringLangIcon;
+        case cp::BuiltinActionId::kToggleReaderMode:
+          return kBoringBookIcon;
+        case cp::BuiltinActionId::kForgetSession:
+          return kBoringTrashIcon;
+        case cp::BuiltinActionId::kMuteAllMediaTabs:
+          return kBoringSlidersIcon;
+        case cp::BuiltinActionId::kSyncEncryptedFolderNow:
+          return kBoringCloudIcon;
+        case cp::BuiltinActionId::kOpenProtectionSettings:
+          return kBoringProtectionIcon;
+        case cp::BuiltinActionId::kToggleSideTabs:
+          return kBoringShelfIcon;
+        case cp::BuiltinActionId::kToggleSplitView:
+          return kBoringTwinIcon;
+        case cp::BuiltinActionId::kNone:
+          return kBoringToolsIcon;
+      }
+      return kBoringToolsIcon;
+  }
+  return kBoringToolsIcon;
+}
+
+std::u16string BuildAccessibleRowName(const cp::PaletteItem& item) {
+  std::u16string name = base::UTF8ToUTF16(cp::CategoryLabel(item.kind));
+  name += u", ";
+  name += base::UTF8ToUTF16(item.title);
+  if (!item.subtitle.empty()) {
+    name += u", ";
+    name += base::UTF8ToUTF16(item.subtitle);
+  }
+  if (!item.shortcut_hint.empty()) {
+    name += u", shortcut ";
+    name += base::UTF8ToUTF16(item.shortcut_hint);
+  }
+  return name;
+}
+
+std::u16string FormatStatusText(const cp::SearchResponse& response) {
+  if (response.parsed_query.query.empty() &&
+      response.parsed_query.scope == cp::FilterScope::kAll) {
+    return u"> Actions   @ Tabs   # Workspaces & Containers   * Bookmarks";
+  }
+  if (response.results.empty()) {
+    return u"No matching commands or tabs";
+  }
+  std::u16string text = base::NumberToString16(response.total_matches);
+  text += (response.total_matches == 1 ? u" match" : u" matches");
+  if (response.total_matches > response.results.size()) {
+    text += u" (showing top ";
+    text += base::NumberToString16(response.results.size());
+    text += u")";
+  }
+  return text;
+}
+
+void CollectBookmarksFromNode(const bookmarks::BookmarkNode* node,
+                              const std::string& folder_name,
+                              cp::CommandPaletteModel* model,
+                              size_t* added_count) {
+  if (!node || !model || !added_count || *added_count >= kMaxIndexedBookmarks) {
+    return;
+  }
+  if (node->is_url()) {
+    cp::BookmarkInput input;
+    input.bookmark_id = base::NumberToString(node->id());
+    input.title = base::UTF16ToUTF8(node->GetTitle());
+    input.url_or_host = node->url().spec();
+    input.folder_name = folder_name;
+    const base::Time last_used = node->date_last_used().is_null()
+                                     ? node->date_added()
+                                     : node->date_last_used();
+    if (!last_used.is_null()) {
+      input.last_used_ms = last_used.InMillisecondsSinceUnixEpoch();
+    }
+    if (model->AddBookmark(input)) {
+      ++(*added_count);
+    }
+    return;
+  }
+
+  const std::string next_folder =
+      node->GetTitle().empty() ? folder_name
+                               : base::UTF16ToUTF8(node->GetTitle());
+  for (const auto& child : node->children()) {
+    if (*added_count >= kMaxIndexedBookmarks) {
+      break;
+    }
+    CollectBookmarksFromNode(child.get(), next_folder, model, added_count);
+  }
+}
+
+// One ranked result row inside BoringCommandPalettePopup.
+// Renders leading icon, category pill, primary title + sanitized host/context
+// subtitle, and optional right-aligned shortcut hint badge.
+class PaletteRowButton : public views::Button {
+  METADATA_HEADER(PaletteRowButton, views::Button)
+
+ public:
+  PaletteRowButton(PressedCallback callback,
+                   const cp::PaletteItem& item,
+                   size_t row_index,
+                   size_t total_rows,
+                   bool selected,
+                   base::WeakPtr<views::Widget> owner_widget)
+      : views::Button(std::move(callback)),
+        owner_widget_(std::move(owner_widget)),
+        selected_(selected) {
+    // Keep keyboard focus in the search Textfield while Up/Down moves the
+    // active highlight across rows.
+    SetFocusBehavior(FocusBehavior::ACCESSIBLE_ONLY);
+
+    auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(7, 10),
+        10));
+    layout->set_cross_axis_alignment(
+        views::BoxLayout::CrossAxisAlignment::kCenter);
+
+    auto* icon = AddChildView(std::make_unique<views::ImageView>());
+    icon->SetImage(ui::ImageModel::FromVectorIcon(
+        VectorIconForItem(item), kColorBoringShelfHeading, kRowIconSize));
+    icon->SetCanProcessEventsWithinSubtree(false);
+
+    // Category pill (Tab / Earlier / Bookmark / Workspace / Container / Action).
+    auto* category_pill =
+        AddChildView(std::make_unique<views::BoxLayoutView>());
+    category_pill->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+    category_pill->SetCrossAxisAlignment(
+        views::BoxLayout::CrossAxisAlignment::kCenter);
+    category_pill->SetInsideBorderInsets(gfx::Insets::VH(2, 7));
+    category_pill->SetBackground(
+        boring_ui::CreateTonalChipBackground(owner_widget_.get(), -1.0f, 0x20));
+    category_pill->SetCanProcessEventsWithinSubtree(false);
+
+    auto* category_label = category_pill->AddChildView(
+        std::make_unique<views::Label>(
+            base::UTF8ToUTF16(cp::CategoryLabel(item.kind))));
+    category_label->SetEnabledColor(kColorBoringShelfHeading);
+    category_label->SetCanProcessEventsWithinSubtree(false);
+    SetLabelFont(category_label, 11, gfx::Font::Weight::SEMIBOLD);
+
+    // Primary text column: title + optional subtitle (host or context).
+    auto* text_col = AddChildView(std::make_unique<views::BoxLayoutView>());
+    text_col->SetOrientation(views::BoxLayout::Orientation::kVertical);
+    text_col->SetCrossAxisAlignment(
+        views::BoxLayout::CrossAxisAlignment::kStretch);
+    text_col->SetBetweenChildSpacing(1);
+    text_col->SetCanProcessEventsWithinSubtree(false);
+    layout->SetFlexForView(text_col, 1);
+
+    title_label_ = text_col->AddChildView(
+        std::make_unique<views::Label>(base::UTF8ToUTF16(item.title)));
+    title_label_->SetEnabledColor(kColorBoringShelfText);
+    title_label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    title_label_->SetElideBehavior(gfx::ELIDE_TAIL);
+    title_label_->SetMultiLine(false);
+    title_label_->SetCanProcessEventsWithinSubtree(false);
+
+    if (!item.subtitle.empty()) {
+      auto* sub = text_col->AddChildView(
+          std::make_unique<views::Label>(base::UTF8ToUTF16(item.subtitle)));
+      sub->SetEnabledColor(kColorBoringShelfHeading);
+      sub->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+      sub->SetElideBehavior(gfx::ELIDE_TAIL);
+      sub->SetMultiLine(false);
+      sub->SetCanProcessEventsWithinSubtree(false);
+      SetLabelFont(sub, 11, gfx::Font::Weight::NORMAL);
+    }
+
+    // Optional right-aligned shortcut hint keycap.
+    if (!item.shortcut_hint.empty()) {
+      auto* shortcut_pill =
+          AddChildView(std::make_unique<views::BoxLayoutView>());
+      shortcut_pill->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+      shortcut_pill->SetCrossAxisAlignment(
+          views::BoxLayout::CrossAxisAlignment::kCenter);
+      shortcut_pill->SetInsideBorderInsets(gfx::Insets::VH(2, 6));
+      shortcut_pill->SetBackground(boring_ui::CreateTonalChipBackground(
+          owner_widget_.get(), 6.0f, 0x22));
+      shortcut_pill->SetCanProcessEventsWithinSubtree(false);
+
+      auto* shortcut_label = shortcut_pill->AddChildView(
+          std::make_unique<views::Label>(
+              base::UTF8ToUTF16(item.shortcut_hint)));
+      shortcut_label->SetEnabledColor(kColorBoringShelfHeading);
+      shortcut_label->SetCanProcessEventsWithinSubtree(false);
+      SetLabelFont(shortcut_label, 11, gfx::Font::Weight::MEDIUM);
+    }
+
+    views::InstallRoundRectHighlightPathGenerator(
+        this, gfx::Insets(), boring_ui::kPopupRowRadius);
+    if (views::FocusRing* ring = views::FocusRing::Get(this)) {
+      ring->SetOutsetFocusRingDisabled(true);
+      ring->SetHaloInset(1);
+    }
+
+    GetViewAccessibility().SetRole(ax::mojom::Role::kListBoxOption);
+    GetViewAccessibility().SetIsSelected(selected_);
+    GetViewAccessibility().SetPosInSet(static_cast<int>(row_index + 1));
+    GetViewAccessibility().SetSetSize(static_cast<int>(total_rows));
+    GetViewAccessibility().SetName(BuildAccessibleRowName(item));
+    SetTooltipText(base::UTF8ToUTF16(item.title));
+
+    UpdateLook();
+  }
+
+  PaletteRowButton(const PaletteRowButton&) = delete;
+  PaletteRowButton& operator=(const PaletteRowButton&) = delete;
+  ~PaletteRowButton() override = default;
+
+  void SetSelected(bool selected) {
+    if (selected_ == selected) {
+      return;
+    }
+    selected_ = selected;
+    GetViewAccessibility().SetIsSelected(selected_);
+    UpdateLook();
+  }
+
+  void StateChanged(ButtonState old_state) override {
+    views::Button::StateChanged(old_state);
+    UpdateLook();
+  }
+
+  void OnThemeChanged() override {
+    views::Button::OnThemeChanged();
+    UpdateLook();
+  }
+
+ private:
+  void UpdateLook() {
+    if (title_label_) {
+      SetLabelFont(title_label_, 13,
+                   selected_ ? gfx::Font::Weight::SEMIBOLD
+                             : gfx::Font::Weight::MEDIUM);
+    }
+    const ButtonState state = GetState();
+    const bool hot = state == STATE_HOVERED || state == STATE_PRESSED;
+    if (selected_) {
+      SetBackground(views::CreateRoundedRectBackground(
+          kColorBoringShelfRowHover, boring_ui::kPopupRowRadius));
+      const ui::NativeTheme* native_theme =
+          ui::NativeTheme::GetInstanceForNativeUi();
+      const bool high_contrast =
+          native_theme && native_theme->preferred_contrast() ==
+                              ui::NativeTheme::PreferredContrast::kMore;
+      SetBorder(views::CreateRoundedRectBorder(
+          1, boring_ui::kPopupRowRadius,
+          high_contrast ? kColorBoringEdge : kColorBoringShelfTileRing));
+    } else if (hot) {
+      SetBackground(views::CreateRoundedRectBackground(
+          kColorBoringShelfRowHover, boring_ui::kPopupRowRadius));
+      SetBorder(views::CreateEmptyBorder(gfx::Insets(1)));
+    } else {
+      SetBackground(nullptr);
+      SetBorder(views::CreateEmptyBorder(gfx::Insets(1)));
+    }
+  }
+
+  base::WeakPtr<views::Widget> owner_widget_;
+  raw_ptr<views::Label> title_label_ = nullptr;
+  bool selected_ = false;
+};
+
+BEGIN_METADATA(PaletteRowButton)
+END_METADATA
+
+}  // namespace
+
+BoringCommandPalettePopup::BoringCommandPalettePopup(
+    views::View* anchor,
+    BrowserWindowInterface* browser,
+    base::OnceClosure closed,
+    ActionDelegate* action_delegate,
+    std::optional<cp::CommandPaletteModel> initial_model)
+    : browser_(browser),
+      action_delegate_(action_delegate),
+      owner_widget_(anchor && anchor->GetWidget()
+                        ? anchor->GetWidget()->GetWeakPtr()
+                        : nullptr),
+      closed_(std::move(closed)) {
+  if (initial_model.has_value()) {
+    model_ = std::move(*initial_model);
+  } else {
+    PopulateModelFromBrowser();
+  }
+
+  delegate_ = std::make_unique<views::BubbleDialogDelegate>(
+      anchor, views::BubbleBorder::NONE);
+  delegate_->SetAccessibleTitle(u"Quick Command Palette");
+  delegate_->SetShowTitle(false);
+  delegate_->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
+  // Up/Down/Enter/Escape are handled directly inside HandleKeyEvent so focus
+  // stays inside the search Textfield while navigating results.
+  delegate_->SetEnableArrowKeyTraversal(false);
+  delegate_->set_margins(gfx::Insets());
+  delegate_->set_corner_radius(boring_ui::kPopupCornerRadius);
+  delegate_->set_fixed_width(kPopupWidth);
+  delegate_->set_close_on_deactivate(true);
+  delegate_->set_adjust_if_offscreen(true);
+
+  auto contents = std::make_unique<views::View>();
+  contents->SetBackground(boring_ui::CreateSatinPopupBackground(
+      owner_widget_.get(), ui::kColorBubbleBackground));
+  auto* layout = contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
+      views::BoxLayout::Orientation::kVertical, gfx::Insets(kPopupMargin), 8));
+  layout->set_cross_axis_alignment(
+      views::BoxLayout::CrossAxisAlignment::kStretch);
+  contents_ = contents.get();
+
+  // Search header card: search icon, optional prefix scope pill, Textfield,
+  // and Esc hint badge.
+  auto* search_bar =
+      contents_->AddChildView(std::make_unique<views::BoxLayoutView>());
+  search_bar->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  search_bar->SetCrossAxisAlignment(
+      views::BoxLayout::CrossAxisAlignment::kCenter);
+  search_bar->SetBetweenChildSpacing(8);
+  search_bar->SetInsideBorderInsets(gfx::Insets::VH(6, 10));
+  search_bar->SetBackground(boring_ui::CreateTonalChipBackground(
+      owner_widget_.get(), static_cast<float>(boring_ui::kPopupCardRadius)));
+
+  auto* search_icon =
+      search_bar->AddChildView(std::make_unique<views::ImageView>());
+  search_icon->SetImage(ui::ImageModel::FromVectorIcon(
+      kBoringFindIcon, kColorBoringShelfHeading, kSearchIconSize));
+  search_icon->SetCanProcessEventsWithinSubtree(false);
+
+  scope_pill_container_ =
+      search_bar->AddChildView(std::make_unique<views::BoxLayoutView>());
+  auto* scope_box =
+      static_cast<views::BoxLayoutView*>(scope_pill_container_.get());
+  scope_box->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  scope_box->SetCrossAxisAlignment(
+      views::BoxLayout::CrossAxisAlignment::kCenter);
+  scope_box->SetInsideBorderInsets(gfx::Insets::VH(2, 7));
+  scope_box->SetBackground(
+      boring_ui::CreateTonalChipBackground(owner_widget_.get(), -1.0f, 0x28));
+  scope_pill_label_ =
+      scope_box->AddChildView(std::make_unique<views::Label>(u""));
+  scope_pill_label_->SetEnabledColor(kColorBoringShelfText);
+  SetLabelFont(scope_pill_label_, 11, gfx::Font::Weight::SEMIBOLD);
+  scope_pill_container_->SetVisible(false);
+
+  search_field_ =
+      search_bar->AddChildView(std::make_unique<views::Textfield>());
+  search_field_->SetPlaceholderText(
+      u"Search tabs, bookmarks, workspaces, or type > for actions");
+  search_field_->SetBackgroundColor(std::nullopt);
+  search_field_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(3, 2)));
+  const gfx::FontList tf_base = search_field_->GetFontList();
+  search_field_->SetFontList(
+      tf_base.DeriveWithSizeDelta(14 - tf_base.GetFontSize()));
+  search_field_->SetController(this);
+  search_field_->GetViewAccessibility().SetName(u"Command palette search");
+  search_bar->SetFlexForView(search_field_, 1);
+
+  auto* esc_pill =
+      search_bar->AddChildView(std::make_unique<views::BoxLayoutView>());
+  esc_pill->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  esc_pill->SetCrossAxisAlignment(
+      views::BoxLayout::CrossAxisAlignment::kCenter);
+  esc_pill->SetInsideBorderInsets(gfx::Insets::VH(2, 6));
+  esc_pill->SetBackground(
+      boring_ui::CreateTonalChipBackground(owner_widget_.get(), 6.0f, 0x20));
+  auto* esc_label = esc_pill->AddChildView(std::make_unique<views::Label>(
+      u"Esc"));
+  esc_label->SetEnabledColor(kColorBoringShelfHeading);
+  SetLabelFont(esc_label, 11, gfx::Font::Weight::MEDIUM);
+
+  // Live ranked results ScrollView.
+  scroll_view_ =
+      contents_->AddChildView(std::make_unique<views::ScrollView>());
+  scroll_view_->ClipHeightTo(0, kMaxResultsHeight);
+  scroll_view_->SetBackgroundColor(std::nullopt);
+  scroll_view_->SetDrawOverflowIndicator(false);
+
+  auto list_container = std::make_unique<views::BoxLayoutView>();
+  list_container->SetOrientation(views::BoxLayout::Orientation::kVertical);
+  list_container->SetCrossAxisAlignment(
+      views::BoxLayout::CrossAxisAlignment::kStretch);
+  list_container->SetBetweenChildSpacing(3);
+  list_container->GetViewAccessibility().SetRole(ax::mojom::Role::kListBox);
+  list_container->GetViewAccessibility().SetName(u"Command palette results");
+  results_container_ = scroll_view_->SetContents(std::move(list_container));
+
+  // Subtle footer status & prefix hint strip.
+  auto* separator =
+      contents_->AddChildView(std::make_unique<views::Separator>());
+  separator->SetColorId(kColorBoringShelfEdge);
+
+  status_label_ =
+      contents_->AddChildView(std::make_unique<views::Label>(u""));
+  status_label_->SetEnabledColor(kColorBoringShelfHeading);
+  status_label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  status_label_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(1, 4)));
+  SetLabelFont(status_label_, 11, gfx::Font::Weight::NORMAL);
+
+  delegate_->SetInitiallyFocusedView(search_field_);
+  delegate_->SetContentsView(std::move(contents));
+
+  UpdateResults("");
+}
+
+BoringCommandPalettePopup::~BoringCommandPalettePopup() {
+  weak_factory_.InvalidateWeakPtrs();
+  closed_.Reset();
+  action_delegate_ = nullptr;
+  if (search_field_) {
+    search_field_->SetController(nullptr);
+    search_field_ = nullptr;
+  }
+  DetachChildReferences();
+  widget_.reset();
+  delegate_.reset();
+  owner_widget_.reset();
+}
+
+void BoringCommandPalettePopup::Show(std::string_view initial_query) {
+  if (!initial_query.empty()) {
+    SetQuery(initial_query);
+  }
+  if (widget_) {
+    if (!widget_->IsClosed()) {
+      widget_->Show();
+      if (search_field_) {
+        search_field_->RequestFocus();
+      }
+    }
+    return;
+  }
+  if (!delegate_) {
+    return;
+  }
+  widget_ = views::BubbleDialogDelegate::CreateBubble(
+      delegate_.get(),
+      base::BindOnce(&BoringCommandPalettePopup::OnCloseRequested,
+                     weak_factory_.GetWeakPtr()));
+  widget_->Show();
+  if (search_field_) {
+    search_field_->RequestFocus();
+  }
+}
+
+void BoringCommandPalettePopup::Close() {
+  if (widget_ && !widget_->IsClosed()) {
+    widget_->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
+  }
+}
+
+bool BoringCommandPalettePopup::IsShowing() const {
+  return widget_ && !widget_->IsClosed() && widget_->IsVisible();
+}
+
+void BoringCommandPalettePopup::SetQuery(std::string_view query) {
+  if (search_field_) {
+    search_field_->SetText(base::UTF8ToUTF16(query));
+    search_field_->SetSelectedRange(
+        gfx::Range(search_field_->GetText().size()));
+  }
+  UpdateResults(query);
+}
+
+void BoringCommandPalettePopup::RefreshModel(cp::CommandPaletteModel model) {
+  model_ = std::move(model);
+  const std::string query =
+      search_field_ ? base::UTF16ToUTF8(search_field_->GetText()) : "";
+  UpdateResults(query);
+}
+
+void BoringCommandPalettePopup::ClearActionDelegate() {
+  action_delegate_ = nullptr;
+}
+
+void BoringCommandPalettePopup::ContentsChanged(
+    views::Textfield* /*sender*/,
+    const std::u16string& new_contents) {
+  UpdateResults(base::UTF16ToUTF8(new_contents));
+}
+
+bool BoringCommandPalettePopup::HandleKeyEvent(views::Textfield* /*sender*/,
+                                               const ui::KeyEvent& key_event) {
+  if (key_event.type() != ui::EventType::kKeyPressed) {
+    return false;
+  }
+  switch (key_event.key_code()) {
+    case ui::VKEY_DOWN:
+      MoveSelectionBy(1, /*wrap=*/true);
+      return true;
+    case ui::VKEY_UP:
+      MoveSelectionBy(-1, /*wrap=*/true);
+      return true;
+    case ui::VKEY_NEXT:
+      MoveSelectionBy(kPageJumpStep, /*wrap=*/false);
+      return true;
+    case ui::VKEY_PRIOR:
+      MoveSelectionBy(-kPageJumpStep, /*wrap=*/false);
+      return true;
+    case ui::VKEY_TAB:
+      MoveSelectionBy(key_event.IsShiftDown() ? -1 : 1, /*wrap=*/true);
+      return true;
+    case ui::VKEY_RETURN:
+      ActivateSelectedResult();
+      return true;
+    case ui::VKEY_ESCAPE:
+      Close();
+      return true;
+    default:
+      return false;
+  }
+}
+
+void BoringCommandPalettePopup::PopulateModelFromBrowser() {
+  model_.Clear();
+  model_.AddBuiltInActions();
+
+  if (!browser_) {
+    return;
+  }
+
+  const int64_t now_ms = NowEpochMs();
+  bool has_active_tab = false;
+
+  // 1. Open tabs (sanitized title + display host only; never credentialed URL).
+  if (TabStripModel* strip = browser_->GetTabStripModel()) {
+    const int active_index = strip->active_index();
+    has_active_tab = active_index >= 0 && active_index < strip->count();
+    for (int i = 0; i < strip->count(); ++i) {
+      tabs::TabInterface* tab = strip->GetTabAtIndex(i);
+      const cp::TabId tid = TabIdFromInterface(tab);
+      if (!tab || tid == cp::kInvalidTabId) {
+        continue;
+      }
+      cp::OpenTabInput input;
+      input.tab_id = tid;
+      input.title = base::UTF16ToUTF8(tab->GetTitle());
+      input.url_or_host = tab->GetURL().spec();
+      input.is_active = (i == active_index);
+      if (content::WebContents* wc = tab->GetContents()) {
+        input.is_audible = wc->IsCurrentlyAudible();
+        input.is_muted = wc->IsAudioMuted();
+        const base::TimeTicks active_time = wc->GetLastActiveTimeTicks();
+        if (!active_time.is_null()) {
+          const int64_t age_ms =
+              std::max<int64_t>(0, (base::TimeTicks::Now() - active_time)
+                                       .InMilliseconds());
+          input.last_used_ms = std::max<int64_t>(1, now_ms - age_ms);
+        }
+      }
+      if (input.last_used_ms == 0) {
+        input.last_used_ms = input.is_active ? now_ms : 1;
+      }
+      model_.AddOpenTab(input);
+    }
+  }
+
+  Profile* profile = browser_->GetProfile();
+  if (!profile) {
+    return;
+  }
+
+  // 2. Earlier tabs (regular profiles only).
+  if (boring::earlier::EarlierTabsService* earlier =
+          boring::earlier::EarlierTabsService::Get(profile)) {
+    for (const boring::earlier::EarlierEntry& entry : earlier->entries()) {
+      cp::EarlierTabInput input;
+      input.earlier_id = entry.id;
+      input.title = base::UTF16ToUTF8(entry.title);
+      input.url_or_host = entry.url.spec();
+      if (!entry.last_used.is_null()) {
+        input.last_used_ms = entry.last_used.InMillisecondsSinceUnixEpoch();
+      }
+      model_.AddEarlierTab(input);
+    }
+  }
+
+  // 3. Workspaces (Switch to <Name> + Move tab to <Name>).
+  if (boring::workspaces::WorkspaceController* ws_ctrl =
+          boring::workspaces::WorkspaceController::GetForProfile(profile)) {
+    for (const boring::workspaces::WorkspacePillSummary& summary :
+         ws_ctrl->GetWorkspaceSummaries()) {
+      cp::WorkspaceInput input;
+      input.workspace_id = summary.id;
+      input.name = summary.name;
+      input.tab_count = summary.tab_count;
+      input.display_index = summary.display_index;
+      input.is_active = summary.is_active;
+      input.has_movable_tab = has_active_tab;
+      model_.AddWorkspace(input);
+    }
+  }
+
+  // 4. Cookie Containers (Open in <Name> + Clear <Name> cookies).
+  for (const boring::containers::ContainerPreset& preset :
+       boring::containers::DefaultContainerPresets()) {
+    cp::ContainerInput input;
+    input.container_id = preset.id;
+    input.name = preset.name;
+    input.is_default = preset.is_default;
+    model_.AddContainer(input);
+  }
+
+  // 5. Bookmarks (bounded traversal, display host only).
+  if (bookmarks::BookmarkModel* bm =
+          BookmarkModelFactory::GetForBrowserContextIfExists(profile);
+      bm && bm->loaded()) {
+    size_t added = 0;
+    CollectBookmarksFromNode(bm->bookmark_bar_node(), "Bookmarks bar", &model_,
+                             &added);
+    CollectBookmarksFromNode(bm->other_node(), "Other bookmarks", &model_,
+                             &added);
+    CollectBookmarksFromNode(bm->mobile_node(), "Mobile bookmarks", &model_,
+                             &added);
+  }
+}
+
+void BoringCommandPalettePopup::UpdateResults(std::string_view raw_query) {
+  cp::SearchOptions options;
+  options.max_results = cp::kDefaultResultLimit;
+  options.now_ms = NowEpochMs();
+
+  cp::SearchResponse response = model_.Search(raw_query, options);
+  last_parsed_query_ = std::move(response.parsed_query);
+  current_results_ = std::move(response.results);
+  selected_index_ = 0;
+
+  if (scope_pill_container_ && scope_pill_label_) {
+    const bool scoped = last_parsed_query_.scope != cp::FilterScope::kAll;
+    scope_pill_container_->SetVisible(scoped);
+    if (scoped) {
+      scope_pill_label_->SetText(
+          base::UTF8ToUTF16(cp::FilterScopeLabel(last_parsed_query_.scope)));
+    }
+  }
+
+  if (status_label_) {
+    cp::SearchResponse summary_view;
+    summary_view.parsed_query = last_parsed_query_;
+    summary_view.results = current_results_;
+    summary_view.total_matches = response.total_matches;
+    summary_view.total_indexed = response.total_indexed;
+    status_label_->SetText(FormatStatusText(summary_view));
+  }
+
+  RebuildResultsList();
+}
+
+void BoringCommandPalettePopup::RebuildResultsList() {
+  if (!results_container_) {
+    return;
+  }
+
+  // Clear row button raw_ptr references BEFORE destroying child views so no
+  // MiraclePtr / raw_ptr ever dangles during RemoveAllChildViews().
+  row_buttons_.clear();
+  results_container_->RemoveAllChildViews();
+
+  if (current_results_.empty()) {
+    auto* empty_label = results_container_->AddChildView(
+        std::make_unique<views::Label>(
+            u"No matching commands, tabs, or bookmarks."));
+    empty_label->SetEnabledColor(kColorBoringShelfHeading);
+    empty_label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    empty_label->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(14, 10)));
+    SetLabelFont(empty_label, 13, gfx::Font::Weight::NORMAL);
+  } else {
+    row_buttons_.reserve(current_results_.size());
+    for (size_t i = 0; i < current_results_.size(); ++i) {
+      auto* row = results_container_->AddChildView(
+          std::make_unique<PaletteRowButton>(
+              base::BindRepeating(&BoringCommandPalettePopup::ActivateResultAt,
+                                  weak_factory_.GetWeakPtr(), i),
+              current_results_[i].item, i, current_results_.size(),
+              i == selected_index_, owner_widget_));
+      row_buttons_.push_back(row);
+    }
+  }
+
+  if (contents_) {
+    contents_->InvalidateLayout();
+  }
+  if (widget_ && !widget_->IsClosed()) {
+    delegate_->SizeToContents();
+  }
+}
+
+void BoringCommandPalettePopup::MoveSelectionBy(int delta, bool wrap) {
+  if (current_results_.empty() || delta == 0) {
+    return;
+  }
+  const int count = static_cast<int>(current_results_.size());
+  int next = static_cast<int>(selected_index_) + delta;
+  if (wrap) {
+    next = ((next % count) + count) % count;
+  } else {
+    next = std::clamp(next, 0, count - 1);
+  }
+  selected_index_ = static_cast<size_t>(next);
+  ApplyRowSelectionStates();
+}
+
+void BoringCommandPalettePopup::ApplyRowSelectionStates() {
+  for (size_t i = 0; i < row_buttons_.size(); ++i) {
+    if (!row_buttons_[i]) {
+      continue;
+    }
+    auto* row = static_cast<PaletteRowButton*>(row_buttons_[i].get());
+    const bool is_selected = (i == selected_index_);
+    row->SetSelected(is_selected);
+    if (is_selected) {
+      row->ScrollViewToVisible();
+    }
+  }
+}
+
+void BoringCommandPalettePopup::ActivateSelectedResult() {
+  if (selected_index_ >= current_results_.size()) {
+    return;
+  }
+  ActivateResultAt(selected_index_);
+}
+
+void BoringCommandPalettePopup::ActivateResultAt(size_t index) {
+  if (index >= current_results_.size()) {
+    return;
+  }
+
+  // Copy item payload by value and guard `this` with WeakPtr before invoking
+  // ActionDelegate or browser commands, because handlers may synchronously
+  // close or destroy this popup.
+  const cp::PaletteItem chosen = current_results_[index].item;
+  model_.RecordActivation(chosen.id, NowEpochMs());
+
+  base::WeakPtr<BoringCommandPalettePopup> self = weak_factory_.GetWeakPtr();
+  if (ActionDelegate* delegate = action_delegate_.get()) {
+    switch (chosen.kind) {
+      case cp::ItemKind::kOpenTab:
+        delegate->OnActivateOpenTab(chosen.tab_id);
+        break;
+      case cp::ItemKind::kEarlierTab:
+        delegate->OnReopenEarlierTab(chosen.target_id);
+        break;
+      case cp::ItemKind::kBookmark:
+        delegate->OnOpenBookmark(chosen.target_id);
+        break;
+      case cp::ItemKind::kWorkspaceSwitch:
+        delegate->OnSwitchWorkspace(chosen.target_id);
+        break;
+      case cp::ItemKind::kWorkspaceMoveTab:
+        delegate->OnMoveCurrentTabToWorkspace(chosen.target_id);
+        break;
+      case cp::ItemKind::kContainerOpen:
+        delegate->OnOpenInContainer(chosen.target_id);
+        break;
+      case cp::ItemKind::kContainerClearCookies:
+        delegate->OnClearContainerCookies(chosen.target_id);
+        break;
+      case cp::ItemKind::kQuickAction:
+        delegate->OnExecuteBuiltinAction(chosen.action_id);
+        break;
+    }
+  } else {
+    DispatchFallbackAction(chosen);
+  }
+
+  if (self) {
+    self->Close();
+  }
+}
+
+void BoringCommandPalettePopup::DispatchFallbackAction(
+    const cp::PaletteItem& item) {
+  if (!browser_) {
+    return;
+  }
+  base::WeakPtr<BoringCommandPalettePopup> self = weak_factory_.GetWeakPtr();
+
+  switch (item.kind) {
+    case cp::ItemKind::kOpenTab:
+      if (TabStripModel* strip = browser_->GetTabStripModel()) {
+        for (int i = 0; i < strip->count(); ++i) {
+          if (TabIdFromInterface(strip->GetTabAtIndex(i)) == item.tab_id) {
+            strip->ActivateTabAt(
+                i, TabStripUserGestureDetails(
+                       TabStripUserGestureDetails::GestureType::kOther));
+            if (self && self->browser_) {
+              if (ui::BaseWindow* window = self->browser_->GetWindow()) {
+                window->Activate();
+              }
+            }
+            return;
+          }
+        }
+      }
+      return;
+    case cp::ItemKind::kEarlierTab:
+      if (Profile* profile = browser_->GetProfile()) {
+        if (boring::earlier::EarlierTabsService* earlier =
+                boring::earlier::EarlierTabsService::Get(profile)) {
+          earlier->Reopen(item.target_id, browser_.get());
+        }
+      }
+      return;
+    case cp::ItemKind::kWorkspaceSwitch:
+      if (Profile* profile = browser_->GetProfile()) {
+        if (boring::workspaces::WorkspaceController* ws_ctrl =
+                boring::workspaces::WorkspaceController::GetForProfile(
+                    profile)) {
+          ws_ctrl->SwitchToWorkspace(item.target_id);
+        }
+      }
+      return;
+    case cp::ItemKind::kQuickAction:
+      switch (item.action_id) {
+        case cp::BuiltinActionId::kOpenProtectionSettings:
+          chrome::ExecuteCommand(browser_.get(), IDC_BORING_PROTECTION);
+          return;
+        case cp::BuiltinActionId::kForgetSession:
+          chrome::ExecuteCommand(browser_.get(), IDC_BORING_FORGET_SESSION);
+          return;
+        case cp::BuiltinActionId::kMuteAllMediaTabs:
+          if (Profile* profile = browser_->GetProfile()) {
+            if (boring::media::MediaHubController* media =
+                    boring::media::MediaHubController::GetForProfile(profile)) {
+              media->MuteAll();
+            }
+          }
+          if (self && self->browser_) {
+            if (TabStripModel* strip = self->browser_->GetTabStripModel()) {
+              for (int i = 0; i < strip->count(); ++i) {
+                if (tabs::TabInterface* tab = strip->GetTabAtIndex(i)) {
+                  if (content::WebContents* wc = tab->GetContents();
+                      wc && wc->IsCurrentlyAudible()) {
+                    wc->SetAudioMuted(true);
+                  }
+                }
+              }
+            }
+          }
+          return;
+        case cp::BuiltinActionId::kCaptureScreenshotRegion:
+        case cp::BuiltinActionId::kCaptureScreenshotFullPage:
+        case cp::BuiltinActionId::kTranslatePage:
+        case cp::BuiltinActionId::kToggleReaderMode:
+        case cp::BuiltinActionId::kSyncEncryptedFolderNow:
+        case cp::BuiltinActionId::kToggleSideTabs:
+        case cp::BuiltinActionId::kToggleSplitView:
+        case cp::BuiltinActionId::kNone:
+          return;
+      }
+      return;
+    case cp::ItemKind::kBookmark:
+    case cp::ItemKind::kWorkspaceMoveTab:
+    case cp::ItemKind::kContainerOpen:
+    case cp::ItemKind::kContainerClearCookies:
+      return;
+  }
+}
+
+void BoringCommandPalettePopup::DetachChildReferences() {
+  row_buttons_.clear();
+  results_container_ = nullptr;
+  scroll_view_ = nullptr;
+  status_label_ = nullptr;
+  scope_pill_label_ = nullptr;
+  scope_pill_container_ = nullptr;
+  contents_ = nullptr;
+}
+
+void BoringCommandPalettePopup::OnCloseRequested(
+    views::Widget::ClosedReason /*reason*/) {
+  if (closed_) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(closed_));
+  }
+}
