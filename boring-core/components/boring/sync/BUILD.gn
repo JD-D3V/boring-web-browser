@@ -1,0 +1,39 @@
+# Copyright 2026 boring. BSD style license.
+
+# Pure C++20 self-hosted sync URL/token validator, healthz parser, and bounded
+# protobuf wire codec for sync-server (/healthz and /v1/command/).
+source_set("sync_config") {
+  sources = [
+    "self_host_sync_config.cc",
+    "self_host_sync_config.h",
+  ]
+}
+
+# Opt-in self-hosted sync server client storing bearer tokens via Windows DPAPI
+# (CryptProtectData) and bridging BSYNC01 encrypted vaults over /v1/command/.
+# Zero unsolicited requests; disabled in private windows.
+static_library("sync") {
+  sources = [
+    "self_host_sync_client.cc",
+    "self_host_sync_client.h",
+  ]
+  public_deps = [ ":sync_config" ]
+  deps = [
+    "//base",
+    "//components/boring/core",
+    "//components/boring/folder_copy",
+    "//components/prefs",
+    "//components/user_prefs",
+    "//content/public/browser",
+    "//net",
+    "//net/traffic_annotation",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+    "//third_party/boringssl",
+    "//url",
+  ]
+
+  if (is_win) {
+    libs = [ "crypt32.lib" ]
+  }
+}

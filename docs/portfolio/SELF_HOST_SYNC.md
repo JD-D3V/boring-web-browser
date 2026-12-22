@@ -6,8 +6,43 @@ database, no external accounts, and no paid hosting: one static binary and a
 local directory are enough to run it on any small VPS or home server.
 
 Status note: stock Boring Browser does not phone home to any hosted sync
-service. `sync-server/` is an optional, self-hosted server you can point a
-Chromium-compatible sync client at via `--sync-url`.
+service, and Chromium 159's upstream Google `SyncService` stays disabled
+(`BuildSyncService()` returns `nullptr`, so passing `--sync-url` does not
+resurrect Google Sync). Instead, Boring Browser includes an optional, off-by-default
+**Self-hosted sync** panel in **Settings -> Profile** (`chrome://settings/people`)
+that encrypts your bookmarks, settings, and site rules locally with `BSYNC01`
+(`folder_sync_crypto`) and talks directly to your own `sync-server/` instance
+only when you click **Test connection**, **Push encrypted vault**, or
+**Pull encrypted vault**.
+
+## Connecting Boring Browser (Settings -> Profile)
+
+1. Start `sync-server/` using Docker Compose or the bare-metal binary below.
+2. Generate a high-entropy bearer token of at least 16 characters (32 random
+   bytes encoded as hex or base64url is recommended).
+3. Open **Settings -> Profile** (`chrome://settings/people`) in a normal
+   (non-private) Boring Browser window and scroll to **Self-hosted sync**.
+4. Enter your server URL:
+   - Remote servers require `https://` (for example `https://sync.example.com`).
+   - Local testing allows `http://127.0.0.1` or `http://[::1]` (loopback only).
+   - Userinfo (`user@host`), query strings, fragments, control characters, and
+     Google endpoints (`*.google.com`, `*.googleapis.com`) are rejected.
+5. Paste your bearer token and click **Save settings**.
+   - On Windows, the bearer token is encrypted locally with Windows DPAPI
+     (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`) and stored in
+     `<Profile>/boring-sync-token.bin`.
+   - The raw token is never written to `Preferences`, never logged, and never
+     echoed back to Settings UI JavaScript; temporary memory buffers are
+     cleansed with `OPENSSL_cleanse`.
+   - Self-hosted sync is disabled in private / Incognito windows.
+6. Click **Test connection** to run an explicit `GET <server>/healthz` probe
+   (no cookies, no referrer, no redirects, no cache) and confirm `200 OK`
+   `{"status":"ok"}`.
+7. Enter your vault passphrase and click **Push encrypted vault** (encrypts
+   local bookmarks, settings, and site rules into a `BSYNC01` blob and uploads
+   it via `POST <server>/v1/command/` with `Authorization: Bearer <token>`) or
+   **Pull encrypted vault** (fetches and decrypts the latest remote `BSYNC01`
+   blob into your profile). No background or unsolicited sync requests are made.
 
 ## How it works
 
@@ -17,8 +52,9 @@ Chromium-compatible sync client at via `--sync-url`.
 - The server hashes the token with SHA-256 and uses the 64-character hex digest
   as the chain identifier and file name (`<digest>.json`). The raw token is
   never written to disk or exposed in metrics.
-- Payloads inside `EntitySpecifics` are treated as opaque bytes encrypted by
-  the client before upload.
+- Payloads inside `EntitySpecifics.encrypted` (`key_name: "BSYNC01"`) are
+  treated as opaque bytes encrypted on the client with your vault passphrase
+  before upload.
 - Every chain is saved atomically: the server writes a `.tmp` file with mode
   `0600`, calls `fsync`, closes it, and renames it into place.
 
@@ -89,11 +125,9 @@ Or serve other machines directly with TLS:
   --tls-key /etc/letsencrypt/live/sync.example.com/privkey.pem
 ```
 
-Point a browser at your server:
-
-```sh
-chrome.exe --sync-url=https://sync.example.com/v1
-```
+Then configure `https://sync.example.com` (or `http://127.0.0.1:8295` for local
+loopback testing) in Boring Browser under **Settings -> Profile -> Self-hosted
+sync**.
 
 ## TLS and reverse-proxy rules
 
@@ -231,7 +265,13 @@ stop the server and delete its `<sha256>.json` file.
 
 - **Network eavesdropping on bearer tokens**: direct TLS 1.2+ or mandatory
   reverse-proxy termination; non-loopback cleartext fails closed unless
-  `--insecure` is explicitly passed.
+  `--insecure` is explicitly passed. Boring Browser enforces `https://` for
+  all non-loopback URLs, sends `CredentialsMode::kOmit`, `NO_REFERRER`,
+  `LOAD_DISABLE_CACHE`, and `RedirectMode::kError`.
+- **Plaintext bearer token exposure on disk**: Boring Browser stores the bearer
+  token encrypted with Windows DPAPI (`<Profile>/boring-sync-token.bin`), never
+  writes it to `Preferences`, never echoes it back to Settings UI JavaScript,
+  and scrubs temporary memory buffers with `OPENSSL_cleanse`.
 - **Cross-chain leakage**: every distinct bearer token hashes with SHA-256 to
   its own isolated chain; missing or short (<16 char) tokens and query-string
   tokens are rejected with `401`.
@@ -253,15 +293,15 @@ stop the server and delete its `<sha256>.json` file.
   for a chain. Generate high-entropy tokens (at least 32 random bytes encoded as
   hex or base64url) and guard them like passwords. Anyone who obtains a token
   can read, overwrite, or clear that chain.
-- **Unencrypted sync metadata**: Chromium encrypts `EntitySpecifics` when a
-  sync passphrase or custom encryption is configured, but outer protocol fields
-  such as item IDs, parent IDs, names sent outside specifics, data type IDs,
-  counts, payload sizes, creation/modification timestamps, and request timing
-  are visible to the server and stored in `<sha256>.json`. Protect the host
-  and encrypt backups at rest.
-- **Unauthenticated client-side plaintext**: if a client sends unencrypted
-  specifics, the server cannot tell and will store them as received.
-  End-to-end confidentiality depends entirely on the client encrypting before
+- **Unencrypted sync metadata**: Boring Browser encrypts the vault payload
+  inside `EntitySpecifics.encrypted` (`BSYNC01`) with your passphrase before
+  upload, so the server cannot read bookmarks, settings, or site rules. Outer
+  protocol fields such as item IDs, data type IDs, version counters, payload
+  sizes, timestamps, and request timing remain visible to the server and are
+  stored in `<sha256>.json`. Protect the host and encrypt backups at rest.
+- **Unauthenticated client-side plaintext**: if a third-party client sends
+  unencrypted specifics, the server cannot tell and will store them as
+  received. End-to-end confidentiality depends on client-side encryption before
   upload.
 - **Open multi-tenant abuse and disk quotas**: any caller who invents a random
   16+ character bearer token can create a new chain file unless you restrict

@@ -11,6 +11,10 @@ static_library("importer") {
     "chromium_profile_rules.h",
     "chromium_profiles.cc",
     "chromium_profiles.h",
+    "extension_inventory.cc",
+    "extension_inventory.h",
+    "firefox_profile_discovery.cc",
+    "firefox_profile_discovery.h",
   ]
   public_deps = [ "//components/user_data_importer/common" ]
   deps = [ "//base" ]

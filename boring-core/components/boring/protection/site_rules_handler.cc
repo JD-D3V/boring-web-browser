@@ -11,6 +11,7 @@
 
 #include "base/functional/bind.h"
 #include "base/strings/string_split.h"
+#include "base/task/thread_pool.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/boring/accessibility/a11y_prefs.h"
@@ -21,8 +22,11 @@
 #include "components/boring/folder_copy/folder_picker.h"
 #include "components/boring/folder_copy/folder_sync_crypto.h"
 #include "components/boring/folder_copy/folder_sync_service.h"
+#include "components/boring/importer/extension_inventory.h"
 #include "components/boring/performance/never_sleep_sites.h"
 #include "components/boring/privacy/privacy_state.h"
+#include "components/boring/sync/self_host_sync_client.h"
+#include "components/boring/sync/self_host_sync_config.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_prefs/user_prefs.h"
@@ -72,6 +76,31 @@ constexpr char kAddLnaAllowlistMessage[] = "boringAddLnaAllowlist";
 constexpr char kRemoveLnaAllowlistMessage[] = "boringRemoveLnaAllowlist";
 constexpr char kPrivacyControlsChangedEvent[] =
     "boring-privacy-controls-changed";
+
+constexpr char kGetExtensionInventoryMessage[] = "boringGetExtensionInventory";
+
+constexpr char kSelfHostSyncGetStatusMessage[] = "boringSelfHostSyncGetStatus";
+constexpr char kSelfHostSyncSaveConfigMessage[] =
+    "boringSelfHostSyncSaveConfig";
+constexpr char kSelfHostSyncClearTokenMessage[] =
+    "boringSelfHostSyncClearToken";
+constexpr char kSelfHostSyncTestConnectionMessage[] =
+    "boringSelfHostSyncTestConnection";
+constexpr char kSelfHostSyncPushVaultMessage[] = "boringSelfHostSyncPushVault";
+constexpr char kSelfHostSyncPullVaultMessage[] = "boringSelfHostSyncPullVault";
+
+struct TokenSaveResult {
+  bool ok = false;
+  std::string error;
+};
+
+TokenSaveResult SaveTokenOnWorker(const base::FilePath& profile_dir,
+                                  sync::ScopedSyncSecret secret) {
+  TokenSaveResult res;
+  res.ok = sync::SaveBearerTokenDpapi(profile_dir, secret.value(), &res.error);
+  secret.Scrub();
+  return res;
+}
 
 base::ListValue ReadNormalizedAllowlist(const PrefService* prefs,
                                         const char* pref_name,
@@ -376,6 +405,70 @@ base::DictValue BuildPrivacyControlsDict(content::BrowserContext* context,
   return out;
 }
 
+base::DictValue BuildExtensionInventoryDict(
+    const std::vector<InstalledExtensionRecord>& records) {
+  base::DictValue out;
+  out.Set("readOnly", kExtensionMigrationReadOnly);
+  out.Set("autoInstallAllowed", kExtensionAutoInstallAllowed);
+  base::ListValue items;
+  for (const InstalledExtensionRecord& rec : records) {
+    base::DictValue entry;
+    entry.Set("id", rec.id);
+    entry.Set("name", rec.name);
+    entry.Set("browserName", rec.browser_name);
+    entry.Set("profileLabel", rec.profile_label);
+    entry.Set("fromFirefox", rec.from_firefox);
+    entry.Set("disposition", ExtensionDispositionToString(rec.disposition));
+    entry.Set("builtInNote", rec.built_in_note);
+    entry.Set("storeUrl", rec.store_url);
+    items.Append(std::move(entry));
+  }
+  out.Set("extensions", std::move(items));
+  return out;
+}
+
+base::DictValue BuildSelfHostSyncStatusDict(content::BrowserContext* context,
+                                            const PrefService* prefs,
+                                            bool has_token,
+                                            bool busy) {
+  base::DictValue out;
+  if (!context || context->IsOffTheRecord()) {
+    out.Set("available", false);
+    out.Set("enabled", false);
+    out.Set("url", std::string());
+    out.Set("hasToken", false);
+    out.Set("isLoopback", false);
+    out.Set("busy", false);
+    out.Set("lastStatus", "Not available in a private window.");
+    return out;
+  }
+
+  std::string url;
+  bool enabled = false;
+  std::string last_status;
+  if (prefs) {
+    if (prefs->FindPreference(prefs::kBoringSelfHostSyncUrl)) {
+      url = prefs->GetString(prefs::kBoringSelfHostSyncUrl);
+    }
+    if (prefs->FindPreference(prefs::kBoringSelfHostSyncEnabled)) {
+      enabled = prefs->GetBoolean(prefs::kBoringSelfHostSyncEnabled);
+    }
+    if (prefs->FindPreference(prefs::kBoringSelfHostSyncLastStatus)) {
+      last_status = prefs->GetString(prefs::kBoringSelfHostSyncLastStatus);
+    }
+  }
+  const sync::EndpointValidationResult url_check =
+      sync::ValidateSelfHostSyncUrl(url);
+  out.Set("available", true);
+  out.Set("enabled", enabled && url_check.valid && has_token);
+  out.Set("url", url);
+  out.Set("hasToken", has_token);
+  out.Set("isLoopback", url_check.valid && url_check.is_loopback);
+  out.Set("busy", busy);
+  out.Set("lastStatus", last_status);
+  return out;
+}
+
 folder_copy::FolderSyncService* EnsureFolderSyncService(
     content::BrowserContext* context) {
   if (!kEncryptedFolderSyncAvailable || !context ||
@@ -618,6 +711,34 @@ void SiteRulesHandler::RegisterMessages() {
       kRemoveLnaAllowlistMessage,
       base::BindRepeating(&SiteRulesHandler::HandleRemoveLnaAllowlist,
                           base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kGetExtensionInventoryMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleGetExtensionInventory,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSelfHostSyncGetStatusMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSelfHostSyncGetStatus,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSelfHostSyncSaveConfigMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSelfHostSyncSaveConfig,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSelfHostSyncClearTokenMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSelfHostSyncClearToken,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSelfHostSyncTestConnectionMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSelfHostSyncTestConnection,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSelfHostSyncPushVaultMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSelfHostSyncPushVault,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSelfHostSyncPullVaultMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSelfHostSyncPullVault,
+                          base::Unretained(this)));
 }
 
 void SiteRulesHandler::OnJavascriptAllowed() {
@@ -665,6 +786,9 @@ void SiteRulesHandler::OnJavascriptDisallowed() {
   privacy_registrar_.reset();
   sync_subscription_ = {};
   sync_folder_picker_.reset();
+  if (self_host_sync_client_) {
+    self_host_sync_client_->Cancel();
+  }
   weak_factory_.InvalidateWeakPtrs();
 }
 
@@ -719,6 +843,13 @@ PrefService* SiteRulesHandler::GetPrefs() {
 folder_copy::FolderSyncService* SiteRulesHandler::GetFolderSync() {
   return EnsureFolderSyncService(
       web_ui()->GetWebContents()->GetBrowserContext());
+}
+
+sync::SelfHostSyncClient* SiteRulesHandler::GetSelfHostSyncClient() {
+  if (!self_host_sync_client_) {
+    self_host_sync_client_ = std::make_unique<sync::SelfHostSyncClient>();
+  }
+  return self_host_sync_client_.get();
 }
 
 void SiteRulesHandler::EnsureSyncSubscription() {
@@ -1133,6 +1264,339 @@ void SiteRulesHandler::OnSyncActionDone(std::string callback_id,
     ResolveJavascriptCallback(base::Value(callback_id),
                               GetFolderSyncStatusDict());
   }
+}
+
+// [callback id]
+void SiteRulesHandler::HandleGetExtensionInventory(
+    const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&ScanInstalledBrowserExtensions),
+      base::BindOnce(&SiteRulesHandler::OnExtensionInventoryScanned,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+void SiteRulesHandler::OnExtensionInventoryScanned(
+    std::string callback_id,
+    std::vector<InstalledExtensionRecord> records) {
+  if (IsJavascriptAllowed()) {
+    ResolveJavascriptCallback(base::Value(callback_id),
+                              BuildExtensionInventoryDict(records));
+  }
+}
+
+// [callback id]
+void SiteRulesHandler::HandleSelfHostSyncGetStatus(
+    const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  if (!context || context->IsOffTheRecord()) {
+    ResolveJavascriptCallback(
+        args[0], BuildSelfHostSyncStatusDict(context, GetPrefs(),
+                                             /*has_token=*/false,
+                                             /*busy=*/false));
+    return;
+  }
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&sync::HasBearerTokenDpapi, context->GetPath()),
+      base::BindOnce(&SiteRulesHandler::OnSelfHostTokenChecked,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+void SiteRulesHandler::OnSelfHostTokenChecked(std::string callback_id,
+                                              bool has_token) {
+  self_host_has_token_ = has_token;
+  if (!IsJavascriptAllowed()) {
+    return;
+  }
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const bool busy =
+      self_host_sync_client_ && self_host_sync_client_->in_flight();
+  ResolveJavascriptCallback(
+      base::Value(callback_id),
+      BuildSelfHostSyncStatusDict(context, GetPrefs(), self_host_has_token_,
+                                  busy));
+}
+
+// [callback id, endpoint_url, bearer_token_or_empty, enabled]
+void SiteRulesHandler::HandleSelfHostSyncSaveConfig(
+    const base::ListValue& args) {
+  if (args.size() != 4 || !args[0].is_string() || !args[1].is_string() ||
+      !args[2].is_string() || !args[3].is_bool()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  PrefService* prefs = GetPrefs();
+  std::string token_copy = args[2].GetString();
+
+  auto reply_error = [&](std::string_view error_text) {
+    CleanseSecretBuffer(&token_copy);
+    base::DictValue reply;
+    reply.Set("ok", false);
+    reply.Set("error", error_text);
+    reply.Set("state", BuildSelfHostSyncStatusDict(
+                           context, prefs, self_host_has_token_,
+                           self_host_sync_client_ &&
+                               self_host_sync_client_->in_flight()));
+    ResolveJavascriptCallback(args[0], reply);
+  };
+
+  if (!context || context->IsOffTheRecord() || !prefs) {
+    reply_error("Self-hosted sync is not available in private windows.");
+    return;
+  }
+
+  const sync::EndpointValidationResult url_check =
+      sync::ValidateSelfHostSyncUrl(args[1].GetString());
+  if (!url_check.valid) {
+    reply_error(url_check.error);
+    return;
+  }
+
+  const bool enabled = args[3].GetBool();
+  if (!token_copy.empty()) {
+    const sync::TokenValidationResult token_check =
+        sync::ValidateBearerToken(token_copy);
+    if (!token_check.valid) {
+      reply_error(token_check.error);
+      return;
+    }
+    sync::ScopedSyncSecret secret(token_copy);
+    CleanseSecretBuffer(&token_copy);
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&SaveTokenOnWorker, context->GetPath(),
+                       std::move(secret)),
+        base::BindOnce(
+            [](base::WeakPtr<SiteRulesHandler> self, std::string cb_id,
+               std::string normalized_url, bool enable_flag,
+               TokenSaveResult save_res) {
+              if (!self) {
+                return;
+              }
+              self->OnSelfHostConfigSaved(
+                  std::move(cb_id), std::move(normalized_url), enable_flag,
+                  save_res.ok, std::move(save_res.error));
+            },
+            weak_factory_.GetWeakPtr(), args[0].GetString(),
+            url_check.normalized_base_url, enabled));
+    return;
+  }
+
+  CleanseSecretBuffer(&token_copy);
+  if (enabled && !self_host_has_token_) {
+    reply_error(
+        "Enter a bearer token (16+ characters) before enabling self-hosted "
+        "sync.");
+    return;
+  }
+  OnSelfHostConfigSaved(args[0].GetString(), url_check.normalized_base_url,
+                        enabled, self_host_has_token_, std::string());
+}
+
+void SiteRulesHandler::OnSelfHostConfigSaved(std::string callback_id,
+                                             std::string normalized_url,
+                                             bool enabled,
+                                             bool saved_token,
+                                             std::string save_error) {
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  PrefService* prefs = GetPrefs();
+  base::DictValue reply;
+  if (!save_error.empty()) {
+    reply.Set("ok", false);
+    reply.Set("error", save_error);
+  } else {
+    self_host_has_token_ = saved_token;
+    if (prefs) {
+      prefs->SetString(prefs::kBoringSelfHostSyncUrl, normalized_url);
+      prefs->SetBoolean(prefs::kBoringSelfHostSyncEnabled,
+                        enabled && self_host_has_token_);
+      prefs->SetString(
+          prefs::kBoringSelfHostSyncLastStatus,
+          enabled && self_host_has_token_
+              ? "Configuration saved. Click Test connection or Push / Pull."
+              : "Self-hosted sync saved (currently off).");
+    }
+    reply.Set("ok", true);
+    reply.Set("error", std::string());
+  }
+  reply.Set("state", BuildSelfHostSyncStatusDict(
+                         context, prefs, self_host_has_token_,
+                         self_host_sync_client_ &&
+                             self_host_sync_client_->in_flight()));
+  if (IsJavascriptAllowed()) {
+    ResolveJavascriptCallback(base::Value(callback_id), reply);
+  }
+}
+
+// [callback id]
+void SiteRulesHandler::HandleSelfHostSyncClearToken(
+    const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  if (!context || context->IsOffTheRecord()) {
+    base::DictValue reply;
+    reply.Set("ok", false);
+    reply.Set("error", "Not available in a private window.");
+    reply.Set("state", BuildSelfHostSyncStatusDict(context, GetPrefs(), false,
+                                                   false));
+    ResolveJavascriptCallback(args[0], reply);
+    return;
+  }
+  if (self_host_sync_client_) {
+    self_host_sync_client_->Cancel();
+  }
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&sync::ClearBearerTokenDpapi, context->GetPath()),
+      base::BindOnce(&SiteRulesHandler::OnSelfHostTokenCleared,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+void SiteRulesHandler::OnSelfHostTokenCleared(std::string callback_id,
+                                              bool cleared) {
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  PrefService* prefs = GetPrefs();
+  if (cleared) {
+    self_host_has_token_ = false;
+    if (prefs) {
+      prefs->SetBoolean(prefs::kBoringSelfHostSyncEnabled, false);
+      prefs->SetString(prefs::kBoringSelfHostSyncLastStatus,
+                       "Bearer token removed and self-hosted sync turned off.");
+    }
+  }
+  base::DictValue reply;
+  reply.Set("ok", cleared);
+  reply.Set("error",
+            cleared ? std::string()
+                    : std::string("Could not remove stored bearer token."));
+  reply.Set("state", BuildSelfHostSyncStatusDict(
+                         context, prefs, self_host_has_token_,
+                         self_host_sync_client_ &&
+                             self_host_sync_client_->in_flight()));
+  if (IsJavascriptAllowed()) {
+    ResolveJavascriptCallback(base::Value(callback_id), reply);
+  }
+}
+
+// [callback id, endpoint_url]
+void SiteRulesHandler::HandleSelfHostSyncTestConnection(
+    const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  GetSelfHostSyncClient()->TestConnection(
+      context, args[1].GetString(), /*explicit_user_click=*/true,
+      base::BindOnce(&SiteRulesHandler::OnSelfHostSyncActionDone,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+// [callback id, passphrase]
+void SiteRulesHandler::HandleSelfHostSyncPushVault(
+    const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  std::string secret = args[1].GetString();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  PrefService* prefs = GetPrefs();
+  if (!context || context->IsOffTheRecord() || !prefs || secret.empty() ||
+      secret.size() > folder_copy::kMaxPassphraseBytes) {
+    CleanseSecretBuffer(&secret);
+    sync::SelfHostSyncResult err;
+    err.message =
+        context && context->IsOffTheRecord()
+            ? "Self-hosted sync is not available in private windows."
+            : "Enter a vault passphrase before pushing.";
+    OnSelfHostSyncActionDone(args[0].GetString(), std::move(err));
+    return;
+  }
+  sync::ScopedSyncSecret scoped_passphrase(secret);
+  CleanseSecretBuffer(&secret);
+  const std::string endpoint = prefs->GetString(prefs::kBoringSelfHostSyncUrl);
+  GetSelfHostSyncClient()->PushEncryptedVault(
+      context, endpoint, std::move(scoped_passphrase),
+      /*explicit_user_click=*/true,
+      base::BindOnce(&SiteRulesHandler::OnSelfHostSyncActionDone,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+// [callback id, passphrase]
+void SiteRulesHandler::HandleSelfHostSyncPullVault(
+    const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  std::string secret = args[1].GetString();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  PrefService* prefs = GetPrefs();
+  if (!context || context->IsOffTheRecord() || !prefs || secret.empty() ||
+      secret.size() > folder_copy::kMaxPassphraseBytes) {
+    CleanseSecretBuffer(&secret);
+    sync::SelfHostSyncResult err;
+    err.message =
+        context && context->IsOffTheRecord()
+            ? "Self-hosted sync is not available in private windows."
+            : "Enter a vault passphrase before pulling.";
+    OnSelfHostSyncActionDone(args[0].GetString(), std::move(err));
+    return;
+  }
+  sync::ScopedSyncSecret scoped_passphrase(secret);
+  CleanseSecretBuffer(&secret);
+  const std::string endpoint = prefs->GetString(prefs::kBoringSelfHostSyncUrl);
+  GetSelfHostSyncClient()->PullEncryptedVault(
+      context, endpoint, std::move(scoped_passphrase),
+      /*explicit_user_click=*/true,
+      base::BindOnce(&SiteRulesHandler::OnSelfHostSyncActionDone,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+void SiteRulesHandler::OnSelfHostSyncActionDone(
+    std::string callback_id,
+    sync::SelfHostSyncResult result) {
+  if (!IsJavascriptAllowed()) {
+    return;
+  }
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  base::DictValue reply;
+  reply.Set("ok", result.ok);
+  reply.Set("httpStatus", result.http_status);
+  reply.Set("remoteVersion", static_cast<double>(result.remote_version));
+  reply.Set("bookmarksCount", static_cast<int>(result.bookmarks_count));
+  reply.Set("settingsCount", static_cast<int>(result.settings_count));
+  reply.Set("rulesCount", static_cast<int>(result.rules_count));
+  reply.Set("message", result.message);
+  reply.Set("state", BuildSelfHostSyncStatusDict(
+                         context, GetPrefs(), self_host_has_token_,
+                         self_host_sync_client_ &&
+                             self_host_sync_client_->in_flight()));
+  ResolveJavascriptCallback(base::Value(callback_id), reply);
 }
 
 }  // namespace boring

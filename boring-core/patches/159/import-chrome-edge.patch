@@ -1,0 +1,294 @@
+--- a/components/user_data_importer/common/importer_type.h
++++ b/components/user_data_importer/common/importer_type.h
+@@ -27,6 +27,9 @@
+   TYPE_BOOKMARKS_FILE = 5,  // Identifies a 'bookmarks.html' file.
+ #if BUILDFLAG(IS_WIN)
+   TYPE_EDGE = 6,
++  // boring: Google Chrome and today's Microsoft Edge, which keep their
++  // data the same way. See components/boring/importer.
++  TYPE_CHROMIUM = 7,
+ #endif
+ };
+ 
+--- a/chrome/common/importer/profile_import_process_param_traits_macros.h
++++ b/chrome/common/importer/profile_import_process_param_traits_macros.h
+@@ -23,7 +23,7 @@
+ #if BUILDFLAG(IS_WIN)
+ IPC_ENUM_TRAITS_MIN_MAX_VALUE(user_data_importer::ImporterType,
+                               user_data_importer::TYPE_UNKNOWN,
+-                              user_data_importer::TYPE_EDGE)
++                              user_data_importer::TYPE_CHROMIUM)
+ #else
+ IPC_ENUM_TRAITS_MIN_MAX_VALUE(user_data_importer::ImporterType,
+                               user_data_importer::TYPE_UNKNOWN,
+--- a/chrome/browser/importer/importer_uma.cc
++++ b/chrome/browser/importer/importer_uma.cc
+@@ -47,6 +47,9 @@
+     case user_data_importer::TYPE_EDGE:
+       metrics_type = IMPORTER_METRICS_EDGE;
+       break;
++    // boring: no bucket of its own. Metrics are never sent anyway.
++    case user_data_importer::TYPE_CHROMIUM:
++      break;
+ #endif
+     case user_data_importer::TYPE_FIREFOX:
+       metrics_type = IMPORTER_METRICS_FIREFOX3;
+--- a/chrome/common/importer/firefox_importer_utils_win.cc
++++ b/chrome/common/importer/firefox_importer_utils_win.cc
+@@ -30,42 +30,48 @@
+ int GetCurrentFirefoxMajorVersionFromRegistry() {
+-  TCHAR ver_buffer[128];
+-  DWORD ver_buffer_length = sizeof(ver_buffer);
++  TCHAR ver_buffer[128] = {};
+   int highest_version = 0;
+   // When installing Firefox with admin account, the product keys will be
+   // written under HKLM\Mozilla. Otherwise it the keys will be written under
+   // HKCU\Mozilla.
+   for (const HKEY registry_path : kFirefoxRegistryPaths) {
++    DWORD ver_buffer_length = sizeof(ver_buffer);
+     base::win::RegKey reg_key(registry_path, kFirefoxPath, KEY_READ);
+ 
+     LONG result = reg_key.ReadValue(kCurrentVersion, ver_buffer,
+                                     &ver_buffer_length, NULL);
+     if (result != ERROR_SUCCESS)
+       continue;
+     highest_version = std::max(highest_version, _wtoi(ver_buffer));
+   }
+   return highest_version;
+ }
+ 
+ base::FilePath GetFirefoxInstallPathFromRegistry() {
+   // Detects the path that Firefox is installed in.
+-  std::wstring registry_path = kFirefoxPath;
+-  wchar_t buffer[MAX_PATH];
+-  DWORD buffer_length = sizeof(buffer);
+-  base::win::RegKey reg_key(HKEY_LOCAL_MACHINE, registry_path.c_str(),
+-                            KEY_READ);
+-  LONG result = reg_key.ReadValue(kCurrentVersion, buffer,
+-                                  &buffer_length, NULL);
+-  if (result != ERROR_SUCCESS)
+-    return base::FilePath();
+-
+-  registry_path += L"\\" + std::wstring(buffer) + L"\\Main";
+-  buffer_length = sizeof(buffer);
+-  base::win::RegKey reg_key_directory(HKEY_LOCAL_MACHINE,
+-                                      registry_path.c_str(), KEY_READ);
+-  result = reg_key_directory.ReadValue(L"Install Directory", buffer,
+-                                       &buffer_length, NULL);
+-
+-  return (result != ERROR_SUCCESS) ? base::FilePath() : base::FilePath(buffer);
++  // boring: check both HKCU (per-user / non-admin install) and HKLM
++  // (machine-wide install), matching GetCurrentFirefoxMajorVersionFromRegistry.
++  for (const HKEY root_key : kFirefoxRegistryPaths) {
++    std::wstring registry_path = kFirefoxPath;
++    wchar_t buffer[MAX_PATH] = {};
++    DWORD buffer_length = sizeof(buffer);
++    base::win::RegKey reg_key(root_key, registry_path.c_str(), KEY_READ);
++    LONG result = reg_key.ReadValue(kCurrentVersion, buffer,
++                                    &buffer_length, NULL);
++    if (result != ERROR_SUCCESS) {
++      continue;
++    }
++
++    registry_path += L"\\" + std::wstring(buffer) + L"\\Main";
++    buffer_length = sizeof(buffer);
++    base::win::RegKey reg_key_directory(root_key, registry_path.c_str(),
++                                        KEY_READ);
++    result = reg_key_directory.ReadValue(L"Install Directory", buffer,
++                                         &buffer_length, NULL);
++    if (result == ERROR_SUCCESS) {
++      return base::FilePath(buffer);
++    }
++  }
++  return base::FilePath();
+ }
+ 
+ base::FilePath GetProfilesINI() {
+--- a/chrome/common/importer/firefox_importer_utils.cc
++++ b/chrome/common/importer/firefox_importer_utils.cc
+@@ -72,13 +72,45 @@
+     const std::string& firefox_install_id) {
+   std::vector<FirefoxDetail> profile_details;
+ 
+-  for (int i = 0; ; ++i) {
+-    std::string current_profile = base::StringPrintf("Profile%d", i);
+-    if (!root.Find(current_profile)) {
+-      // Profiles are contiguously numbered. So we exit when we can't
+-      // find the i-th one.
+-      break;
++  // boring: Firefox profiles.ini frequently has non-contiguous Profile<N>
++  // sections after older profiles are deleted. Scan every Profile* section in
++  // numeric index order (then lexicographical) instead of stopping at the
++  // first gap.
++  struct ProfileSectionKey {
++    bool has_index = false;
++    int index = 0;
++    std::string key;
++  };
++  std::vector<ProfileSectionKey> profile_sections;
++  for (const auto [key, value] : root) {
++    if (!value.is_dict() ||
++        !base::StartsWith(key, "Profile", base::CompareCase::SENSITIVE)) {
++      continue;
++    }
++    ProfileSectionKey entry;
++    entry.key = key;
++    const std::string_view suffix = std::string_view(key).substr(7);
++    int parsed_index = 0;
++    if (!suffix.empty() && base::StringToInt(suffix, &parsed_index) &&
++        parsed_index >= 0) {
++      entry.has_index = true;
++      entry.index = parsed_index;
+     }
++    profile_sections.push_back(std::move(entry));
++  }
++  std::sort(profile_sections.begin(), profile_sections.end(),
++            [](const ProfileSectionKey& a, const ProfileSectionKey& b) {
++              if (a.has_index != b.has_index) {
++                return a.has_index;
++              }
++              if (a.has_index && a.index != b.index) {
++                return a.index < b.index;
++              }
++              return a.key < b.key;
++            });
++
++  for (const ProfileSectionKey& section : profile_sections) {
++    const std::string& current_profile = section.key;
+ 
+     if (!root.FindByDottedPath(current_profile + ".Path"))
+       continue;
+--- a/chrome/browser/importer/importer_list.cc
++++ b/chrome/browser/importer/importer_list.cc
+@@ -25,6 +25,14 @@
+ 
+ #if BUILDFLAG(IS_WIN)
++#include <set>
++
++#include "base/files/file_util.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "chrome/common/importer/edge_importer_utils_win.h"
++#include "components/boring/importer/chromium_profile_rules.h"
++#include "components/boring/importer/chromium_profiles.h"
++#include "components/boring/importer/firefox_profile_discovery.h"
+ #endif
+ 
+ namespace {
+@@ -104,32 +111,78 @@
+ #else
+   const std::string firefox_install_id;
+ #endif  // BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_WIN)
++  // boring: discover standard %APPDATA% and Microsoft Store (MSIX) Firefox
++  // profiles first so default-profile priority, non-contiguous profiles.ini
++  // sections, and Store packages are always surfaced, then merge any remaining
++  // profiles from Chromium's default parser without duplicates.
++  std::vector<FirefoxDetail> details;
++  std::set<std::string> seen_paths;
++  for (const boring::FirefoxProfileCandidate& candidate :
++       boring::DetectWindowsFirefoxProfiles()) {
++    const std::string key =
++        boring::NormalizeProfilePathKey(candidate.profile_path);
++    if (key.empty() || !seen_paths.insert(key).second) {
++      continue;
++    }
++    FirefoxDetail item;
++    item.path = base::FilePath::FromUTF8Unsafe(candidate.profile_path);
++    item.name = base::UTF8ToUTF16(candidate.profile_name);
++    base::ReplaceChars(item.name, u"-", u" ", &item.name);
++    details.push_back(std::move(item));
++  }
++  for (FirefoxDetail& existing : GetFirefoxDetails(firefox_install_id)) {
++    if (existing.path.empty()) {
++      continue;
++    }
++    const std::string key =
++        boring::NormalizeProfilePathKey(existing.path.AsUTF8Unsafe());
++    if (key.empty() || !seen_paths.insert(key).second) {
++      continue;
++    }
++    details.push_back(std::move(existing));
++  }
++  if (details.size() == 1) {
++    details[0].name.clear();
++  }
++#else
+   std::vector<FirefoxDetail> details = GetFirefoxDetails(firefox_install_id);
++#endif  // BUILDFLAG(IS_WIN)
+   if (details.empty())
+     return;
+ 
+   for (const auto& detail : details) {
+     base::FilePath app_path;
+     if (detail.path.empty())
+       continue;
+ 
+     int version = 0;
+ #if BUILDFLAG(IS_WIN)
+     version = GetCurrentFirefoxMajorVersionFromRegistry();
+ #endif
+ 
+     if (version < 2) {
+       GetFirefoxVersionAndPathFromProfile(detail.path, &version, &app_path);
+       // Note that |version| is re-assigned above.
+       if (version < 48) {
++#if BUILDFLAG(IS_WIN)
++        // boring: Microsoft Store and portable Firefox installs may have
++        // registry version 0 and omit compatibility.ini. Keep the profile when
++        // places.sqlite exists on disk.
++        if (version != 0 ||
++            !base::PathExists(detail.path.AppendASCII("places.sqlite"))) {
++          continue;
++        }
++#else
+         // While this cutoff (and the removal of outdated code) should depend on
+         // the usage percent of different versions of Firefox (see
+         // https://en.wikipedia.org/wiki/Firefox_version_history), the reality
+         // is that the current cutoff of at least Firefox 48 is mostly due to
+         // the fact that there's a Firefox 48 profile for testing in
+         // firefox_importer_unittest.cc. TODO(crbug.com/40169760): Add
+         // more modern Firefox test profiles, and roll the cutoff version.
+         continue;
++#endif
+       }
+     }
+ 
+@@ -168,13 +214,11 @@
+   // The first run import will automatically take settings from the first
+   // profile detected, which should be the user's current default.
+ #if BUILDFLAG(IS_WIN)
+-  if (shell_integration::IsFirefoxDefaultBrowser()) {
+-    DetectFirefoxProfiles(locale, &profiles);
+-    DetectBuiltinWindowsProfiles(&profiles);
+-  } else {
+-    DetectBuiltinWindowsProfiles(&profiles);
+-    DetectFirefoxProfiles(locale, &profiles);
+-  }
++  // boring: Chromium browsers first, then Firefox unconditionally ahead of
++  // legacy IE/Edge regardless of whether Firefox is the default browser.
++  boring::DetectChromiumProfiles(&profiles);
++  DetectFirefoxProfiles(locale, &profiles);
++  DetectBuiltinWindowsProfiles(&profiles);
+ #elif BUILDFLAG(IS_MAC)
+   if (shell_integration::IsFirefoxDefaultBrowser()) {
+     DetectFirefoxProfiles(locale, &profiles);
+--- a/chrome/utility/importer/importer_creator.cc
++++ b/chrome/utility/importer/importer_creator.cc
+@@ -13,6 +13,7 @@
+ #include "chrome/common/importer/edge_importer_utils_win.h"
+ #include "chrome/utility/importer/edge_importer_win.h"
+ #include "chrome/utility/importer/ie_importer_win.h"
++#include "components/boring/importer/chromium_importer.h"
+ #endif
+ 
+ #if BUILDFLAG(IS_MAC)
+@@ -33,6 +34,8 @@
+       if (IsEdgeFavoritesLegacyMode())
+         return new IEImporter();
+       return new EdgeImporter();
++    case user_data_importer::TYPE_CHROMIUM:
++      return new ChromiumImporter();
+ #endif
+     case user_data_importer::TYPE_BOOKMARKS_FILE:
+       return new BookmarksFileImporter();

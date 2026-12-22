@@ -33,13 +33,14 @@ diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chro
 diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
 --- a/chrome/browser/resources/settings/BUILD.gn
 +++ b/chrome/browser/resources/settings/BUILD.gn
-@@ -51,6 +51,9 @@ build_webui("build") {
+@@ -51,6 +51,10 @@ build_webui("build") {
  
    # -----------------web_component_files start ---------------------------------
    web_component_files = [
 +    "boring_page/boring_protection_page.ts",
 +    "boring_page/boring_reading_page.ts",
 +    "boring_page/boring_summaries_page.ts",
++    "boring_page/boring_switching_sync_card.ts",
      "privacy_page/privacy_page_index.ts",
      "site_settings/ads_page.ts",
      "site_settings/all_sites.ts",
@@ -144,7 +145,16 @@ diff --git a/chrome/browser/resources/settings/settings_main/settings_main.html.
    ${this.settingsRefresh2026Enabled_ &&
            this.showPage_(this.pageVisibility_?.home) ?
        html`
-@@ -79,16 +87,32 @@ ${this.showResetProfileBanner_ ? html`
+@@ -39,6 +47,8 @@ ${this.showResetProfileBanner_ ? html`
+       ${this.renderPlugin_(this.routes_.PEOPLE) ? html`
+         <settings-people-page-index ?in-search-mode="${this.inSearchMode_}">
+         </settings-people-page-index>
++        <boring-switching-sync-card ?in-search-mode="${this.inSearchMode_}">
++        </boring-switching-sync-card>
+       ` : ''}
+     </div>
+   ` : ''}
+@@ -79,16 +89,32 @@ ${this.showResetProfileBanner_ ? html`
        ` : ''}
      </div>
    ` : ''}
@@ -180,13 +190,14 @@ diff --git a/chrome/browser/resources/settings/settings_main/settings_main.html.
 diff --git a/chrome/browser/resources/settings/settings_main/settings_main.ts b/chrome/browser/resources/settings/settings_main/settings_main.ts
 --- a/chrome/browser/resources/settings/settings_main/settings_main.ts
 +++ b/chrome/browser/resources/settings/settings_main/settings_main.ts
-@@ -13,6 +13,9 @@ import '../about_page/about_page.js';
+@@ -13,6 +13,10 @@ import '../about_page/about_page.js';
  import '../ai_page/ai_page_index.js';
  import '../appearance_page/appearance_page_index.js';
  import '../autofill_page/autofill_page_index.js';
 +import '../boring_page/boring_protection_page.js';
 +import '../boring_page/boring_reading_page.js';
 +import '../boring_page/boring_summaries_page.js';
++import '../boring_page/boring_switching_sync_card.js';
  import '../on_startup_page/on_startup_page.js';
  import '../people_page/people_page_index.js';
  import '../performance_page/performance_page_index.js';
@@ -623,6 +634,777 @@ new file mode 100644
 +
 +customElements.define(
 +    BoringSummariesPageElement.is, BoringSummariesPageElement);
+diff --git a/chrome/browser/resources/settings/boring_page/boring_switching_sync_card.html b/chrome/browser/resources/settings/boring_page/boring_switching_sync_card.html
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/resources/settings/boring_page/boring_switching_sync_card.html
+@@ -0,0 +1,359 @@
++    <style include="cr-shared-style settings-shared">
++      :host {
++        display: block;
++        --boring-ink: var(--color-dialog-foreground, #1f2229);
++        --boring-muted: var(--color-label-foreground-secondary, #5d5a54);
++        --boring-line: var(--color-bubble-border, #e2dfd9);
++        --boring-accent: var(--color-sys-primary, #4f46e5);
++        --boring-soft: var(--color-sys-primary-container, #eef0ff);
++        --boring-ok: #1f6b47;
++        --boring-bad: #a3271c;
++      }
++
++      @media (prefers-color-scheme: dark) {
++        :host {
++          --boring-ink: var(--color-dialog-foreground, #eceef2);
++          --boring-muted: var(--color-label-foreground-secondary, #a9a79f);
++          --boring-line: var(--color-bubble-border, #2d2d2a);
++          --boring-accent: var(--color-sys-primary, #9b98ff);
++          --boring-soft: var(--color-sys-primary-container, #25274a);
++          --boring-ok: #7ed7a8;
++          --boring-bad: #ff9a8f;
++        }
++      }
++
++      :host([hidden]) {
++        display: none;
++      }
++
++      settings-section {
++        --boring-later-part: 1;
++        --cr-card-backdrop-filter: var(--boring-glass-backdrop);
++        --cr-card-background-color: var(--boring-glass-surface);
++        --cr-card-background-image: var(--boring-glass-sheen);
++        --cr-card-border-radius: 10px;
++        --cr-card-shadow: inset 0 1px 0 var(--boring-glass-specular),
++                          0 0 0 1px var(--boring-glass-line),
++                          var(--boring-glass-shadow);
++      }
++
++      .boring-subline {
++        color: var(--boring-muted);
++        font-size: 13px;
++        margin: 0 0 12px;
++        padding-block-start: 14px;
++        padding-inline: var(--cr-section-padding);
++      }
++
++      .block {
++        border-top: 1px solid var(--boring-line);
++        display: flex;
++        flex-direction: column;
++        gap: 10px;
++        margin-inline: var(--cr-section-padding);
++        padding-block: 14px;
++      }
++
++      .block.first {
++        border-top: 0;
++        padding-block-start: 4px;
++      }
++
++      .block-title {
++        color: var(--boring-ink);
++        font-size: 14px;
++        font-weight: 500;
++        margin: 0;
++      }
++
++      .hint {
++        color: var(--boring-muted);
++        font-size: 13px;
++        line-height: 1.5;
++        margin: 0;
++      }
++
++      .steps {
++        color: var(--boring-ink);
++        font-size: 13px;
++        line-height: 1.55;
++        margin: 0;
++        padding-inline-start: 20px;
++      }
++
++      .buttons {
++        display: flex;
++        flex-wrap: wrap;
++        gap: 8px;
++      }
++
++      .pills {
++        display: flex;
++        flex-wrap: wrap;
++        gap: 6px;
++      }
++
++      .pill {
++        background: var(--boring-soft);
++        border-radius: 999px;
++        color: var(--boring-ink);
++        font-size: 12px;
++        font-weight: 500;
++        padding: 3px 10px;
++      }
++
++      .pill.ok {
++        color: var(--boring-ok);
++      }
++
++      .ext-list {
++        display: flex;
++        flex-direction: column;
++        gap: 8px;
++        margin-block-start: 4px;
++      }
++
++      .ext-row {
++        align-items: center;
++        border: 1px solid var(--boring-line);
++        border-radius: 8px;
++        display: flex;
++        flex-wrap: wrap;
++        gap: 8px 12px;
++        justify-content: space-between;
++        padding: 10px 12px;
++      }
++
++      .ext-meta {
++        display: flex;
++        flex: 1 1 200px;
++        flex-direction: column;
++        gap: 2px;
++        min-width: 0;
++      }
++
++      .ext-name {
++        color: var(--boring-ink);
++        font-size: 13.5px;
++        font-weight: 500;
++      }
++
++      .ext-source,
++      .ext-note {
++        color: var(--boring-muted);
++        font-size: 12.5px;
++        line-height: 1.45;
++      }
++
++      cr-input {
++        --cr-input-error-display: none;
++      }
++
++      .field-group {
++        display: flex;
++        flex-direction: column;
++        gap: 4px;
++      }
++
++      .status {
++        color: var(--boring-ok);
++        font-size: 13px;
++        line-height: 1.5;
++        margin: 0;
++      }
++
++      .status.error {
++        color: var(--boring-bad);
++      }
++
++      .note-box {
++        background: var(--boring-soft);
++        border-radius: 8px;
++        color: var(--boring-ink);
++        font-size: 13px;
++        line-height: 1.55;
++        margin: 0 var(--cr-section-padding) 16px;
++        padding: 12px 14px;
++      }
++    </style>
++    <div hidden$="[[shouldHide_(isManageProfileSubpage_, inSearchMode)]]">
++      <settings-section id="switchingSection"
++          page-title="Switching from another browser"
++          class="cr-centered-card-container">
++        <div class="boring-subline">
++          Bring bookmarks, history, passwords and extensions at your own pace.
++        </div>
++        <cr-link-row id="importBrowserDataRow" class="hr"
++            label="Import bookmarks and history"
++            sub-label="Supports Chrome, Edge, Brave, Vivaldi, Opera and Firefox (including Microsoft Store Firefox)."
++            on-click="onOpenImportData_">
++        </cr-link-row>
++        <div class="block" id="csvPasswordGuide">
++          <h3 class="block-title">Import passwords from a CSV file</h3>
++          <ol class="steps">
++            <li>Export a passwords CSV from Chrome, Edge, Brave, Vivaldi,
++              Opera or Firefox.</li>
++            <li>Open Password Manager settings below, choose Import passwords,
++              pick that CSV file, then delete the temporary file.</li>
++          </ol>
++          <div class="buttons">
++            <cr-button id="openPasswordManagerBtn" class="action-button"
++                on-click="onOpenPasswordManager_">
++              Open Password Manager settings
++            </cr-button>
++            <cr-button id="openImportDataBtn" on-click="onOpenImportData_">
++              Open browser importer
++            </cr-button>
++          </div>
++          <p class="hint">
++            Boring Browser uses Chromium's built-in password manager and never
++            sends passwords to us.
++          </p>
++        </div>
++        <div class="block" id="extensionMigration">
++          <h3 class="block-title">Extensions from other browsers (read-only)</h3>
++          <p class="hint">
++            Scans Chrome, Edge, Brave, Vivaldi, Opera and Firefox to note what
++            is already built in and link to Chrome Web Store pages for the rest.
++            Nothing is copied or installed automatically.
++          </p>
++          <div class="buttons">
++            <cr-button id="scanExtensionsBtn" on-click="onScanExtensions_"
++                disabled="[[extLoading_]]">
++              [[computeScanButtonLabel_(extLoading_, extScanned_)]]
++            </cr-button>
++          </div>
++          <template is="dom-if" if="[[extSummary_]]">
++            <p id="extSummary" class="hint" role="status">[[extSummary_]]</p>
++          </template>
++          <template is="dom-if" if="[[hasExtensions_(extensions_)]]">
++            <div class="ext-list" id="extList">
++              <template is="dom-repeat" items="[[extensions_]]">
++                <div class="ext-row">
++                  <div class="ext-meta">
++                    <span class="ext-name">[[item.name]]</span>
++                    <span class="ext-source">
++                      [[formatExtensionSource_(item.browserName, item.profileLabel)]]
++                    </span>
++                    <template is="dom-if" if="[[item.builtInNote]]">
++                      <span class="ext-note">[[item.builtInNote]]</span>
++                    </template>
++                  </div>
++                  <template is="dom-if" if="[[isBuiltIn_(item.disposition)]]">
++                    <span class="pill ok">Built in</span>
++                  </template>
++                  <template is="dom-if"
++                      if="[[isOpenableStore_(item.disposition, item.storeUrl)]]">
++                    <cr-button on-click="onOpenStoreUrl_">
++                      Open in Web Store
++                    </cr-button>
++                  </template>
++                  <template is="dom-if" if="[[isManual_(item.disposition)]]">
++                    <span class="pill">Manual check</span>
++                  </template>
++                </div>
++              </template>
++            </div>
++          </template>
++        </div>
++      </settings-section>
++
++      <settings-section id="selfHostSyncSection"
++          page-title="Self-hosted sync"
++          class="cr-centered-card-container">
++        <div class="boring-subline">
++          Optional encrypted vault sync with your own server. Off by default
++          and never uses Google Sync.
++        </div>
++        <template is="dom-if" if="[[!syncState_.available]]">
++          <div class="note-box" id="syncUnavailableNote">
++            Self-hosted sync is not available in a private window.
++          </div>
++        </template>
++        <template is="dom-if" if="[[syncState_.available]]">
++          <div class="block first">
++            <div class="pills">
++              <span class="pill">
++                [[computeSyncEnabledLabel_(syncState_.enabled)]]
++              </span>
++              <span class="pill">
++                [[computeTokenLabel_(syncState_.hasToken)]]
++              </span>
++              <template is="dom-if" if="[[syncState_.isLoopback]]">
++                <span class="pill">Loopback test endpoint</span>
++              </template>
++            </div>
++            <div class="field-group">
++              <cr-input id="syncUrlInput" label="Server URL"
++                  placeholder="https://" value="{{urlInput_}}"
++                  spellcheck="false" autocomplete="off">
++              </cr-input>
++              <p class="hint">
++                Use https:// for remote servers, or http://127.0.0.1 or
++                http://[::1] for local testing.
++              </p>
++            </div>
++            <div class="field-group">
++              <cr-input id="syncTokenInput" type="password"
++                  label="Bearer token (16+ characters)"
++                  placeholder="Leave blank to keep saved token"
++                  value="{{tokenInput_}}" spellcheck="false" autocomplete="off">
++              </cr-input>
++              <p class="hint">
++                Encrypted locally with Windows DPAPI. Never written to
++                preferences or shown again.
++              </p>
++            </div>
++            <cr-checkbox id="syncEnabledCheckbox" checked="{{enabledInput_}}">
++              Enable self-hosted sync for this profile
++            </cr-checkbox>
++            <div class="buttons">
++              <cr-button id="syncSaveBtn" class="action-button"
++                  on-click="onSaveSyncConfig_" disabled="[[syncBusy_]]">
++                Save settings
++              </cr-button>
++              <cr-button id="syncTestBtn" on-click="onTestSyncConnection_"
++                  disabled="[[syncBusy_]]">
++                Test connection
++              </cr-button>
++              <cr-button id="syncClearTokenBtn" on-click="onClearSyncToken_"
++                  disabled="[[!canClearToken_(syncState_.hasToken, syncBusy_)]]">
++                Remove token
++              </cr-button>
++            </div>
++          </div>
++          <div class="block" id="syncVaultTransfer">
++            <h3 class="block-title">Encrypted vault transfer (BSYNC01)</h3>
++            <p class="hint">
++              Encrypts bookmarks, settings and site rules locally with your
++              passphrase before upload. Requests run only when you click Push
++              or Pull.
++            </p>
++            <cr-input id="syncPassphraseInput" type="password"
++                label="Vault passphrase" value="{{passphraseInput_}}"
++                spellcheck="false" autocomplete="off">
++            </cr-input>
++            <div class="buttons">
++              <cr-button id="syncPushBtn" on-click="onPushVault_"
++                  disabled="[[!canTransferVault_(syncState_.hasToken, syncBusy_)]]">
++                Push encrypted vault
++              </cr-button>
++              <cr-button id="syncPullBtn" on-click="onPullVault_"
++                  disabled="[[!canTransferVault_(syncState_.hasToken, syncBusy_)]]">
++                Pull encrypted vault
++              </cr-button>
++            </div>
++          </div>
++          <template is="dom-if"
++              if="[[hasSyncStatus_(syncFeedback_, syncState_.lastStatus)]]">
++            <div class="block">
++              <p id="syncStatusMessage"
++                  class$="[[computeSyncStatusClass_(syncError_)]]"
++                  role="status">
++                [[displaySyncStatus_(syncFeedback_, syncState_.lastStatus)]]
++              </p>
++            </div>
++          </template>
++        </template>
++      </settings-section>
++    </div>
+diff --git a/chrome/browser/resources/settings/boring_page/boring_switching_sync_card.ts b/chrome/browser/resources/settings/boring_page/boring_switching_sync_card.ts
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/resources/settings/boring_page/boring_switching_sync_card.ts
+@@ -0,0 +1,402 @@
++// Copyright 2026 boring. BSD style license.
++
++/**
++ * @fileoverview
++ * 'boring-switching-sync-card' renders two calm cards below Settings ->
++ * Profile:
++ *  1. Switching from another browser (browser importer link, CSV password
++ *     import guide linking to Chromium's native Password Manager, and a
++ *     strictly read-only extension migration assistant).
++ *  2. Optional local-only Self-hosted sync setup (endpoint URL, Windows DPAPI
++ *     bearer token storage, explicit-click Test connection, and explicit-click
++ *     BSYNC01 encrypted vault Push / Pull).
++ *
++ * Zero network calls are ever triggered on page load. Bearer tokens and vault
++ * passphrases are never echoed back from C++ and are cleared from component
++ * state immediately after each explicit user action.
++ */
++import 'chrome://resources/cr_elements/cr_button/cr_button.js';
++import 'chrome://resources/cr_elements/cr_checkbox/cr_checkbox.js';
++import 'chrome://resources/cr_elements/cr_input/cr_input.js';
++import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
++import 'chrome://resources/cr_elements/cr_shared_style.css.js';
++import '../settings_page/settings_section.js';
++import '../settings_shared.css.js';
++
++import {sendWithPromise} from 'chrome://resources/js/cr.js';
++import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
++
++import type {Route} from '../router.js';
++import {RouteObserverMixin, Router} from '../router.js';
++import {getSearchManager} from '../search_settings.js';
++import type {SettingsPlugin} from '../settings_main/settings_plugin.js';
++
++import {getTemplate} from './boring_switching_sync_card.html.js';
++
++interface ExtensionInventoryItem {
++  id: string;
++  name: string;
++  browserName: string;
++  profileLabel: string;
++  fromFirefox: boolean;
++  disposition: string;
++  builtInNote: string;
++  storeUrl: string;
++}
++
++interface ExtensionInventoryReply {
++  readOnly: boolean;
++  autoInstallAllowed: boolean;
++  extensions: ExtensionInventoryItem[];
++}
++
++interface SelfHostSyncState {
++  available: boolean;
++  enabled: boolean;
++  url: string;
++  hasToken: boolean;
++  isLoopback: boolean;
++  busy: boolean;
++  lastStatus: string;
++}
++
++interface SelfHostSyncSaveReply {
++  ok: boolean;
++  error: string;
++  state: SelfHostSyncState;
++}
++
++interface SelfHostSyncActionReply {
++  ok: boolean;
++  httpStatus: number;
++  remoteVersion: number;
++  bookmarksCount: number;
++  settingsCount: number;
++  rulesCount: number;
++  message: string;
++  state: SelfHostSyncState;
++}
++
++const VALID_WEB_STORE_URL_RE =
++    /^https:\/\/chromewebstore\.google\.com\/detail\/[a-p]{32}$/;
++
++const BoringSwitchingSyncCardElementBase = RouteObserverMixin(PolymerElement);
++
++export class BoringSwitchingSyncCardElement extends
++    BoringSwitchingSyncCardElementBase implements SettingsPlugin {
++  static get is() {
++    return 'boring-switching-sync-card';
++  }
++
++  static get template() {
++    return getTemplate();
++  }
++
++  static get properties() {
++    return {
++      inSearchMode: {type: Boolean, value: false},
++      isManageProfileSubpage_: {type: Boolean, value: false},
++      extLoading_: {type: Boolean, value: false},
++      extScanned_: {type: Boolean, value: false},
++      extSummary_: {type: String, value: ''},
++      extensions_: {type: Array, value: () => []},
++      syncState_: {
++        type: Object,
++        value: (): SelfHostSyncState => ({
++          available: true,
++          enabled: false,
++          url: '',
++          hasToken: false,
++          isLoopback: false,
++          busy: false,
++          lastStatus: '',
++        }),
++      },
++      urlInput_: {type: String, value: ''},
++      tokenInput_: {type: String, value: ''},
++      enabledInput_: {type: Boolean, value: false},
++      passphraseInput_: {type: String, value: ''},
++      syncBusy_: {type: Boolean, value: false},
++      syncFeedback_: {type: String, value: ''},
++      syncError_: {type: Boolean, value: false},
++    };
++  }
++
++  declare inSearchMode: boolean;
++  declare private isManageProfileSubpage_: boolean;
++  declare private extLoading_: boolean;
++  declare private extScanned_: boolean;
++  declare private extSummary_: string;
++  declare private extensions_: ExtensionInventoryItem[];
++  declare private syncState_: SelfHostSyncState;
++  declare private urlInput_: string;
++  declare private tokenInput_: string;
++  declare private enabledInput_: boolean;
++  declare private passphraseInput_: string;
++  declare private syncBusy_: boolean;
++  declare private syncFeedback_: string;
++  declare private syncError_: boolean;
++
++  override connectedCallback() {
++    super.connectedCallback();
++    this.refreshSyncStatus_();
++  }
++
++  override currentRouteChanged(newRoute: Route, _oldRoute?: Route) {
++    const routes = Router.getInstance().getRoutes();
++    this.isManageProfileSubpage_ = newRoute === routes.MANAGE_PROFILE;
++  }
++
++  private shouldHide_(isSubpage: boolean, inSearchMode: boolean): boolean {
++    return isSubpage && !inSearchMode;
++  }
++
++  private refreshSyncStatus_() {
++    sendWithPromise<SelfHostSyncState>('boringSelfHostSyncGetStatus')
++        .then(state => this.applySyncState_(state, true));
++  }
++
++  private applySyncState_(state: SelfHostSyncState, syncInputs: boolean) {
++    this.syncState_ = state;
++    this.syncBusy_ = Boolean(state.busy);
++    if (syncInputs) {
++      this.urlInput_ = state.url || '';
++      this.enabledInput_ = Boolean(state.enabled);
++    }
++  }
++
++  private onOpenImportData_() {
++    const routes = Router.getInstance().getRoutes();
++    if (routes.IMPORT_DATA) {
++      Router.getInstance().navigateTo(routes.IMPORT_DATA);
++      return;
++    }
++    window.open('chrome://settings/importData');
++  }
++
++  private onOpenPasswordManager_() {
++    window.open('chrome://password-manager/settings');
++  }
++
++  private onScanExtensions_() {
++    if (this.extLoading_) {
++      return;
++    }
++    this.extLoading_ = true;
++    this.extSummary_ = 'Scanning installed browsers locally...';
++    sendWithPromise<ExtensionInventoryReply>('boringGetExtensionInventory')
++        .then(reply => {
++          this.extLoading_ = false;
++          this.extScanned_ = true;
++          const items = Array.isArray(reply.extensions) ? reply.extensions : [];
++          this.extensions_ = items;
++          if (items.length === 0) {
++            this.extSummary_ =
++                'No extensions were found in other installed browsers.';
++          } else {
++            this.extSummary_ =
++                `Found ${items.length} extension${items.length === 1 ? '' : 's'} (read-only list).`;
++          }
++        })
++        .catch(() => {
++          this.extLoading_ = false;
++          this.extSummary_ = 'Could not read extension profiles right now.';
++        });
++  }
++
++  private computeScanButtonLabel_(loading: boolean, scanned: boolean): string {
++    if (loading) {
++      return 'Scanning...';
++    }
++    return scanned ? 'Scan again' : 'Scan installed extensions';
++  }
++
++  private hasExtensions_(items: ExtensionInventoryItem[]): boolean {
++    return Array.isArray(items) && items.length > 0;
++  }
++
++  private formatExtensionSource_(browser: string, profile: string): string {
++    if (profile && profile !== 'Default') {
++      return `${browser} (${profile})`;
++    }
++    return browser;
++  }
++
++  private isBuiltIn_(disposition: string): boolean {
++    return disposition === 'built_in';
++  }
++
++  private isManual_(disposition: string): boolean {
++    return disposition === 'manual_search';
++  }
++
++  private isSafeStoreUrl_(url: string): boolean {
++    return typeof url === 'string' && VALID_WEB_STORE_URL_RE.test(url);
++  }
++
++  private isOpenableStore_(disposition: string, url: string): boolean {
++    return disposition === 'store_link' && this.isSafeStoreUrl_(url);
++  }
++
++  private onOpenStoreUrl_(e: {model: {item: ExtensionInventoryItem}}) {
++    const url = e.model.item.storeUrl;
++    if (!this.isSafeStoreUrl_(url)) {
++      return;
++    }
++    window.open(url, '_blank', 'noopener,noreferrer');
++  }
++
++  private computeSyncEnabledLabel_(enabled: boolean): string {
++    return enabled ? 'Enabled' : 'Off';
++  }
++
++  private computeTokenLabel_(hasToken: boolean): string {
++    return hasToken ? 'Token saved (Windows DPAPI)' : 'No token saved';
++  }
++
++  private canClearToken_(hasToken: boolean, busy: boolean): boolean {
++    return hasToken && !busy;
++  }
++
++  private canTransferVault_(hasToken: boolean, busy: boolean): boolean {
++    return hasToken && !busy;
++  }
++
++  private hasSyncStatus_(feedback: string, lastStatus: string): boolean {
++    return Boolean(feedback || lastStatus);
++  }
++
++  private displaySyncStatus_(feedback: string, lastStatus: string): string {
++    return feedback || lastStatus || '';
++  }
++
++  private computeSyncStatusClass_(isError: boolean): string {
++    return isError ? 'status error' : 'status';
++  }
++
++  private onSaveSyncConfig_() {
++    if (this.syncBusy_) {
++      return;
++    }
++    const url = this.urlInput_.trim();
++    const token = this.tokenInput_;
++    const enabled = Boolean(this.enabledInput_);
++    this.tokenInput_ = '';
++    this.syncBusy_ = true;
++    this.syncError_ = false;
++    this.syncFeedback_ = 'Saving configuration...';
++    sendWithPromise<SelfHostSyncSaveReply>(
++        'boringSelfHostSyncSaveConfig', url, token, enabled)
++        .then(reply => {
++          this.syncBusy_ = false;
++          if (reply.state) {
++            this.applySyncState_(reply.state, true);
++          }
++          this.syncError_ = !reply.ok;
++          this.syncFeedback_ = reply.ok ?
++              (reply.state?.lastStatus || 'Configuration saved.') :
++              (reply.error || 'Could not save self-hosted sync settings.');
++        });
++  }
++
++  private onClearSyncToken_() {
++    if (this.syncBusy_ || !this.syncState_.hasToken) {
++      return;
++    }
++    this.tokenInput_ = '';
++    this.syncBusy_ = true;
++    this.syncError_ = false;
++    this.syncFeedback_ = 'Removing stored token...';
++    sendWithPromise<SelfHostSyncSaveReply>('boringSelfHostSyncClearToken')
++        .then(reply => {
++          this.syncBusy_ = false;
++          if (reply.state) {
++            this.applySyncState_(reply.state, true);
++          }
++          this.syncError_ = !reply.ok;
++          this.syncFeedback_ = reply.ok ?
++              (reply.state?.lastStatus || 'Bearer token removed.') :
++              (reply.error || 'Could not remove bearer token.');
++        });
++  }
++
++  private onTestSyncConnection_() {
++    if (this.syncBusy_) {
++      return;
++    }
++    const url = this.urlInput_.trim() || this.syncState_.url || '';
++    this.syncBusy_ = true;
++    this.syncError_ = false;
++    this.syncFeedback_ = 'Testing server /healthz...';
++    sendWithPromise<SelfHostSyncActionReply>(
++        'boringSelfHostSyncTestConnection', url)
++        .then(reply => {
++          this.syncBusy_ = false;
++          if (reply.state) {
++            this.applySyncState_(reply.state, false);
++          }
++          this.syncError_ = !reply.ok;
++          this.syncFeedback_ = reply.message ||
++              (reply.ok ? 'Connection succeeded.' : 'Connection check failed.');
++        });
++  }
++
++  private onPushVault_() {
++    if (this.syncBusy_ || !this.syncState_.hasToken) {
++      return;
++    }
++    const passphrase = this.passphraseInput_;
++    this.passphraseInput_ = '';
++    this.syncBusy_ = true;
++    this.syncError_ = false;
++    this.syncFeedback_ = 'Encrypting and pushing vault...';
++    sendWithPromise<SelfHostSyncActionReply>(
++        'boringSelfHostSyncPushVault', passphrase)
++        .then(reply => {
++          this.syncBusy_ = false;
++          if (reply.state) {
++            this.applySyncState_(reply.state, false);
++          }
++          this.syncError_ = !reply.ok;
++          this.syncFeedback_ = reply.message ||
++              (reply.ok ? 'Encrypted vault pushed.' : 'Vault push failed.');
++        });
++  }
++
++  private onPullVault_() {
++    if (this.syncBusy_ || !this.syncState_.hasToken) {
++      return;
++    }
++    const passphrase = this.passphraseInput_;
++    this.passphraseInput_ = '';
++    this.syncBusy_ = true;
++    this.syncError_ = false;
++    this.syncFeedback_ = 'Pulling and decrypting vault...';
++    sendWithPromise<SelfHostSyncActionReply>(
++        'boringSelfHostSyncPullVault', passphrase)
++        .then(reply => {
++          this.syncBusy_ = false;
++          if (reply.state) {
++            this.applySyncState_(reply.state, false);
++          }
++          this.syncError_ = !reply.ok;
++          this.syncFeedback_ = reply.message ||
++              (reply.ok ? 'Encrypted vault pulled.' : 'Vault pull failed.');
++        });
++  }
++
++  // SettingsPlugin implementation
++  async searchContents(query: string) {
++    const searchRequest = await getSearchManager().search(query, this);
++    return searchRequest.getSearchResult();
++  }
++}
++
++declare global {
++  interface HTMLElementTagNameMap {
++    'boring-switching-sync-card': BoringSwitchingSyncCardElement;
++  }
++}
++
++customElements.define(
++    BoringSwitchingSyncCardElement.is, BoringSwitchingSyncCardElement);
 diff --git a/chrome/browser/resources/settings/settings_main/settings_main.css b/chrome/browser/resources/settings/settings_main/settings_main.css
 --- a/chrome/browser/resources/settings/settings_main/settings_main.css
 +++ b/chrome/browser/resources/settings/settings_main/settings_main.css

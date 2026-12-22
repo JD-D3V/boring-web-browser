@@ -14,6 +14,8 @@
 #include "components/boring/branding/brand_mark.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/importer/chromium_profiles.h"
+#include "components/boring/importer/extension_inventory.h"
+#include "components/boring/importer/firefox_profile_discovery.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
@@ -145,6 +147,23 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
       text-underline-offset: 3px; }
   .links { display: grid; gap: 0.7em; }
   .links button { justify-self: start; }
+  .guide-title { margin: 0 0 0.35em; font-size: 14px; font-weight: 600; }
+  .steps { margin: 0.45em 0 0.9em; padding-left: 1.3em; font-size: 13px;
+           color: var(--muted); }
+  .steps li + li { margin-top: 0.25em; }
+  .guide-actions { display: flex; flex-wrap: wrap; gap: 0.7em;
+                   align-items: center; }
+  .ext-list { list-style: none; margin: 0.8em 0 0; padding: 0;
+              display: grid; gap: 0.55em; }
+  .ext-item { display: flex; align-items: center; justify-content: space-between;
+              gap: 0.8em; padding-top: 0.55em;
+              border-top: 1px solid var(--line); font-size: 13px; }
+  .ext-meta { min-width: 0; }
+  .ext-name { font-weight: 600; }
+  .ext-sub { margin: 0.15em 0 0; font-size: 12px; color: var(--muted); }
+  .ext-badge { flex: none; padding: 2px 8px; border-radius: 999px;
+               background: var(--soft); color: var(--ink); font-size: 12px;
+               font-weight: 600; }
   .start { margin-top: 1.5em; display: flex; justify-content: flex-end; }
   /* Press and hover: colour and a small scale only, so input never waits. */
   .primary, .secondary, .text-button {
@@ -195,10 +214,43 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   <div class="panel links">
     <button class="secondary hidden" id="import-chromium">Import from Chrome
     or Edge</button>
-    <a id="import-other" href="chrome://settings/importData">Import bookmarks
-    and passwords</a>
+    <a id="import-other" href="chrome://settings/importData">Import bookmarks,
+    history, and search engines</a>
     <a href="chrome://settings/defaultBrowser">Make Boring Browser your
     default browser</a>
+  </div>
+
+  <div class="panel" id="csv-password-guide">
+    <p class="guide-title">Move saved passwords with a CSV file</p>
+    <p class="why">Other browsers lock saved passwords to their own app, so
+    moving them takes two quick steps using Chromium's built-in Password
+    Manager:</p>
+    <ol class="steps">
+      <li>Export your passwords as a CSV file from Chrome, Edge, Brave, or
+      Firefox password settings.</li>
+      <li>Open Password Manager below, choose Import passwords, pick the CSV
+      file, then delete the temporary CSV file afterward.</li>
+    </ol>
+    <div class="guide-actions">
+      <button class="secondary" id="open-password-manager">Open Password
+      Manager</button>
+      <a href="chrome://settings/importData">Open Import Bookmarks and
+      Settings</a>
+    </div>
+  </div>
+
+  <div class="panel" id="extension-migration">
+    <div class="row">
+      <div>
+        <strong>Review extensions from other browsers</strong>
+        <p class="why">Read-only check of extension names in Chrome, Edge,
+        Brave, Vivaldi, Opera, and Firefox. Nothing is copied or installed
+        automatically.</p>
+      </div>
+      <button class="secondary" id="scan-extensions">Review extensions</button>
+    </div>
+    <p class="why hidden" id="ext-status"></p>
+    <ul class="ext-list hidden" id="ext-list"></ul>
   </div>
 
   <div class="panel">
@@ -257,6 +309,85 @@ el('import-chromium').addEventListener('click', function() {
   location.href = 'chrome://settings/importData';
 });
 
+el('open-password-manager').addEventListener('click', function() {
+  location.href = 'chrome://password-manager/settings';
+});
+
+el('scan-extensions').addEventListener('click', function() {
+  var btn = el('scan-extensions');
+  var status = el('ext-status');
+  btn.disabled = true;
+  status.textContent = 'Scanning installed browsers (read-only)...';
+  status.classList.remove('hidden');
+  chrome.send('getExtensionInventory');
+});
+
+window.loadExtensionInventory = function(data) {
+  var btn = el('scan-extensions');
+  var status = el('ext-status');
+  var list = el('ext-list');
+  btn.disabled = false;
+  list.textContent = '';
+  var items = (data && Array.isArray(data.extensions)) ? data.extensions : [];
+  if (items.length === 0) {
+    status.textContent = 'No third-party extensions found in other browsers.';
+    status.classList.remove('hidden');
+    list.classList.add('hidden');
+    return;
+  }
+  status.textContent = 'Found ' + items.length +
+      (items.length === 1 ? ' extension' : ' extensions') +
+      '. Built-in protections are marked; open the Web Store only for items ' +
+      'you still want.';
+  status.classList.remove('hidden');
+  items.forEach(function(item) {
+    var li = document.createElement('li');
+    li.className = 'ext-item';
+    var meta = document.createElement('div');
+    meta.className = 'ext-meta';
+    var title = document.createElement('div');
+    title.className = 'ext-name';
+    title.textContent = item.name || item.id || 'Extension';
+    meta.appendChild(title);
+    var sub = document.createElement('p');
+    sub.className = 'ext-sub';
+    var source = item.browserName || 'Other browser';
+    if (item.profileLabel) {
+      source += ' (' + item.profileLabel + ')';
+    }
+    if (item.disposition === 'built_in' && item.builtInNote) {
+      sub.textContent = source + ': ' + item.builtInNote;
+    } else {
+      sub.textContent = source;
+    }
+    meta.appendChild(sub);
+    li.appendChild(meta);
+    if (item.disposition === 'built_in') {
+      var badge = document.createElement('span');
+      badge.className = 'ext-badge';
+      badge.textContent = 'Built in';
+      li.appendChild(badge);
+    } else if (item.disposition === 'store_link' &&
+               typeof item.storeUrl === 'string' &&
+               /^https:\/\/[a-z0-9.-]+\/detail\/[a-p]{32}$/.test(
+                   item.storeUrl)) {
+      var link = document.createElement('a');
+      link.href = item.storeUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = 'Open in Web Store';
+      li.appendChild(link);
+    } else {
+      var manual = document.createElement('span');
+      manual.className = 'ext-badge';
+      manual.textContent = 'Firefox add-on';
+      li.appendChild(manual);
+    }
+    list.appendChild(li);
+  });
+  list.classList.remove('hidden');
+};
+
 window.loadWelcome = function(state) {
   switches.forEach(function(id) {
     var wasOff = !el(id + '-off').classList.contains('hidden');
@@ -269,10 +400,18 @@ window.loadWelcome = function(state) {
       el(id + '-done').focus();
     }
   });
-  // Chrome or Edge is on this computer: offer it by name, in place of
-  // the general link, which opens the same dialog.
-  el('import-chromium').classList.toggle('hidden', !state.chromium);
-  el('import-other').classList.toggle('hidden', state.chromium);
+  // Offer detected browsers by name, opening the native import dialog.
+  var hasAny = !!(state.chromium || state.firefox);
+  var btn = el('import-chromium');
+  if (state.chromium && state.firefox) {
+    btn.textContent = 'Import from Chrome, Edge, or Firefox';
+  } else if (state.firefox) {
+    btn.textContent = 'Import from Firefox';
+  } else {
+    btn.textContent = 'Import from Chrome or Edge';
+  }
+  btn.classList.toggle('hidden', !hasAny);
+  el('import-other').classList.toggle('hidden', hasAny);
 };
 var colorSeq = 0;
 function refreshThemeColors() {
@@ -325,9 +464,25 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
         "turnOnSwitch",
         base::BindRepeating(&WelcomeMessageHandler::HandleTurnOn,
                             base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "getExtensionInventory",
+        base::BindRepeating(&WelcomeMessageHandler::HandleGetExtensionInventory,
+                            base::Unretained(this)));
   }
 
  private:
+  struct DetectedBrowsers {
+    bool chromium = false;
+    bool firefox = false;
+  };
+
+  static DetectedBrowsers DetectAvailableBrowsers() {
+    DetectedBrowsers found;
+    found.chromium = HasChromiumProfiles();
+    found.firefox = HasWindowsFirefoxProfiles();
+    return found;
+  }
+
   PrefService* GetPrefs() {
     return user_prefs::UserPrefs::Get(
         web_ui()->GetWebContents()->GetBrowserContext());
@@ -336,25 +491,63 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
   void HandleGet(const base::ListValue& args) {
     AllowJavascript();
     Send();
-    if (chromium_.has_value() || detecting_) {
+    if (detected_.has_value() || detecting_) {
       return;
     }
-    // Looking for Chrome and Edge reads the disk, so it happens off the
-    // UI thread and the page hears again when it is done.
+    // Looking for Chrome, Edge, and Firefox reads the disk, so it happens off
+    // the UI thread and the page hears again when it is done.
     detecting_ = true;
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-        base::BindOnce(&HasChromiumProfiles),
+        base::BindOnce(&WelcomeMessageHandler::DetectAvailableBrowsers),
         base::BindOnce(&WelcomeMessageHandler::OnDetected,
                        weak_factory_.GetWeakPtr()));
   }
 
-  void OnDetected(bool found) {
+  void OnDetected(DetectedBrowsers found) {
     detecting_ = false;
-    chromium_ = found;
+    detected_ = found;
     if (IsJavascriptAllowed()) {
       Send();
     }
+  }
+
+  void HandleGetExtensionInventory(const base::ListValue& args) {
+    AllowJavascript();
+    if (scanning_extensions_) {
+      return;
+    }
+    scanning_extensions_ = true;
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&ScanInstalledBrowserExtensions),
+        base::BindOnce(&WelcomeMessageHandler::OnExtensionsScanned,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void OnExtensionsScanned(std::vector<InstalledExtensionRecord> records) {
+    scanning_extensions_ = false;
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    base::DictValue out;
+    out.Set("readOnly", kExtensionMigrationReadOnly);
+    out.Set("autoInstallAllowed", kExtensionAutoInstallAllowed);
+    base::ListValue items;
+    for (const InstalledExtensionRecord& rec : records) {
+      base::DictValue entry;
+      entry.Set("id", rec.id);
+      entry.Set("name", rec.name);
+      entry.Set("browserName", rec.browser_name);
+      entry.Set("profileLabel", rec.profile_label);
+      entry.Set("fromFirefox", rec.from_firefox);
+      entry.Set("disposition", ExtensionDispositionToString(rec.disposition));
+      entry.Set("builtInNote", rec.built_in_note);
+      entry.Set("storeUrl", rec.store_url);
+      items.Append(std::move(entry));
+    }
+    out.Set("extensions", std::move(items));
+    web_ui()->CallJavascriptFunctionUnsafe("loadExtensionInventory", out);
   }
 
   void Send() {
@@ -362,7 +555,8 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
     PrefService* prefs = GetPrefs();
     out.Set("no-bypass", prefs && prefs->GetBoolean(prefs::kNoScamBypass));
     out.Set("earlier", prefs && prefs->GetBoolean(prefs::kEarlierEnabled));
-    out.Set("chromium", chromium_.value_or(false));
+    out.Set("chromium", detected_ ? detected_->chromium : false);
+    out.Set("firefox", detected_ ? detected_->firefox : false);
     web_ui()->CallJavascriptFunctionUnsafe("loadWelcome", out);
   }
 
@@ -370,6 +564,7 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
     Observe(nullptr);
     weak_factory_.InvalidateWeakPtrs();
     detecting_ = false;
+    scanning_extensions_ = false;
   }
 
   void HandleTurnOn(const base::ListValue& args) {
@@ -387,9 +582,10 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
     HandleGet(args);
   }
 
-  // Whether a Chrome or Edge profile was found, once it is known.
-  std::optional<bool> chromium_;
+  // Whether Chromium or Firefox profiles were found, once known.
+  std::optional<DetectedBrowsers> detected_;
   bool detecting_ = false;
+  bool scanning_extensions_ = false;
   base::WeakPtrFactory<WelcomeMessageHandler> weak_factory_{this};
 };
 

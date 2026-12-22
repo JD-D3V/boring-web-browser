@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/callback_list.h"
 #include "base/files/file_path.h"
@@ -32,6 +33,13 @@ class FolderSyncService;
 enum class SyncState;
 struct SyncStatus;
 }  // namespace folder_copy
+
+namespace sync {
+class SelfHostSyncClient;
+struct SelfHostSyncResult;
+}  // namespace sync
+
+struct InstalledExtensionRecord;
 
 // Lazily starts FolderSyncService for a regular (non-OTR) profile and hydrates
 // its saved sync folder path from profile prefs when encrypted sync is enabled.
@@ -95,6 +103,18 @@ bool WriteWebRtcPolicy(PrefService* prefs, std::string_view policy);
 base::DictValue BuildPrivacyControlsDict(content::BrowserContext* context,
                                          const PrefService* prefs);
 
+// Builds the read-only extension migration assistant dictionary from metadata
+// records scanned from other installed browsers (zero .crx/.xpi copying).
+base::DictValue BuildExtensionInventoryDict(
+    const std::vector<InstalledExtensionRecord>& records);
+
+// Builds the non-secret status dictionary for opt-in self-hosted sync setup.
+// Never includes bearer tokens, passphrases, or decrypted vault data.
+base::DictValue BuildSelfHostSyncStatusDict(content::BrowserContext* context,
+                                            const PrefService* prefs,
+                                            bool has_token,
+                                            bool busy);
+
 // Answers the rows we add to Chromium's own site details page
 // (chrome://settings/content/siteDetails?site=...), exposes encrypted
 // BYO-folder sync actions, and exposes Reading comfort & accessibility
@@ -126,6 +146,15 @@ base::DictValue BuildPrivacyControlsDict(content::BrowserContext* context,
 //   boringRemoveFingerprintAllowlist(host) -> PrivacyControlsDict
 //   boringAddLnaAllowlist(host) -> {ok, host, error, state}
 //   boringRemoveLnaAllowlist(host) -> PrivacyControlsDict
+//
+//   boringGetExtensionInventory() -> ExtensionInventoryDict
+//
+//   boringSelfHostSyncGetStatus() -> SelfHostSyncStatusDict
+//   boringSelfHostSyncSaveConfig(url, token, enabled) -> {ok, error, state}
+//   boringSelfHostSyncClearToken() -> {ok, error, state}
+//   boringSelfHostSyncTestConnection(url) -> {ok, message, state}
+//   boringSelfHostSyncPushVault(passphrase) -> {ok, message, state}
+//   boringSelfHostSyncPullVault(passphrase) -> {ok, message, state}
 class SiteRulesHandler : public content::WebUIMessageHandler {
  public:
   SiteRulesHandler();
@@ -165,8 +194,18 @@ class SiteRulesHandler : public content::WebUIMessageHandler {
   void HandleAddLnaAllowlist(const base::ListValue& args);
   void HandleRemoveLnaAllowlist(const base::ListValue& args);
 
+  void HandleGetExtensionInventory(const base::ListValue& args);
+
+  void HandleSelfHostSyncGetStatus(const base::ListValue& args);
+  void HandleSelfHostSyncSaveConfig(const base::ListValue& args);
+  void HandleSelfHostSyncClearToken(const base::ListValue& args);
+  void HandleSelfHostSyncTestConnection(const base::ListValue& args);
+  void HandleSelfHostSyncPushVault(const base::ListValue& args);
+  void HandleSelfHostSyncPullVault(const base::ListValue& args);
+
   PrefService* GetPrefs();
   folder_copy::FolderSyncService* GetFolderSync();
+  sync::SelfHostSyncClient* GetSelfHostSyncClient();
   void EnsureSyncSubscription();
   base::DictValue GetFolderSyncStatusDict();
   void OnFolderSyncChanged();
@@ -175,10 +214,24 @@ class SiteRulesHandler : public content::WebUIMessageHandler {
   void OnSyncFolderPicked(std::string callback_id, const base::FilePath& dir);
   void OnSyncActionDone(std::string callback_id,
                         folder_copy::SyncStatus status);
+  void OnExtensionInventoryScanned(
+      std::string callback_id,
+      std::vector<InstalledExtensionRecord> records);
+  void OnSelfHostTokenChecked(std::string callback_id, bool has_token);
+  void OnSelfHostConfigSaved(std::string callback_id,
+                             std::string normalized_url,
+                             bool enabled,
+                             bool saved_token,
+                             std::string save_error);
+  void OnSelfHostTokenCleared(std::string callback_id, bool cleared);
+  void OnSelfHostSyncActionDone(std::string callback_id,
+                                sync::SelfHostSyncResult result);
 
   std::unique_ptr<PrefChangeRegistrar> a11y_registrar_;
   std::unique_ptr<PrefChangeRegistrar> privacy_registrar_;
   std::unique_ptr<folder_copy::FolderPicker> sync_folder_picker_;
+  std::unique_ptr<sync::SelfHostSyncClient> self_host_sync_client_;
+  bool self_host_has_token_ = false;
   base::CallbackListSubscription sync_subscription_;
   base::WeakPtrFactory<SiteRulesHandler> weak_factory_{this};
 };

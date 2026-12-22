@@ -256,6 +256,11 @@ USER_ACTION_URL_ALLOWLIST: dict[str, frozenset[str]] = {
             "gemini.google.com",
         }
     ),
+    "importer/extension_inventory.cc": frozenset(
+        {
+            "chromewebstore.google.com",
+        }
+    ),
     "newtab/newtab_ui.cc": frozenset(
         {
             "duckduckgo.com",
