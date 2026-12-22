@@ -1,6 +1,6 @@
 --- a/chrome/browser/favicon/favicon_utils.cc
 +++ b/chrome/browser/favicon/favicon_utils.cc
-@@ -180,10 +180,27 @@ void SaveFaviconEvenIfInIncognito(content::WebContents* contents) {
+@@ -180,10 +180,28 @@ void SaveFaviconEvenIfInIncognito(content::WebContents* contents) {
                                 favicon_status.image);
  }
  
@@ -16,7 +16,8 @@
    }
 +  return url.host() == chrome::kChromeUISettingsHost ||
 +         url.host() == "boring-newtab" || url.host() == "boring-protection" ||
-+         url.host() == "boring-ai" || url.host() == "boring-welcome";
++         url.host() == "boring-ai" || url.host() == "boring-welcome" ||
++         url.host() == "boring-crashes";
 +}
 +
 +}  // namespace
@@ -29,7 +30,7 @@
    return url.host() != chrome::kChromeUIAppLauncherPageHost &&
           url.host() != chrome::kChromeUIHelpHost &&
           url.host() != chrome::kChromeUIVersionHost &&
-@@ -197,6 +214,13 @@ bool ShouldThemifyFaviconForEntry(content::NavigationEntry* entry) {
+@@ -197,6 +215,13 @@ bool ShouldThemifyFaviconForEntry(content::NavigationEntry* entry) {
    const GURL& virtual_url = entry->GetVirtualURL();
    const GURL& actual_url = entry->GetURL();
  
@@ -57,14 +58,15 @@
  bool disable_unpinning_for_unit_tests = false;
 --- a/chrome/browser/ui/webui/chrome_web_ui_controller_factory.cc
 +++ b/chrome/browser/ui/webui/chrome_web_ui_controller_factory.cc
-@@ -406,6 +406,13 @@ base::RefCountedMemory* ChromeWebUIControllerFactory::GetFaviconResourceBytes(
+@@ -406,6 +406,14 @@ base::RefCountedMemory* ChromeWebUIControllerFactory::GetFaviconResourceBytes(
      return VersionUI::GetFaviconResourceBytes(scale_factor);
    }
  
 +  // boring: our own pages show the product favicon (the B mark).
 +  if (page_url.host() == "boring-newtab" ||
 +      page_url.host() == "boring-protection" ||
-+      page_url.host() == "boring-ai" || page_url.host() == "boring-welcome") {
++      page_url.host() == "boring-ai" || page_url.host() == "boring-welcome" ||
++      page_url.host() == "boring-crashes") {
 +    return VersionUI::GetFaviconResourceBytes(scale_factor);
 +  }
 +

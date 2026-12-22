@@ -1,0 +1,27 @@
+# Copyright 2026 boring. BSD style license.
+
+# Pure C++20 1:1 enterprise GPO policy-to-pref table, type/range validator, and
+# HKLM > HKCU precedence resolver (zero Chromium/Windows headers).
+source_set("policy_core") {
+  sources = [
+    "policy_mapping.cc",
+    "policy_mapping.h",
+  ]
+}
+
+# Managed PrefStore enforcing HKLM/HKCU\SOFTWARE\Policies\BoringBrowser atop
+# Chromium's ConfigurationPolicyPrefStore.
+static_library("policy") {
+  sources = [
+    "boring_policy_pref_store.cc",
+    "boring_policy_pref_store.h",
+  ]
+  public_deps = [
+    ":policy_core",
+    "//components/prefs",
+  ]
+  deps = [
+    "//base",
+    "//build:buildflags",
+  ]
+}

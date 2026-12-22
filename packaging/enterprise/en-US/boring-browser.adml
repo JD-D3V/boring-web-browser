@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 boring. BSD style license. -->
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                           revision="1.0"
+                           schemaVersion="1.0"
+                           xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>Boring Browser Group Policy Templates</displayName>
+  <description>Enforced Windows Group Policy administrative templates for Boring Browser (Chromium-native policies under Software\Policies\Chromium and Boring-specific policies under Software\Policies\BoringBrowser).</description>
+  <resources>
+    <stringTable>
+      <string id="SUPPORTED_WIN10_PLUS">Windows 10 or later (Boring Browser 159 or later)</string>
+      <string id="BoringBrowser">Boring Browser</string>
+      <string id="BoringChromiumNative">Chromium Native Policies</string>
+      <string id="BoringSpecific">Boring Browser Protection and Privacy</string>
+
+      <!-- Category 1: Chromium-native policies -->
+      <string id="DnsOverHttpsMode">Controls the mode of DNS-over-HTTPS</string>
+      <string id="DnsOverHttpsMode_Explain">Controls the mode of the DNS-over-HTTPS resolver under Software\Policies\Chromium. Set to off, automatic, or secure. When left Not Configured, Boring Browser uses its default secure DNS configuration and allows users to change it.</string>
+      <string id="DnsOverHttpsMode_off">Disable DNS-over-HTTPS (off)</string>
+      <string id="DnsOverHttpsMode_automatic">Enable DNS-over-HTTPS with fallback (automatic)</string>
+      <string id="DnsOverHttpsMode_secure">Enable DNS-over-HTTPS without fallback (secure)</string>
+
+      <string id="DnsOverHttpsTemplates">Specify URI template of DNS-over-HTTPS resolver</string>
+      <string id="DnsOverHttpsTemplates_Explain">Specifies one or more space-separated URI templates for the DNS-over-HTTPS resolver (for example, https://dns.quad9.net/dns-query). Required when DnsOverHttpsMode is set to secure.</string>
+
+      <string id="WebRtcIPHandling">WebRTC IP handling policy</string>
+      <string id="WebRtcIPHandling_Explain">Restricts which network interfaces and IP addresses WebRTC exposes during ICE negotiation. Boring Browser defaults to default_public_interface_only to prevent local RFC 1918 IP leaks.</string>
+      <string id="WebRtcIPHandling_default">Use all available interfaces (default)</string>
+      <string id="WebRtcIPHandling_default_public_and_private_interfaces">Default route public and private interfaces</string>
+      <string id="WebRtcIPHandling_default_public_interface_only">Default public interface only (recommended)</string>
+      <string id="WebRtcIPHandling_disable_non_proxied_udp">Disable non-proxied UDP (strictest)</string>
+
+      <string id="ExtensionInstallBlocklist">Configure extension installation blocklist</string>
+      <string id="ExtensionInstallBlocklist_Explain">Lists extension IDs that users are blocked from installing or running. Specify * to block all extensions except those listed in ExtensionInstallAllowlist.</string>
+
+      <string id="ExtensionInstallAllowlist">Configure extension installation allowlist</string>
+      <string id="ExtensionInstallAllowlist_Explain">Lists extension IDs exempt from ExtensionInstallBlocklist. When ExtensionInstallBlocklist contains *, only signed extensions in this allowlist may be installed.</string>
+
+      <string id="NativeMessagingAllowlist">Configure native messaging host allowlist</string>
+      <string id="NativeMessagingAllowlist_Explain">Lists native messaging host names allowed for extensions under enterprise policy.</string>
+
+      <string id="IncognitoModeAvailability">Private (Incognito) mode availability</string>
+      <string id="IncognitoModeAvailability_Explain">Controls whether users can open Private windows: Enabled (0), Disabled (1), or Forced (2).</string>
+      <string id="IncognitoModeAvailability_Enabled">Private mode available (0)</string>
+      <string id="IncognitoModeAvailability_Disabled">Private mode disabled (1)</string>
+      <string id="IncognitoModeAvailability_Forced">Private mode forced (2)</string>
+
+      <string id="PasswordManagerEnabled">Enable saving passwords to the password manager</string>
+      <string id="PasswordManagerEnabled_Explain">Controls whether Boring Browser can offer to save new passwords in the built-in password manager. Disabled prevents saving new passwords while keeping existing entries readable.</string>
+
+      <string id="DownloadRestrictions">Configure download restrictions</string>
+      <string id="DownloadRestrictions_Explain">Restricts file downloads according to risk level (0 = no special restrictions, 1 = block dangerous files, 2 = block potentially dangerous or unwanted files, 3 = block all downloads, 4 = block malicious downloads).</string>
+      <string id="DownloadRestrictions_DefaultDownloadSecurity">No special restrictions (0)</string>
+      <string id="DownloadRestrictions_BlockDangerousDownloads">Block malicious and dangerous file types (1)</string>
+      <string id="DownloadRestrictions_BlockPotentiallyDangerousDownloads">Block potentially dangerous and unwanted downloads (2)</string>
+      <string id="DownloadRestrictions_BlockAllDownloads">Block all downloads (3)</string>
+      <string id="DownloadRestrictions_BlockMaliciousDownloads">Block malicious downloads only (4)</string>
+
+      <string id="DefaultNotificationsSetting">Default website notifications setting</string>
+      <string id="DefaultNotificationsSetting_Explain">Sets the default permission for website desktop notifications: Allow (1), Block (2), or Ask (3).</string>
+      <string id="DefaultNotificationsSetting_AllowNotifications">Allow sites to show desktop notifications (1)</string>
+      <string id="DefaultNotificationsSetting_BlockNotifications">Do not allow any site to show desktop notifications (2)</string>
+      <string id="DefaultNotificationsSetting_AskNotifications">Ask every time a site wants to show notifications (3)</string>
+
+      <!-- Category 2: Boring-specific policies -->
+      <string id="BoringStopTakeovers">Stop screen takeovers</string>
+      <string id="BoringStopTakeovers_Explain">Enforces boring.protection.stop_takeovers. When enabled, prevents web pages from locking the screen, keyboard, or pointer behind deceptive alert dialogs. Machine policy (HKLM) takes precedence over user policy (HKCU).</string>
+
+      <string id="BoringWarnScamTricks">Warn about scam tricks</string>
+      <string id="BoringWarnScamTricks_Explain">Enforces boring.protection.warn_scam_tricks. When enabled, warns before downloading remote access tools and blocks pages from injecting shell commands onto the clipboard.</string>
+
+      <string id="BoringNoScamBypass">No way past scam warnings</string>
+      <string id="BoringNoScamBypass_Explain">Enforces boring.protection.no_scam_bypass. When enabled, removes the continue-anyway bypass link from scam warning pages.</string>
+
+      <string id="BoringListUpdates">Automatic ad and tracker list updates</string>
+      <string id="BoringListUpdates_Explain">Enforces boring.list_updates. Controls whether Boring Browser downloads signed ad and tracker filter list updates automatically.</string>
+
+      <string id="BoringScriptletHotUpdates">Signed scriptlet hot-updates</string>
+      <string id="BoringScriptletHotUpdates_Explain">Enforces boring.lists.scriptlet_hot_updates. Controls whether Boring Browser downloads reviewed, ECDSA-signed uBO scriptlet updates separately from daily filter lists.</string>
+
+      <string id="BoringAdblockLevel">Ad and tracker blocking level</string>
+      <string id="BoringAdblockLevel_Explain">Enforces boring.adblock.level. Choose Standard (0) for balanced everyday compatibility or Aggressive (1) for extra blocking lists.</string>
+      <string id="BoringAdblockLevel_Standard">Standard (0)</string>
+      <string id="BoringAdblockLevel_Aggressive">Aggressive (1)</string>
+
+      <string id="BoringFingerprintNoise">Fingerprint noise protection</string>
+      <string id="BoringFingerprintNoise_Explain">Enforces boring.fingerprint_noise. Controls subtle noise added to canvas, text metrics, and element measurement APIs to resist browser fingerprinting.</string>
+
+      <string id="BoringStripTrackingParams">Strip tracking URL parameters</string>
+      <string id="BoringStripTrackingParams_Explain">Enforces boring.strip_tracking_params. Removes known cross-site tracking query parameters (such as fbclid and gclid) during navigation.</string>
+
+      <string id="BoringSkipRedirects">Skip tracking redirects</string>
+      <string id="BoringSkipRedirects_Explain">Enforces boring.privacy.skip_redirects. Bypasses known tracking redirector links and AMP cache wrappers when navigating.</string>
+
+      <string id="BoringBlockCookieBanners">Block cookie consent banners</string>
+      <string id="BoringBlockCookieBanners_Explain">Enforces boring.privacy.block_cookie_banners. Hides cookie consent overlays and rejects known non-essential consent prompts automatically.</string>
+
+      <string id="BoringEphemeralGlobal">Forget site storage when tabs close globally</string>
+      <string id="BoringEphemeralGlobal_Explain">Enforces boring.privacy.ephemeral_global. When enabled, clears cookies, DOM storage, and cache shortly after the last tab for a site closes (except keep-list sites).</string>
+
+      <string id="BoringWebAppInstallApis">Allow site-driven Web App Install APIs</string>
+      <string id="BoringWebAppInstallApis_Explain">Enforces Local State preference boring.features.web_app_install_apis (takes effect after browser restart). Disabled by default so websites cannot invoke site-driven install APIs without explicit opt-in.</string>
+
+      <string id="BoringSelfHostSyncAllowed">Control self-hosted vault sync</string>
+      <string id="BoringSelfHostSyncAllowed_Explain">Enforces boring.sync.self_host_enabled. Set to Disabled to lock self-hosted sync off for managed profiles; set to Enabled to force self-hosted sync enabled; leave Not Configured to let users opt in manually (default off).</string>
+    </stringTable>
+
+    <presentationTable>
+      <presentation id="DnsOverHttpsMode">
+        <dropdownList refId="DnsOverHttpsMode">DNS-over-HTTPS mode:</dropdownList>
+      </presentation>
+      <presentation id="DnsOverHttpsTemplates">
+        <textBox refId="DnsOverHttpsTemplates">
+          <label>DNS-over-HTTPS URI templates:</label>
+        </textBox>
+      </presentation>
+      <presentation id="WebRtcIPHandling">
+        <dropdownList refId="WebRtcIPHandling">WebRTC IP handling policy:</dropdownList>
+      </presentation>
+      <presentation id="ExtensionInstallBlocklist">
+        <listBox refId="ExtensionInstallBlocklistDesc">Extension IDs to block (or * for all):</listBox>
+      </presentation>
+      <presentation id="ExtensionInstallAllowlist">
+        <listBox refId="ExtensionInstallAllowlistDesc">Extension IDs exempt from blocklist:</listBox>
+      </presentation>
+      <presentation id="NativeMessagingAllowlist">
+        <listBox refId="NativeMessagingAllowlistDesc">Allowed native messaging host names:</listBox>
+      </presentation>
+      <presentation id="IncognitoModeAvailability">
+        <dropdownList refId="IncognitoModeAvailability">Private mode availability:</dropdownList>
+      </presentation>
+      <presentation id="PasswordManagerEnabled"/>
+      <presentation id="DownloadRestrictions">
+        <dropdownList refId="DownloadRestrictions">Download restrictions:</dropdownList>
+      </presentation>
+      <presentation id="DefaultNotificationsSetting">
+        <dropdownList refId="DefaultNotificationsSetting">Default notifications setting:</dropdownList>
+      </presentation>
+
+      <presentation id="BoringStopTakeovers"/>
+      <presentation id="BoringWarnScamTricks"/>
+      <presentation id="BoringNoScamBypass"/>
+      <presentation id="BoringListUpdates"/>
+      <presentation id="BoringScriptletHotUpdates"/>
+      <presentation id="BoringAdblockLevel">
+        <dropdownList refId="BoringAdblockLevel">Blocking level:</dropdownList>
+      </presentation>
+      <presentation id="BoringFingerprintNoise"/>
+      <presentation id="BoringStripTrackingParams"/>
+      <presentation id="BoringSkipRedirects"/>
+      <presentation id="BoringBlockCookieBanners"/>
+      <presentation id="BoringEphemeralGlobal"/>
+      <presentation id="BoringWebAppInstallApis"/>
+      <presentation id="BoringSelfHostSyncAllowed"/>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

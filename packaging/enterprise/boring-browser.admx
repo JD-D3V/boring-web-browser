@@ -1,0 +1,401 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 boring. BSD style license. -->
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   revision="1.0"
+                   schemaVersion="1.0"
+                   xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="boring" namespace="BoringBrowser.Policies.BoringBrowser"/>
+    <using prefix="windows" namespace="Microsoft.Policies.Windows"/>
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0"/>
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_WIN10_PLUS" displayName="$(string.SUPPORTED_WIN10_PLUS)"/>
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="BoringBrowser" displayName="$(string.BoringBrowser)"/>
+    <category name="BoringChromiumNative" displayName="$(string.BoringChromiumNative)">
+      <parentCategory ref="BoringBrowser"/>
+    </category>
+    <category name="BoringSpecific" displayName="$(string.BoringSpecific)">
+      <parentCategory ref="BoringBrowser"/>
+    </category>
+  </categories>
+  <policies>
+    <!-- Category 1: Chromium-native policies under Software\Policies\Chromium -->
+    <policy name="DnsOverHttpsMode"
+            class="Both"
+            displayName="$(string.DnsOverHttpsMode)"
+            explainText="$(string.DnsOverHttpsMode_Explain)"
+            presentation="$(presentation.DnsOverHttpsMode)"
+            key="Software\Policies\Chromium">
+      <parentCategory ref="BoringChromiumNative"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <elements>
+        <enum id="DnsOverHttpsMode" valueName="DnsOverHttpsMode">
+          <item displayName="$(string.DnsOverHttpsMode_off)">
+            <value><string>off</string></value>
+          </item>
+          <item displayName="$(string.DnsOverHttpsMode_automatic)">
+            <value><string>automatic</string></value>
+          </item>
+          <item displayName="$(string.DnsOverHttpsMode_secure)">
+            <value><string>secure</string></value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+
+    <policy name="DnsOverHttpsTemplates"
+            class="Both"
+            displayName="$(string.DnsOverHttpsTemplates)"
+            explainText="$(string.DnsOverHttpsTemplates_Explain)"
+            presentation="$(presentation.DnsOverHttpsTemplates)"
+            key="Software\Policies\Chromium">
+      <parentCategory ref="BoringChromiumNative"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <elements>
+        <text id="DnsOverHttpsTemplates" valueName="DnsOverHttpsTemplates" maxLength="1000000"/>
+      </elements>
+    </policy>
+
+    <policy name="WebRtcIPHandling"
+            class="Both"
+            displayName="$(string.WebRtcIPHandling)"
+            explainText="$(string.WebRtcIPHandling_Explain)"
+            presentation="$(presentation.WebRtcIPHandling)"
+            key="Software\Policies\Chromium">
+      <parentCategory ref="BoringChromiumNative"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <elements>
+        <enum id="WebRtcIPHandling" valueName="WebRtcIPHandling">
+          <item displayName="$(string.WebRtcIPHandling_default)">
+            <value><string>default</string></value>
+          </item>
+          <item displayName="$(string.WebRtcIPHandling_default_public_and_private_interfaces)">
+            <value><string>default_public_and_private_interfaces</string></value>
+          </item>
+          <item displayName="$(string.WebRtcIPHandling_default_public_interface_only)">
+            <value><string>default_public_interface_only</string></value>
+          </item>
+          <item displayName="$(string.WebRtcIPHandling_disable_non_proxied_udp)">
+            <value><string>disable_non_proxied_udp</string></value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+
+    <policy name="ExtensionInstallBlocklist"
+            class="Both"
+            displayName="$(string.ExtensionInstallBlocklist)"
+            explainText="$(string.ExtensionInstallBlocklist_Explain)"
+            presentation="$(presentation.ExtensionInstallBlocklist)"
+            key="Software\Policies\Chromium">
+      <parentCategory ref="BoringChromiumNative"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <elements>
+        <list id="ExtensionInstallBlocklistDesc"
+              valuePrefix=""
+              key="Software\Policies\Chromium\ExtensionInstallBlocklist"/>
+      </elements>
+    </policy>
+
+    <policy name="ExtensionInstallAllowlist"
+            class="Both"
+            displayName="$(string.ExtensionInstallAllowlist)"
+            explainText="$(string.ExtensionInstallAllowlist_Explain)"
+            presentation="$(presentation.ExtensionInstallAllowlist)"
+            key="Software\Policies\Chromium">
+      <parentCategory ref="BoringChromiumNative"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <elements>
+        <list id="ExtensionInstallAllowlistDesc"
+              valuePrefix=""
+              key="Software\Policies\Chromium\ExtensionInstallAllowlist"/>
+      </elements>
+    </policy>
+
+    <policy name="NativeMessagingAllowlist"
+            class="Both"
+            displayName="$(string.NativeMessagingAllowlist)"
+            explainText="$(string.NativeMessagingAllowlist_Explain)"
+            presentation="$(presentation.NativeMessagingAllowlist)"
+            key="Software\Policies\Chromium">
+      <parentCategory ref="BoringChromiumNative"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <elements>
+        <list id="NativeMessagingAllowlistDesc"
+              valuePrefix=""
+              key="Software\Policies\Chromium\NativeMessagingAllowlist"/>
+      </elements>
+    </policy>
+
+    <policy name="IncognitoModeAvailability"
+            class="Both"
+            displayName="$(string.IncognitoModeAvailability)"
+            explainText="$(string.IncognitoModeAvailability_Explain)"
+            presentation="$(presentation.IncognitoModeAvailability)"
+            key="Software\Policies\Chromium">
+      <parentCategory ref="BoringChromiumNative"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <elements>
+        <enum id="IncognitoModeAvailability" valueName="IncognitoModeAvailability">
+          <item displayName="$(string.IncognitoModeAvailability_Enabled)">
+            <value><decimal value="0"/></value>
+          </item>
+          <item displayName="$(string.IncognitoModeAvailability_Disabled)">
+            <value><decimal value="1"/></value>
+          </item>
+          <item displayName="$(string.IncognitoModeAvailability_Forced)">
+            <value><decimal value="2"/></value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+
+    <policy name="PasswordManagerEnabled"
+            class="Both"
+            displayName="$(string.PasswordManagerEnabled)"
+            explainText="$(string.PasswordManagerEnabled_Explain)"
+            presentation="$(presentation.PasswordManagerEnabled)"
+            key="Software\Policies\Chromium"
+            valueName="PasswordManagerEnabled">
+      <parentCategory ref="BoringChromiumNative"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+
+    <policy name="DownloadRestrictions"
+            class="Both"
+            displayName="$(string.DownloadRestrictions)"
+            explainText="$(string.DownloadRestrictions_Explain)"
+            presentation="$(presentation.DownloadRestrictions)"
+            key="Software\Policies\Chromium">
+      <parentCategory ref="BoringChromiumNative"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <elements>
+        <enum id="DownloadRestrictions" valueName="DownloadRestrictions">
+          <item displayName="$(string.DownloadRestrictions_DefaultDownloadSecurity)">
+            <value><decimal value="0"/></value>
+          </item>
+          <item displayName="$(string.DownloadRestrictions_BlockDangerousDownloads)">
+            <value><decimal value="1"/></value>
+          </item>
+          <item displayName="$(string.DownloadRestrictions_BlockPotentiallyDangerousDownloads)">
+            <value><decimal value="2"/></value>
+          </item>
+          <item displayName="$(string.DownloadRestrictions_BlockAllDownloads)">
+            <value><decimal value="3"/></value>
+          </item>
+          <item displayName="$(string.DownloadRestrictions_BlockMaliciousDownloads)">
+            <value><decimal value="4"/></value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+
+    <policy name="DefaultNotificationsSetting"
+            class="Both"
+            displayName="$(string.DefaultNotificationsSetting)"
+            explainText="$(string.DefaultNotificationsSetting_Explain)"
+            presentation="$(presentation.DefaultNotificationsSetting)"
+            key="Software\Policies\Chromium">
+      <parentCategory ref="BoringChromiumNative"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <elements>
+        <enum id="DefaultNotificationsSetting" valueName="DefaultNotificationsSetting">
+          <item displayName="$(string.DefaultNotificationsSetting_AllowNotifications)">
+            <value><decimal value="1"/></value>
+          </item>
+          <item displayName="$(string.DefaultNotificationsSetting_BlockNotifications)">
+            <value><decimal value="2"/></value>
+          </item>
+          <item displayName="$(string.DefaultNotificationsSetting_AskNotifications)">
+            <value><decimal value="3"/></value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+
+    <!-- Category 2: Boring-specific policies under Software\Policies\BoringBrowser -->
+    <policy name="BoringStopTakeovers"
+            class="Both"
+            displayName="$(string.BoringStopTakeovers)"
+            explainText="$(string.BoringStopTakeovers_Explain)"
+            presentation="$(presentation.BoringStopTakeovers)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringStopTakeovers">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+
+    <policy name="BoringWarnScamTricks"
+            class="Both"
+            displayName="$(string.BoringWarnScamTricks)"
+            explainText="$(string.BoringWarnScamTricks_Explain)"
+            presentation="$(presentation.BoringWarnScamTricks)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringWarnScamTricks">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+
+    <policy name="BoringNoScamBypass"
+            class="Both"
+            displayName="$(string.BoringNoScamBypass)"
+            explainText="$(string.BoringNoScamBypass_Explain)"
+            presentation="$(presentation.BoringNoScamBypass)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringNoScamBypass">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+
+    <policy name="BoringListUpdates"
+            class="Both"
+            displayName="$(string.BoringListUpdates)"
+            explainText="$(string.BoringListUpdates_Explain)"
+            presentation="$(presentation.BoringListUpdates)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringListUpdates">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+
+    <policy name="BoringScriptletHotUpdates"
+            class="Both"
+            displayName="$(string.BoringScriptletHotUpdates)"
+            explainText="$(string.BoringScriptletHotUpdates_Explain)"
+            presentation="$(presentation.BoringScriptletHotUpdates)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringScriptletHotUpdates">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+
+    <policy name="BoringAdblockLevel"
+            class="Both"
+            displayName="$(string.BoringAdblockLevel)"
+            explainText="$(string.BoringAdblockLevel_Explain)"
+            presentation="$(presentation.BoringAdblockLevel)"
+            key="Software\Policies\BoringBrowser">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <elements>
+        <enum id="BoringAdblockLevel" valueName="BoringAdblockLevel">
+          <item displayName="$(string.BoringAdblockLevel_Standard)">
+            <value><decimal value="0"/></value>
+          </item>
+          <item displayName="$(string.BoringAdblockLevel_Aggressive)">
+            <value><decimal value="1"/></value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+
+    <policy name="BoringFingerprintNoise"
+            class="Both"
+            displayName="$(string.BoringFingerprintNoise)"
+            explainText="$(string.BoringFingerprintNoise_Explain)"
+            presentation="$(presentation.BoringFingerprintNoise)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringFingerprintNoise">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+
+    <policy name="BoringStripTrackingParams"
+            class="Both"
+            displayName="$(string.BoringStripTrackingParams)"
+            explainText="$(string.BoringStripTrackingParams_Explain)"
+            presentation="$(presentation.BoringStripTrackingParams)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringStripTrackingParams">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+
+    <policy name="BoringSkipRedirects"
+            class="Both"
+            displayName="$(string.BoringSkipRedirects)"
+            explainText="$(string.BoringSkipRedirects_Explain)"
+            presentation="$(presentation.BoringSkipRedirects)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringSkipRedirects">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+
+    <policy name="BoringBlockCookieBanners"
+            class="Both"
+            displayName="$(string.BoringBlockCookieBanners)"
+            explainText="$(string.BoringBlockCookieBanners_Explain)"
+            presentation="$(presentation.BoringBlockCookieBanners)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringBlockCookieBanners">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+
+    <policy name="BoringEphemeralGlobal"
+            class="Both"
+            displayName="$(string.BoringEphemeralGlobal)"
+            explainText="$(string.BoringEphemeralGlobal_Explain)"
+            presentation="$(presentation.BoringEphemeralGlobal)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringEphemeralGlobal">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+
+    <policy name="BoringWebAppInstallApis"
+            class="Both"
+            displayName="$(string.BoringWebAppInstallApis)"
+            explainText="$(string.BoringWebAppInstallApis_Explain)"
+            presentation="$(presentation.BoringWebAppInstallApis)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringWebAppInstallApis">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+
+    <policy name="BoringSelfHostSyncAllowed"
+            class="Both"
+            displayName="$(string.BoringSelfHostSyncAllowed)"
+            explainText="$(string.BoringSelfHostSyncAllowed_Explain)"
+            presentation="$(presentation.BoringSelfHostSyncAllowed)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringSelfHostSyncAllowed">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+  </policies>
+</policyDefinitions>

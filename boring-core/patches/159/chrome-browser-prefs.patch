@@ -43,14 +43,43 @@ diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browse
    // Do not remove: `SigninPrefs::MigrateObsoleteSigninPrefs()` should remain
    // active; obsolete per-account prefs are cleaned up internally within it.
    SigninPrefs(*profile_prefs).MigrateObsoleteSigninPrefs();
+diff --git a/chrome/browser/prefs/chrome_pref_service_factory.cc b/chrome/browser/prefs/chrome_pref_service_factory.cc
+--- a/chrome/browser/prefs/chrome_pref_service_factory.cc
++++ b/chrome/browser/prefs/chrome_pref_service_factory.cc
+@@ -41,6 +41,7 @@
+ #include "chrome/common/pref_names.h"
+ #include "chrome/grit/branded_strings.h"
+ #include "chrome/grit/browser_resources.h"
++#include "components/boring/policy/boring_policy_pref_store.h"
+ #include "components/component_updater/pref_names.h"
+ #include "components/policy/core/browser/configuration_policy_pref_store.h"
+ #include "components/pref_registry/pref_registry_syncable.h"
+@@ -335,7 +336,15 @@ void PrepareFactory(sync_preferences::PrefServiceSyncableFactory* factory,
+                     scoped_refptr<PrefStore> extension_prefs,
+                     bool async,
+                     policy::BrowserPolicyConnector* policy_connector) {
+-  factory->SetManagedPolicies(policy_service, policy_connector);
++  // boring: overlay HKLM > HKCU Software\Policies\BoringBrowser GPO values atop
++  // Chromium's ConfigurationPolicyPrefStore so pref->IsManaged() enforces both.
++  scoped_refptr<PrefStore> chromium_managed_prefs =
++      base::MakeRefCounted<policy::ConfigurationPolicyPrefStore>(
++          policy_connector, policy_service, policy_connector->GetHandlerList(),
++          policy::POLICY_LEVEL_MANDATORY);
++  factory->set_managed_prefs(
++      base::MakeRefCounted<boring::policy::BoringPolicyPrefStore>(
++          std::move(chromium_managed_prefs)));
+   factory->SetRecommendedPolicies(policy_service, policy_connector);
+   factory->set_async(async);
+   factory->set_extension_prefs(std::move(extension_prefs));
 diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
 --- a/chrome/browser/prefs/BUILD.gn
 +++ b/chrome/browser/prefs/BUILD.gn
-@@ -136,6 +136,7 @@ source_set("impl") {
+@@ -136,6 +136,8 @@ source_set("impl") {
      "//chrome/browser/webauthn",
      "//components/blocked_content",
      "//components/bookmarks/common",
 +    "//components/boring/drm_handoff",
++    "//components/boring/policy",
      "//components/breadcrumbs/core:status",
      "//components/browser_sync:switches",
      "//components/browsing_data/core",

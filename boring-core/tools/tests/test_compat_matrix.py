@@ -68,12 +68,18 @@ class MockCompatSession:
         fail_oauth: bool = False,
         warn_webgl: bool = False,
         leak_webrtc_ip: bool = False,
+        fail_webrtc_loopback: bool = False,
+        gpu_hardware: bool = False,
+        fail_gpu_decode: bool = False,
     ) -> None:
         self.fail_media = fail_media
         self.fail_pdf = fail_pdf
         self.fail_oauth = fail_oauth
         self.warn_webgl = warn_webgl
         self.leak_webrtc_ip = leak_webrtc_ip
+        self.fail_webrtc_loopback = fail_webrtc_loopback
+        self.gpu_hardware = gpu_hardware
+        self.fail_gpu_decode = fail_gpu_decode
         self.navigated: list[str] = []
         self.reloads = 0
         self.keys: list[str] = []
@@ -239,6 +245,128 @@ class MockCompatSession:
             }
         if "history.back()" in expression:
             return None
+        if "__compatRunWebRtcLoopbackProbe" in expression:
+            cands = [
+                "candidate:1 1 udp 2122260223 a1b2c3d4-0000-4000-8000-000000000001.local 54321 typ host",
+                "candidate:2 1 udp 2122194687 127.0.0.1 54322 typ host",
+            ]
+            if self.leak_webrtc_ip:
+                cands.append("candidate:3 1 udp 2122129151 192.168.1.42 54323 typ host")
+            return {
+                "rtc_peer_connection_present": True,
+                "offer_answer_ok": True,
+                "ice_connection_state": (
+                    "failed" if self.fail_webrtc_loopback else "connected"
+                ),
+                "ice_connected": not self.fail_webrtc_loopback,
+                "ice_gathering_completed": True,
+                "data_channel_opened": not self.fail_webrtc_loopback,
+                "data_channel_roundtrip_ok": not self.fail_webrtc_loopback,
+                "synthetic_video_track_added": True,
+                "synthetic_audio_track_added": True,
+                "remote_tracks_received": 0 if self.fail_webrtc_loopback else 2,
+                "candidates": cands,
+                "offer_sdp": "v=0\r\nc=IN IP4 0.0.0.0\r\n",
+                "answer_sdp": "v=0\r\nc=IN IP4 0.0.0.0\r\n",
+                "error": "",
+            }
+        if "__compatRunGpuVideoDecodeProbe" in expression:
+            if self.fail_gpu_decode:
+                return {
+                    "media_capabilities_api_present": True,
+                    "codecs": {
+                        "h264": {
+                            "supported": False,
+                            "smooth": False,
+                            "powerEfficient": False,
+                        },
+                        "vp9": {
+                            "supported": False,
+                            "smooth": False,
+                            "powerEfficient": False,
+                        },
+                        "av1": {
+                            "supported": False,
+                            "smooth": False,
+                            "powerEfficient": False,
+                        },
+                        "hevc": {
+                            "supported": False,
+                            "smooth": False,
+                            "powerEfficient": False,
+                        },
+                    },
+                    "webgl_available": False,
+                    "webgl_kind": "",
+                    "webgl_vendor": "",
+                    "webgl_renderer": "",
+                    "webgpu_api_present": False,
+                    "webgpu_adapter_available": False,
+                    "webgpu_adapter_info": {},
+                }
+            if self.gpu_hardware:
+                return {
+                    "media_capabilities_api_present": True,
+                    "codecs": {
+                        "h264": {
+                            "supported": True,
+                            "smooth": True,
+                            "powerEfficient": True,
+                        },
+                        "vp9": {
+                            "supported": True,
+                            "smooth": True,
+                            "powerEfficient": True,
+                        },
+                        "av1": {
+                            "supported": True,
+                            "smooth": True,
+                            "powerEfficient": True,
+                        },
+                        "hevc": {
+                            "supported": True,
+                            "smooth": True,
+                            "powerEfficient": False,
+                        },
+                    },
+                    "webgl_available": True,
+                    "webgl_kind": "webgl2",
+                    "webgl_vendor": "Google Inc. (NVIDIA)",
+                    "webgl_renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                    "webgpu_api_present": True,
+                    "webgpu_adapter_available": True,
+                    "webgpu_adapter_info": {
+                        "vendor": "nvidia",
+                        "architecture": "ada",
+                        "device": "rtx-4070",
+                        "description": "D3D11 NVIDIA GeForce RTX 4070",
+                        "is_fallback_adapter": False,
+                    },
+                }
+            return {
+                "media_capabilities_api_present": True,
+                "codecs": {
+                    "h264": {
+                        "supported": False,
+                        "smooth": False,
+                        "powerEfficient": False,
+                    },
+                    "vp9": {"supported": True, "smooth": True, "powerEfficient": False},
+                    "av1": {"supported": True, "smooth": True, "powerEfficient": False},
+                    "hevc": {
+                        "supported": False,
+                        "smooth": False,
+                        "powerEfficient": False,
+                    },
+                },
+                "webgl_available": True,
+                "webgl_kind": "webgl2",
+                "webgl_vendor": "Google Inc. (Google)",
+                "webgl_renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)",
+                "webgpu_api_present": True,
+                "webgpu_adapter_available": False,
+                "webgpu_adapter_info": {},
+            }
         if "__compatRunWebRtcProbe" in expression:
             cands = [
                 "candidate:1 1 udp 2122260223 a1b2c3d4-0000-4000-8000-000000000001.local 54321 typ host",
@@ -355,6 +483,8 @@ class LocalFixtureServerTest(unittest.TestCase):
                 ("/session", "__compatSeedSession"),
                 ("/session/other", "Other page"),
                 ("/webrtc", "__compatRunWebRtcProbe"),
+                ("/webrtc/loopback", "__compatRunWebRtcLoopbackProbe"),
+                ("/gpu/video-decode", "__compatRunGpuVideoDecodeProbe"),
             ):
                 with (
                     self.subTest(path=path),
@@ -534,6 +664,178 @@ class EvaluatorsTest(unittest.TestCase):
             "fail",
         )
 
+    def test_webrtc_loopback_evaluator_and_candidate_types(self) -> None:
+        cands = [
+            "candidate:1 1 udp 2122260223 abc.local 50000 typ host",
+            "candidate:2 1 udp 2122194687 127.0.0.1 50001 typ host",
+            "candidate:3 1 udp 1686052607 203.0.113.5 50002 typ srflx raddr 0.0.0.0 rport 0",
+        ]
+        self.assertEqual(
+            cm.parse_webrtc_candidate_types(cands), {"host": 2, "srflx": 1}
+        )
+
+        clean = cm.evaluate_webrtc_loopback(
+            {
+                "rtc_peer_connection_present": True,
+                "offer_answer_ok": True,
+                "ice_connection_state": "connected",
+                "ice_connected": True,
+                "ice_gathering_completed": True,
+                "data_channel_opened": True,
+                "data_channel_roundtrip_ok": True,
+                "synthetic_video_track_added": True,
+                "synthetic_audio_track_added": True,
+                "remote_tracks_received": 2,
+                "candidates": cands,
+                "offer_sdp": "v=0\r\nc=IN IP4 0.0.0.0\r\n",
+                "answer_sdp": "v=0\r\nc=IN IP4 0.0.0.0\r\n",
+            }
+        )
+        self.assertEqual(clean.status, "pass")
+        self.assertEqual(clean.metrics["candidate_types"], {"host": 2, "srflx": 1})
+        self.assertEqual(clean.metrics["leaked_local_ips"], [])
+
+        # Private RFC 1918 host candidate leak must fail.
+        leaked = cm.evaluate_webrtc_loopback(
+            {
+                "rtc_peer_connection_present": True,
+                "offer_answer_ok": True,
+                "ice_connection_state": "connected",
+                "ice_connected": True,
+                "data_channel_opened": True,
+                "data_channel_roundtrip_ok": True,
+                "synthetic_video_track_added": True,
+                "remote_tracks_received": 1,
+                "candidates": ["candidate:1 1 udp 2122260223 10.0.0.9 50000 typ host"],
+                "offer_sdp": "",
+                "answer_sdp": "",
+            }
+        )
+        self.assertEqual(leaked.status, "fail")
+        self.assertIn("10.0.0.9", leaked.metrics["leaked_local_ips"])
+
+        # Failure to reach ICE connected must fail.
+        disconnected = cm.evaluate_webrtc_loopback(
+            {
+                "rtc_peer_connection_present": True,
+                "offer_answer_ok": True,
+                "ice_connection_state": "checking",
+                "ice_connected": False,
+                "data_channel_opened": False,
+                "data_channel_roundtrip_ok": False,
+                "synthetic_video_track_added": True,
+                "remote_tracks_received": 1,
+                "candidates": [],
+            }
+        )
+        self.assertEqual(disconnected.status, "fail")
+
+    def test_gpu_video_decode_distinguishes_hardware_vs_headless_software(self) -> None:
+        self.assertEqual(
+            cm.classify_gpu_backend(
+                "Google Inc. (NVIDIA)",
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            ),
+            "hardware",
+        )
+        self.assertEqual(
+            cm.classify_gpu_backend(
+                "Google Inc. (Google)",
+                "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))",
+            ),
+            "software",
+        )
+        self.assertEqual(
+            cm.classify_gpu_backend(
+                "Microsoft",
+                "Microsoft Basic Render Driver",
+                {"is_fallback_adapter": True},
+            ),
+            "software",
+        )
+        self.assertEqual(cm.classify_gpu_backend("", "", {}), "unknown")
+
+        # Headless software fallback with VP9/AV1 supported must pass (no CI false-fail).
+        sw = cm.evaluate_gpu_video_decode(
+            {
+                "media_capabilities_api_present": True,
+                "codecs": {
+                    "h264": {
+                        "supported": False,
+                        "smooth": False,
+                        "powerEfficient": False,
+                    },
+                    "vp9": {"supported": True, "smooth": True, "powerEfficient": False},
+                    "av1": {"supported": True, "smooth": True, "powerEfficient": False},
+                    "hevc": {
+                        "supported": False,
+                        "smooth": False,
+                        "powerEfficient": False,
+                    },
+                },
+                "webgl_available": True,
+                "webgl_kind": "webgl2",
+                "webgl_vendor": "Google Inc. (Google)",
+                "webgl_renderer": "Google SwiftShader",
+                "webgpu_api_present": True,
+                "webgpu_adapter_available": False,
+            }
+        )
+        self.assertEqual(sw.status, "pass")
+        self.assertEqual(sw.metrics["gpu_backend"], "software")
+        self.assertTrue(
+            any("Headless software graphics backend" in n for n in sw.notes)
+        )
+
+        # Hardware D3D11/ANGLE session reports hardware backend + powerEfficient codecs.
+        hw = cm.evaluate_gpu_video_decode(
+            {
+                "media_capabilities_api_present": True,
+                "codecs": {
+                    "h264": {"supported": True, "smooth": True, "powerEfficient": True},
+                    "vp9": {"supported": True, "smooth": True, "powerEfficient": True},
+                    "av1": {"supported": True, "smooth": True, "powerEfficient": True},
+                    "hevc": {
+                        "supported": True,
+                        "smooth": True,
+                        "powerEfficient": False,
+                    },
+                },
+                "webgl_available": True,
+                "webgl_kind": "webgl2",
+                "webgl_vendor": "Google Inc. (AMD)",
+                "webgl_renderer": "ANGLE (AMD, Radeon RX 7800 XT Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                "webgpu_api_present": True,
+                "webgpu_adapter_available": True,
+                "webgpu_adapter_info": {"vendor": "amd", "is_fallback_adapter": False},
+            }
+        )
+        self.assertEqual(hw.status, "pass")
+        self.assertEqual(hw.metrics["gpu_backend"], "hardware")
+        self.assertEqual(hw.metrics["power_efficient_codecs"], ["h264", "vp9", "av1"])
+
+        # Missing API or zero open codecs supported must fail.
+        self.assertEqual(
+            cm.evaluate_gpu_video_decode(
+                {"media_capabilities_api_present": False, "codecs": {}}
+            ).status,
+            "fail",
+        )
+        self.assertEqual(
+            cm.evaluate_gpu_video_decode(
+                {
+                    "media_capabilities_api_present": True,
+                    "codecs": {
+                        "h264": {"supported": False},
+                        "vp9": {"supported": False},
+                        "av1": {"supported": False},
+                        "hevc": {"supported": False},
+                    },
+                }
+            ).status,
+            "fail",
+        )
+
 
 class EndToEndMockedCliTest(unittest.TestCase):
     def test_cli_list_suites_and_dry_run(self) -> None:
@@ -563,7 +865,7 @@ class EndToEndMockedCliTest(unittest.TestCase):
             base_json = tmp_path / "baseline.json"
             base_md = tmp_path / "baseline.md"
 
-            # 1. Clean passing run across all 8 workflows.
+            # 1. Clean passing run across all 10 workflows.
             out1 = io.StringIO()
             with contextlib.redirect_stdout(out1):
                 rc1 = cm.main(
@@ -571,7 +873,7 @@ class EndToEndMockedCliTest(unittest.TestCase):
                         "--browser",
                         "mock-chrome.exe",
                         "--label",
-                        "wave4-clean",
+                        "wave14-clean",
                         "--json",
                         str(base_json),
                         "--markdown",
@@ -583,8 +885,8 @@ class EndToEndMockedCliTest(unittest.TestCase):
             report1 = json.loads(base_json.read_text(encoding="utf-8"))
             self.assertEqual(report1["schema_version"], cm.SCHEMA_VERSION)
             self.assertEqual(report1["mode"], "headless")
-            self.assertEqual(report1["summary"]["total"], 8)
-            self.assertEqual(report1["summary"]["passed"], 8)
+            self.assertEqual(report1["summary"]["total"], 10)
+            self.assertEqual(report1["summary"]["passed"], 10)
             self.assertEqual(report1["summary"]["failed"], 0)
             self.assertTrue(report1["summary"]["overall_ok"])
 

@@ -16,6 +16,11 @@ browser windows:
   7. session_discard       Session storage & tab-discard recovery
   8. webrtc_privacy        Local WebRTC RTCPeerConnection SDP/ICE negotiation
                            and RFC 1918 private IP leak check
+  9. webrtc_loopback       Local in-page RTCPeerConnection A<->B loopback ICE,
+                           DataChannel round-trip, synthetic MediaStream, and
+                           candidate-type / RFC 1918 leak check
+ 10. gpu_video_decode      MediaCapabilities decodingInfo() probe across H.264,
+                           VP9, AV1, HEVC plus WebGL/WebGPU adapter report
 
 Outputs:
   - Machine-readable JSON report (--json)
@@ -82,6 +87,8 @@ ALL_SUITES: tuple[str, ...] = (
     "graphics_fingerprint",
     "session_discard",
     "webrtc_privacy",
+    "webrtc_loopback",
+    "gpu_video_decode",
 )
 
 SUITE_METADATA: dict[str, tuple[str, str]] = {
@@ -98,6 +105,14 @@ SUITE_METADATA: dict[str, tuple[str, str]] = {
     "webrtc_privacy": (
         "WebRTC SDP/ICE Negotiation & Local IP Leak Check",
         "Comms & Privacy",
+    ),
+    "webrtc_loopback": (
+        "WebRTC Loopback ICE, DataChannel & Synthetic MediaStream",
+        "Comms & Privacy",
+    ),
+    "gpu_video_decode": (
+        "GPU Video Decode (MediaCapabilities) & Graphics Adapter",
+        "Media & Graphics",
     ),
 }
 
@@ -790,6 +805,337 @@ window.__compatRunWebRtcProbe = async function() {
 """
 
 
+def _html_webrtc_loopback() -> str:
+    return """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Compat WebRTC Loopback</title></head>
+<body>
+<canvas id="rtc-canvas" width="64" height="64"></canvas>
+<script>
+window.__compatRunWebRtcLoopbackProbe = async function() {
+  const present = typeof window.RTCPeerConnection === 'function';
+  if (!present) {
+    return {
+      rtc_peer_connection_present: false,
+      offer_answer_ok: false,
+      ice_connection_state: 'unsupported',
+      ice_connected: false,
+      ice_gathering_completed: false,
+      data_channel_opened: false,
+      data_channel_roundtrip_ok: false,
+      synthetic_video_track_added: false,
+      synthetic_audio_track_added: false,
+      remote_tracks_received: 0,
+      candidates: [],
+      offer_sdp: '',
+      answer_sdp: '',
+      error: 'RTCPeerConnection missing'
+    };
+  }
+  const candidates = [];
+  let offerAnswerOk = false;
+  let iceConnected = false;
+  let iceState = 'new';
+  let iceComplete = false;
+  let dcOpened = false;
+  let dcRoundtripOk = false;
+  let synthVideoAdded = false;
+  let synthAudioAdded = false;
+  let remoteTracks = 0;
+  let offerSdp = '';
+  let answerSdp = '';
+  let error = '';
+  let pcA = null;
+  let pcB = null;
+  let drawTimer = null;
+  let audioCtx = null;
+  const localTracks = [];
+
+  try {
+    pcA = new RTCPeerConnection({iceServers: []});
+    pcB = new RTCPeerConnection({iceServers: []});
+
+    // Build a purely synthetic MediaStream (canvas + WebAudio) with zero camera/mic access.
+    const canvas = document.getElementById('rtc-canvas');
+    const ctx2d = canvas.getContext('2d');
+    let frame = 0;
+    const paint = () => {
+      if (!ctx2d) return;
+      ctx2d.fillStyle = '#4f46e5';
+      ctx2d.fillRect(0, 0, 64, 64);
+      ctx2d.fillStyle = '#ffffff';
+      ctx2d.fillRect((frame * 4) % 56, 20, 8, 24);
+      frame++;
+    };
+    paint();
+    drawTimer = setInterval(paint, 100);
+
+    if (typeof canvas.captureStream === 'function') {
+      const vStream = canvas.captureStream(10);
+      for (const track of vStream.getVideoTracks()) {
+        localTracks.push(track);
+        pcA.addTrack(track, vStream);
+        synthVideoAdded = true;
+      }
+    }
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (typeof AudioCtx === 'function') {
+      try {
+        audioCtx = new AudioCtx();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        gain.gain.value = 0.0;
+        const dest = audioCtx.createMediaStreamDestination();
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start();
+        for (const track of dest.stream.getAudioTracks()) {
+          localTracks.push(track);
+          pcA.addTrack(track, dest.stream);
+          synthAudioAdded = true;
+        }
+      } catch (e) {}
+    }
+
+    pcB.ontrack = () => {
+      remoteTracks++;
+    };
+
+    let resolveDcDone;
+    const dcDone = new Promise((r) => { resolveDcDone = r; });
+    const dcA = pcA.createDataChannel('boring-loopback-dc');
+    dcA.onopen = () => {
+      dcOpened = true;
+      try { dcA.send('boring-ping'); } catch (e) {}
+    };
+    dcA.onmessage = (ev) => {
+      if (ev.data === 'boring-pong') {
+        dcRoundtripOk = true;
+        resolveDcDone(true);
+      }
+    };
+    pcB.ondatachannel = (ev) => {
+      if (!ev.channel) return;
+      ev.channel.onopen = () => { dcOpened = true; };
+      ev.channel.onmessage = (msg) => {
+        if (msg.data === 'boring-ping') {
+          try { ev.channel.send('boring-pong'); } catch (e) {}
+        }
+      };
+    };
+
+    let resolveIceDone;
+    const iceDone = new Promise((r) => { resolveIceDone = r; });
+    const checkIce = () => {
+      const sA = pcA.iceConnectionState;
+      const sB = pcB.iceConnectionState;
+      iceState = sA;
+      if (sA === 'connected' || sA === 'completed' ||
+          sB === 'connected' || sB === 'completed' ||
+          pcA.connectionState === 'connected') {
+        iceConnected = true;
+        iceState = (sA === 'connected' || sA === 'completed') ? sA : 'connected';
+        resolveIceDone(true);
+      }
+    };
+    pcA.oniceconnectionstatechange = checkIce;
+    pcB.oniceconnectionstatechange = checkIce;
+    pcA.onconnectionstatechange = checkIce;
+    pcB.onconnectionstatechange = checkIce;
+
+    const gatherA = new Promise((resolve) => {
+      pcA.onicecandidate = (ev) => {
+        if (ev.candidate && ev.candidate.candidate) {
+          candidates.push(String(ev.candidate.candidate));
+          pcB.addIceCandidate(ev.candidate).catch(() => {});
+        } else if (!ev.candidate) {
+          resolve(true);
+        }
+      };
+    });
+    const gatherB = new Promise((resolve) => {
+      pcB.onicecandidate = (ev) => {
+        if (ev.candidate && ev.candidate.candidate) {
+          candidates.push(String(ev.candidate.candidate));
+          pcA.addIceCandidate(ev.candidate).catch(() => {});
+        } else if (!ev.candidate) {
+          resolve(true);
+        }
+      };
+    });
+
+    const offer = await pcA.createOffer();
+    await pcA.setLocalDescription(offer);
+    await pcB.setRemoteDescription(offer);
+    const answer = await pcB.createAnswer();
+    await pcB.setLocalDescription(answer);
+    await pcA.setRemoteDescription(answer);
+    offerAnswerOk = true;
+
+    await Promise.race([
+      Promise.all([iceDone, dcDone, gatherA, gatherB]),
+      new Promise((resolve) => setTimeout(resolve, 4000))
+    ]);
+    checkIce();
+    iceComplete = (pcA.iceGatheringState === 'complete' &&
+                   pcB.iceGatheringState === 'complete');
+    offerSdp = (pcA.localDescription && pcA.localDescription.sdp) || '';
+    answerSdp = (pcB.localDescription && pcB.localDescription.sdp) || '';
+  } catch (e) {
+    error = String(e && e.message ? e.message : e);
+  } finally {
+    if (drawTimer !== null) clearInterval(drawTimer);
+    for (const t of localTracks) {
+      try { t.stop(); } catch (e) {}
+    }
+    try { if (audioCtx) await audioCtx.close(); } catch (e) {}
+    try { if (pcA) pcA.close(); } catch (e) {}
+    try { if (pcB) pcB.close(); } catch (e) {}
+  }
+
+  return {
+    rtc_peer_connection_present: present,
+    offer_answer_ok: offerAnswerOk,
+    ice_connection_state: iceState,
+    ice_connected: iceConnected,
+    ice_gathering_completed: iceComplete,
+    data_channel_opened: dcOpened,
+    data_channel_roundtrip_ok: dcRoundtripOk,
+    synthetic_video_track_added: synthVideoAdded,
+    synthetic_audio_track_added: synthAudioAdded,
+    remote_tracks_received: remoteTracks,
+    candidates: candidates,
+    offer_sdp: offerSdp,
+    answer_sdp: answerSdp,
+    error: error
+  };
+};
+</script>
+</body>
+</html>
+"""
+
+
+def _html_gpu_video_decode() -> str:
+    return """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Compat GPU Video Decode</title></head>
+<body>
+<canvas id="gpu-gl" width="32" height="32"></canvas>
+<script>
+window.__compatRunGpuVideoDecodeProbe = async function() {
+  const mcPresent = !!(navigator.mediaCapabilities &&
+      typeof navigator.mediaCapabilities.decodingInfo === 'function');
+  const targets = {
+    h264: 'video/mp4; codecs="avc1.640028"',
+    vp9: 'video/webm; codecs="vp09.00.41.08"',
+    av1: 'video/mp4; codecs="av01.0.08M.08"',
+    hevc: 'video/mp4; codecs="hvc1.1.6.L120.90"'
+  };
+  const codecs = {};
+  if (mcPresent) {
+    for (const [key, contentType] of Object.entries(targets)) {
+      try {
+        const info = await navigator.mediaCapabilities.decodingInfo({
+          type: 'file',
+          video: {
+            contentType: contentType,
+            width: 1920,
+            height: 1080,
+            bitrate: 5000000,
+            framerate: 30
+          }
+        });
+        codecs[key] = {
+          supported: !!(info && info.supported),
+          smooth: !!(info && info.smooth),
+          powerEfficient: !!(info && info.powerEfficient)
+        };
+      } catch (e) {
+        codecs[key] = {
+          supported: false,
+          smooth: false,
+          powerEfficient: false,
+          error: String(e && e.message ? e.message : e)
+        };
+      }
+    }
+  }
+
+  let webglAvailable = false;
+  let webglKind = '';
+  let webglVendor = '';
+  let webglRenderer = '';
+  try {
+    const glCanvas = document.getElementById('gpu-gl');
+    let gl = glCanvas.getContext('webgl2');
+    if (gl) {
+      webglKind = 'webgl2';
+    } else {
+      gl = glCanvas.getContext('webgl');
+      if (gl) webglKind = 'webgl';
+    }
+    if (gl) {
+      webglAvailable = true;
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      if (dbg) {
+        webglVendor = String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || '');
+        webglRenderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+      }
+      if (!webglVendor) webglVendor = String(gl.getParameter(gl.VENDOR) || '');
+      if (!webglRenderer) webglRenderer = String(gl.getParameter(gl.RENDERER) || '');
+    }
+  } catch (e) {}
+
+  const webgpuApiPresent = 'gpu' in navigator && !!navigator.gpu &&
+      typeof navigator.gpu.requestAdapter === 'function';
+  let webgpuAdapterAvailable = false;
+  let webgpuAdapterInfo = {
+    vendor: '',
+    architecture: '',
+    device: '',
+    description: '',
+    is_fallback_adapter: false
+  };
+  if (webgpuApiPresent) {
+    try {
+      const adapter = await Promise.race([
+        navigator.gpu.requestAdapter(),
+        new Promise((resolve) => setTimeout(() => resolve(null), 1500))
+      ]);
+      if (adapter) {
+        webgpuAdapterAvailable = true;
+        const info = adapter.info || {};
+        webgpuAdapterInfo = {
+          vendor: String(info.vendor || ''),
+          architecture: String(info.architecture || ''),
+          device: String(info.device || ''),
+          description: String(info.description || ''),
+          is_fallback_adapter: !!adapter.isFallbackAdapter
+        };
+      }
+    } catch (e) {}
+  }
+
+  return {
+    media_capabilities_api_present: mcPresent,
+    codecs: codecs,
+    webgl_available: webglAvailable,
+    webgl_kind: webglKind,
+    webgl_vendor: webglVendor,
+    webgl_renderer: webglRenderer,
+    webgpu_api_present: webgpuApiPresent,
+    webgpu_adapter_available: webgpuAdapterAvailable,
+    webgpu_adapter_info: webgpuAdapterInfo
+  };
+};
+</script>
+</body>
+</html>
+"""
+
+
 class CompatFixtureServer:
     """Deterministic multi-host local HTTP fixture server on 127.0.0.1."""
 
@@ -947,6 +1293,14 @@ class CompatFixtureServer:
                     return
                 if path == "/webrtc":
                     self._send(200, _html_webrtc(), "text/html; charset=utf-8")
+                    return
+                if path == "/webrtc/loopback":
+                    self._send(200, _html_webrtc_loopback(), "text/html; charset=utf-8")
+                    return
+                if path == "/gpu/video-decode":
+                    self._send(
+                        200, _html_gpu_video_decode(), "text/html; charset=utf-8"
+                    )
                     return
                 self._send(404, "not found", "text/plain")
 
@@ -1499,6 +1853,271 @@ def evaluate_webrtc_privacy(
     )
 
 
+_CANDIDATE_TYPE_RE = re.compile(r"\btyp\s+([a-z0-9_-]+)\b", re.IGNORECASE)
+_SOFTWARE_GPU_MARKERS: tuple[str, ...] = (
+    "swiftshader",
+    "llvmpipe",
+    "software rasterizer",
+    "microsoft basic render driver",
+    "mesa offscreen",
+    "subzero",
+    "softpipe",
+    "lavapipe",
+)
+_HARDWARE_GPU_MARKERS: tuple[str, ...] = (
+    "direct3d11",
+    "d3d11",
+    "d3d12",
+    "nvidia",
+    "geforce",
+    "quadro",
+    "rtx",
+    "amd",
+    "radeon",
+    "intel",
+    "iris",
+    "uhd",
+    "arc",
+    "qualcomm",
+    "adreno",
+    "apple",
+    "metal",
+    "vulkan",
+)
+
+
+def parse_webrtc_candidate_types(candidates: Sequence[str]) -> dict[str, int]:
+    """Count ICE candidate types (host, srflx, prflx, relay) from candidate lines."""
+    counts: dict[str, int] = {}
+    for raw in candidates:
+        if not isinstance(raw, str):
+            continue
+        match = _CANDIDATE_TYPE_RE.search(raw)
+        if match:
+            ctype = match.group(1).lower()
+            counts[ctype] = counts.get(ctype, 0) + 1
+    return counts
+
+
+def evaluate_webrtc_loopback(
+    probe: Mapping[str, Any], *, duration_ms: float = 0.0
+) -> CheckResult:
+    name, category = SUITE_METADATA["webrtc_loopback"]
+    rtc_present = bool(probe.get("rtc_peer_connection_present"))
+    offer_answer_ok = bool(probe.get("offer_answer_ok"))
+    ice_state = str(probe.get("ice_connection_state") or "unknown")
+    ice_connected = bool(probe.get("ice_connected")) or ice_state in (
+        "connected",
+        "completed",
+    )
+    ice_complete = bool(probe.get("ice_gathering_completed"))
+    dc_opened = bool(probe.get("data_channel_opened"))
+    dc_roundtrip = bool(probe.get("data_channel_roundtrip_ok"))
+    synth_video = bool(probe.get("synthetic_video_track_added"))
+    synth_audio = bool(probe.get("synthetic_audio_track_added"))
+    remote_tracks = int(probe.get("remote_tracks_received") or 0)
+
+    raw_candidates = probe.get("candidates")
+    candidates = (
+        [str(c) for c in raw_candidates] if isinstance(raw_candidates, list) else []
+    )
+    offer_sdp = str(probe.get("offer_sdp") or "")
+    answer_sdp = str(probe.get("answer_sdp") or "")
+    candidate_types = parse_webrtc_candidate_types(candidates)
+    leaked_ips = extract_leaked_local_ips(candidates, offer_sdp, answer_sdp)
+    mdns_candidates = sum(1 for c in candidates if ".local" in c.lower())
+
+    failures: list[str] = []
+    if not rtc_present:
+        failures.append("RTCPeerConnection API missing")
+    if not offer_answer_ok:
+        failures.append("SDP offer/answer negotiation failed")
+    if not ice_connected:
+        failures.append(f"ICE did not reach connected state (state={ice_state})")
+    if not dc_opened or not dc_roundtrip:
+        failures.append("DataChannel loopback ping/pong failed")
+    if not (synth_video or synth_audio):
+        failures.append("synthetic MediaStream track creation failed")
+    if remote_tracks < 1:
+        failures.append("peer B received 0 synthetic remote MediaStream tracks")
+    if leaked_ips:
+        failures.append("leaked RFC 1918/local IP(s): " + ", ".join(leaked_ips))
+
+    notes: list[str] = []
+    if mdns_candidates > 0:
+        notes.append(
+            f"Observed {mdns_candidates} mDNS (.local) obfuscated candidate(s)"
+        )
+    if candidate_types:
+        summary_types = ", ".join(
+            f"{k}={v}" for k, v in sorted(candidate_types.items())
+        )
+        notes.append(f"Candidate types: {summary_types}")
+    if probe.get("error"):
+        notes.append(f"WebRTC loopback error: {probe['error']}")
+
+    if not failures:
+        status = "pass"
+        summary = (
+            f"WebRTC A<->B loopback ICE={ice_state}, DataChannel round-trip, "
+            f"synthetic MediaStream ({remote_tracks} track(s)), 0 private IP leaks"
+        )
+    else:
+        status = "fail"
+        summary = "WebRTC loopback check failed: " + "; ".join(failures)
+
+    return CheckResult(
+        id="webrtc_loopback",
+        name=name,
+        category=category,
+        status=status,
+        duration_ms=duration_ms,
+        summary=summary,
+        metrics={
+            "rtc_peer_connection_present": rtc_present,
+            "offer_answer_ok": offer_answer_ok,
+            "ice_connection_state": ice_state,
+            "ice_connected": ice_connected,
+            "ice_gathering_completed": ice_complete,
+            "data_channel_opened": dc_opened,
+            "data_channel_roundtrip_ok": dc_roundtrip,
+            "synthetic_video_track_added": synth_video,
+            "synthetic_audio_track_added": synth_audio,
+            "remote_tracks_received": remote_tracks,
+            "candidate_count": len(candidates),
+            "candidate_types": candidate_types,
+            "mdns_candidate_count": mdns_candidates,
+            "leaked_local_ips": leaked_ips,
+        },
+        notes=notes,
+    )
+
+
+def classify_gpu_backend(
+    webgl_vendor: str,
+    webgl_renderer: str,
+    webgpu_info: Mapping[str, Any] | None = None,
+) -> str:
+    """Classify graphics backend cleanly as hardware, software, or unknown."""
+    wgpu = webgpu_info if isinstance(webgpu_info, Mapping) else {}
+    combined = " ".join(
+        [
+            webgl_vendor or "",
+            webgl_renderer or "",
+            str(wgpu.get("vendor") or ""),
+            str(wgpu.get("architecture") or ""),
+            str(wgpu.get("device") or ""),
+            str(wgpu.get("description") or ""),
+        ]
+    ).lower()
+
+    if wgpu.get("is_fallback_adapter"):
+        return "software"
+    if any(marker in combined for marker in _SOFTWARE_GPU_MARKERS):
+        return "software"
+    if any(marker in combined for marker in _HARDWARE_GPU_MARKERS):
+        return "hardware"
+    return "unknown"
+
+
+def evaluate_gpu_video_decode(
+    probe: Mapping[str, Any], *, duration_ms: float = 0.0
+) -> CheckResult:
+    name, category = SUITE_METADATA["gpu_video_decode"]
+    mc_present = bool(probe.get("media_capabilities_api_present"))
+    raw_codecs = probe.get("codecs")
+    codecs_map = raw_codecs if isinstance(raw_codecs, Mapping) else {}
+
+    normalized_codecs: dict[str, dict[str, bool]] = {}
+    for codec_id in ("h264", "vp9", "av1", "hevc"):
+        entry = codecs_map.get(codec_id)
+        entry_map = entry if isinstance(entry, Mapping) else {}
+        normalized_codecs[codec_id] = {
+            "supported": bool(entry_map.get("supported")),
+            "smooth": bool(entry_map.get("smooth")),
+            "powerEfficient": bool(entry_map.get("powerEfficient")),
+        }
+
+    supported_codecs = [k for k, v in normalized_codecs.items() if v["supported"]]
+    power_efficient_codecs = [
+        k for k, v in normalized_codecs.items() if v["powerEfficient"]
+    ]
+    open_supported = (
+        normalized_codecs["vp9"]["supported"] or normalized_codecs["av1"]["supported"]
+    )
+
+    webgl_available = bool(probe.get("webgl_available"))
+    webgl_vendor = str(probe.get("webgl_vendor") or "")
+    webgl_renderer = str(probe.get("webgl_renderer") or "")
+    webgpu_api = bool(probe.get("webgpu_api_present"))
+    webgpu_adapter = bool(probe.get("webgpu_adapter_available"))
+    raw_wgpu_info = probe.get("webgpu_adapter_info")
+    wgpu_info = dict(raw_wgpu_info) if isinstance(raw_wgpu_info, Mapping) else {}
+
+    gpu_backend = classify_gpu_backend(webgl_vendor, webgl_renderer, wgpu_info)
+
+    notes: list[str] = []
+    if gpu_backend == "software":
+        renderer_label = webgl_renderer or "headless software fallback"
+        notes.append(
+            f"Headless software graphics backend detected ({renderer_label}); "
+            "hardware D3D11/ANGLE powerEfficient flags require a physical GPU"
+        )
+    elif gpu_backend == "hardware":
+        notes.append(
+            f"Hardware graphics backend detected ({webgl_renderer or wgpu_info.get('description') or 'GPU'})"
+        )
+    else:
+        notes.append("Graphics adapter vendor/renderer unavailable in headless session")
+
+    for proprietary in ("h264", "hevc"):
+        if not normalized_codecs[proprietary]["supported"]:
+            notes.append(
+                f"{proprietary.upper()} not reported supported (build flag / OS codec dependent)"
+            )
+
+    if not mc_present:
+        status = "fail"
+        summary = "navigator.mediaCapabilities.decodingInfo() API missing"
+    elif not open_supported:
+        status = "fail"
+        summary = "No open video decode codecs (VP9/AV1) reported supported by MediaCapabilities"
+    else:
+        status = "pass"
+        pe_desc = (
+            ", ".join(power_efficient_codecs) if power_efficient_codecs else "none"
+        )
+        summary = (
+            f"MediaCapabilities decode ({gpu_backend} backend): "
+            f"supported=[{', '.join(supported_codecs)}], "
+            f"powerEfficient=[{pe_desc}]"
+        )
+
+    return CheckResult(
+        id="gpu_video_decode",
+        name=name,
+        category=category,
+        status=status,
+        duration_ms=duration_ms,
+        summary=summary,
+        metrics={
+            "media_capabilities_api_present": mc_present,
+            "codecs": normalized_codecs,
+            "supported_codecs": supported_codecs,
+            "power_efficient_codecs": power_efficient_codecs,
+            "gpu_backend": gpu_backend,
+            "webgl_available": webgl_available,
+            "webgl_kind": str(probe.get("webgl_kind") or ""),
+            "webgl_vendor": webgl_vendor,
+            "webgl_renderer": webgl_renderer,
+            "webgpu_api_present": webgpu_api,
+            "webgpu_adapter_available": webgpu_adapter,
+            "webgpu_adapter_info": wgpu_info,
+        },
+        notes=notes,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Workflow runners (execute against CompatSession + CompatFixtureServer)
 # ---------------------------------------------------------------------------
@@ -1714,6 +2333,34 @@ def _run_webrtc_privacy(
     session.navigate(server.url("/webrtc"))
     data = session.evaluate("window.__compatRunWebRtcProbe()", await_promise=True)
     return evaluate_webrtc_privacy(
+        data if isinstance(data, Mapping) else {},
+        duration_ms=(time.monotonic() - t0) * 1000.0,
+    )
+
+
+def _run_webrtc_loopback(
+    session: CompatSession, server: CompatFixtureServer
+) -> CheckResult:
+    t0 = time.monotonic()
+    session.navigate(server.url("/webrtc/loopback"))
+    data = session.evaluate(
+        "window.__compatRunWebRtcLoopbackProbe()", await_promise=True
+    )
+    return evaluate_webrtc_loopback(
+        data if isinstance(data, Mapping) else {},
+        duration_ms=(time.monotonic() - t0) * 1000.0,
+    )
+
+
+def _run_gpu_video_decode(
+    session: CompatSession, server: CompatFixtureServer
+) -> CheckResult:
+    t0 = time.monotonic()
+    session.navigate(server.url("/gpu/video-decode"))
+    data = session.evaluate(
+        "window.__compatRunGpuVideoDecodeProbe()", await_promise=True
+    )
+    return evaluate_gpu_video_decode(
         data if isinstance(data, Mapping) else {},
         duration_ms=(time.monotonic() - t0) * 1000.0,
     )
@@ -1970,6 +2617,10 @@ def run_compat_suite(
                 res = _run_session_discard(session, server)
             elif suite_id == "webrtc_privacy":
                 res = _run_webrtc_privacy(session, server)
+            elif suite_id == "webrtc_loopback":
+                res = _run_webrtc_loopback(session, server)
+            elif suite_id == "gpu_video_decode":
+                res = _run_gpu_video_decode(session, server)
             else:
                 raise ValueError(f"Unknown suite: {suite_id}")
         except Exception as exc:

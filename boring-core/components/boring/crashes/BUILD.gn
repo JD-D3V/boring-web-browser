@@ -1,0 +1,35 @@
+# Copyright 2026 boring. BSD style license.
+
+# Pure C++20 local minidump header inspector and zero-PII bug report formatter.
+# Zero content/ or chrome/ dependencies so standalone offline probes compile and
+# exercise the exact production implementation directly.
+source_set("crashes_core") {
+  sources = [
+    "minidump_inspector.cc",
+    "minidump_inspector.h",
+  ]
+  deps = [ "//components/boring/session_guard:session_guard_core" ]
+}
+
+# Local-only chrome://boring-crashes WebUI inspector.
+static_library("crashes") {
+  sources = [
+    "crashes_ui.cc",
+    "crashes_ui.h",
+  ]
+  public_deps = [ ":crashes_core" ]
+  deps = [
+    "//base",
+    "//base/version_info",
+    "//components/boring/branding",
+    "//components/boring/core",
+    "//components/prefs",
+    "//components/user_prefs",
+    "//content/public/browser",
+    "//content/public/common",
+    "//services/network/public/mojom",
+  ]
+  if (is_win) {
+    libs = [ "shell32.lib" ]
+  }
+}
