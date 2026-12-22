@@ -84,8 +84,14 @@ class Wiring(unittest.TestCase):
 class DeadBranchGone(unittest.TestCase):
     def test_protection_page_has_no_quad9_branch(self):
         text = source(COMPONENTS / "protection" / "protection_ui.cc")
-        self.assertNotIn("Quad9", text)
+        # The dead scam-row Quad9 fallback ("no warning page" when s.scam === 'off')
+        # must stay gone, while the dedicated DoH/ECH status card legitimately names Quad9.
         self.assertNotIn("no warning page", text)
+        self.assertNotIn("dnsFiltersThreats", text)
+        self.assertNotIn("s.scam === 'off'", text)
+        load_start = text.index("function load(s) {")
+        load_end = text.index("function say(", load_start)
+        self.assertNotIn("Quad9", text[load_start:load_end])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
