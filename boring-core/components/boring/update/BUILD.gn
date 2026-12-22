@@ -40,6 +40,8 @@ static_library("update") {
     "//components/version_info",
     "//content/public/browser",
     "//net",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
     "//url",
   ]
   data_deps = [

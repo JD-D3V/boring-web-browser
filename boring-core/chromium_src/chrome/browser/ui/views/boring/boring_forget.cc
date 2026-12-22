@@ -16,10 +16,12 @@
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/process/process.h"
 #include "base/scoped_observation.h"
 #include "base/supports_user_data.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
@@ -42,6 +44,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/views/boring/boring_session_recovery_bridge.h"
 #include "components/boring/passport/registry_answers.h"
 #include "components/boring/scam/lookalike_blocking_page.h"
 #include "components/boring/scam/scam_service.h"
@@ -323,17 +326,30 @@ bool PurgeSessionRecoveryBackupsOnWorker(base::FilePath profile_path) {
 
 void PurgeSessionRecoveryBackups(Profile* profile,
                                  base::OnceCallback<void(bool)> done) {
+  // Cancel any pending debounced snapshot write and sequence the purge on the
+  // bridge's own I/O task runner so any already-started SaveSnapshot() finishes
+  // strictly before PurgeForForgetSession() touches the backup files.
+  scoped_refptr<base::SequencedTaskRunner> io_task_runner =
+      BoringSessionRecoveryBridge::CancelPendingWritesForForgetSession(profile);
   const base::FilePath profile_path = profile->GetPath();
   if (profile_path.empty()) {
     std::move(done).Run(true);
     return;
   }
-  const bool posted = base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE,
-      {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
-       base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
-      base::BindOnce(&PurgeSessionRecoveryBackupsOnWorker, profile_path),
-      std::move(done));
+  const bool posted =
+      io_task_runner
+          ? io_task_runner->PostTaskAndReplyWithResult(
+                FROM_HERE,
+                base::BindOnce(&PurgeSessionRecoveryBackupsOnWorker,
+                               profile_path),
+                std::move(done))
+          : base::ThreadPool::PostTaskAndReplyWithResult(
+                FROM_HERE,
+                {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+                 base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+                base::BindOnce(&PurgeSessionRecoveryBackupsOnWorker,
+                               profile_path),
+                std::move(done));
   if (!posted) {
     LOG(ERROR) << "boring_forget: could not schedule session backup purge";
   }

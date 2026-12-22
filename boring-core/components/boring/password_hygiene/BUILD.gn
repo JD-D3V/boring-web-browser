@@ -16,3 +16,21 @@ source_set("password_hygiene") {
 
   deps = [ "//third_party/boringssl" ]
 }
+
+# Opt-in Have I Been Pwned k-Anonymity range HTTP client (strictly explicit
+# user click only, Add-Padding: true, CredentialsMode::kOmit, max 1 concurrent
+# request). Separated from pure C++20 :password_hygiene.
+source_set("hibp_client") {
+  sources = [
+    "hibp_client.cc",
+    "hibp_client.h",
+  ]
+
+  public_deps = [ ":password_hygiene" ]
+
+  deps = [
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+    "//url",
+  ]
+}

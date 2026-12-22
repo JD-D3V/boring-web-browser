@@ -42,6 +42,7 @@
 #include "components/boring/protection/connections_data.h"
 #include "components/boring/protection/memory_saver.h"
 #include "components/boring/protection/native_hosts.h"
+#include "components/boring/protection/password_health_bridge.h"
 #include "components/boring/protection/site_rules_handler.h"
 #include "components/boring/scam/scam_service.h"
 #include "components/boring/update/browser_updater.h"
@@ -317,6 +318,33 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .captive-tip p { margin: 0; font-size: 12px; color: var(--ink); line-height: 1.55; }
   .captive-actions { display: flex; flex-wrap: wrap; align-items: center;
                      gap: 12px; margin-top: 10px; }
+  .recovery-card { margin: 10px 0 18px; padding: 16px; border-radius: 10px;
+                   border: 1px solid var(--line); background: var(--glass-soft); }
+  .recovery-card.warn-card { background: var(--glass-warning-soft); }
+  .recovery-list { list-style: none; margin: 10px 0 0; padding: 0; }
+  .recovery-list li { display: flex; align-items: flex-start; gap: 10px;
+                      padding: 6px 0; border-top: 1px solid var(--line);
+                      font-size: 13px; }
+  .recovery-list li:first-child { border-top: none; }
+  .recovery-list input[type="checkbox"] { width: 18px; height: 18px;
+                                          margin: 2px 0 0; flex: none;
+                                          accent-color: var(--accent);
+                                          cursor: pointer; }
+  .recovery-tab-meta { display: block; font-size: 12px; color: var(--muted);
+                       overflow-wrap: anywhere; }
+  .health-card { margin: 8px 0 16px; padding: 14px 16px; border-radius: 10px;
+                 border: 1px solid var(--line); background: var(--glass-soft); }
+  .health-metrics { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px;
+                    font-size: 12px; color: var(--muted); }
+  .health-metrics strong { color: var(--ink); font-size: 13px; }
+  .health-list { list-style: none; margin: 10px 0 0; padding: 0; font-size: 12px; }
+  .health-list li { padding: 6px 0; border-top: 1px solid var(--line);
+                    overflow-wrap: anywhere; }
+  .health-list li:first-child { border-top: none; }
+  .health-note { margin: 6px 0 0; font-size: 12px; color: var(--muted);
+                 line-height: 1.5; }
+  .breach-panel { margin-top: 12px; padding-top: 12px;
+                  border-top: 1px solid var(--line); }
   @media (max-width: 540px) {
     .comfort-presets { grid-template-columns: 1fr; }
   }
@@ -475,6 +503,9 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   </header>
   <p class="muted">Useful safeguards. Clear choices.</p>
 
+  <div id="session-recovery-box" role="region"
+      aria-label="Session recovery"></div>
+
   <div class="state-row">
     <div class="state-line"><strong>Scam &amp; phishing sites</strong>
       <span class="state-value loading" id="scam-state">Starting</span></div>
@@ -564,9 +595,11 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 
   <div class="setting-row" id="check-update-row" hidden>
     <span><strong>Check now</strong>
-      <p>Look for a new version straight away.</p></span>
+      <p id="check-update-desc">Look for a new version straight away.</p></span>
     <button class="secondary" id="check-update">Check for updates</button>
   </div>
+  <div id="update-recovery-box" role="region"
+      aria-label="Update policy and portable update status"></div>
 
   <label class="setting-row" for="strip-params">
     <span><strong>Remove tracking from links</strong>
@@ -686,6 +719,14 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     <ul class="site-list" id="never-sleep" aria-label="Sites that never sleep"></ul>
   </div>
 
+  <h2 class="section" id="password-health-title">Password and passkey health</h2>
+  <p class="muted">Offline password checks and local Windows Hello diagnostics.
+  Nothing leaves this device unless you click Check for breaches.</p>
+  <div id="password-health-box" role="region"
+      aria-label="Saved password audit"></div>
+  <div id="passkey-health-box" role="region"
+      aria-label="Passkey and password manager health"></div>
+
   <h2 class="section" id="reading-comfort-title">Reading comfort</h2>
   <p class="muted">Adjust default text size, motion, and keyboard focus for
   easier reading. Pick a preset or tune individual settings below.</p>
@@ -754,27 +795,469 @@ function showLists(days, updating, available) {
 
 // A copy that cannot update itself says why, and what to do instead,
 // rather than showing a switch that would do nothing.
-function showUpdates(state, automatic, version) {
+function isSafeHttpsUrl(url) {
+  return typeof url === 'string' && /^https:\/\/[^\s]+$/i.test(url);
+}
+
+function showUpdates(state, automatic, version, recovery, portable) {
   var badge = el('update-state');
   var desc = el('update-desc');
   var ready = state === 'ready';
+  var isPortable = state === 'portable';
+  var held = !!(recovery && recovery.heldByPolicy);
+  var portableHasUpdate = !!(isPortable && portable && portable.hasUpdate);
   badge.className = 'state-value' + (state === 'starting' ? ' loading' :
-      ready ? '' : ' warn');
+      (held || (recovery && recovery.phase && recovery.phase !== 'healthy')) ? ' warn' :
+      ready ? '' : (portableHasUpdate ? ' warn' : (isPortable ? '' : ' warn')));
   badge.textContent = state === 'starting' ? 'Starting' :
-      ready ? (automatic ? 'On' : 'Off') : 'Manual';
+      held ? 'Held' :
+      ready ? (automatic ? 'On' : 'Off') :
+      (portableHasUpdate ? 'Update available' : 'Manual');
   var why = {
     starting: '',
     ready: '',
     nokey: 'This preview does not update itself.',
-    portable: 'This copy was unpacked from the zip, so it does not ' +
-        'update itself. Install it with the installer to get updates.',
+    portable: 'This copy was unpacked from the zip, so it never overwrites ' +
+        'portable files automatically. Checks only notify you of new releases.',
     missing: 'The updater is missing from this copy. Reinstall it to ' +
         'get updates.',
     off: 'Updates are turned off for this session.',
   };
   desc.textContent = 'Version ' + version + '. ' + (why[state] || '') +
-      (ready ? '' : ' Download new versions from the Boring Browser site.');
-  el('check-update-row').hidden = !ready;
+      (ready || isPortable ? '' : ' Download new versions from the Boring Browser site.');
+  el('check-update-row').hidden = !(ready || isPortable);
+  var checkDesc = el('check-update-desc');
+  if (checkDesc) {
+    checkDesc.textContent = isPortable ?
+        'Check the signed release feed without modifying portable files.' :
+        'Look for a new version straight away.';
+  }
+
+  var box = el('update-recovery-box');
+  if (!box) { return; }
+  box.textContent = '';
+
+  var showPolicyCard = !!(recovery && recovery.checked &&
+      (recovery.heldByPolicy || (recovery.phase && recovery.phase !== 'healthy')));
+  var showPortableCard = !!(isPortable && portable &&
+      (portable.hasUpdate || portable.checked || portable.checking));
+
+  if (showPolicyCard) {
+    var card = document.createElement('div');
+    card.id = 'update-policy-card';
+    card.className = 'recovery-card warn-card';
+    var head = document.createElement('div');
+    head.className = 'privacy-card-head';
+    var title = document.createElement('strong');
+    title.textContent = recovery.heldByPolicy ?
+        'Update held by security policy' : 'Update check status';
+    var pill = document.createElement('span');
+    pill.id = 'update-policy-phase';
+    pill.className = 'state-value warn';
+    pill.textContent = recovery.phase || 'warning';
+    head.append(title, pill);
+    var msg = document.createElement('p');
+    msg.id = 'update-policy-message';
+    msg.className = 'health-note';
+    msg.textContent = recovery.message || '';
+    var guide = document.createElement('p');
+    guide.id = 'update-policy-guidance';
+    guide.className = 'health-note';
+    guide.textContent = recovery.guidance || '';
+    card.append(head, msg, guide);
+    box.append(card);
+  }
+
+  if (showPortableCard) {
+    var pCard = document.createElement('div');
+    pCard.id = 'portable-update-card';
+    pCard.className = 'recovery-card' + (portable.hasUpdate ? ' warn-card' : '');
+    var pHead = document.createElement('div');
+    pHead.className = 'privacy-card-head';
+    var pTitle = document.createElement('strong');
+    pTitle.textContent = portable.hasUpdate ?
+        ('New portable release available: ' + (portable.latestVersion || '')) :
+        (portable.checking ? 'Checking portable release feed...' :
+         'Portable copy checked');
+    var pBadge = document.createElement('span');
+    pBadge.id = 'portable-update-badge';
+    pBadge.className = 'state-value' + (portable.hasUpdate ? ' warn' :
+        (portable.checking ? ' loading' : ''));
+    pBadge.textContent = portable.hasUpdate ? 'New version' :
+        (portable.checking ? 'Checking' : 'Up to date');
+    pHead.append(pTitle, pBadge);
+
+    var pMsg = document.createElement('p');
+    pMsg.id = 'portable-update-message';
+    pMsg.className = 'health-note';
+    pMsg.textContent = portable.hasUpdate ?
+        ('Version ' + (portable.latestVersion || '') + ' is available. ' +
+         'Download the new portable zip from the official release page; ' +
+         'Boring Browser never overwrites portable files automatically.') :
+        (portable.recoveryMessage || 'This portable copy is up to date.');
+    pCard.append(pHead, pMsg);
+
+    if (portable.hasUpdate && isSafeHttpsUrl(portable.releaseUrl)) {
+      var pActions = document.createElement('div');
+      pActions.className = 'actions';
+      var link = document.createElement('a');
+      link.id = 'portable-release-link';
+      link.className = 'primary';
+      link.style.textDecoration = 'none';
+      link.href = portable.releaseUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = 'Open official release page';
+      pActions.append(link);
+      pCard.append(pActions);
+    }
+    box.append(pCard);
+  }
+}
+
+function showSessionRecovery(sr) {
+  var box = el('session-recovery-box');
+  if (!box || !sr) { return; }
+  var tabs = Array.isArray(sr.tabs) ? sr.tabs : [];
+  var hashMatch = typeof location !== 'undefined' &&
+      location.hash === '#session-recovery';
+  var visible = !!(sr.available && (sr.pickerActive || (hashMatch && tabs.length > 0)));
+  if (!visible) {
+    box.textContent = '';
+    return;
+  }
+
+  box.textContent = '';
+  var card = document.createElement('div');
+  card.id = 'session-recovery';
+  card.className = 'recovery-card' + (sr.crashLoopDetected ? ' warn-card' : '');
+
+  var head = document.createElement('div');
+  head.className = 'privacy-card-head';
+  var title = document.createElement('strong');
+  title.textContent = sr.crashLoopDetected ?
+      'Safe Restore Picker (crash loop paused)' :
+      'Saved session tabs';
+  var badge = document.createElement('span');
+  badge.id = 'session-recovery-badge';
+  badge.className = 'state-value' + (sr.crashLoopDetected ? ' warn' : '');
+  badge.textContent = tabs.length === 1 ? '1 tab' : (tabs.length + ' tabs');
+  head.append(title, badge);
+
+  var info = document.createElement('p');
+  info.id = 'session-recovery-desc';
+  info.className = 'health-note';
+  info.textContent = sr.crashLoopDetected ?
+      ('Boring Browser detected ' + (sr.recentCrashCount || 3) +
+       ' rapid crashes and paused automatic restore so a problem tab cannot ' +
+       'keep crashing the browser. Pick the tabs you want to reopen.') :
+      'Choose which tabs from your last rolling backup to reopen.';
+  if (sr.usedPreviousBackup) {
+    info.textContent += ' Loaded from the previous rolling backup file.';
+  }
+
+  var list = document.createElement('ul');
+  list.id = 'session-recovery-list';
+  list.className = 'recovery-list';
+  list.setAttribute('aria-label', 'Recoverable tabs');
+
+  tabs.forEach(function(tab, idx) {
+    var li = document.createElement('li');
+    var cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'session-recovery-cb';
+    cb.id = 'session-tab-' + idx;
+    cb.value = tab.url || '';
+    cb.checked = !sr.crashLoopDetected;
+    var label = document.createElement('label');
+    label.htmlFor = cb.id;
+    var tabTitle = document.createElement('strong');
+    tabTitle.textContent = tab.title || tab.url || 'Untitled tab';
+    var meta = document.createElement('span');
+    meta.className = 'recovery-tab-meta';
+    var metaParts = [tab.url || ''];
+    if (tab.pinned) { metaParts.push('Pinned'); }
+    if (tab.tabGroupId) { metaParts.push('Group ' + tab.tabGroupId.slice(0, 8)); }
+    meta.textContent = metaParts.filter(Boolean).join(' | ');
+    label.append(tabTitle, meta);
+    li.append(cb, label);
+    list.append(li);
+  });
+
+  var actions = document.createElement('div');
+  actions.className = 'actions';
+  var restoreBtn = document.createElement('button');
+  restoreBtn.type = 'button';
+  restoreBtn.id = 'session-restore-selected';
+  restoreBtn.className = 'primary';
+  restoreBtn.textContent = 'Restore selected tabs';
+  restoreBtn.addEventListener('click', function() {
+    var chosen = [];
+    box.querySelectorAll('.session-recovery-cb').forEach(function(input) {
+      if (input.checked && input.value) { chosen.push(input.value); }
+    });
+    if (!chosen.length) {
+      el('session-recovery-status').textContent =
+          'Select at least one tab to reopen, or choose Start fresh.';
+      return;
+    }
+    chrome.send('restoreSessionTabs', [chosen]);
+    say('Reopening ' + chosen.length +
+        (chosen.length === 1 ? ' tab.' : ' tabs.'));
+  });
+
+  var selectAllBtn = document.createElement('button');
+  selectAllBtn.type = 'button';
+  selectAllBtn.id = 'session-select-all';
+  selectAllBtn.className = 'secondary';
+  selectAllBtn.textContent = 'Select all';
+  selectAllBtn.addEventListener('click', function() {
+    box.querySelectorAll('.session-recovery-cb').forEach(function(input) {
+      input.checked = true;
+    });
+  });
+
+  var selectNoneBtn = document.createElement('button');
+  selectNoneBtn.type = 'button';
+  selectNoneBtn.id = 'session-select-none';
+  selectNoneBtn.className = 'secondary';
+  selectNoneBtn.textContent = 'Select none';
+  selectNoneBtn.addEventListener('click', function() {
+    box.querySelectorAll('.session-recovery-cb').forEach(function(input) {
+      input.checked = false;
+    });
+  });
+
+  var dismissBtn = document.createElement('button');
+  dismissBtn.type = 'button';
+  dismissBtn.id = 'session-dismiss';
+  dismissBtn.className = 'text-button app-remove';
+  dismissBtn.textContent = 'Start fresh';
+  dismissBtn.addEventListener('click', function() {
+    chrome.send('dismissSessionRecovery', []);
+    say('Safe restore picker dismissed.');
+  });
+
+  var statusLine = document.createElement('p');
+  statusLine.id = 'session-recovery-status';
+  statusLine.className = 'health-note';
+  statusLine.setAttribute('role', 'status');
+
+  actions.append(restoreBtn, selectAllBtn, selectNoneBtn, dismissBtn);
+  card.append(head, info, list, actions, statusLine);
+  box.append(card);
+
+  if (hashMatch && typeof card.scrollIntoView === 'function') {
+    card.scrollIntoView({block: 'start'});
+  }
+}
+
+function showPasswordHealth(ph) {
+  var box = el('password-health-box');
+  if (!box || !ph) { return; }
+  box.textContent = '';
+
+  var card = document.createElement('div');
+  card.id = 'password-health-card';
+  card.className = 'health-card';
+
+  var head = document.createElement('div');
+  head.className = 'privacy-card-head';
+  var title = document.createElement('strong');
+  title.textContent = 'Saved password audit (offline)';
+  var badge = document.createElement('span');
+  badge.id = 'password-health-badge';
+  var hasIssues = (ph.weakCount || 0) > 0 || (ph.reusedGroupCount || 0) > 0;
+  badge.className = 'state-value' + (!ph.loaded ? ' loading' :
+      (!ph.available || ph.error || hasIssues ? ' warn' : ''));
+  badge.textContent = !ph.loaded ? 'Checking' :
+      !ph.available ? 'Unavailable' :
+      ph.error ? 'Error' :
+      hasIssues ? 'Needs review' : 'Good';
+  head.append(title, badge);
+
+  var summary = document.createElement('p');
+  summary.id = 'password-health-summary';
+  summary.className = 'health-note';
+  summary.textContent = ph.summary || 'Checking saved passwords offline.';
+  card.append(head, summary);
+
+  if (ph.available && ph.loaded && !ph.error) {
+    var metrics = document.createElement('div');
+    metrics.id = 'password-health-metrics';
+    metrics.className = 'health-metrics';
+    [
+      ['Saved', ph.totalSaved || 0],
+      ['Strong', ph.strongCount || 0],
+      ['Fair', ph.fairCount || 0],
+      ['Weak', ph.weakCount || 0],
+      ['Reused groups', ph.reusedGroupCount || 0],
+    ].forEach(function(pair) {
+      var span = document.createElement('span');
+      var strong = document.createElement('strong');
+      strong.textContent = String(pair[1]);
+      span.append(strong, ' ' + pair[0]);
+      metrics.append(span);
+    });
+    card.append(metrics);
+
+    var weakSites = Array.isArray(ph.weakSites) ? ph.weakSites : [];
+    if (weakSites.length) {
+      var weakList = document.createElement('ul');
+      weakList.id = 'password-weak-list';
+      weakList.className = 'health-list';
+      weakList.setAttribute('aria-label', 'Sites with weak saved passwords');
+      weakSites.forEach(function(entry) {
+        var li = document.createElement('li');
+        var siteStrong = document.createElement('strong');
+        siteStrong.textContent = entry.site || 'saved site';
+        var detail = document.createElement('span');
+        var tips = Array.isArray(entry.tips) ? entry.tips.join(' ') : '';
+        detail.textContent = ' (' + (entry.strength || 'weak') + ')' +
+            (tips ? ': ' + tips : '');
+        li.append(siteStrong, detail);
+        weakList.append(li);
+      });
+      card.append(weakList);
+    }
+
+    var reusedGroups = Array.isArray(ph.reusedGroups) ? ph.reusedGroups : [];
+    if (reusedGroups.length) {
+      var reuseList = document.createElement('ul');
+      reuseList.id = 'password-reuse-list';
+      reuseList.className = 'health-list';
+      reuseList.setAttribute('aria-label', 'Sites sharing a password');
+      reusedGroups.forEach(function(group) {
+        var li = document.createElement('li');
+        var sites = Array.isArray(group.sites) ? group.sites.join(', ') : '';
+        li.textContent = 'Reused password shared across: ' + sites;
+        reuseList.append(li);
+      });
+      card.append(reuseList);
+    }
+
+    var auditActions = document.createElement('div');
+    auditActions.className = 'actions';
+    var refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.id = 'refresh-password-health';
+    refreshBtn.className = 'secondary';
+    refreshBtn.textContent = 'Refresh offline audit';
+    refreshBtn.addEventListener('click', function() {
+      chrome.send('refreshPasswordHealth', []);
+      say('Refreshing offline password audit.');
+    });
+    auditActions.append(refreshBtn);
+    card.append(auditActions);
+
+    var breach = document.createElement('div');
+    breach.id = 'hibp-breach-panel';
+    breach.className = 'breach-panel';
+    var bTitle = document.createElement('strong');
+    bTitle.textContent = 'Optional breach check (Have I Been Pwned k-Anonymity)';
+    var bDesc = document.createElement('p');
+    bDesc.className = 'health-note';
+    bDesc.textContent =
+        'Off by default. Runs only when you click below: hashes each saved ' +
+        'password locally with SHA-1 and sends only the first 5 characters ' +
+        'with Add-Padding: true to api.pwnedpasswords.com. No password, ' +
+        'username, cookie, or full hash ever leaves this device.';
+    var bActions = document.createElement('div');
+    bActions.className = 'actions';
+    var bBtn = document.createElement('button');
+    bBtn.type = 'button';
+    bBtn.id = 'check-password-breaches';
+    bBtn.className = 'secondary';
+    bBtn.textContent = 'Check saved passwords against known breaches';
+    bBtn.addEventListener('click', function() {
+      bBtn.disabled = true;
+      el('hibp-breach-status').textContent =
+          'Checking saved passwords using 5-character k-Anonymity prefixes...';
+      chrome.send('checkPasswordBreaches', [true]);
+      say('Starting opt-in k-Anonymity password breach check.');
+    });
+    bActions.append(bBtn);
+    var bStatus = document.createElement('p');
+    bStatus.id = 'hibp-breach-status';
+    bStatus.className = 'health-note';
+    bStatus.setAttribute('role', 'status');
+    var bList = document.createElement('ul');
+    bList.id = 'hibp-breach-sites';
+    bList.className = 'health-list';
+    bList.setAttribute('aria-label', 'Sites with breached saved passwords');
+    breach.append(bTitle, bDesc, bActions, bStatus, bList);
+    card.append(breach);
+  }
+
+  box.append(card);
+}
+
+function showBreachCheck(bc) {
+  if (!bc) { return; }
+  var btn = el('check-password-breaches');
+  if (btn) { btn.disabled = !!bc.inProgress; }
+  var status = el('hibp-breach-status');
+  if (status) { status.textContent = bc.statusMessage || ''; }
+  var list = el('hibp-breach-sites');
+  if (!list) { return; }
+  list.textContent = '';
+  var sites = Array.isArray(bc.breachedSites) ? bc.breachedSites : [];
+  sites.forEach(function(site) {
+    var li = document.createElement('li');
+    li.textContent = 'Change saved password for: ' + site;
+    list.append(li);
+  });
+}
+
+function showPasskeyHealth(pk) {
+  var box = el('passkey-health-box');
+  if (!box || !pk) { return; }
+  box.textContent = '';
+
+  var card = document.createElement('div');
+  card.id = 'passkey-health-card';
+  card.className = 'health-card';
+
+  var head = document.createElement('div');
+  head.className = 'privacy-card-head';
+  var title = document.createElement('strong');
+  title.textContent = 'Passkeys (Windows Hello) and password managers';
+  var badge = document.createElement('span');
+  badge.id = 'passkey-health-badge';
+  var overall = pk.overallStatus || 'healthy';
+  var warn = overall === 'warning' || overall === 'action_required';
+  badge.className = 'state-value' + (warn ? ' warn' : '');
+  badge.textContent = overall === 'healthy' ? 'Ready' :
+      overall === 'info' ? 'Info' :
+      overall === 'warning' ? 'Warning' : 'Action needed';
+  head.append(title, badge);
+
+  var summary = document.createElement('p');
+  summary.id = 'passkey-health-summary';
+  summary.className = 'health-note';
+  summary.textContent = pk.summary || '';
+  card.append(head, summary);
+
+  var checks = Array.isArray(pk.checks) ? pk.checks : [];
+  if (checks.length) {
+    var list = document.createElement('ul');
+    list.id = 'passkey-health-checks';
+    list.className = 'health-list';
+    list.setAttribute('aria-label', 'Passkey and password manager checks');
+    checks.forEach(function(item) {
+      var li = document.createElement('li');
+      var itemTitle = document.createElement('strong');
+      itemTitle.textContent = item.title || '';
+      var detail = document.createElement('span');
+      detail.textContent = (item.detail ? ': ' + item.detail : '') +
+          (item.action ? ' ' + item.action : '');
+      li.append(itemTitle, detail);
+      list.append(li);
+    });
+    card.append(list);
+  }
+
+  box.append(card);
 }
 
 function showConnections(s) {
@@ -2531,7 +3014,17 @@ function load(s) {
   el('fingerprint').checked = s.fingerprint;
   el('strip-params').checked = s.stripParams;
   el('skip-redirects').checked = s.skipRedirects;
-  showUpdates(s.update, s.updateAuto, s.version);
+  showUpdates(s.update, s.updateAuto, s.version,
+      s.updateRecovery, s.portableUpdate);
+  if (s.sessionRecovery) {
+    showSessionRecovery(s.sessionRecovery);
+  }
+  if (s.passwordHealth) {
+    showPasswordHealth(s.passwordHealth);
+  }
+  if (s.passkeyHealth) {
+    showPasskeyHealth(s.passkeyHealth);
+  }
   showLevel(s.level);
   if (!filtersLoaded) {
     el('my-filters').value = s.customRules;
@@ -2704,6 +3197,10 @@ window.showReadingComfort = showReadingComfort;
 window.showPrivacyControls = showPrivacyControls;
 window.showFingerprintAllowlistStatus = showFingerprintAllowlistStatus;
 window.showLnaAllowlistStatus = showLnaAllowlistStatus;
+window.showSessionRecovery = showSessionRecovery;
+window.showPasswordHealth = showPasswordHealth;
+window.showBreachCheck = showBreachCheck;
+window.showPasskeyHealth = showPasskeyHealth;
 chrome.send('getProtection');
 )SCRIPT";
 
@@ -3022,6 +3519,34 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         "removeLnaAllowlist",
         base::BindRepeating(&ProtectionMessageHandler::HandleRemoveLnaAllowlist,
                             base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "getSessionRecovery",
+        base::BindRepeating(&ProtectionMessageHandler::HandleGetSessionRecovery,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "restoreSessionTabs",
+        base::BindRepeating(&ProtectionMessageHandler::HandleRestoreSessionTabs,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "dismissSessionRecovery",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleDismissSessionRecovery,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "refreshPasswordHealth",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleRefreshPasswordHealth,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "refreshPasskeyHealth",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleRefreshPasskeyHealth,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "checkPasswordBreaches",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleCheckPasswordBreaches,
+            base::Unretained(this)));
   }
 
   // The list of sites can change from the shield while this page is
@@ -3109,12 +3634,15 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
           &ProtectionMessageHandler::OnFolderSyncChanged,
           base::Unretained(this)));
     }
+    updater_subscription_ = BrowserUpdater::Subscribe(base::BindRepeating(
+        &ProtectionMessageHandler::OnUpdaterChanged, base::Unretained(this)));
   }
 
   void OnJavascriptDisallowed() override {
     Observe(nullptr);
     folder_subscription_ = {};
     sync_subscription_ = {};
+    updater_subscription_ = {};
     sync_folder_picker_.reset();
     registrar_.RemoveAll();
     extensions_observation_.Reset();
@@ -4123,6 +4651,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     content::BrowserContext* context =
         web_ui()->GetWebContents()->GetBrowserContext();
     if (!context->IsOffTheRecord()) {
+      BrowserUpdater::AttachBrowserContext(context);
       ListUpdater::GetInstance()->MaybeCheck(
           prefs, context->GetDefaultStoragePartition()
                      ->GetURLLoaderFactoryForBrowserProcess());
@@ -4170,6 +4699,9 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     out.Set("update", UpdateStateName(BrowserUpdater::GetState()));
     out.Set("updateAuto", BrowserUpdater::IsAutomatic());
     out.Set("version", BrowserUpdater::BuildVersion());
+    out.Set("updateRecovery", UpdateRecoveryDict());
+    out.Set("portableUpdate", PortableUpdateDict());
+    out.Set("sessionRecovery", SessionRecoveryDict());
     out.Set("level",
             prefs ? prefs->GetInteger(prefs::kBoringBlockingLevel) : 0);
     out.Set("customRules", prefs ? prefs->GetString(prefs::kBoringCustomRules)
@@ -4181,6 +4713,14 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     AllowJavascript();
     web_ui()->CallJavascriptFunctionUnsafe("loadProtection", out);
     LoadRegionalIndex();
+    if (!password_health_requested_) {
+      password_health_requested_ = true;
+      RequestPasswordAuditInternal();
+    }
+    if (!passkey_health_requested_) {
+      passkey_health_requested_ = true;
+      RequestPasskeyDiagnosticsInternal();
+    }
   }
 
   void HandleSetStopTakeovers(const base::ListValue& args) {
@@ -4246,10 +4786,237 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     HandleGet(args);
   }
 
-  // WinSparkle shows its own window from here on: checking, then either
-  // "you have the latest" or the new version with its notes.
+  // Runs update_policy appcast pre-flight first: installed copies only invoke
+  // WinSparkle after ValidateUpdateOffer passes; portable copies refresh
+  // read-only update availability without modifying files.
   void HandleCheckUpdateNow(const base::ListValue& args) {
-    BrowserUpdater::CheckNow();
+    BrowserUpdater::CheckNowForContext(
+        web_ui()->GetWebContents()->GetBrowserContext());
+  }
+
+  void OnUpdaterChanged() {
+    if (IsJavascriptAllowed()) {
+      HandleGet(base::ListValue());
+    }
+  }
+
+  base::DictValue UpdateRecoveryDict() {
+    const BrowserUpdater::RecoveryStatus status =
+        BrowserUpdater::GetRecoveryStatus();
+    return base::DictValue()
+        .Set("checked", status.checked)
+        .Set("checking", status.checking)
+        .Set("heldByPolicy", status.held_by_policy)
+        .Set("hasUpdate", status.has_update)
+        .Set("phase", status.phase)
+        .Set("lastFailure", status.last_failure)
+        .Set("decision", status.decision)
+        .Set("latestVersion", status.latest_version)
+        .Set("message", status.message)
+        .Set("guidance", status.guidance)
+        .Set("consecutiveFailures",
+             static_cast<int>(status.consecutive_failures));
+  }
+
+  base::DictValue PortableUpdateDict() {
+    const BrowserUpdater::PortableUpdateStatus status =
+        BrowserUpdater::GetPortableUpdateStatus();
+    return base::DictValue()
+        .Set("checked", status.checked)
+        .Set("checking", status.checking)
+        .Set("hasUpdate", status.has_update)
+        .Set("latestVersion", status.latest_version)
+        .Set("releaseUrl", status.release_url)
+        .Set("recoveryPhase", status.recovery_phase)
+        .Set("recoveryMessage", status.recovery_message)
+        .Set("recoveryGuidance", status.recovery_guidance);
+  }
+
+  base::DictValue SessionRecoveryDict() {
+    const SafeRestoreState state =
+        GetSafeRestoreState(web_ui()->GetWebContents()->GetBrowserContext());
+    base::ListValue tabs;
+    for (const SafeRestoreTab& tab : state.tabs) {
+      tabs.Append(base::DictValue()
+                      .Set("url", tab.url)
+                      .Set("title", tab.title)
+                      .Set("pinned", tab.pinned)
+                      .Set("tabGroupId", tab.tab_group_id)
+                      .Set("windowId", static_cast<double>(tab.window_id)));
+    }
+    return base::DictValue()
+        .Set("available", state.available)
+        .Set("pickerActive", state.picker_active)
+        .Set("crashLoopDetected", state.crash_loop_detected)
+        .Set("usedPreviousBackup", state.used_previous_backup)
+        .Set("recentCrashCount", static_cast<int>(state.recent_crash_count))
+        .Set("capturedAtMs", static_cast<double>(state.captured_at_ms))
+        .Set("tabs", std::move(tabs));
+  }
+
+  void SendSessionRecovery() {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showSessionRecovery",
+                                             SessionRecoveryDict());
+    }
+  }
+
+  void HandleGetSessionRecovery(const base::ListValue& args) {
+    AllowJavascript();
+    SendSessionRecovery();
+  }
+
+  void HandleRestoreSessionTabs(const base::ListValue& args) {
+    AllowJavascript();
+    std::vector<std::string> urls;
+    if (args.size() == 1 && args[0].is_list()) {
+      for (const base::Value& item : args[0].GetList()) {
+        if (item.is_string()) {
+          urls.push_back(item.GetString());
+        }
+      }
+    }
+    RestoreSelectedSessionTabs(web_ui()->GetWebContents()->GetBrowserContext(),
+                               urls);
+    SendSessionRecovery();
+  }
+
+  void HandleDismissSessionRecovery(const base::ListValue& args) {
+    AllowJavascript();
+    DismissSafeRestorePicker(web_ui()->GetWebContents()->GetBrowserContext());
+    SendSessionRecovery();
+  }
+
+  void RequestPasswordAuditInternal() {
+    RequestPasswordHealthAudit(
+        web_ui()->GetWebContents()->GetBrowserContext(),
+        base::BindOnce(&ProtectionMessageHandler::OnPasswordHealthReady,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void OnPasswordHealthReady(PasswordHealthSummary summary) {
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    base::ListValue weak_sites;
+    for (const PasswordWeakSiteSummary& item : summary.weak_sites) {
+      base::ListValue tips;
+      for (const std::string& tip : item.tips) {
+        tips.Append(tip);
+      }
+      weak_sites.Append(base::DictValue()
+                            .Set("site", item.site)
+                            .Set("strength", item.strength_label)
+                            .Set("tips", std::move(tips)));
+    }
+    base::ListValue reused_groups;
+    for (const PasswordReuseGroupSummary& group : summary.reused_groups) {
+      base::ListValue sites;
+      for (const std::string& site : group.sites) {
+        sites.Append(site);
+      }
+      reused_groups.Append(base::DictValue().Set("sites", std::move(sites)));
+    }
+    base::DictValue out;
+    out.Set("available", summary.available);
+    out.Set("loaded", summary.loaded);
+    out.Set("error", summary.error);
+    out.Set("totalSaved", static_cast<int>(summary.total_saved));
+    out.Set("weakCount", static_cast<int>(summary.weak_count));
+    out.Set("fairCount", static_cast<int>(summary.fair_count));
+    out.Set("strongCount", static_cast<int>(summary.strong_count));
+    out.Set("reusedGroupCount", static_cast<int>(summary.reused_group_count));
+    out.Set("reusedSiteCount", static_cast<int>(summary.reused_site_count));
+    out.Set("weakSites", std::move(weak_sites));
+    out.Set("reusedGroups", std::move(reused_groups));
+    out.Set("summary", summary.summary);
+    web_ui()->CallJavascriptFunctionUnsafe("showPasswordHealth", out);
+  }
+
+  void HandleRefreshPasswordHealth(const base::ListValue& args) {
+    AllowJavascript();
+    RequestPasswordAuditInternal();
+  }
+
+  void RequestPasskeyDiagnosticsInternal() {
+    RequestPasskeyHealthDiagnostics(
+        web_ui()->GetWebContents()->GetBrowserContext(),
+        base::BindOnce(&ProtectionMessageHandler::OnPasskeyHealthReady,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void OnPasskeyHealthReady(PasskeyHealthSummary summary) {
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    base::ListValue managers;
+    for (const PasskeyManagerEntrySummary& mgr : summary.managers) {
+      managers.Append(base::DictValue()
+                          .Set("displayName", mgr.display_name)
+                          .Set("enabled", mgr.enabled)
+                          .Set("ready", mgr.ready)
+                          .Set("nativeHostState", mgr.native_host_state));
+    }
+    base::ListValue checks;
+    for (const PasskeyHealthCheckSummary& check : summary.checks) {
+      checks.Append(base::DictValue()
+                        .Set("code", check.code)
+                        .Set("severity", check.severity)
+                        .Set("title", check.title)
+                        .Set("detail", check.detail)
+                        .Set("action", check.action));
+    }
+    base::DictValue out;
+    out.Set("available", summary.available);
+    out.Set("overallStatus", summary.overall_status);
+    out.Set("passkeysReady", summary.passkeys_ready);
+    out.Set("platformAuthenticatorReady", summary.platform_authenticator_ready);
+    out.Set("hasActiveExternalManager", summary.has_active_external_manager);
+    out.Set("hasConflictingManagers", summary.has_conflicting_managers);
+    out.Set("hasNativeHostIssue", summary.has_native_host_issue);
+    out.Set("webauthnApiVersion", static_cast<int>(summary.webauthn_api_version));
+    out.Set("managers", std::move(managers));
+    out.Set("checks", std::move(checks));
+    out.Set("summary", summary.summary);
+    web_ui()->CallJavascriptFunctionUnsafe("showPasskeyHealth", out);
+  }
+
+  void HandleRefreshPasskeyHealth(const base::ListValue& args) {
+    AllowJavascript();
+    RequestPasskeyDiagnosticsInternal();
+  }
+
+  // Strictly opt-in HIBP k-Anonymity check: requires explicit [true] click
+  // payload from user button click; never invoked automatically on page load.
+  void HandleCheckPasswordBreaches(const base::ListValue& args) {
+    AllowJavascript();
+    const bool explicit_click =
+        args.size() == 1 && args[0].is_bool() && args[0].GetBool();
+    RequestOptInBreachCheck(
+        web_ui()->GetWebContents()->GetBrowserContext(), explicit_click,
+        base::BindOnce(&ProtectionMessageHandler::OnBreachCheckReady,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void OnBreachCheckReady(BreachCheckSummary summary) {
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    base::ListValue breached_sites;
+    for (const std::string& site : summary.breached_sites) {
+      breached_sites.Append(site);
+    }
+    base::DictValue out;
+    out.Set("available", summary.available);
+    out.Set("ran", summary.ran);
+    out.Set("inProgress", summary.in_progress);
+    out.Set("error", summary.error);
+    out.Set("checkedCount", static_cast<int>(summary.checked_count));
+    out.Set("breachedCount", static_cast<int>(summary.breached_count));
+    out.Set("prefixesQueried", static_cast<int>(summary.prefixes_queried));
+    out.Set("breachedSites", std::move(breached_sites));
+    out.Set("statusMessage", summary.status_message);
+    web_ui()->CallJavascriptFunctionUnsafe("showBreachCheck", out);
   }
 
   void HandleSetListUpdates(const base::ListValue& args) {
@@ -4589,6 +5356,9 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   base::CallbackListSubscription folder_subscription_;
   std::unique_ptr<folder_copy::FolderPicker> sync_folder_picker_;
   base::CallbackListSubscription sync_subscription_;
+  base::CallbackListSubscription updater_subscription_;
+  bool password_health_requested_ = false;
+  bool passkey_health_requested_ = false;
   std::unique_ptr<extensions::ExtensionUninstallDialog> uninstall_dialog_;
   std::vector<NativeHost> hosts_;
   bool hosts_scanning_ = false;

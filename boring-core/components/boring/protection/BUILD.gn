@@ -1,8 +1,10 @@
 # Copyright 2026 boring. BSD style license.
 
-# memory_saver.h is declared here and defined in
-# chrome/browser/ui/views/boring/boring_memory_saver_bridge.cc, which is
-# built into chrome/browser/ui. See that header.
+# memory_saver.h and password_health_bridge.h are declared here and defined in
+# chrome/browser/ui/views/boring/boring_{memory_saver,password_health}_bridge.cc,
+# which are built into chrome/browser/ui/views/toolbar:impl. Safe Restore Picker
+# helpers declared in protection_ui.h are defined in
+# chrome/browser/ui/views/boring/boring_session_recovery_bridge.cc.
 static_library("protection") {
   sources = [
     "apps_data.h",
@@ -10,6 +12,7 @@ static_library("protection") {
     "memory_saver.h",
     "native_hosts.cc",
     "native_hosts.h",
+    "password_health_bridge.h",
     "protection_ui.cc",
     "protection_ui.h",
     "site_rules_handler.cc",

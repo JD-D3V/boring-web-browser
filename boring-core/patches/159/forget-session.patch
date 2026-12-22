@@ -56,19 +56,83 @@ diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui
    command_updater->UpdateCommandEnabled(IDC_PERFORMANCE,
                                          !forced_incognito && !is_guest);
  }
+diff --git a/chrome/browser/ui/startup/BUILD.gn b/chrome/browser/ui/startup/BUILD.gn
+--- a/chrome/browser/ui/startup/BUILD.gn
++++ b/chrome/browser/ui/startup/BUILD.gn
+@@ -248,6 +248,8 @@ source_set("impl") {
+       "//chrome/browser/ui/tabs",
+       "//chrome/browser/ui/tabs:tab_group",
+       "//chrome/browser/ui/tabs:tab_strip",
++      # boring: crash-safe session recovery startup hook.
++      "//chrome/browser/ui/views/toolbar:boring_session_recovery_headers",
+       "//chrome/browser/ui/toasts",
+       "//chrome/browser/ui/toasts/api:toasts",
+       "//chrome/browser/ui/waap:manager",
+diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -57,6 +57,8 @@
+ #include "chrome/browser/ui/toasts/api/toast_id.h"
+ #include "chrome/browser/ui/toasts/toast_controller.h"
+ #include "chrome/browser/ui/ui_features.h"
++// boring: crash-safe session recovery and crash-loop guard.
++#include "chrome/browser/ui/views/boring/boring_session_recovery_bridge.h"
+ #include "chrome/browser/ui/waap/window_creation.h"
+ #include "chrome/browser/ui/webui/whats_new/whats_new_util.h"
+ #include "chrome/common/chrome_switches.h"
+@@ -271,6 +273,16 @@ void StartupBrowserCreatorImpl::Launch(
+   }
+ #endif
+ 
++  // boring: run SessionRecoveryStore::BeginSession for non-OTR profiles and
++  // open the Safe Restore Picker if a rapid crash loop is detected.
++  if (!profile_->IsOffTheRecord() &&
++      boring::BoringSessionRecoveryBridge::OnProfileStartup(
++          profile_,
++          process_startup == chrome::startup::IsProcessStartup::kYes)) {
++    OpenURLsInBrowser(/*browser=*/nullptr, process_startup,
++                      {GURL("chrome://boring-protection#session-recovery")});
++    return;
++  }
+   DetermineURLsAndLaunch(process_startup, restore_tabbed_browser);
+ 
+   // It's possible for there to be no browser window, e.g. if someone
 diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
 --- a/chrome/browser/ui/views/toolbar/BUILD.gn
 +++ b/chrome/browser/ui/views/toolbar/BUILD.gn
-@@ -169,6 +169,8 @@ source_set("toolbar_button") {
+@@ -7,6 +7,18 @@ assert(is_win || is_mac || is_linux || is_chromeos)
+ import("//build/config/ui.gni")
+ import("//ui/webui/webui_features.gni")
+ 
++# boring: cycle-free header target for startup_browser_creator_impl.cc.
++source_set("boring_session_recovery_headers") {
++  public = [ "../boring/boring_session_recovery_bridge.h" ]
++  public_deps = [
++    "//base",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/tabs:tab_strip_model_observer",
++    "//components/boring/session_guard",
++  ]
++}
++
+ source_set("toolbar") {
+   public = [
+     "ai_overlay_toolbar_button.h",
+@@ -169,8 +181,12 @@ source_set("toolbar_button") {
  
  source_set("impl") {
    sources = [
 +    "../boring/boring_forget.cc",
 +    "../boring/boring_forget.h",
      "../boring/boring_memory_saver_bridge.cc",
++    "../boring/boring_password_health_bridge.cc",
      "../boring/boring_popup.h",
++    "../boring/boring_session_recovery_bridge.cc",
      "ai_overlay_toolbar_button.cc",
-@@ -252,6 +254,8 @@ source_set("impl") {
+     "app_menu.cc",
+     "avatar_toolbar_button_interface.cc",
+@@ -252,6 +268,8 @@ source_set("impl") {
      "//chrome/browser:primitives",
      "//chrome/browser:resources",
      "//chrome/browser/bookmarks",
@@ -77,10 +141,12 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "//chrome/browser/reader_mode",
      "//chrome/browser/extensions",
      "//chrome/browser/external_protocol",
-@@ -270,11 +274,14 @@ source_set("impl") {
+@@ -270,11 +288,16 @@ source_set("impl") {
      "//chrome/browser/profiles:profile",
      "//chrome/browser/profiles:profile_manager",
      "//chrome/browser/profiles:profile_util",
++    ":boring_session_recovery_headers",
++    "//chrome/browser/password_manager/factories",
 +    "//chrome/browser/profiles/keep_alive",
      "//chrome/browser/search",
 +    "//chrome/browser/sessions",
@@ -92,10 +158,14 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "//chrome/browser/themes",
      "//chrome/browser/ui:browser_actions",
      "//chrome/browser/ui:browser_command_controller",
-@@ -357,8 +364,11 @@ source_set("impl") {
+@@ -357,9 +380,18 @@ source_set("impl") {
      "//components/boring/protection",
      "//components/boring/reader",
      "//components/boring/scam",
++    "//components/boring/password_hygiene",
++    "//components/boring/password_hygiene:hibp_client",
++    "//components/boring/session_guard",
++    "//components/boring/update",
 +    "//components/constrained_window",
 +    "//components/content_settings/core/browser",
      "//components/contextual_tasks/public",
@@ -104,3 +174,6 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "//components/feature_engagement/public",
      "//components/omnibox/browser",
      "//components/password_manager/content/common",
++    "//components/password_manager/core/browser/password_store:password_store_interface",
++    "//components/password_manager/core/common",
+     "//components/performance_manager",

@@ -3,17 +3,32 @@
 #ifndef COMPONENTS_BORING_UPDATE_BROWSER_UPDATER_H_
 #define COMPONENTS_BORING_UPDATE_BROWSER_UPDATER_H_
 
+#include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 
+#include "base/callback_list.h"
 #include "base/functional/callback_forward.h"
+
+namespace content {
+class BrowserContext;
+}
 
 namespace boring {
 
 // Keeps an installed browser up to date, through WinSparkle
-// (https://winsparkle.org). WinSparkle reads a fixed feed on our site,
-// downloads the newer installer it names, refuses it unless it carries
-// an EdDSA signature made by our key, and runs it. Chromium's own
-// installer then replaces the program files; the profile is not touched.
+// (https://winsparkle.org), gated behind our update_policy appcast pre-flight.
+// For installed copies, a bounded (64 KB) pre-flight fetches and parses the
+// appcast XML, validates version monotonicity (blocking downgrades and
+// same-Chromium replays), pinned enclosure host, Ed25519 signature syntax,
+// optional/present SHA-256 syntax, feed freshness, and retry backoff before
+// WinSparkle is ever allowed to run.
+//
+// For portable zip copies (kNotInstalled), the same read-only appcast
+// pre-flight runs (off in OTR and when disabled) to notify users of newer
+// security releases with a link to the official release page without ever
+// downloading or overwriting portable files.
 //
 // Separate from the blocking lists on purpose: different feed, different
 // key, different schedule. A browser update is code, a list is data.
@@ -31,10 +46,53 @@ class BrowserUpdater {
     kDisabled,      // Turned off on the command line.
   };
 
+  // Parsed metadata from the first <item> in an appcast XML document.
+  struct ParsedAppcastItem {
+    std::string version;
+    std::string enclosure_url;
+    std::string ed_signature;
+    std::string sha256;
+    uint64_t length_bytes = 0;
+    int64_t published_unix_seconds = 0;
+  };
+
+  // Read-only update availability and recovery messaging for portable zip
+  // copies (State::kNotInstalled). Never auto-downloads or modifies files.
+  struct PortableUpdateStatus {
+    bool checked = false;
+    bool checking = false;
+    bool has_update = false;
+    std::string latest_version;
+    std::string release_url;
+    std::string recovery_phase;
+    std::string recovery_message;
+    std::string recovery_guidance;
+  };
+
+  // Current update_policy validation and recovery state for UI reporting on
+  // chrome://boring-protection.
+  struct RecoveryStatus {
+    bool checked = false;
+    bool checking = false;
+    bool held_by_policy = false;
+    bool has_update = false;
+    std::string phase;
+    std::string last_failure;
+    std::string decision;
+    std::string latest_version;
+    std::string message;
+    std::string guidance;
+    uint32_t consecutive_failures = 0;
+  };
+
   // Starts the updater once per browser process; later calls do nothing.
   // |request_exit| closes the browser when WinSparkle has started an
   // installer and wants the old version out of the way.
   static void StartOnce(base::RepeatingClosure request_exit);
+
+  // Provides a non-OTR BrowserContext so appcast pre-flight checks can use
+  // Chromium's network service. Off-the-record contexts are ignored.
+  static void AttachBrowserContext(content::BrowserContext* context);
 
   static State GetState();
 
@@ -42,9 +100,22 @@ class BrowserUpdater {
   static bool IsAutomatic();
   static void SetAutomatic(bool automatic);
 
-  // Look now, with WinSparkle's own progress window. Does nothing unless
-  // the state is kReady.
+  // Look now, running update_policy pre-flight first. For installed copies
+  // (kReady), opens WinSparkle's UI only when ValidateUpdateOffer passes. For
+  // portable copies (kNotInstalled), refreshes read-only update status only.
   static void CheckNow();
+  static void CheckNowForContext(content::BrowserContext* context);
+
+  static PortableUpdateStatus GetPortableUpdateStatus();
+  static RecoveryStatus GetRecoveryStatus();
+
+  // Subscribe to pre-flight status changes (notified on UI thread).
+  static base::CallbackListSubscription Subscribe(
+      base::RepeatingClosure callback);
+
+  // Bounded (<= 64 KB) strict appcast XML parser for the first <item>.
+  static std::optional<ParsedAppcastItem> ParseAppcastXml(
+      std::string_view xml_body);
 
   // The version WinSparkle compares against the feed: Chromium's version
   // plus our own release number, e.g. 153.0.8010.52.1.
