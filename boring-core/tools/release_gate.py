@@ -5,11 +5,15 @@ Runs each verification stage once in non-conflicting waves and caches passed
 stages in release-gate-state.json keyed by sha256(chrome.exe, chrome.dll,
 boring_adblock.dll) plus the repository's git tree hash:
 
-  Wave A (parallel):  unit (connections, patch_budget, security_audit, pytest)
+  Wave A (parallel):  unit (connections, patch_budget, security_audit, pytest,
+                      plus boring_unittests.exe when present in out/<dir>)
                       + look (icon_identity)
                       || headless (smoke_all --jobs 8, compat_matrix, check_site_breakage)
   Wave B (serial):    window (run_window_pass, skips 4-net-audit)
-  Wave C (parallel):  net (net_audit --all --seconds 90 --jobs 8) || package
+  Wave C (parallel):  net (net_audit --all --seconds 90 --jobs 8)
+                      || package (mini_installer, package, branded_string_check,
+                         validate_admx, check_package)
+  Wave D (optional):  perf (perf_regression_gate via --stage perf or --perf-report)
 
 Legacy headful look captures (measure_native.py / pages_look.py) only run when
 explicitly opted in via --with-look-capture (or --look-dir), in their own
@@ -51,7 +55,11 @@ if str(HERE) not in sys.path:
 import build_config  # noqa: E402
 
 STAGES = ("unit", "headless", "window", "net", "look", "package")
+OPTIONAL_STAGES = ("perf",)
+ALL_STAGES = (*STAGES, *OPTIONAL_STAGES)
 FINGERPRINT_BINARIES = ("chrome.exe", "chrome.dll", "boring_adblock.dll")
+OPTIONAL_UNITTEST_BINARY = "boring_unittests.exe"
+DEFAULT_PERF_BASELINE = HERE / "testdata" / "perf_baseline_r5.json"
 STATE_FILENAME = "release-gate-state.json"
 DEFAULT_TREE = build_config.tree_root(use_env=False)
 DEFAULT_JOBS = min(12, os.cpu_count() or 12)
@@ -105,11 +113,14 @@ def sha256_file(path: Path) -> str:
 
 
 def compute_binary_hashes(out_dir: Path) -> dict[str, str | None]:
-    """SHA-256 of chrome.exe, chrome.dll, and boring_adblock.dll (or None if missing)."""
+    """SHA-256 of chrome.exe, chrome.dll, boring_adblock.dll (and optional boring_unittests.exe)."""
     hashes: dict[str, str | None] = {}
     for name in FINGERPRINT_BINARIES:
         path = out_dir / name
         hashes[name] = sha256_file(path) if path.is_file() else None
+    unittests_path = out_dir / OPTIONAL_UNITTEST_BINARY
+    if unittests_path.is_file():
+        hashes[OPTIONAL_UNITTEST_BINARY] = sha256_file(unittests_path)
     return hashes
 
 
@@ -206,15 +217,18 @@ def parse_stages(raw: list[str] | None) -> list[str]:
             name = part.strip().lower()
             if name:
                 tokens.append(name)
-    if not tokens or "all" in tokens:
+    if not tokens:
         return list(STAGES)
-    unknown = [t for t in tokens if t not in STAGES]
+    unknown = [t for t in tokens if t != "all" and t not in ALL_STAGES]
     if unknown:
-        valid = ", ".join((*STAGES, "all"))
+        valid = ", ".join((*ALL_STAGES, "all"))
         raise ValueError(f"unknown stage(s): {', '.join(unknown)} (valid: {valid})")
+    if "all" in tokens:
+        extras = [s for s in OPTIONAL_STAGES if s in tokens]
+        return [*STAGES, *extras]
     # Preserve canonical execution order without duplicates.
     wanted = set(tokens)
-    return [s for s in STAGES if s in wanted]
+    return [s for s in ALL_STAGES if s in wanted]
 
 
 def read_chromium_version(src: Path) -> str:
@@ -308,6 +322,9 @@ def build_execution_waves(
     if wave_c_lanes:
         waves.append(Wave("Wave C", wave_c_lanes))
 
+    if "perf" in selected_set:
+        waves.append(Wave("Wave D (perf)", [["perf"]]))
+
     return waves
 
 
@@ -321,6 +338,8 @@ def build_stage_plans(
     headless_jobs: int = DEFAULT_HEADLESS_JOBS,
     net_jobs: int = DEFAULT_NET_JOBS,
     look_dir: Path | None = None,
+    perf_report: Path | None = None,
+    perf_baseline: Path | None = None,
 ) -> dict[str, StagePlan]:
     """Construct the exact non-overlapping command plan for every stage."""
     src = tree / "build" / "src"
@@ -380,6 +399,16 @@ def build_stage_plans(
             env_overrides=dict(base_env),
         ),
     ]
+    boring_unittests_exe = out_dir / OPTIONAL_UNITTEST_BINARY
+    if boring_unittests_exe.is_file():
+        unit_cmds.append(
+            CommandSpec(
+                label="boring_unittests",
+                argv=[str(boring_unittests_exe)],
+                cwd=out_dir,
+                env_overrides=dict(base_env),
+            )
+        )
 
     # Headless stage explicitly strips BORING_ALLOW_HEADFUL so headful smokes
     # NEVER overlap with the window stage.
@@ -581,7 +610,78 @@ def build_stage_plans(
             cwd=HERE,
             env_overrides=dict(base_env),
         ),
+        CommandSpec(
+            label="validate_admx",
+            argv=[
+                sys.executable,
+                str(HERE / "validate_admx.py"),
+            ],
+            cwd=REPO,
+            env_overrides=dict(base_env),
+        ),
     ]
+
+    baseline_path = (
+        perf_baseline if perf_baseline is not None else DEFAULT_PERF_BASELINE
+    )
+    if perf_report is not None:
+        perf_cmds = [
+            CommandSpec(
+                label="perf_regression_gate",
+                argv=[
+                    sys.executable,
+                    str(HERE / "perf_regression_gate.py"),
+                    "--baseline",
+                    str(baseline_path),
+                    "--candidate",
+                    str(perf_report),
+                    "--json",
+                    str(logs_dir / "perf-regression.json"),
+                    "--markdown",
+                    str(logs_dir / "perf-regression.md"),
+                ],
+                cwd=REPO,
+                env_overrides=dict(base_env),
+            ),
+        ]
+    else:
+        candidate_json = logs_dir / "bench-candidate.json"
+        perf_cmds = [
+            CommandSpec(
+                label="bench_compare (headless)",
+                argv=[
+                    sys.executable,
+                    str(HERE / "bench_compare.py"),
+                    "--headless",
+                    "--with-workload",
+                    "--boring",
+                    headless_chrome,
+                    "--json",
+                    str(candidate_json),
+                    "--markdown",
+                    str(logs_dir / "bench-candidate.md"),
+                ],
+                cwd=HERE,
+                env_overrides=dict(headless_env),
+            ),
+            CommandSpec(
+                label="perf_regression_gate",
+                argv=[
+                    sys.executable,
+                    str(HERE / "perf_regression_gate.py"),
+                    "--baseline",
+                    str(baseline_path),
+                    "--candidate",
+                    str(candidate_json),
+                    "--json",
+                    str(logs_dir / "perf-regression.json"),
+                    "--markdown",
+                    str(logs_dir / "perf-regression.md"),
+                ],
+                cwd=REPO,
+                env_overrides=dict(base_env),
+            ),
+        ]
 
     return {
         "unit": StagePlan("unit", unit_cmds),
@@ -590,6 +690,7 @@ def build_stage_plans(
         "net": StagePlan("net", net_cmds),
         "look": StagePlan("look", look_cmds),
         "package": StagePlan("package", package_cmds),
+        "perf": StagePlan("perf", perf_cmds),
     }
 
 
@@ -685,7 +786,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--stage",
         action="append",
         default=None,
-        help="stage(s) to run: unit|headless|window|net|look|package|all (repeatable or comma-separated)",
+        help="stage(s) to run: unit|headless|window|net|look|package|perf|all (repeatable or comma-separated; perf is opt-in or enabled by --perf-report)",
     )
     ap.add_argument(
         "--force",
@@ -735,6 +836,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="disable wave parallelism and run selected stages one at a time",
     )
     ap.add_argument(
+        "--perf-report",
+        default=None,
+        help="existing bench_compare.py JSON report to gate via perf_regression_gate.py (enables the perf stage automatically)",
+    )
+    ap.add_argument(
+        "--perf-baseline",
+        default=None,
+        help="baseline bench_compare.py JSON report for the perf stage (defaults to testdata/perf_baseline_r5.json)",
+    )
+    ap.add_argument(
         "--keep-going",
         action="store_true",
         help="continue running remaining stages after a failure",
@@ -757,6 +868,8 @@ def main(argv: list[str] | None = None, *, runner=run_command_spec) -> int:
     except ValueError as err:
         print(f"release_gate: {err}", file=sys.stderr)
         return 2
+    if args.perf_report and "perf" not in selected:
+        selected.append("perf")
 
     tree = Path(args.tree).resolve() if args.tree else default_tree_root()
     out_dir = resolve_out_dir(tree, args.out_dir)
@@ -775,6 +888,8 @@ def main(argv: list[str] | None = None, *, runner=run_command_spec) -> int:
     fingerprint = compute_fingerprint(out_dir, REPO)
     state = load_state(state_path)
     look_dir = find_look_dir(args.look_dir, with_capture=args.with_look_capture)
+    perf_report = Path(args.perf_report).resolve() if args.perf_report else None
+    perf_baseline = Path(args.perf_baseline).resolve() if args.perf_baseline else None
     plans = build_stage_plans(
         tree,
         out_dir,
@@ -782,6 +897,8 @@ def main(argv: list[str] | None = None, *, runner=run_command_spec) -> int:
         jobs=args.jobs,
         net_seconds=args.net_seconds,
         look_dir=look_dir,
+        perf_report=perf_report,
+        perf_baseline=perf_baseline,
     )
     waves = build_execution_waves(selected, plans, serial=args.serial)
 

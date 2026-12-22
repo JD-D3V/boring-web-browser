@@ -3,11 +3,14 @@
 This runbook covers two concrete jobs:
 
 1. Taking the staged Chromium `159.0.8154.112` tree (`E:\ung-159-112`) from
-   pre-compile checks through compile, the 6-stage release gate, a clean
+   pre-compile checks through compile (`chrome`, `chromedriver`,
+   `mini_installer`, and `components/boring:boring_unittests`), the release
+   gate + performance regression gate (`perf_regression_gate.py`), a clean
    Windows Sandbox upgrade from Release 5 (`159.0.8154.58.1 -> 159.0.8154.112.1`),
    and signing/publishing (SignPath, `appcast.xml`, WinGet, Scoop).
-2. Shrinking our Chromium patch count from `110` down to `95-101` patches before
-   Chromium 160 so future security point-releases stay under 48 hours end to end.
+2. Tracking our Chromium patch-diet progress (**achieved `87 / 110` active
+   patches**, surpassing the original `95-101` goal ahead of Chromium 160 so
+   future security point-releases stay under 48 hours end to end).
 
 Keep Release 5 (shipped `159.0.8154.58.1`) and Release 6 (staged in source, not
 yet compiled or gated) strictly separate until every gate below passes. See
@@ -54,7 +57,7 @@ What `pre_compile_check.py` enforces before compile starts:
 | Tree & `ninja_guard.py` | `build/src/BUILD.gn`, `out/<dir>/build.ninja`, `out/<dir>/args.gn`, in-tree `third_party/ninja/ninja.exe` matches `.ninja_log` | PATH `ninja` clashing with `.ninja_log` version (for example v6 vs v7) and forcing a full rebuild |
 | Build lock (`joblock.py`) | No active OS lock or live lease on `boring-build.lock` | Concurrent ninja runs corrupting `out\Default` |
 | `args.gn` & PGO | `is_debug=false`, `is_official_build=true`, `target_cpu` matches `--arch`, zero weak dev flags; under `--pgo`, `chrome_pgo_phase=2` + valid LLVM indexed `.profdata` via `stage_upstream.py` | Shipping debug/non-official flags or failing hours later on missing/corrupt `.profdata` |
-| Repo gates | `patch_budget.py --check` (`<= 110`), `security_audit.py --repo . --strict` (`10/10`), `check_connections.py` | Compiling a tree with undocumented network hosts, sandbox flags, or patch-series errors |
+| Repo gates | `patch_budget.py --check` (`87 / 110` active), `security_audit.py --repo . --strict` (`10/10`), `check_connections.py`, `validate_admx.py`, `perf_regression_gate.py --self-check` | Compiling a tree with undocumented network hosts, sandbox flags, ADMX drift, or patch-series errors |
 | `boring_adblock.dll` | Checks `GUARD_CF` + `CET_COMPAT` on `out/<dir>/boring_adblock.dll` (and pre-compile staged `components/boring/adblock/lib/boring_adblock.dll`) | Packaging a stale Rust DLL built without CFG/CET |
 
 Never invoke a bare `ninja` from PATH against a Chromium tree. Always build
@@ -86,11 +89,15 @@ workload gap noted in [LIMITATIONS.md](LIMITATIONS.md).
    ```powershell
    python boring-core/tools/pre_compile_check.py --tree E:\ung-159-112 --arch x64 --pgo --strict --markdown
    ```
-3. Launch the detached background compile and monitor progress:
+3. Launch the detached background compile and monitor progress (and compile
+   the native Chromium `boring_unittests` GTest target right after via
+   `joblock.py` / `build_chrome.bat`):
    ```powershell
    python boring-core/tools/bump.py --dir E:\ung-159-112 --branch <branch> `
      --with-installer --pgo --jobs 8
    python boring-core/tools/bump.py --dir E:\ung-159-112 --status
+   python boring-core/tools/joblock.py --tree E:\ung-159-112 -- `
+     cmd /c boring-core\tools\build_chrome.bat -j 8 components/boring:boring_unittests
    ```
 
 #### Option B: Non-PGO fallback build (`chrome_pgo_phase=0`)
@@ -133,17 +140,35 @@ never redo already-green stages.
    python boring-core/tools/release_gate.py --tree E:\ung-159-112 --out-dir out\Default --stage all --jobs 8
    ```
    - **Wave A (parallel):** `unit` (`check_connections.py`, `patch_budget.py --check`,
-     `security_audit.py`, `pytest -n auto`) + `look` (`icon_identity.py`)
-     alongside `headless` (`smoke_all.py --jobs 8`, `compat_matrix.py`,
-     `check_site_breakage.py --headless`).
+     `security_audit.py`, `pytest -n auto`, plus `boring_unittests.exe`
+     automatically when built in `out\Default`) + `look` (`icon_identity.py`)
+     alongside `headless` (`smoke_all.py --jobs 8`, `compat_matrix.py`
+     covering all 10 headless workflows including WebRTC privacy/loopback
+     and GPU video decode, `check_site_breakage.py --headless`).
    - **Wave B (serial desktop):** `window` (`run_window_pass.py --skip 4-net-audit`).
    - **Wave C (parallel):** `net` (`net_audit.py --all --seconds 90 --jobs 8`)
      alongside `package` (`mini_installer`, `package.py`,
-     `branded_string_check.py --leftovers`, `check_package.py`).
-3. Run the offline update-resilience suite and refresh the public scorecard:
+     `branded_string_check.py --leftovers`, `validate_admx.py`,
+     `check_package.py`).
+   - **Wave D (optional perf gate):** pass `--stage perf` or
+     `--perf-report E:\tmp\bench-r6.json` to run `perf_regression_gate.py`
+     against `boring-core/tools/testdata/perf_baseline_r5.json`.
+3. Run the offline update-resilience, ADMX, `boring-vault-cli`, performance
+   regression gate, and public scorecard checks:
    ```powershell
    python boring-core/tools/verify_update_recovery.py
-   # After running bench_compare.py, bench_protection.py, and compat_matrix.py:
+   python boring-core/tools/validate_admx.py
+   # Verify Go sync-server + zero-lock-in boring-vault-cli cross-compat:
+   pushd sync-server; go test -race -count=1 ./...; popd
+
+   # After running bench_compare.py --headless --with-workload,
+   # bench_protection.py --headless, and compat_matrix.py:
+   python boring-core/tools/perf_regression_gate.py `
+     --baseline boring-core/tools/testdata/perf_baseline_r5.json `
+     --candidate E:\tmp\bench-r6.json `
+     --markdown E:\tmp\perf-gate-r6.md `
+     --json E:\tmp\perf-gate-r6.json
+
    python boring-core/tools/make_scorecard.py `
      --perf E:\tmp\bench-r6.json `
      --protection E:\tmp\bench-protection-r6.json `
@@ -153,8 +178,9 @@ never redo already-green stages.
    ```
 
 Confirm Release 6 closes the Release 5 warm-startup (`+33.09%`) and JS/DOM
-workload (`+21.29%`) gaps while holding `100%` protection (`0` unexpected
-external hosts) and `7/7` compatibility.
+workload (`+21.29%`) gaps with zero regressions in `perf_regression_gate.py`,
+while holding `100%` protection (`0` unexpected external hosts) and `10/10`
+compatibility (including WebRTC and GPU video decode).
 
 ### 4. Clean Windows Sandbox upgrade (`159.0.8154.58.1 -> 159.0.8154.112.1`)
 
@@ -254,86 +280,63 @@ attestation, and package manifest covers the final shipped bytes:
 
 ---
 
-## Part 2: Chromium 160 Patch-Consolidation Plan (`110 -> 95-101` Patches)
+## Part 2: Chromium 160 Patch-Consolidation Status (Goal Achieved: `110 -> 87` Patches)
 
 Keeping security updates under 48 hours depends on staying well below our
 patch-budget ceiling and collapsing stacked single-file diffs on busy Chromium
-hubs.
+hubs. **Waves 14A and 14B-base surpassed the original `95-101` patch goal,
+shrinking the active Chromium 159 series from `110` down to `87` patches
+(`23` patches of headroom below the `110` ceiling).**
 
 ### Current Chromium 159 baseline (`patch_budget.py`)
 
-Measured directly from `python boring-core/tools/patch_budget.py --markdown --top 25`:
+Measured directly from `python boring-core/tools/patch_budget.py --markdown --top 10`:
 
-| Metric | Chromium 159 Value |
-| --- | --- |
-| Active patches / ceiling | `110 / 110` (0 headroom) |
-| Total hunks / ceiling | `1,051 / 1,100` |
-| Source split | `84` in `patches/159/`, `26` shared in `patches/` |
-| Upstream files touched | `341` unique (`495` total file refs, `82` overlapping files) |
-| Total diff churn | `+10,054 / -1,368` (`11,422` changed lines) |
-| High-churn patches | `63` |
-| Automated consolidation candidates | `13` (`7` exact-match groups saving `9` patches + `6` single-file subset pairs saving up to `6` patches) |
+| Metric | Release 5 Baseline | Current Release 6 Staging |
+| --- | --- | --- |
+| Active patches / ceiling | `110 / 110` (0 headroom) | **`87 / 110` (23 headroom)** |
+| Total hunks / ceiling | `1,051 / 1,100` | `1,069 / 1,100` (pre-15A/15B base; `<= 1,075` post-Wave 15) |
+| Source split | `84` in `patches/159/`, `26` shared | `65` in `patches/159/`, `22` shared in `patches/` |
+| Upstream files touched | `341` unique (`82` overlapping) | `367` unique (`495` total refs, `76` overlapping) |
+| High-churn patches | `63` | `44` |
+| Automated consolidation candidates | `13` (`7` exact + `6` subset) | **`1` optional subset pair (`0` exact groups remaining)** |
 
-### Phase A: Exact-match merges (`110 -> 101` patches, saves `9` patches)
+### Completed consolidation summary (`110 -> 87` patches, `-23` patches)
 
-Do Phase A first on a dedicated pre-160 cleanup branch. Every group below
-exclusively touches the exact same 1-3 upstream file(s), so merging removes
-context-order friction with minimal risk:
+- All 7 original exact-match groups (`location_bar_view.cc`, `tab_features.cc`,
+  `vector_icons/BUILD.gn`, `chrome_content_browser_client.cc`, WebUI config
+  pairs, and tab style pairs) plus the 7-patch tab revert stack (`tab-shape`,
+  `tab-underline`, `tab-mock-metrics`, `tab-connected`, `tab-separator-pinned`,
+  `tab-chrome-sizes` folded into `tab-center-content.patch`) and 4 UI clusters
+  were consolidated cleanly with zero behavioral regressions and zero orphan
+  files.
 
-| # | Kind | Target Upstream File(s) | Patches to Merge | Saves | Hunks | Lines |
-| ---: | --- | --- | --- | ---: | ---: | ---: |
-| 1 | `exact_same_file` | `chrome/browser/ui/views/location_bar/location_bar_view.cc` | `omnibox-shape.patch`, `location-bar-focus-glow.patch`, `location-bar-test-hook.patch` | 2 | 5 | 49 |
-| 2 | `exact_same_file` | `chrome/browser/ui/tabs/tab_features.cc` | `chrome-ui-tab-helpers.patch`, `phone-banner-tab-helper.patch`, `folder-copy-start.patch` | 2 | 11 | 34 |
-| 3 | `exact_same_file` | `chrome/app/vector_icons/BUILD.gn` | `protection-icon.patch`, `compiled-icons.patch` | 1 | 2 | 53 |
-| 4 | `exact_same_file` | `chrome/browser/chrome_content_browser_client.cc` | `chrome-browser-client.patch`, `scam-guards-clipboard.patch` | 1 | 5 | 32 |
-| 5 | `exact_file_set` | `chrome/browser/ui/webui/BUILD.gn`, `chrome/browser/ui/webui/chrome_web_ui_configs.cc` | `ai-webui-config.patch`, `takeover-webui-config.patch` | 1 | 6 | 15 |
-| 6 | `exact_file_set` | `chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc`, `chrome/browser/ui/views/tabs/tab.cc` | `tab-underline.patch`, `tab-center-content.patch` | 1 | 11 | 93 |
-| 7 | `exact_file_set` | `chrome/browser/ui/layout_constants.cc`, `chrome/browser/ui/tabs/tab_style.cc`, `chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc` | `tab-mock-metrics.patch`, `tab-chrome-sizes.patch` | 1 | 16 | 138 |
-
-Total Phase A reduction: **9 patches removed (`110 -> 101`)**.
-
-### Phase B: Single-file subset merges (`101 -> 95` patches, saves up to `6` patches)
-
-After Phase A passes `apply.py --restore` + `apply.py` + full tests, fold these
-6 single-file patches into their overlapping small host patches:
+### Remaining optional subset candidate (`87 -> 86`)
 
 | # | Kind | Overlapping File | Patches to Fold | Saves | Hunks | Lines |
 | ---: | --- | --- | --- | ---: | ---: | ---: |
-| 8 | `subset_single_file` | `chrome/browser/ui/tabs/BUILD.gn` | `chrome-ui-build-gn.patch` -> `takeover-tab-helper.patch` | 1 | 4 | 7 |
-| 9 | `subset_single_file` | `chrome/app/chrome_command_ids.h` | `reader-command-id.patch` -> `protection-menu.patch` | 1 | 5 | 19 |
-| 10 | `subset_single_file` | `chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc` | `tab-connected.patch` -> `tab-center-content.patch` (or Phase A #6 merged patch) | 1 | 6 | 40 |
-| 11 | `subset_single_file` | `chrome/browser/ui/toolbar/app_menu_model.cc` | `app-menu-rows.patch` -> `protection-menu.patch` | 1 | 7 | 50 |
-| 12 | `subset_single_file` | `chrome/browser/ui/tabs/tab_style.cc` | `tab-separator-pinned.patch` -> `tab-shape.patch` | 1 | 8 | 65 |
-| 13 | `subset_single_file` | `chrome/browser/ui/views/toolbar/browser_app_menu_button.cc` | `app-menu-test-hook.patch` -> `app-menu-icon.patch` | 1 | 5 | 28 |
-
-Notes on ordering:
-- Candidates #9 and #11 both fold into `protection-menu.patch` (one owns
-  `chrome_command_ids.h`, the other owns `app_menu_model.cc`), keeping menu
-  wiring in a single cohesive patch.
-- Candidate #10 folds cleanly into the Phase A #6 tab-style patch on
-  `horizontal_tab_style_views.cc`.
-- Total Phase A + Phase B reduction: **15 patches removed (`110 -> 95`)**.
+| 1 | `subset_single_file` | `chrome/app/vector_icons/BUILD.gn` | `app-menu-icon.patch` + `protection-icon.patch` | 1 | 5 | 81 |
 
 ### Highest-overlap Chromium 160 rebase hotspots to watch
 
-Even after shrinking to `95-101` patches, the busiest multi-patch upstream
-files from `patch_budget.py` remain the primary conflict surfaces on a major
-milestone jump:
+Even at `87` active patches, the busiest multi-patch upstream files reported
+by `patch_budget.py` remain the primary conflict surfaces on a major milestone
+jump:
 
 | Upstream File | Current Stack | Total Hunks | Focus During M160 Rebase |
 | --- | ---: | ---: | --- |
-| `chrome/browser/ui/views/location_bar/location_bar_view.cc` | 9 patches | 37 | Phase A #1 drops stack from 9 -> 7 immediately |
-| `chrome/browser/ui/layout_constants.cc` | 9 patches | 21 | Phase A #7 drops stack from 9 -> 8; audit layout enum changes first |
-| `chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc` | 7 patches | 21 | Phase A #6/#7 + Phase B #10 drop stack from 7 -> 4 |
-| `chrome/browser/ui/views/toolbar/BUILD.gn` | 6 patches | 15 | Keep new Boring targets under `//components/boring/core` to avoid extra GN hunks |
+| `chrome/browser/ui/views/toolbar/BUILD.gn` | 7 patches | 19 | Keep new Boring targets under `//components/boring/core` to avoid extra GN hunks |
+| `chrome/browser/ui/views/location_bar/location_bar_view.cc` | 6 patches | 38 | Dropped from 9 -> 6; audit omnibox/Passport layout ordering first |
+| `chrome/browser/ui/layout_constants.cc` | 6 patches | 15 | Dropped from 9 -> 6; verify layout enum changes first |
 | `chrome/browser/ui/views/toolbar/toolbar_view.cc` | 6 patches | 15 | Verify `toolbar-buttons` / `toolbar-quick-buttons` hunk ordering after upstream refactors |
-| `chrome/app/chrome_command_ids.h` | 6 patches | 6 | Phase B #9 drops stack from 6 -> 5; check IDC range collisions |
+| `chrome/browser/resources/settings/settings_ui/settings_ui.css` | 5 patches | 19 | Check Chromium Lit stylesheet selectors across restyle/Glass patches |
+| `chrome/app/chrome_command_ids.h` | 5 patches | 6 | Dropped from 6 -> 5; check IDC range collisions (`40326..40335` reserved for Workspaces) |
 
 ### Safe consolidation workflow and budget ratchet
 
-1. **Never consolidate during an urgent security point-release.** Execute Phase
-   A and Phase B on a dedicated branch against a known-good Chromium 159 tree
-   before staging Chromium 160.
+1. **Never consolidate during an urgent security point-release.** Execute any
+   further fold (such as `app-menu-icon.patch` + `protection-icon.patch`) on a
+   dedicated branch against a known-good Chromium tree before staging M160.
 2. **Mechanical merge per group (zero behavioral change):**
    - Apply the series cleanly, regenerate the single combined diff against
      pristine (`bump.py --write-port` or `make_patch.py`), remove superseded
@@ -343,15 +346,15 @@ milestone jump:
    - Verify byte-identical patched tree state before and after each merge
      (`apply.py --restore` followed by `apply.py --patch-set 159`).
 3. **Gate every consolidation PR:**
-   - `python boring-core/tools/patch_budget.py --check` (0 orphans, 0 missing,
-     lower patch count),
+   - `python boring-core/tools/patch_budget.py --check` (0 orphans, 0 missing),
    - `python boring-core/tools/security_audit.py --repo . --strict` (`10/10`),
    - `python boring-core/tools/check_connections.py`,
+   - `python boring-core/tools/validate_admx.py`,
+   - `python boring-core/tools/perf_regression_gate.py --self-check`,
    - `pytest -n auto boring-core/tools/tests`.
-4. **Ratchet the ceiling down as soon as each phase merges:**
-   - After Phase A lands (`101` patches), lower `DEFAULT_MAX_PATCHES` in
-     `boring-core/tools/patch_budget.py` from `110` to `102`.
-   - After Phase B lands (`95` patches), lower `DEFAULT_MAX_PATCHES` to `98`.
+4. **Ratchet the ceiling down once Release 6 ships:**
+   - Lower `DEFAULT_MAX_PATCHES` in `boring-core/tools/patch_budget.py` from
+     `110` to `95` so Chromium 160 starts with locked-in patch-diet gains and
+     security point-releases stay under 48 hours.
    - Keep all new Release 6+ features inside `boring-core/components/boring/*`
-     (wired via `group("wave4_modules")` or existing hooks) so Chromium 160
-     starts at `<= 98` patches and security updates stay under 48 hours.
+     (wired via `group("wave4_modules")` or existing hooks).

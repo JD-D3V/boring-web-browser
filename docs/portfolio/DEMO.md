@@ -42,8 +42,10 @@ the project (no marketing language).
    fingerprint noise and updates.
 
 4. **A blocked dangerous site** (~20s). Open the scam list's test address,
-   not a live malicious site, and show the warning page. Say that the list
-   is thin outside Poland.
+   not a live malicious site, and show the warning page. Note honestly that
+   no scam list is antivirus and brand-new sites can still get through
+   (Release 5 uses CERT Polska and DurableNapkin; Release 6 adds PhishDestroy
+   Content Active on a daily schedule).
 
 5. **The plain switches** (~20s). On the Protection page, show Stop screen
    takeovers and Hide sponsored results (both on), and turn on No way past
@@ -62,8 +64,9 @@ the project (no marketing language).
    navigation, showing it's a normal, readable settings surface, not
    hiding anything unusual.
 
-9. **Close** (~10s). A title card: release 4, Chromium 158.0.8127.107,
-   unsigned, link to this repo.
+9. **Close** (~10s). A title card: Release 6, Chromium 159.0.8154.112
+   (or shipped Release 5, Chromium 159.0.8154.58 if recorded before Release 6
+   compiles), unsigned, link to this repo.
 
 ## What must not be on screen
 

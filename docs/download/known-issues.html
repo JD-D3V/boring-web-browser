@@ -41,7 +41,7 @@
     <ul>
       <li>Installed copies check once a day for a signed release at <code>appcast.xml</code>. A new version installs only after you approve it and only if its Ed25519 signature checks out.</li>
       <li>Release 3 to Release 4 auto-updating passed full Windows Sandbox verification (54 checks, 0 fail, including signature tampering refusal). Release 5 uses the same signed WinSparkle pipeline; if an update fails to install, download the Release 5 installer from the download page and run it (your settings are kept).</li>
-      <li>Only installed copies update. A copy run from the portable zip does not check for updates.</li>
+      <li>Only installed copies auto-update. In Release 5, a copy run from the portable zip does not check for updates; Release 6 source adds a read-only update notifier for portable copies that links to the GitHub release page without downloading or modifying files.</li>
       <li>Because the installer is unsigned, Windows may show a SmartScreen warning during an update as well.</li>
     </ul>
 
@@ -56,9 +56,9 @@
     <ul>
       <li>Dangerous sites are blocked only if they are on the built-in scam list (CERT Polska and DurableNapkin) or Quad9 refuses them. Coverage outside Poland is thin, and brand-new sites can get through.</li>
       <li>Switching secure DNS away from Quad9, or turning it off, removes Quad9 malware and phishing blocking.</li>
-      <li>With Keep blocking lists up to date on, the browser checks about once a week for a signed lists release on GitHub and never downgrades to lists older than what it already has.</li>
+      <li>With Keep blocking lists up to date on, shipped Release 5 checks about once a week for a signed lists release on GitHub. Release 6 source refreshes scam and phishing lists daily and ad blocking lists weekly (never downgrading to older lists), while optional reviewed uBlock Origin scriptlet hot-updates use a separate signed <code>scriptlets</code> tag.</li>
       <li>Ad blocking can break parts of some sites; turn it off per site from the toolbar shield. YouTube video ads are not fully blocked.</li>
-      <li>The look-alike warning knows about 100 brand names and catches a brand's domain placed ahead of another site's name (such as <code>paypal.com.account-check.xyz</code>). It can still miss one-letter typos or brand names embedded inside longer words.</li>
+      <li>In Release 5, the look-alike warning covers a smaller starter brand list and catches a brand's domain placed ahead of another site's name (such as <code>paypal.com.account-check.xyz</code>). Release 6 source expands this to 242 global brands, engaged-site and IDN checks, live login and payment-form brand impersonation warnings, fake-CAPTCHA notification trap checks, and redirect-chain/QR URL inspection. Novel or unreported lures can still get through.</li>
     </ul>
 
     <h2>Sites, media &amp; AI Mode</h2>
@@ -79,7 +79,7 @@
     </ul>
 
     <h2>Not in Release 5</h2>
-    <p>Widevine DRM, a broad global scam list, account sync, Tor windows, and Authenticode code signing.</p>
+    <p>Native Widevine DRM playback (opt-in Edge handoff staged in Release 6), a broad global scam list (PhishDestroy daily feed staged in Release 6), built-in sync (encrypted BYO-folder sync and opt-in self-hosted sync staged in Release 6; no hosted cloud sync service), Tor windows, and Authenticode code signing.</p>
   </main>
 
   <footer>

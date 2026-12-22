@@ -9,10 +9,12 @@ services, telemetry and background calls. Chromium's Blink engine, V8, the
 sandbox and site isolation are all upstream and untouched.
 
 - Shipped Release 5 base: **Chromium 159.0.8154.58** (ungoogled-chromium tag
-  `159.0.8154.58-1.1`).
-- Release 6 foundation branch: staged modular C++20, WebUI, JS and tooling
-  layers built on the same Chromium 159 patch surface (zero new Chromium
-  patches added) ahead of compiling and gating Chromium `159.0.8154.112`.
+  `159.0.8154.58-1.1`, shipped with 110 patches on Chromium 159).
+- Release 6 staging branch: **87 active Chromium 159 patches** (consolidated
+  down from 110 in Release 5, zero new patch files added, enforced under a
+  110-patch / 1,100-hunk ceiling by `patch_budget.py --check`) plus 40
+  feature modules and native `boring_unittests` ahead of final PGO compile
+  and release-gate verification on Chromium `159.0.8154.112`.
   See [LIMITATIONS.md](LIMITATIONS.md) for what is shipped versus staged.
 
 ## The layers
@@ -31,19 +33,25 @@ the built browser
 
 `boring-core` is structured to keep Chromium diffs small and rebaseable:
 
-- Patch files live under `boring-core/patches/` (with milestone-specific
-  rebased sets such as `boring-core/patches/159/`), applied in order by
+- Patch files live under `boring-core/patches/` (87 active patches in
+  `boring-core/patches/series`, resolved via `boring-core/patches/159/`
+  overrides and shared `boring-core/patches/`), applied in order by
   `boring-core/tools/apply.py`.
-- Feature code lives in our own directories under
-  `boring-core/components/boring/*` and overlay files under
-  `boring-core/chromium_src/`, wired via GN targets (including
-  `group(wave4_modules)` in `components/boring/core/BUILD.gn` so `gn check`
-  verifies standalone Release 6 modules without adding Chromium patches).
-- Core decision logic in newer modules (startup caches, sync crypto/merge,
-  importer rules, scam/notification/QR guards, Passport risk explainer,
-  translation language/model/bar state, DRM handoff rules, Workspaces model,
-  and screenshot geometry) is kept free of Chromium headers so standalone
-  C++20 probes compile and test production code directly offline.
+- Feature code lives in **40 feature modules** under
+  `boring-core/components/boring/*` (plus `unittests/` backing the native
+  `test("boring_unittests")` GN target in `boring-core/components/boring/BUILD.gn`)
+  and overlay files under `boring-core/chromium_src/`, wired via GN targets
+  (including `group(wave4_modules)` in `components/boring/core/BUILD.gn` so
+  `gn check` verifies standalone Release 6 modules without adding Chromium
+  patches).
+- Core decision logic in newer modules (startup caches, sync crypto/merge
+  and self-host sync config, Chromium/Firefox importer rules, scam/login
+  impersonation/notification/QR guards, Passport risk explainer, translation
+  language/model/bar state, DRM handoff rules, Cookie Containers, Workspaces
+  model, Media Hub model, Reader prefs, update policy, Windows GPO policy
+  mapping, crash log parser, and screenshot geometry) is kept free of
+  Chromium headers so standalone C++20 probes and native `boring_unittests`
+  compile and test production code directly.
 
 Keeping the patch surface small matters for one practical reason: Chromium
 ships security fixes on its own schedule, and a smaller patch set is faster
@@ -100,10 +108,15 @@ to rebase onto each new upstream point release.
   `components/boring/privacy/`: navigation throttles that strip cross-site
   tracking query parameters and skip tracking redirect/AMP hops (adapted
   from Brave, MPL-2.0, plus project rules).
-- **Updater**, WinSparkle driven from `components/boring/update/`: reads a
-  fixed appcast feed once a day in installed copies only, prompts before
-  installing, and requires a valid Ed25519 signature compiled into the
-  binary.
+- **Updater and portable notifier**, WinSparkle driven from
+  `components/boring/update/` (`browser_updater.*`, `update_policy.*`):
+  runs a bounded 64 KB appcast pre-flight checking version monotonicity
+  (blocking downgrades and same-Chromium replays), pinned hosts, Ed25519
+  signature syntax, SHA-256 syntax, feed freshness, and retry backoff before
+  invoking WinSparkle on installed copies. On portable zip copies
+  (`kNotInstalled`), Release 6 runs the same read-only pre-flight to notify
+  users of newer security releases without ever downloading or modifying
+  portable files (off in private windows and when disabled).
 - **Chrome Web Store installs**, via `extension-install-defaults.patch`
   (every install prompts) and a bundled, pinned copy of
   [chromium-web-store](https://github.com/NeverDecaf/chromium-web-store)
@@ -114,9 +127,10 @@ to rebase onto each new upstream point release.
 
 ## Scam shield, Passport, and behavioral guards
 
-- **Daily global scam feeds and signed list refresh**
+- **Daily global scam feeds, signed list refresh, and reviewed scriptlets**
   (`tools/get_scamlist.py`, `tools/publish_lists.py`,
-  `.github/workflows/lists.yml`, `components/boring/lists/`):
+  `tools/publish_scriptlets.py`, `.github/workflows/lists.yml`,
+  `.github/workflows/scriptlets.yml`, `components/boring/lists/`):
   - Release 5 shipped with CERT Polska Warning List and DurableNapkin Scam
     Blocklist. Release 6 foundation adds PhishDestroy Content Active
     (`phishdestroy-content`, MIT) and moves `.github/workflows/lists.yml`
@@ -127,12 +141,24 @@ to rebase onto each new upstream point release.
     signed with ECDSA P-256. The browser compares per-file SHA-256 hashes
     against `lists.json` and only downloads changed files, never rolling
     back to an older list date.
-- **Engaged and IDN lookalike protection**
+  - `ScriptletUpdater` (`components/boring/lists/scriptlet_updater.*`)
+    separates reviewed uBlock Origin scriptlet hot-updates onto a dedicated
+    ECDSA P-256 signed `scriptlets` tag (`workflow_dispatch`-only
+    `.github/workflows/scriptlets.yml`), enforcing strict monotonic versions,
+    a 2 MB cap, exact SHA-256, and live `boring_resources_new()` parse
+    validation before atomic swap into `AdblockService` (never part of daily
+    `lists.json`).
+- **Engaged, IDN, and live login/payment-form impersonation protection**
   (`components/boring/scam/lookalike_brands.*`,
-  `lookalike_navigation_throttle.cc`): checks navigations against an
-  expanded list of 242 global payment, banking, crypto, account, retail,
-  postal, and tax/identity brands, plus sites the user has already engaged
-  with and IDN/punycode spoofing patterns.
+  `lookalike_navigation_throttle.cc`, `login_impersonation.*`,
+  `login_impersonation_detect.js`): checks navigations against an expanded
+  list of 242 global payment, banking, crypto, account, retail, postal, and
+  tax/identity brands, plus sites the user has already engaged with and
+  IDN/punycode spoofing patterns. Release 6 adds an isolated-world
+  structural password/payment-form extractor (`kBoringWorldId`, never
+  reading `<input>` values) wired into `PhoneScamTabHelper` to warn before
+  credentials are entered on brand-impersonating domains and flag High Risk
+  in Passport.
 - **Site Passport and plain-language risk explainer**
   (`components/boring/passport/risk_explainer.{h,cc}`, `passport_words.*`,
   `registry_check.*`, `chromium_src/.../boring_passport_*`):
@@ -145,14 +171,19 @@ to rebase onto each new upstream point release.
   - Makes zero automatic network requests. Only pressing "Check
     registration date" sends one RDAP lookup to the registry listed in the
     bundled IANA bootstrap table (`rdap_bootstrap.inc`).
-- **Notification, QR/URL, ClickFix/FileFix, RMM, and phone scam v2
-  guards** (`components/boring/guards/`, `components/boring/scam/phone/`,
+- **Notification, fake-CAPTCHA, QR/URL, ClickFix/FileFix, RMM, and phone
+  scam guards** (`components/boring/guards/`, `components/boring/scam/phone/`,
   `components/boring/scam/takeover/`):
-  - `notification_guard.{h,cc}` and `notification_guard_tab_helper.{h,cc}`
-    screen abusive notification permission prompts (Passport known-site
-    marks never relax this guard).
-  - `qr_url_guard.{h,cc}` evaluates QR-decoded and pasted URL payloads for
-    scam/script/host-spoofing risks.
+  - `notification_guard.{h,cc}`, `notification_guard_tab_helper.{h,cc}`, and
+    isolated-world `notification_trap_detect.js` screen abusive notification
+    prompts, run bounded visible-overlay fake-CAPTCHA DOM scans, track
+    dismissed permission prompts via `NotificationPermissionContext`, and
+    record lookalike signals from `LookalikeNavigationThrottle` (Passport
+    known-site marks never relax this guard).
+  - `qr_url_guard.{h,cc}` evaluates navigation redirect-chain hops,
+    QR-decoded payloads, and suspicious copied URLs (`ClipboardGuard`) for
+    open-redirect, `data:`/`javascript:`, credential-in-URL, raw-IP, and
+    punycode spoofing risks.
   - `shell_command.{h,cc}`, `remote_access_tools.*`, and
     `download_guard.cc` detect ClickFix/FileFix clipboard command lures,
     scammer remote-access tools, and dangerous download lures/double
@@ -161,58 +192,116 @@ to rebase onto each new upstream point release.
     phone banners (including international toll-free patterns and fake
     BSOD/countdown traps) and screen/keyboard lock takeovers.
 
-## Daily-driver modular components (staged in Release 6 foundation)
+## Daily-driver, sync, and enterprise modules (staged in Release 6)
 
-- **Multi-browser importer** (`components/boring/importer/`):
+The 40 feature modules under `boring-core/components/boring/` (`accessibility`,
+`accounts`, `adblock`, `ai`, `assistance`, `branding`, `clipboard_shield`,
+`command_palette`, `containers`, `core`, `crashes`, `downloads`, `drm_handoff`,
+`earlier`, `folder_copy`, `guards`, `importer`, `lists`, `media`, `newtab`,
+`notices`, `passport`, `password_hygiene`, `performance`, `policy`, `popunder`,
+`privacy`, `protection`, `reader`, `scam`, `screenshot`, `search`, `serp`,
+`session_guard`, `sync`, `translate`, `update`, `webstore`, `welcome`,
+`workspaces`) plus `unittests/` add the following staged capabilities:
+
+- **Multi-browser and Windows Firefox importer + extension assistant**
+  (`components/boring/importer/`):
   `chromium_profile_rules.{h,cc}` and `chromium_profiles.*` discover
   profiles across 7 Chromium-family browsers on Windows (Google Chrome,
   Microsoft Edge, Brave, Vivaldi, Opera, Opera GX, and Chromium), handling
-  both multi-profile `Local State` layouts and Opera root layouts. Imports
+  both multi-profile `Local State` layouts and Opera root layouts.
+  `firefox_profile_discovery.*` discovers Windows desktop (`%APPDATA%`) and
+  Microsoft Store MSIX (`Mozilla.Firefox_*`) Firefox profiles with strict
+  path-traversal validation, and `extension_inventory.*` maps installed
+  Chrome/Firefox extensions locally with zero network lookups. Imports
   bookmarks, history, and added search engines only; never passwords or
   cookies.
-- **Encrypted BYO-folder sync service and UI**
-  (`components/boring/folder_copy/folder_sync_crypto.*`,
-  `folder_sync_merge.*`, `folder_sync_service.*`, wired into
-  `components/boring/protection/`):
-  - Synchronizes bookmarks, settings, and custom filter rules
-    bidirectionally through any user-chosen local or cloud-synced folder
-    (such as OneDrive, Syncthing, Dropbox, iCloud Drive, or a LAN share)
-    with zero browser network calls. Never syncs passwords or cookies.
-  - Uses a versioned `BSYNC01` authenticated binary envelope (52-byte
-    header authenticated in full as AEAD AAD, fresh random 16-byte salt
-    and 12-byte nonce) with PBKDF2-HMAC-SHA256 (default 600,000
-    iterations) or scrypt, paired with AES-256-GCM or ChaCha20-Poly1305,
-    written via atomic sibling temp-file replacement.
-  - Resolves multi-device edits deterministically with a conflict-safe
-    LWW-Element-Set CRDT (`folder_sync_merge.*`) supporting deletion
-    tombstones, an accidental-wipe guard, and corrupt-payload recovery.
-  - Exposed on `chrome://boring-protection` beside the legacy one-way
-    Folder Copy tool, with manual Sync Now and an opt-in auto-sync toggle
-    (`prefs::kBoringFolderSyncAutoSync`).
-- **Private on-device translation core** (`components/boring/translate/`):
+- **Encrypted BYO-folder sync, opt-in self-hosted sync, and `boring-vault-cli`**
+  (`components/boring/folder_copy/`, `components/boring/sync/`,
+  `sync-server/`, `sync-server/cmd/boring-vault-cli/`):
+  - `folder_sync_crypto.*`, `folder_sync_merge.*`, and `folder_sync_service.*`
+    synchronize bookmarks, settings, and custom filter rules bidirectionally
+    through any user-chosen local or cloud-synced folder with zero browser
+    network calls (never passwords or cookies), using the `BSYNC01` 52-byte
+    AAD-authenticated AEAD envelope (PBKDF2-HMAC-SHA256 600,000 iterations or
+    scrypt + AES-256-GCM or ChaCha20-Poly1305) and a conflict-safe
+    LWW-Element-Set CRDT with accidental-wipe protection.
+  - `components/boring/sync/` (`self_host_sync_config.*`,
+    `self_host_sync_client.*`) provides an opt-in, DPAPI-protected client
+    for the repository's self-hosted Go `sync-server/` (`/healthz` and
+    `/v1/command/`), carrying only `BSYNC01` encrypted vaults, strictly off
+    by default, blocked in private windows, and declared under
+    `self_host_sync` in `connections.json`.
+  - `sync-server/cmd/boring-vault-cli/` is a pure-Go, zero-dependency,
+    cross-platform, read-only CLI (`inspect`, `verify`, `list-bookmarks`,
+    `list-tabs`, `export-bookmarks`, `export-tabs`) that decrypts and
+    exports `BSYNC01` vaults to standard Netscape HTML, Markdown, or JSON
+    without requiring the browser (accepting passphrases only via
+    interactive prompt, `--passphrase-env`, or `--passphrase-file`).
+- **Cookie Containers and ephemeral site storage auto-purge**
+  (`components/boring/containers/`, `components/boring/privacy/ephemeral_*`):
+  isolates site storage into named `StoragePartition` containers with badge
+  UI, and automatically purges storage for opted-in ephemeral sites or
+  global ephemeral sessions after a 5-second grace timer on tab close
+  (`EphemeralSiteCleaner`, never attaching to off-the-record profiles).
+- **Local crash inspector and Windows Group Policy enforcement**
+  (`components/boring/crashes/`, `components/boring/policy/`,
+  `packaging/enterprise/`):
+  - `chrome://boring-crashes` (`crashes_ui.cc`, `crash_log_store.*`)
+    inspects local Crashpad metadata strictly offline with zero upload
+    endpoints.
+  - `BoringPolicyPrefStore` and `policy_mapping.{h,cc}` enforce Windows
+    Group Policy registry keys (`HKLM`/`HKCU`) with 1:1 parity against
+    `packaging/enterprise/boring-browser.admx` and `en-US/boring-browser.adml`
+    (10 Chromium-native policies under `Software\Policies\Chromium` and 13
+    Boring policies under `Software\Policies\BoringBrowser`), verified by
+    `boring-core/tools/validate_admx.py`.
+- **Media Hub, Workspaces, Reader Mode, and daily-driver polish**
+  (`components/boring/media/`, `components/boring/workspaces/`,
+  `components/boring/reader/`, `components/boring/accessibility/`,
+  `components/boring/clipboard_shield/`, `components/boring/command_palette/`,
+  `components/boring/downloads/`, `components/boring/password_hygiene/`,
+  `components/boring/popunder/`, `components/boring/session_guard/`):
+  - `MediaHubController` persists per-site `AutoplayPolicy` (`kAllow`,
+    `kMuteAutoplay`, `kBlockAutoplay`), enforced in
+    `ChromeContentBrowserClient::DetermineWebContentsAutoplayPolicy()`
+    (after enterprise GPO and before MEI bypass) with immediate
+    `OnWebPreferencesChanged()` updates from `BoringMediaPopup` plus PiP
+    controls.
+  - `WorkspaceModel`, atomic `WorkspaceStore` (with `.corrupt.bak`
+    quarantine), `WorkspaceController`, and Side Rail `BoringWorkspaceStrip`
+    / `BoringWorkspaceMenu` support Windows-safe `Alt+Shift+1..9` and
+    `Alt+Shift+0` (MRU) keyboard shortcuts (avoiding Windows `Ctrl+Alt`
+    AltGr/`DCHECK` conflicts).
+  - `ReaderScrollKeeper` restores scroll anchors and injects saved
+    `ReaderPrefs` typography/palette/column-width CSS (`GenerateReaderStylesheet`)
+    into `chrome-distiller://` pages inside `kBoringWorldId`, paired with
+    offline outline and local OS-only TTS helpers.
+  - `password_hygiene` provides opt-in Have I Been Pwned k-anonymity
+    (`hibp_breach_check` in `connections.json`), `clipboard_shield` guards
+    sensitive clipboard handling, `downloads` hardens download hygiene,
+    `popunder` blocks pop-under abuse, `session_guard` protects session
+    recovery, `command_palette` powers keyboard actions, and `accessibility`
+    provides high-contrast and focus-trap helpers.
+- **Private on-device translation and signed spellcheck packs**
+  (`components/boring/translate/`):
   - `language_detector.*`, `model_registry.*`, `model_store.*`,
-    `translate_bar_state.*`, `translate_tab_helper.*`, isolated-world
-    `dom_translator.js`, and `bergamot_bridge.js` (WASM runtime adapter
-    with chunking, 2-hop English pivot chaining, navigation cancellation,
-    and crash/timeout recovery).
-  - Never sends page text off-device and never downloads models
-    automatically. Model packs are fetched over HTTPS only after explicit
-    user consent, verified by SHA-256 before saving locally, and declared
-    under `translate_models` in `connections.json`.
+    `pack_downloader.*`, `translate_bar_state.*`, `translate_tab_helper.*`,
+    isolated-world `dom_translator.js`, and `bergamot_bridge.js` (WASM
+    runtime adapter with chunking, 2-hop English pivot chaining, navigation
+    cancellation, and crash/timeout recovery).
+  - Never sends page or typed text off-device and never downloads models or
+    dictionaries automatically. Packs are fetched over HTTPS only on
+    explicit user action, verified by ECDSA signature / SHA-256 before
+    saving locally, and declared under `translate_models` and
+    `spellcheck_packs` in `connections.json`.
 - **DRM Edge handoff** (`components/boring/drm_handoff/`):
   - `drm_handoff.*`, `drm_handoff_infobar.*`, and
     `drm_handoff_tab_helper.*` detect Widevine-gated streaming pages when
-    `kDrmPlaybackAvailable` is `false` and show an opt-in infobar to open
-    the current URL in Microsoft Edge via a strict HTTPS public-hostname
-    `microsoft-edge:` URI. Launches happen only inside the explicit button
-    click handler (`Accept()`), and prompts are suppressed in Incognito
-    and on non-HTTPS or private/local addresses.
-- **Workspaces** (`components/boring/workspaces/`,
-  `chromium_src/chrome/browser/ui/views/boring/boring_workspace_*`):
-  - `WorkspaceModel`, atomic `WorkspaceStore` (with `.corrupt.bak`
-    quarantine on corrupt JSON), live `WorkspaceController`, and native
-    Views Side Rail switcher UI (`BoringWorkspaceStrip`,
-    `BoringWorkspaceMenu`).
+    `kDrmPlaybackAvailable` is `false` via curated `KnownDrmSites` on
+    navigation plus renderer console EME diagnostics (deliberately avoiding
+    fragile Blink EME patches; `OnEmeKeySystemUnavailable()` has no direct
+    Blink caller). Launches occur only inside `Accept()` on explicit user
+    click for public HTTPS URLs, and prompts never show in Incognito.
 - **Built-in screenshot and page capture tool**
   (`components/boring/screenshot/`):
   - Supports visible-viewport capture, interactive region selection
@@ -220,10 +309,15 @@ to rebase onto each new upstream point release.
     mouse/pointer and keyboard controls and full DOM/listener teardown
     before capture), and bounded full-page scrolling capture (capped at
     16,384 px, 128 MiB, and 128 tiles).
-  - Encodes PNGs off-network, sanitizes default filenames (stripping path
-    traversal, control bytes, Windows reserved device names, and bidi
-    overrides), writes files off the UI thread via atomic sibling temp
-    files, and marks clipboard writes off-the-record in Incognito windows.
+  - Encodes PNGs off-network, sanitizes default filenames, writes files off
+    the UI thread via atomic sibling temp files, and marks clipboard writes
+    off-the-record in Incognito windows.
+- **Assistance helpers scope** (`components/boring/assistance/`):
+  - `embed_scripts.py` is actively shared by `media`, `scam/phone`,
+    `screenshot`, `translate`, and `guards` to embed isolated-world scripts.
+    `assistance_session.{h,cc}` (`//components/boring/assistance:assistance`)
+    currently has no browser GN dependents and is exercised only by offline
+    protocol tests (`assistance_protocol.test.cjs`, `smoke_assistance.py`).
 
 ## Native window parts and branding
 
@@ -255,26 +349,36 @@ maintainable and measurable:
 
 - **Tree and patch lifecycle:** `build_config.py`, `apply.py`
   (`--restore`), `make_patch.py`, `rebase_check.py`, `bump.py`,
-  `joblock.py`, `clean_tree.py`.
-- **Functional and privacy gates:** `smoke_*.py` and `smoke_all.py`
-  (headless CDP suites), `run_window_pass.py` (real-window verification),
-  `net_audit.py` (9-scenario network audit), `check_connections.py`,
-  `check_package.py`, `branded_string_check.py`, `release_gate.py`.
+  `joblock.py`, `clean_tree.py`, `patch_budget.py`, `pre_compile_check.py`.
+- **Functional, policy, security, and native test gates:** `smoke_*.py` and
+  `smoke_all.py` (headless CDP suites), `run_window_pass.py` (real-window
+  verification), `net_audit.py` (9-scenario network audit),
+  `check_connections.py`, `security_audit.py`, `validate_admx.py`,
+  `verify_update_recovery.py`, `check_package.py`,
+  `branded_string_check.py`, native `components/boring:boring_unittests`
+  (`boring_unittests.exe`), and `release_gate.py` (auto-running
+  `boring_unittests.exe` when built, `validate_admx.py`, and optional
+  `--stage perf` / `--perf-report`).
 - **Automated performance, protection, compatibility, and scorecard
   harnesses:**
-  - `bench_compare.py`: interleaved local loopback benchmark comparing
-    Boring Browser against installed Chrome and Edge across cold startup,
-    warm startup, multi-tab memory, settled idle CPU, and an optional
-    local JS/DOM/Canvas workload.
+  - `bench_compare.py` and `perf_regression_gate.py`: interleaved local
+    loopback benchmark comparing Boring Browser against installed Chrome and
+    Edge across cold startup, warm startup, multi-tab memory, settled idle
+    CPU, and an optional local JS/DOM/Canvas workload, paired with
+    `perf_regression_gate.py` checking candidates against the real measured
+    Release 5 baseline (`boring-core/tools/testdata/perf_baseline_r5.json`)
+    with automatic 25-tab vs 50-tab per-tab normalization and offline
+    `--self-check` CI coverage.
   - `bench_protection.py`: strictly headless loopback 5-dimension privacy
     and protection benchmark (ad/tracker blocking, tracking-parameter
     stripping, cookie-banner handling, fingerprint surface uniformity, and
     `--log-net-log` zero unexpected external requests).
-  - `compat_matrix.py`: strictly headless loopback 7-workflow daily-driver
+  - `compat_matrix.py`: strictly headless loopback 10-workflow daily-driver
     compatibility harness (media codecs/MSE, print-to-PDF, OAuth
     popup/redirect and SameSite cookies, clipboard/keyboard accessibility,
-    WebAuthn/passkey API, Canvas/WebGL/WebGPU under fingerprint noise, and
-    session/discard recovery).
+    WebAuthn/passkey API, Canvas/WebGL/WebGPU under fingerprint noise,
+    session/discard recovery, WebRTC SDP/ICE local-IP leak check, WebRTC
+    loopback DataChannel/MediaStream, and GPU video decode MediaCapabilities).
   - `make_scorecard.py`: stdlib-only strict schema-validating generator
     that reads real JSON outputs from the three harnesses above, evaluates
     Phase 0 engineering targets without fabricating missing values, and

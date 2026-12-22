@@ -29,12 +29,14 @@ This project does not use `depot_tools` directly; it builds on top of
 which has its own build script that fetches Chromium source and applies
 the de-Google patch set for you.
 
-From a "Developer Command Prompt for VS 2022":
+From a "Developer Command Prompt for VS 2022" (use tag `159.0.8154.112-1.1`
+for Release 6 staging, or `159.0.8154.58-1.1` for shipped Release 5; the
+active tag is tracked in `boring-core/UPSTREAM_VERSION`):
 
 ```
 git clone --recurse-submodules https://github.com/ungoogled-software/ungoogled-chromium-windows.git ung
 cd ung
-git checkout --recurse-submodules 159.0.8154.58-1.1
+git checkout --recurse-submodules 159.0.8154.112-1.1
 python3 build.py
 ```
 
@@ -71,7 +73,20 @@ To undo everything the layer changed in the Chromium tree:
 python boring-core/tools/apply.py --restore
 ```
 
-## Step 3: build the browser
+## Step 3: build the browser and native unit tests
+
+Two output directories are commonly used inside `<ungoogled-chromium-checkout>\build\src`:
+
+- `out\Default`: official release build (`is_official_build=true`, optional
+  PGO `chrome_pgo_phase=2`, and `mini_installer` packaging).
+- `out\Dev`: faster incremental development build directory (pass
+  `set BORING_OUT=out\Dev` to `boring-core/tools/build_chrome.bat` or
+  `--out-dir out\Dev` to `release_gate.py`).
+
+Avoid invoking an arbitrary `ninja` binary from PATH directly if its
+`.ninja_log` version differs from the tree's in-tree ninja. Prefer
+`boring-core/tools/build_chrome.bat` or `boring-core/tools/joblock.py`,
+which route through `ninja_guard.py` and prevent overlapping builds.
 
 From the same Developer Command Prompt, with `DEPOT_TOOLS_WIN_TOOLCHAIN=0`
 set (required for a hand-run ninja build; `build.py` sets this for you but
@@ -80,7 +95,14 @@ a direct `ninja` invocation does not):
 ```
 set DEPOT_TOOLS_WIN_TOOLCHAIN=0
 cd <ungoogled-chromium-checkout>\build\src
-ninja -C out\Default chrome chromedriver mini_installer
+ninja -C out\Default chrome chromedriver mini_installer components/boring:boring_unittests
+```
+
+For fast local iteration in `out\Dev` without rebuilding `mini_installer`:
+
+```
+set BORING_OUT=out\Dev
+boring-core\tools\build_chrome.bat chrome components/boring:boring_unittests
 ```
 
 This rebuilds only what changed since the last ungoogled-chromium build,
@@ -88,14 +110,24 @@ so it is much faster than a from-scratch build once one has succeeded.
 
 ## Step 4: check it
 
+Run the native Chromium GTest binary, offline tool/policy/perf self-checks,
+and headless CDP smoke suite:
+
 ```
+<ungoogled-chromium-checkout>\build\src\out\Default\boring_unittests.exe
+python boring-core/tools/perf_regression_gate.py --self-check
+python boring-core/tools/validate_admx.py
 python boring-core/tools/smoke_all.py
 ```
 
-This drives the built browser through its own debugging protocol
+`smoke_all.py` drives the built browser through its own debugging protocol
 (WebDriver/CDP) to exercise the patched-in features (Protection page,
 privacy defaults, summary panel, reader mode, and so on) and reports
-pass/fail. It does not replace manually using the browser.
+pass/fail. For full release verification (which auto-runs
+`boring_unittests.exe` when present in `out\<dir>`, `validate_admx.py`,
+`compat_matrix.py`, `net_audit.py`, and optional `--stage perf`), use
+`python boring-core/tools/release_gate.py --tree <checkout> --out-dir out\Default --stage all`.
+Automated checks do not replace manually using the browser.
 
 ## Notes on what this does not cover
 

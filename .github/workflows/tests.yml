@@ -46,6 +46,10 @@ jobs:
         run: python boring-core/tools/patch_budget.py --check
       - name: Run strict security and privacy source audit
         run: python boring-core/tools/security_audit.py --repo . --strict
+      - name: Validate Windows Group Policy ADMX/ADML templates
+        run: python boring-core/tools/validate_admx.py
+      - name: Run performance regression gate self-check
+        run: python boring-core/tools/perf_regression_gate.py --self-check
       - name: Run the tests
         # GitHub's windows-latest image pairs newer MSVC STL headers (VS 2026 /
         # MSVC 14.52+) with an older preinstalled LLVM clang-cl (Clang 20),
@@ -66,14 +70,27 @@ jobs:
           node-version: "22"
       - name: Run isolated-world JS test suites
         run: |
-          node --test \
-            boring-core/components/boring/scam/phone/test_phone_scam_detect.js \
-            boring-core/components/boring/translate/test_dom_translator.js \
-            boring-core/components/boring/translate/test_bergamot_bridge.js \
-            boring-core/components/boring/screenshot/test_region_selector.js \
-            boring-core/components/boring/media/test_pip_controls.js \
-            boring-core/components/boring/reader/test_reader_ergonomics.js \
+          set -euo pipefail
+          required=(
+            boring-core/components/boring/scam/phone/test_phone_scam_detect.js
+            boring-core/components/boring/translate/test_dom_translator.js
+            boring-core/components/boring/translate/test_bergamot_bridge.js
+            boring-core/components/boring/screenshot/test_region_selector.js
+            boring-core/components/boring/media/test_pip_controls.js
+            boring-core/components/boring/reader/test_reader_ergonomics.js
             boring-core/components/boring/accessibility/test_high_contrast_helper.js
+          )
+          for suite in "${required[@]}"; do
+            test -f "$suite"
+          done
+          mapfile -t suites < <(find boring-core/components/boring -type f -name 'test_*.js' | sort)
+          if [ -f boring-core/tools/tests/assistance_protocol.test.cjs ]; then
+            suites+=(boring-core/tools/tests/assistance_protocol.test.cjs)
+          fi
+          test "${#suites[@]}" -ge "${#required[@]}"
+          printf 'Running %d JS test suites:\n' "${#suites[@]}"
+          printf '  %s\n' "${suites[@]}"
+          node --test "${suites[@]}"
 
   # The adblock engine the browser links in. Pure Rust, no Chromium tree, so
   # a Linux runner is enough and starts faster than a Windows one. --locked

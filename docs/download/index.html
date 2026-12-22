@@ -104,7 +104,7 @@
             <a class="button" href="https://github.com/JD-D3V/boring-web-browser/releases/download/v159.0.8154.58.1/BoringBrowser_159.0.8154.58.1_installer_x64.exe">Download installer (136 MB) <span aria-hidden="true">↓</span></a>
             <a class="button button-ghost" href="https://github.com/JD-D3V/boring-web-browser/releases/download/v159.0.8154.58.1/BoringBrowser_159.0.8154.58.1_windows_x64.zip">Portable zip (212 MB)</a>
           </div>
-          <p class="small">Installed copies check daily for signed updates. The portable zip does not update itself. Get downloads only from this page or the <a href="https://github.com/JD-D3V/boring-web-browser/releases/tag/v159.0.8154.58.1">GitHub release page</a>.</p>
+          <p class="small">Installed copies check daily for signed updates. In Release 5, the portable zip does not check for or install updates (Release 6 source adds a read-only update notifier for portable copies without downloading or modifying files). Get downloads only from this page or the <a href="https://github.com/JD-D3V/boring-web-browser/releases/tag/v159.0.8154.58.1">GitHub release page</a>.</p>
         </div>
 
         <dl class="spec-clusters">
@@ -205,7 +205,7 @@
         </article>
         <article>
           <h3>Honest limits</h3>
-          <p>Not in Release 5: Widevine DRM video (Netflix, Disney+, Spotify Web), built-in sync, Tor windows, or Authenticode code signing. Read the full list in <a href="known-issues.html">known issues</a>.</p>
+          <p>Not in shipped Release 5: Widevine DRM video (Netflix, Disney+, Spotify Web), built-in sync, Tor windows, or Authenticode code signing. Release 6 (Chromium 159.0.8154.112) is currently staged in source and will replace this download only after final compilation and full gate verification pass. Read the full list in <a href="known-issues.html">known issues</a>.</p>
         </article>
       </div>
 
@@ -220,7 +220,7 @@
         </details>
         <details>
           <summary>How do browser updates work?</summary>
-          <p>Installed copies check this site once a day for a newer version. An update installs only after you approve it and only if its Ed25519 signature matches the browser's built-in key. You can turn off daily checks on the Protection page. The portable zip does not auto-update.</p>
+          <p>Installed copies check this site once a day for a newer version. An update installs only after you approve it and only if its Ed25519 signature matches the browser's built-in key. You can turn off daily checks on the Protection page. In Release 5, the portable zip does not check for or install updates (Release 6 source adds a read-only update notifier for portable copies that links to the GitHub release page without modifying portable files).</p>
         </details>
         <details>
           <summary>Where do I report a bug or security issue?</summary>

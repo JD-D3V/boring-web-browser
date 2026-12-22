@@ -31,56 +31,85 @@ Release 5 is the latest compiled, packaged, and gated Windows x64 binary.
     unexpected external hosts** (versus 4.0% / 7 unexpected hosts on
     Chrome and 4.0% / 10 unexpected hosts on Edge).
   - Compatibility matrix: **7/7 (100.0%)** headless workflows passed.
-  - Performance (25-tab loopback fixture): cold startup was essentially
-    tied with Chrome (`+0.25%`), 25-tab private commit was slightly lower
-    than Chrome (`-1.70%`), and settled idle CPU was `0.13%` (`< 1%`).
-    However, Release 5 **warm startup trailed Chrome by `+33.09%`** and
-    the non-PGO local JS/DOM workload trailed Chrome by **`+21.29%`**.
-    Those two gaps are real in Release 5 and are the reason Release 6
-    targets warm-startup caching and PGO build tooling.
+  - Performance (25-tab loopback fixture, checked in verbatim as
+    `boring-core/tools/testdata/perf_baseline_r5.json`): cold startup was
+    essentially tied with Chrome (`1589.0 ms` vs `1585.0 ms`, `+0.25%`),
+    25-tab private commit was slightly lower than Chrome (`860.7 MB` vs
+    `875.6 MB`, `-1.70%`), 25-tab private working set was `463.7 MB` vs
+    `456.8 MB` (`+1.51%`), and settled idle CPU was `0.13%` (`< 1%`).
+    However, Release 5 **warm startup trailed Chrome by `+33.09%`**
+    (`1162.5 ms` vs `873.5 ms`) and the non-PGO local JS/DOM workload trailed
+    Chrome by **`+21.29%`** (`311.1 ms` / `108,007 ops/s` vs `256.5 ms` /
+    `130,998 ops/s`). Those two gaps are real in Release 5 and are the
+    reason Release 6 targets warm-startup caching, PGO build tooling, and
+    `perf_regression_gate.py`.
 - **Not tested in Release 5:** pointer lock (needs a real click), toolbar
   button hover and fullscreen with side tabs (checked in code only),
   outside-site challenge loops (last run on Chromium 157.0.8103.38), and
   extension auto-updates through the bundled store helper.
 
-### 2. Staged in the Release 6 foundation branch (NOT shipped yet)
+### 2. Staged in the Release 6 branch (NOT shipped yet)
 
-The `release-6/foundation` branch adds a substantial set of modular
-features and tools in source, verified offline through standalone C++20
-probes, Chromium 159 `clang-cl /Zs` syntax checks, Node.js unit suites,
-and Python `pytest` suites. **None of the items below has been compiled
+The Release 6 staging branch consolidates our Chromium 159 patch set from
+`110` down to `87` active patches and adds modular features and tooling in
+source, verified offline through `2,400+` Python `pytest` unit tests,
+standalone C++20 probes, Chromium 159 `clang-cl /Zs /WX` syntax checks,
+isolated-world Node.js `node --test` suites, Rust `cargo test --locked`, Go
+`go test -race`, standalone C++ fuzzers, and `validate_admx.py` /
+`perf_regression_gate.py --self-check` gates (plus the new native Chromium
+`boring_unittests` GN target). **None of the items below has been compiled
 into a Chromium `159.0.8154.112` release binary yet, nor run through a
 headful real-window pass, a full 9-scenario network audit on the new
 binary, or a clean Windows Sandbox install/upgrade test:**
 
 - Warm startup engine cache v2, flat binary `ScamHostIndex`,
-  `LoadCoalescer`, and deferred `IdleTabFreezer`.
+  `LoadCoalescer`, deferred `IdleTabFreezer`, and automated performance
+  regression gating (`perf_regression_gate.py` against
+  `testdata/perf_baseline_r5.json`).
 - Expanded scam list (`phishdestroy-content` added alongside CERT Polska
   and DurableNapkin on a daily CI schedule), 242-brand / engaged / IDN
-  lookalike detection, Site Passport composite risk explainer with offline
-  password-field detection, and hardened notification, QR/URL,
-  ClickFix/FileFix, RMM, download-lure, and phone scam v2 guards.
+  lookalike detection, live login and payment-form brand impersonation
+  warnings, Site Passport composite risk explainer with offline
+  password-field detection, live fake-CAPTCHA / notification allow-trap DOM
+  scans, redirect-chain / QR / clipboard URL inspection, notification
+  dismissal tracking, and hardened ClickFix/FileFix, RMM, download-lure,
+  and phone scam guards.
+- Signed uBlock Origin scriptlet hot-updates (`scriptlets` release tag,
+  strictly separate from daily filter lists), Cookie Containers with
+  `StoragePartition` routing, ephemeral per-site/global storage auto-purge,
+  and WebRTC / fingerprint / DoH / ECH controls.
 - Multi-browser importer expansion (Brave, Vivaldi, Opera, Opera GX, and
-  Chromium alongside Chrome and Edge).
+  Chromium alongside Chrome and Edge), always-on Windows Firefox desktop
+  (`%APPDATA%`) and Microsoft Store MSIX (`Mozilla.Firefox_*`) profile
+  discovery, and local Chrome/Firefox extension migration assistant.
 - Encrypted bidirectional BYO-folder sync (`folder_sync_crypto`,
-  `folder_sync_merge`, `folder_sync_service`) and its Protection page UI.
+  `folder_sync_merge`, `folder_sync_service`), opt-in DPAPI-protected
+  self-hosted `sync-server/` client (`components/boring/sync/`), and
+  standalone pure-Go read-only `boring-vault-cli` vault exporter.
 - Private on-device translation core (`components/boring/translate/`,
-  `bergamot_bridge.js`, opt-in model downloads).
-- Widevine DRM opt-in Microsoft Edge handoff (`components/boring/drm_handoff/`).
-- Workspaces (`components/boring/workspaces/` and native Side Rail strip
-  and menu UI).
-- Built-in screenshot and page capture tool (`components/boring/screenshot/`).
-- Public scorecard generator (`make_scorecard.py`) and read-only release
-  verification workflow (`.github/workflows/signpath-verify.yml`).
+  `bergamot_bridge.js`, opt-in signed model downloads), signed additional
+  spellcheck dictionary packs, and opt-in HIBP k-anonymity password breach
+  checks.
+- Widevine DRM opt-in Microsoft Edge handoff (`components/boring/drm_handoff/`),
+  Workspaces with Windows-safe `Alt+Shift+1..9` / `Alt+Shift+0` keyboard
+  shortcuts, live per-site Media Hub `AutoplayPolicy` enforcement, Reader
+  Mode ergonomics with live `ReaderPrefs` styling, built-in screenshot tool,
+  and read-only portable zip update notifications.
+- Local offline crash inspector (`chrome://boring-crashes`), Windows Group
+  Policy ADMX/ADML templates and `BoringPolicyPrefStore` (10 Chromium-native
+  + 13 Boring policies), expanded 10-check `compat_matrix.py` (adding WebRTC
+  privacy/loopback and GPU video decode probes), public scorecard generator
+  (`make_scorecard.py`), and read-only release verification workflow
+  (`.github/workflows/signpath-verify.yml`).
 - Opt-in site-driven Web App Install APIs toggle (`InstallElement` and
   `WebAppInstallation`, default off in Settings, System with restart prompt),
   local PDF Ink2 extra text styles (underline and strikethrough), and the
   split-view side-tab mini-toolbar and Acrylic backing corner fix.
 
 Until Chromium `159.0.8154.112` compiles with these modules linked and
-passes the full headless, headful real-window, network audit, and Windows
-Sandbox gates, treat every Release 6 foundation feature as staged work in
-progress rather than proven shipped behavior.
+passes the full headless, headful real-window, network audit, performance
+gate, and Windows Sandbox gates, treat every Release 6 feature as staged
+work in progress rather than proven shipped behavior.
 
 ## Ongoing real limits
 
@@ -99,10 +128,24 @@ identity and catches tampering; it does not prove software is safe. See
 
 Widevine requires a proprietary licence and runtime CDM from Google.
 Netflix, Spotify web DRM, and other Widevine-protected streams do not play
-in Boring Browser. The Release 6 foundation adds an opt-in "Open in
-Microsoft Edge" infobar (`drm_handoff`), which still requires Microsoft
-Edge installed on Windows and hands DRM playback off outside Boring
-Browser rather than playing it natively.
+in Boring Browser. Release 6 stages an opt-in "Open in Microsoft Edge"
+infobar (`drm_handoff`), which still requires Microsoft Edge installed on
+Windows and hands DRM playback off outside Boring Browser rather than
+playing it natively. By design, `drm_handoff::OnEmeKeySystemUnavailable()`
+has no direct Blink EME C++ hook (to avoid fragile upstream renderer
+patches); handoff triggers via curated `KnownDrmSites` on navigation plus
+renderer console EME diagnostics, so obscure non-curated DRM hosts that fail
+silently without console errors will not automatically display the infobar.
+
+### Deliberately unlinked module scope (`assistance_session`)
+
+`boring-core/components/boring/assistance/` provides `embed_scripts.py`
+(actively shared by `media`, `scam/phone`, `screenshot`, `translate`, and
+`guards` to embed isolated-world scripts), while its C++ target
+`//components/boring/assistance:assistance` (`assistance_session.{h,cc}`)
+currently has zero browser GN dependents and is not linked into the browser
+binary. Its protocol scripts remain covered by offline tests
+(`assistance_protocol.test.cjs` and `smoke_assistance.py`).
 
 ### Windows x64 only (no mobile, macOS, or Linux yet)
 
@@ -126,22 +169,30 @@ an independent third-party security audit.
   phishing domains still get through.
 - Quad9 Secure DNS adds a second malware and phishing layer, but only
   while Quad9 stays selected as the secure DNS provider.
-- Lookalike warnings (100 brands in Release 5; 242 brands plus engaged and
-  IDN checks staged in Release 6) and behavioral guards (ClickFix, RMM,
-  notification, QR, phone banner) reduce common scam traps, not every
-  social-engineering trick.
+- Lookalike warnings (a smaller starter brand list in Release 5; expanded to
+  242 global brands plus engaged-site, IDN, and live login/payment-form
+  brand impersonation checks staged in Release 6) and behavioral guards
+  (ClickFix, RMM, live fake-CAPTCHA notification traps, redirect-chain and
+  QR/clipboard URL inspection, phone banners) reduce common scam traps, not
+  every social-engineering trick.
 
 ### Sync limits
 
 - Release 5 has no sync; it only has one-way Folder Copy for bookmarks and
-  a settings file.
+  a settings file, and does not connect to `sync-server/`.
 - Release 6 stages encrypted bidirectional BYO-folder sync for bookmarks,
   settings, and custom filter rules only. Passwords and cookies are never
   synced. You supply your own local or cloud-synced folder (OneDrive,
   Syncthing, Dropbox, etc.) and passphrase; if you lose the passphrase,
-  there is no recovery mechanism.
-- `sync-server/` is a separate Go server in this repository. The browser
-  does not connect to it.
+  there is no recovery mechanism. A standalone read-only `boring-vault-cli`
+  binary (`sync-server/cmd/boring-vault-cli/`) lets you inspect, verify, and
+  export `BSYNC01` vaults without running the browser.
+- `sync-server/` is an optional self-hosted Go sync server in this
+  repository. Release 6 stages an opt-in DPAPI-protected client
+  (`components/boring/sync/`, off by default, blocked in private windows,
+  connecting strictly to the HTTPS or loopback server URL you enter) that
+  sends only end-to-end encrypted `BSYNC01` vaults. There is no hosted cloud
+  sync service run by this project.
 - Tor windows are not in this browser.
 
 ### On-device translation limits (staged)
@@ -170,13 +221,19 @@ an independent third-party security audit.
 
 - Installed copies check once a day via WinSparkle against
   `https://jd-d3v.github.io/boring-web-browser/appcast.xml` and install
-  only after you agree and the Ed25519 signature verifies. Portable zip
-  copies do not auto-update.
+  only after you agree and the Ed25519 signature verifies. In Release 5,
+  portable zip copies do not check for or install updates; Release 6 stages
+  a read-only portable update notifier (`BrowserUpdater::PortableUpdateStatus`)
+  that surfaces newer release links without ever auto-downloading or
+  modifying portable files (off in private windows and controlled by the
+  same Protection page switch).
 - If the updater ever fails, an out-of-date Chromium becomes less safe
   every week, so check the GitHub Releases page directly.
 - Blocking and scam lists update from the `lists` release tag only when a
   newer ECDSA P-256 signed manifest is published. Release 5 checks weekly;
-  daily scam-list publishing is staged in `.github/workflows/lists.yml`.
+  daily scam-list publishing is staged in `.github/workflows/lists.yml`,
+  and reviewed uBlock Origin scriptlet hot-updates use a separate manually
+  published `scriptlets` tag (`.github/workflows/scriptlets.yml`).
 
 ### Extensions, spelling, Earlier tabs, and Passport
 
@@ -185,10 +242,14 @@ an independent third-party security audit.
   5 hours. Removing the helper stops store extension updates.
 - Spellcheck prefers Windows' built-in checker; on a PC with English
   spelling data installed, the bundled en-US fallback dictionary stays
-  unused.
-- Release 5 imports from Chrome and Edge only (multi-browser import for
-  Brave, Vivaldi, Opera, Opera GX, and Chromium is staged in Release 6);
-  passwords and cookies are never imported.
+  unused. Release 6 adds opt-in signed additional dictionary packs
+  (`spellcheck_packs` in `connections.json`).
+- Release 5 imports from Chrome and Edge only. Release 6 stages multi-browser
+  import across 7 Chromium-family browsers (Chrome, Edge, Brave, Vivaldi,
+  Opera, Opera GX, and Chromium), always-on Windows Firefox desktop
+  (`%APPDATA%`) and Microsoft Store MSIX (`Mozilla.Firefox_*`) profile
+  discovery, and a local extension migration assistant; passwords and
+  cookies are never imported.
 - Earlier tabs preserves each tab's URL and title, not scroll position or
   typed form text. Pinned/grouped exclusions and Shelf rows were checked
   mostly in code/unit tests rather than via synthetic OS clicks.
