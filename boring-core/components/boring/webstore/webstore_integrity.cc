@@ -2463,14 +2463,22 @@ UpdateBackoffDiagnostic ComputeUpdateBackoff(
   int64_t delay = static_cast<int64_t>(raw_delay);
   const uint32_t jitter_pct = std::min<uint32_t>(policy.jitter_percent, 25u);
   if (jitter_pct > 0) {
-    const int64_t span = (delay * static_cast<int64_t>(jitter_pct)) / 100;
+    const int64_t jpct = static_cast<int64_t>(jitter_pct);
+    const int64_t span = (delay / 100) * jpct + ((delay % 100) * jpct) / 100;
     if (span > 0) {
       const uint64_t h =
           Fnv1a64(jitter_seed, consecutive_failures, last_failure_unix_seconds);
-      const uint64_t range = static_cast<uint64_t>(span) * 2ULL + 1ULL;
-      const int64_t offset =
-          static_cast<int64_t>(h % range) - span;
-      delay = std::clamp(delay + offset, base, max_delay);
+      const uint64_t uspan = static_cast<uint64_t>(span);
+      const uint64_t range = uspan * 2ULL + 1ULL;
+      const uint64_t rem = h % range;
+      if (rem >= uspan) {
+        const int64_t pos_offset = static_cast<int64_t>(rem - uspan);
+        delay = (delay > max_delay - pos_offset) ? max_delay
+                                                 : (delay + pos_offset);
+      } else {
+        const int64_t neg_mag = static_cast<int64_t>(uspan - rem);
+        delay = (delay - base < neg_mag) ? base : (delay - neg_mag);
+      }
     }
   }
 
@@ -2547,7 +2555,7 @@ ExtensionUpdateValidationResult ValidateExtensionUpdateRequest(
   }
   for (size_t idx = 0; idx < request.redirect_urls.size(); ++idx) {
     const UpdateUrlValidationResult hop =
-        ValidateCwsUpdateUrl(request.redirect_urls[idx]);
+        ValidateCwsUpdateUrl(request.redirect_urls[idx], request.extension_id);
     if (!hop.valid) {
       result.reason = UpdateValidationReason::kDisallowedRedirectUrl;
       result.rejected_redirect_index = idx;

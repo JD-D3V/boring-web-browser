@@ -1051,6 +1051,23 @@ class CrxUpdateValidationAndBackoffTest(WebstoreIntegrityProbeBase):
             req_cmd(failures=2, last_ts=10000, now_ts=10200),
             # 11. Elapsed backoff allows retry
             req_cmd(failures=2, last_ts=10000, now_ts=10600),
+            # 12. Redirect hop swapping x=id=... to another extension ID rejected
+            req_cmd(
+                redirects=[
+                    "https://clients2.google.com/service/update2/crx"
+                    f"?response=redirect&x=id%3D{'b' * 32}%26uc"
+                ]
+            ),
+            # 13. CDN redirect hop swapping id=... query param rejected
+            req_cmd(redirects=[cdn_url, f"{cdn_url}?id={'c' * 32}"]),
+            # 14. Redirect hop keeping matching extension ID allowed
+            req_cmd(
+                redirects=[
+                    "https://clients2.google.com/service/update2/crx"
+                    f"?response=redirect&x=id%3D{VALID_EXT_ID}%26uc",
+                    cdn_url,
+                ]
+            ),
         ]
         res = self.run_json(*cmds)
         self.assertTrue(res[0]["allowed"])
@@ -1080,6 +1097,14 @@ class CrxUpdateValidationAndBackoffTest(WebstoreIntegrityProbeBase):
         self.assertEqual(res[10]["backoff"]["remaining_wait_seconds"], 400)
         self.assertTrue(res[11]["allowed"])
         self.assertTrue(res[11]["backoff"]["retry_allowed_now"])
+        self.assertFalse(res[12]["allowed"])
+        self.assertEqual(res[12]["reason"], "disallowed_redirect_url")
+        self.assertEqual(res[12]["rejected_redirect_index"], 0)
+        self.assertFalse(res[13]["allowed"])
+        self.assertEqual(res[13]["reason"], "disallowed_redirect_url")
+        self.assertEqual(res[13]["rejected_redirect_index"], 1)
+        self.assertTrue(res[14]["allowed"])
+        self.assertEqual(res[14]["reason"], "allowed")
 
     def test_exponential_backoff_progression_cap_clock_rollback_and_jitter(
         self,
@@ -1096,6 +1121,10 @@ class CrxUpdateValidationAndBackoffTest(WebstoreIntegrityProbeBase):
             # Deterministic 10% jitter stays within [540, 660] for base 600s
             f"BACKOFF 2 1000 1100 300 86400 10 6 10 {to_hex(VALID_EXT_ID)}",
             f"BACKOFF 2 1000 1100 300 86400 10 6 10 {to_hex(VALID_EXT_ID)}",
+            # Extreme INT64_MAX delay with 25% jitter must never overflow signed int64
+            f"BACKOFF 1 1000 1100 {(1 << 63) - 1} {(1 << 63) - 1} 10 6 25 {to_hex('seed-pos')}",
+            f"BACKOFF 10 1000 1100 {(1 << 62)} {(1 << 63) - 1} 10 6 25 {to_hex('seed-neg')}",
+            f"BACKOFF 10 1000 1100 {(1 << 62)} {(1 << 63) - 1} 10 6 25 {to_hex('seed-alt')}",
         ]
         res = self.run_json(*cmds)
         for r in res:
@@ -1128,6 +1157,13 @@ class CrxUpdateValidationAndBackoffTest(WebstoreIntegrityProbeBase):
         self.assertEqual(
             res[7]["next_retry_delay_seconds"], res[8]["next_retry_delay_seconds"]
         )
+
+        i64_max = (1 << 63) - 1
+        self.assertEqual(res[9]["next_retry_delay_seconds"], i64_max)
+        for idx in (10, 11):
+            self.assertGreaterEqual(res[idx]["next_retry_delay_seconds"], 1 << 62)
+            self.assertLessEqual(res[idx]["next_retry_delay_seconds"], i64_max)
+            self.assertTrue(res[idx]["capped_at_max"])
 
 
 class PermissionEscalationDetectorTest(WebstoreIntegrityProbeBase):
