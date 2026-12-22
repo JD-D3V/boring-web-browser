@@ -33,6 +33,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 if str(TOOLS) not in sys.path:
@@ -311,6 +312,142 @@ class HeadlessGuardAndAssetsTest(unittest.TestCase):
         for bad in forbidden:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 sb.build_headless_chrome_args(Path("tmp-profile"), extra_args=(bad,))
+
+    def test_rejects_host_resolver_rules_override(self) -> None:
+        for bad in (
+            "--host-resolver-rules=MAP * 127.0.0.1",
+            "--HOST-RESOLVER-RULES=MAP example.com 1.2.3.4",
+            "--host-resolver-rules",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                sb.build_headless_chrome_args(Path("tmp-profile"), extra_args=(bad,))
+
+    def test_is_finite_number_rejects_infinities_nan_and_booleans(self) -> None:
+        for bad in (float("inf"), float("-inf"), float("nan"), True, False, None, "1"):
+            with self.subTest(bad=bad):
+                self.assertFalse(sb._is_finite_number(bad))
+        for good in (0, 1, -5, 3.14):
+            with self.subTest(good=good):
+                self.assertTrue(sb._is_finite_number(good))
+
+    def test_headless_cdp_session_enter_cleans_up_on_startup_failure(self) -> None:
+        class _FakeProc:
+            def __init__(self) -> None:
+                self.pid = 999999
+                self.killed = False
+                self._exited = False
+
+            def poll(self) -> int | None:
+                return 0 if self._exited else None
+
+            def wait(self, timeout: float | None = None) -> int:
+                self._exited = True
+                return 0
+
+            def kill(self) -> None:
+                self.killed = True
+                self._exited = True
+
+        fake_proc = _FakeProc()
+        created_profiles: list[Path] = []
+        orig_mkdtemp = tempfile.TemporaryDirectory
+
+        def _tracking_tmp(*args: Any, **kwargs: Any) -> Any:
+            td = orig_mkdtemp(*args, **kwargs)
+            created_profiles.append(Path(td.name))
+            return td
+
+        session = sb.HeadlessCdpSession(Path("mock-chrome.exe"))
+        with (
+            mock.patch.object(
+                sb.tempfile, "TemporaryDirectory", side_effect=_tracking_tmp
+            ),
+            mock.patch.object(sb.subprocess, "Popen", return_value=fake_proc),
+            mock.patch.object(
+                sb, "devtools_port", side_effect=RuntimeError("startup boom")
+            ),
+            mock.patch.object(
+                sb,
+                "wait_for_exit",
+                side_effect=lambda *_a, **_kw: contextlib.nullcontext(),
+            ),
+            self.assertRaisesRegex(RuntimeError, "startup boom"),
+        ):
+            session.__enter__()
+
+        self.assertTrue(fake_proc._exited)
+        self.assertIsNone(session._proc)
+        self.assertIsNone(session._tmp_dir)
+        self.assertEqual(len(created_profiles), 1)
+        self.assertFalse(created_profiles[0].exists())
+
+    def test_wait_document_ready_waits_for_target_origin_and_raises_on_timeout(
+        self,
+    ) -> None:
+        class _FakePageDt:
+            def __init__(self, responses: list[Any]) -> None:
+                self.responses = list(responses)
+                self.calls: list[tuple[str, dict[str, Any]]] = []
+
+            def call(self, method: str, **params: Any) -> dict[str, Any]:
+                self.calls.append((method, params))
+                if method == "Page.navigate":
+                    return {"result": {"frameId": "f1"}}
+                if not self.responses:
+                    return {
+                        "result": {
+                            "result": {
+                                "value": {
+                                    "readyState": "complete",
+                                    "origin": f"http://{sb.APP_HOST}:1234",
+                                    "pathname": "/storage",
+                                }
+                            }
+                        }
+                    }
+                nxt = self.responses.pop(0)
+                if isinstance(nxt, Exception):
+                    raise nxt
+                return {"result": {"result": {"value": nxt}}}
+
+        target_url = f"http://{sb.OTHER_HOST}:1234/storage"
+        session = sb.HeadlessCdpSession(Path("mock-chrome.exe"))
+        session._page_dt = _FakePageDt(
+            [
+                # Stale old origin still reporting readyState="complete".
+                {
+                    "readyState": "complete",
+                    "origin": f"http://{sb.APP_HOST}:1234",
+                    "pathname": "/storage",
+                },
+                # Transient execution context destroyed during commit.
+                RuntimeError("Execution context was destroyed"),
+                # New origin still loading.
+                {
+                    "readyState": "interactive",
+                    "origin": f"http://{sb.OTHER_HOST}:1234",
+                    "pathname": "/storage",
+                },
+                # New origin fully committed and complete.
+                {
+                    "readyState": "complete",
+                    "origin": f"http://{sb.OTHER_HOST}:1234",
+                    "pathname": "/storage",
+                },
+            ]
+        )  # type: ignore[assignment]
+
+        with mock.patch.object(sb.time, "sleep"):
+            session.navigate(target_url)
+
+        self.assertEqual(session._page_dt.calls[0][0], "Page.navigate")
+        self.assertEqual(len(session._page_dt.calls), 5)
+
+        # Timeout case: stuck on old origin must raise TimeoutError.
+        stuck_session = sb.HeadlessCdpSession(Path("mock-chrome.exe"))
+        stuck_session._page_dt = _FakePageDt([])  # type: ignore[assignment]
+        with self.assertRaises(TimeoutError):
+            stuck_session._wait_document_ready(expected_url=target_url, timeout=0.05)
 
     def test_no_em_dashes_in_source(self) -> None:
         text = (TOOLS / "check_site_breakage.py").read_text(encoding="utf-8")
@@ -622,9 +759,11 @@ class EvaluatorsTest(unittest.TestCase):
         blank = {**ok, "solid_sample": {"r": 0.0, "g": 0.0, "b": 0.0, "a": 0.0}}
         self.assertEqual(sb.evaluate_canvas_textmetrics(blank).status, "fail")
 
-        # Unbounded measureText jitter fails.
+        # Unbounded measureText jitter or +/-inf width fails.
         jitter = {**ok, "width_medium_spread": 5.5}
         self.assertEqual(sb.evaluate_canvas_textmetrics(jitter).status, "fail")
+        inf_width = {**ok, "width_long": float("inf")}
+        self.assertEqual(sb.evaluate_canvas_textmetrics(inf_width).status, "fail")
 
     def test_storage_partitioning_pass_and_leak_failure(self) -> None:
         ok = {
@@ -775,6 +914,7 @@ class EndToEndMockedCliTest(unittest.TestCase):
             ["--no-headless", "--dry-run"],
             ["--dry-run", "--extra-arg=--headful"],
             ["--dry-run", "--extra-arg=--headless=false"],
+            ["--dry-run", "--extra-arg=--host-resolver-rules=MAP * 127.0.0.1"],
             ["--dry-run", "--suite", "nonexistent_suite"],
         ):
             err = io.StringIO()

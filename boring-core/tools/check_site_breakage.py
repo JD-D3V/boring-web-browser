@@ -41,6 +41,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import math
 import os
 import platform
 import shutil
@@ -216,6 +217,11 @@ def build_headless_chrome_args(
         if name_low in _FORBIDDEN_HEADFUL_SWITCHES:
             raise ValueError(
                 f"Headful switch is forbidden in check_site_breakage: {arg!r}"
+            )
+        if name_low == "host-resolver-rules":
+            raise ValueError(
+                "Overriding host-resolver-rules is forbidden in "
+                f"check_site_breakage: {arg!r}"
             )
         if name_low == "headless":
             if sep and val_low in _FORBIDDEN_HEADLESS_VALUES:
@@ -1901,7 +1907,11 @@ class BreakageFixtureServer:
 
 
 def _is_finite_number(val: Any) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool) and val == val
+    return (
+        isinstance(val, (int, float))
+        and not isinstance(val, bool)
+        and math.isfinite(val)
+    )
 
 
 def _is_pos_int(val: Any) -> bool:
@@ -2678,29 +2688,33 @@ class HeadlessCdpSession:
             dir=base_tmp,
             ignore_cleanup_errors=True,
         )
-        profile = Path(self._tmp_dir.name)
-        args = build_headless_chrome_args(profile, extra_args=self.extra_args)
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        self._proc = subprocess.Popen(
-            [str(self.chrome_exe), *args, "about:blank"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=creationflags,
-        )
-        port_file = profile / "DevToolsActivePort"
-        port, ws_path = devtools_port(
-            port_file, proc=self._proc, seconds=self.launch_timeout
-        )
-        self._browser_dt = EventRecordingDevTools(f"ws://127.0.0.1:{port}{ws_path}")
+        try:
+            profile = Path(self._tmp_dir.name)
+            args = build_headless_chrome_args(profile, extra_args=self.extra_args)
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            self._proc = subprocess.Popen(
+                [str(self.chrome_exe), *args, "about:blank"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+            port_file = profile / "DevToolsActivePort"
+            port, ws_path = devtools_port(
+                port_file, proc=self._proc, seconds=self.launch_timeout
+            )
+            self._browser_dt = EventRecordingDevTools(f"ws://127.0.0.1:{port}{ws_path}")
 
-        page_ws = self._discover_page_ws(port)
-        self._page_dt = EventRecordingDevTools(page_ws)
-        self._page_dt.call("Page.enable")
-        self._page_dt.call("Runtime.enable")
-        with contextlib.suppress(Exception):
-            self._page_dt.call("Log.enable")
-        self._page_dt.events.clear()
-        return self
+            page_ws = self._discover_page_ws(port)
+            self._page_dt = EventRecordingDevTools(page_ws)
+            self._page_dt.call("Page.enable")
+            self._page_dt.call("Runtime.enable")
+            with contextlib.suppress(Exception):
+                self._page_dt.call("Log.enable")
+            self._page_dt.events.clear()
+            return self
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
 
     def _discover_page_ws(self, port: str) -> str:
         deadline = time.monotonic() + self.launch_timeout
@@ -2752,19 +2766,52 @@ class HeadlessCdpSession:
             shutil.rmtree(tmp_path, ignore_errors=True)
             self._tmp_dir = None
 
-    def _wait_document_ready(self, timeout: float = 15.0) -> None:
+    def _wait_document_ready(
+        self, expected_url: str | None = None, timeout: float = 15.0
+    ) -> None:
+        expected_origin = ""
+        expected_path = ""
+        if expected_url:
+            parsed = urllib.parse.urlsplit(expected_url)
+            if parsed.scheme and parsed.netloc:
+                expected_origin = f"{parsed.scheme}://{parsed.netloc}".lower()
+                expected_path = parsed.path or "/"
+
         deadline = time.monotonic() + timeout
+        last_state: Any = None
         while time.monotonic() < deadline:
-            state = self.evaluate("document.readyState")
-            if state == "complete":
-                return
+            try:
+                state = self.evaluate(
+                    "({readyState: document.readyState, "
+                    "origin: window.location.origin, "
+                    "pathname: window.location.pathname})"
+                )
+            except Exception as exc:
+                last_state = f"error: {exc}"
+                time.sleep(0.05)
+                continue
+
+            last_state = state
+            if isinstance(state, Mapping) and state.get("readyState") == "complete":
+                if not expected_origin:
+                    return
+                cur_origin = str(state.get("origin") or "").lower()
+                cur_path = str(state.get("pathname") or "/")
+                if cur_origin == expected_origin and cur_path == expected_path:
+                    return
             time.sleep(0.05)
+
+        target_desc = expected_url or "document"
+        raise TimeoutError(
+            f"Timed out waiting for navigation to {target_desc} "
+            f"(last state: {last_state!r})"
+        )
 
     def navigate(self, url: str) -> None:
         assert self._page_dt is not None
         self._page_dt.call("Page.navigate", url=url)
-        time.sleep(0.1)
-        self._wait_document_ready()
+        time.sleep(0.05)
+        self._wait_document_ready(expected_url=url)
 
     def evaluate(self, expression: str, *, await_promise: bool = False) -> Any:
         assert self._page_dt is not None
