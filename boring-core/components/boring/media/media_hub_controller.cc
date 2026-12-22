@@ -118,6 +118,7 @@ void MediaHubCoordinator::AdoptLoadedState(const MediaHubLoadResult& loaded,
 
   if (!preserve_live_tabs) {
     model_ = source_settings;
+    auto_muted_tabs_.clear();
   } else {
     // Preserve all live tab sessions and any active mute undo snapshot while
     // adopting persistent settings and per-site rules from disk.
@@ -210,6 +211,7 @@ void MediaHubCoordinator::ResetToModel(MediaHubModel model,
                                        bool mark_dirty,
                                        int64_t now_ms) {
   model_ = std::move(model);
+  auto_muted_tabs_.clear();
   pre_load_edits_.Clear();
   has_adopted_load_ = true;
   read_only_ = false;
@@ -271,18 +273,24 @@ MediaHubStatus MediaHubCoordinator::UpsertMediaTab(MediaTabSession session) {
     return MediaHubStatus::kInvalidTabId;
   }
   const MediaTabSession normalized = SanitizeSessionForCompare(session);
-  if (const MediaTabSession* existing = model_.FindMediaTab(normalized.tab_id);
-      existing && *existing == normalized) {
+  const MediaTabSession* existing = model_.FindMediaTab(normalized.tab_id);
+  if (existing && *existing == normalized) {
     return MediaHubStatus::kOk;
   }
+  const bool clear_auto_mute =
+      !normalized.muted || (existing && existing->host != normalized.host);
   const MediaHubStatus status = model_.UpsertMediaTab(std::move(session));
   if (status == MediaHubStatus::kOk) {
+    if (clear_auto_mute) {
+      auto_muted_tabs_.erase(normalized.tab_id);
+    }
     MarkLiveStateChanged();
   }
   return status;
 }
 
 MediaHubStatus MediaHubCoordinator::RemoveMediaTab(TabId tab_id) {
+  auto_muted_tabs_.erase(tab_id);
   const MediaHubStatus status = model_.RemoveMediaTab(tab_id);
   if (status == MediaHubStatus::kOk) {
     MarkLiveStateChanged();
@@ -291,10 +299,12 @@ MediaHubStatus MediaHubCoordinator::RemoveMediaTab(TabId tab_id) {
 }
 
 void MediaHubCoordinator::ClearMediaTabs() {
-  if (model_.tabs().empty() && !model_.CanRestorePreviousMuteState()) {
+  if (model_.tabs().empty() && !model_.CanRestorePreviousMuteState() &&
+      auto_muted_tabs_.empty()) {
     return;
   }
   model_.ClearMediaTabs();
+  auto_muted_tabs_.clear();
   MarkLiveStateChanged();
 }
 
@@ -311,7 +321,12 @@ void MediaHubCoordinator::ReconcileLiveTabs(
     const MediaTabSession normalized = SanitizeSessionForCompare(session);
     const MediaTabSession* existing = model_.FindMediaTab(normalized.tab_id);
     if (!existing || *existing != normalized) {
+      const bool clear_auto_mute =
+          !normalized.muted || (existing && existing->host != normalized.host);
       if (model_.UpsertMediaTab(session) == MediaHubStatus::kOk) {
+        if (clear_auto_mute) {
+          auto_muted_tabs_.erase(normalized.tab_id);
+        }
         changed = true;
       }
     }
@@ -326,6 +341,7 @@ void MediaHubCoordinator::ReconcileLiveTabs(
   }
   for (TabId stale_id : stale_ids) {
     if (model_.RemoveMediaTab(stale_id) == MediaHubStatus::kOk) {
+      auto_muted_tabs_.erase(stale_id);
       changed = true;
     }
   }
@@ -368,6 +384,7 @@ MediaHubStatus MediaHubCoordinator::SetTabAudible(TabId tab_id,
 }
 
 MediaHubStatus MediaHubCoordinator::SetTabMuted(TabId tab_id, bool muted) {
+  auto_muted_tabs_.erase(tab_id);
   const MediaTabSession* existing = model_.FindMediaTab(tab_id);
   if (existing && existing->muted == muted) {
     return MediaHubStatus::kOk;
@@ -422,6 +439,7 @@ MuteActionResult MediaHubCoordinator::MuteAll() {
   const MuteActionResult res = model_.MuteAll();
   if (res.ok() && (res.affected_tabs > 0 ||
                    had_restore != model_.CanRestorePreviousMuteState())) {
+    auto_muted_tabs_.clear();
     MarkLiveStateChanged();
   }
   return res;
@@ -432,6 +450,7 @@ MuteActionResult MediaHubCoordinator::MuteAllExcept(TabId tab_id) {
   const MuteActionResult res = model_.MuteAllExcept(tab_id);
   if (res.ok() && (res.affected_tabs > 0 ||
                    had_restore != model_.CanRestorePreviousMuteState())) {
+    auto_muted_tabs_.clear();
     MarkLiveStateChanged();
   }
   return res;
@@ -440,6 +459,7 @@ MuteActionResult MediaHubCoordinator::MuteAllExcept(TabId tab_id) {
 MuteActionResult MediaHubCoordinator::RestorePreviousMuteState() {
   const MuteActionResult res = model_.RestorePreviousMuteState();
   if (res.ok()) {
+    auto_muted_tabs_.clear();
     MarkLiveStateChanged();
   }
   return res;
@@ -511,6 +531,54 @@ CycleAutoplayResult MediaHubCoordinator::CycleSiteAutoplayPolicy(
   result.policy = next;
   result.status = SetSiteAutoplayPolicy(host, next, now_ms);
   return result;
+}
+
+std::optional<AutoplayPolicy>
+MediaHubCoordinator::ResolveAutoplayPolicyOverride(
+    std::string_view host_or_url) const {
+  const std::string host = NormalizeMediaHost(host_or_url);
+  if (host.empty()) {
+    return std::nullopt;
+  }
+  size_t best_len = 0;
+  std::optional<AutoplayPolicy> matched;
+  for (const auto& [rule_host, policy] : model_.site_autoplay_policies()) {
+    if (rule_host.size() > best_len && HostMatchesRule(host, rule_host)) {
+      best_len = rule_host.size();
+      matched = policy;
+    }
+  }
+  if (matched.has_value()) {
+    return matched;
+  }
+  if (model_.default_autoplay_policy() != AutoplayPolicy::kAllow) {
+    return model_.default_autoplay_policy();
+  }
+  return std::nullopt;
+}
+
+void MediaHubCoordinator::MarkTabAutoMutedByAutoplay(TabId tab_id) {
+  if (tab_id == kInvalidTabId) {
+    return;
+  }
+  auto_muted_tabs_.insert(tab_id);
+  const MediaTabSession* existing = model_.FindMediaTab(tab_id);
+  if (existing && !existing->muted &&
+      model_.SetTabMuted(tab_id, true) == MediaHubStatus::kOk) {
+    MarkLiveStateChanged();
+  }
+}
+
+bool MediaHubCoordinator::ConsumeTabAutoMutedByAutoplay(TabId tab_id) {
+  if (tab_id == kInvalidTabId || auto_muted_tabs_.erase(tab_id) == 0) {
+    return false;
+  }
+  const MediaTabSession* existing = model_.FindMediaTab(tab_id);
+  if (existing && existing->muted &&
+      model_.SetTabMuted(tab_id, false) == MediaHubStatus::kOk) {
+    MarkLiveStateChanged();
+  }
+  return true;
 }
 
 void MediaHubCoordinator::SetDefaultBackgroundVideoKeepAlive(bool enabled,
@@ -1099,6 +1167,28 @@ CycleAutoplayResult MediaHubController::CycleSiteAutoplayPolicy(
 AutoplayPolicy MediaHubController::ResolveAutoplayPolicy(
     std::string_view host_or_url) const {
   return coordinator_.ResolveAutoplayPolicy(host_or_url);
+}
+
+std::optional<AutoplayPolicy> MediaHubController::ResolveAutoplayPolicyOverride(
+    std::string_view host_or_url) const {
+  return coordinator_.ResolveAutoplayPolicyOverride(host_or_url);
+}
+
+void MediaHubController::MarkTabAutoMutedByAutoplay(TabId tab_id) {
+  const uint64_t before_rev = coordinator_.revision();
+  coordinator_.MarkTabAutoMutedByAutoplay(tab_id);
+  if (coordinator_.revision() != before_rev) {
+    NotifyMediaHubChanged();
+  }
+}
+
+bool MediaHubController::ConsumeTabAutoMutedByAutoplay(TabId tab_id) {
+  const uint64_t before_rev = coordinator_.revision();
+  const bool consumed = coordinator_.ConsumeTabAutoMutedByAutoplay(tab_id);
+  if (coordinator_.revision() != before_rev) {
+    NotifyMediaHubChanged();
+  }
+  return consumed;
 }
 
 void MediaHubController::SetDefaultBackgroundVideoKeepAlive(bool enabled) {

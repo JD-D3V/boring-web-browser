@@ -1,7 +1,7 @@
 diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
 --- a/chrome/app/chrome_command_ids.h
 +++ b/chrome/app/chrome_command_ids.h
-@@ -300,6 +300,10 @@
+@@ -300,6 +300,21 @@
  // Earlier opened out. 40323 to 40329 are free.
  #define IDC_BORING_SHOW_EARLIER 40321
  #define IDC_BORING_EARLIER_SHOW_ALL 40322
@@ -9,6 +9,17 @@ diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
 +#define IDC_BORING_COMMAND_PALETTE 40323
 +#define IDC_BORING_SCREENSHOT 40324
 +#define IDC_BORING_MEDIA_HUB 40325
++// boring: Wave 15 global Workspace keyboard shortcuts (Alt+Shift+1..9, Alt+Shift+0).
++#define IDC_BORING_WORKSPACE_1 40326
++#define IDC_BORING_WORKSPACE_2 40327
++#define IDC_BORING_WORKSPACE_3 40328
++#define IDC_BORING_WORKSPACE_4 40329
++#define IDC_BORING_WORKSPACE_5 40330
++#define IDC_BORING_WORKSPACE_6 40331
++#define IDC_BORING_WORKSPACE_7 40332
++#define IDC_BORING_WORKSPACE_8 40333
++#define IDC_BORING_WORKSPACE_9 40334
++#define IDC_BORING_WORKSPACE_PREV 40335
  
  // Spell-check
  #define IDC_SPELLCHECK_SUGGESTION_0     41000
@@ -120,7 +131,7 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
 --- a/chrome/browser/ui/BUILD.gn
 +++ b/chrome/browser/ui/BUILD.gn
-@@ -740,7 +740,10 @@ if (!is_android) {
+@@ -740,7 +740,11 @@ if (!is_android) {
        "//chrome/browser/ui/webui/side_panel/customize_chrome",
        "//chrome/browser/ui/webui/util",
        "//chrome/browser/ui/window_feature_controller",
@@ -128,6 +139,7 @@ diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
        "//components/bookmarks/browser",
 +      "//components/boring/command_palette",
 +      "//components/boring/screenshot",
++      "//components/boring/workspaces",
        "//components/feed:feature_list",
        "//components/input",
        "//components/lens:buildflags",

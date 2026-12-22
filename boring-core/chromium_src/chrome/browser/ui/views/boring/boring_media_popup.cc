@@ -42,6 +42,7 @@
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
 #include "ui/views/view.h"
+#include "url/gurl.h"
 
 namespace {
 
@@ -545,7 +546,82 @@ void BoringMediaPopup::OnCycleAutoplayPressed(const std::string& host) {
   if (!controller_ || host.empty()) {
     return;
   }
-  controller_->CycleSiteAutoplayPolicy(host);
+  const boring::media::CycleAutoplayResult result =
+      controller_->CycleSiteAutoplayPolicy(host);
+  if (!result.ok() || result.normalized_host.empty() || !browser_) {
+    return;
+  }
+
+  TabStripModel* model = browser_->GetTabStripModel();
+  if (!model) {
+    return;
+  }
+
+  struct MatchingTab {
+    boring::media::TabId tab_id = boring::media::kInvalidTabId;
+    std::string tab_host;
+    base::WeakPtr<content::WebContents> web_contents;
+  };
+  std::vector<MatchingTab> matching_tabs;
+  for (int i = 0; i < model->count(); ++i) {
+    tabs::TabInterface* tab = model->GetTabAtIndex(i);
+    if (!tab) {
+      continue;
+    }
+    content::WebContents* contents = tab->GetContents();
+    if (!contents || contents->IsBeingDestroyed()) {
+      continue;
+    }
+    const GURL& url = contents->GetLastCommittedURL();
+    if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+      continue;
+    }
+    const std::string tab_host = boring::media::NormalizeMediaHost(url.host());
+    if (tab_host.empty() ||
+        !boring::media::HostMatchesRule(tab_host, result.normalized_host)) {
+      continue;
+    }
+    matching_tabs.push_back(
+        {TabIdFromInterface(tab), tab_host, contents->GetWeakPtr()});
+  }
+
+  base::WeakPtr<BoringMediaPopup> self = weak_factory_.GetWeakPtr();
+  for (const MatchingTab& entry : matching_tabs) {
+    if (!self || !self->controller_) {
+      return;
+    }
+    content::WebContents* contents = entry.web_contents.get();
+    if (!contents || contents->IsBeingDestroyed()) {
+      continue;
+    }
+    // Recompute WebPreferences so Blink applies the updated AutoplayPolicy
+    // immediately without requiring a page reload.
+    contents->OnWebPreferencesChanged();
+    if (!self || !self->controller_) {
+      return;
+    }
+
+    // Resolve the effective policy for this specific tab host so a more
+    // specific subdomain rule (e.g. music.youtube.com) keeps precedence over a
+    // parent domain cycle (e.g. youtube.com).
+    const boring::media::AutoplayPolicy effective_policy =
+        self->controller_->ResolveAutoplayPolicy(entry.tab_host);
+
+    if (effective_policy == boring::media::AutoplayPolicy::kMuteAutoplay) {
+      if (!contents->IsAudioMuted()) {
+        contents->SetAudioMuted(true);
+        if (self && self->controller_ &&
+            entry.tab_id != boring::media::kInvalidTabId) {
+          self->controller_->MarkTabAutoMutedByAutoplay(entry.tab_id);
+        }
+      }
+    } else if (effective_policy == boring::media::AutoplayPolicy::kAllow) {
+      if (entry.tab_id != boring::media::kInvalidTabId &&
+          self->controller_->ConsumeTabAutoMutedByAutoplay(entry.tab_id)) {
+        contents->SetAudioMuted(false);
+      }
+    }
+  }
 }
 
 void BoringMediaPopup::SyncTabMuteToStrip(boring::media::TabId tab_id,

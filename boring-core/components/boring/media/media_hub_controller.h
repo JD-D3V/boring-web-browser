@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -172,6 +173,22 @@ class MediaHubCoordinator {
   AutoplayPolicy ResolveAutoplayPolicy(std::string_view host_or_url) const {
     return model_.ResolveAutoplayPolicy(host_or_url);
   }
+  // Returns the effective autoplay policy when a matching per-site rule
+  // exists (longest dot-boundary match) OR the global default autoplay policy
+  // has been changed away from kAllow. Returns std::nullopt when no explicit
+  // rule applies and the default is kAllow, letting Chromium's default policy
+  // flow run unmodified.
+  std::optional<AutoplayPolicy> ResolveAutoplayPolicyOverride(
+      std::string_view host_or_url) const;
+
+  // Tracks tabs auto-muted when cycling a site's autoplay policy to
+  // kMuteAutoplay so cycling back to kAllow cleanly unmutes only tabs that
+  // were auto-muted (and never overrides manual user mutes).
+  void MarkTabAutoMutedByAutoplay(TabId tab_id);
+  bool ConsumeTabAutoMutedByAutoplay(TabId tab_id);
+  bool IsTabAutoMutedByAutoplay(TabId tab_id) const {
+    return auto_muted_tabs_.find(tab_id) != auto_muted_tabs_.end();
+  }
 
   // Persistent per-site background-video keep-alive rules.
   void SetDefaultBackgroundVideoKeepAlive(bool enabled, int64_t now_ms = 0);
@@ -269,6 +286,7 @@ class MediaHubCoordinator {
   uint64_t revision_ = 0;
   uint64_t persistent_revision_ = 0;
   uint64_t completed_save_count_ = 0;
+  std::set<TabId> auto_muted_tabs_;
   PreLoadEdits pre_load_edits_;
   std::function<void()> on_change_;
 };
@@ -348,6 +366,13 @@ class MediaHubController : public KeyedService {
   MediaHubStatus RemoveSiteAutoplayPolicy(std::string_view host_or_url);
   CycleAutoplayResult CycleSiteAutoplayPolicy(std::string_view host_or_url);
   AutoplayPolicy ResolveAutoplayPolicy(std::string_view host_or_url) const;
+  std::optional<AutoplayPolicy> ResolveAutoplayPolicyOverride(
+      std::string_view host_or_url) const;
+  void MarkTabAutoMutedByAutoplay(TabId tab_id);
+  bool ConsumeTabAutoMutedByAutoplay(TabId tab_id);
+  bool IsTabAutoMutedByAutoplay(TabId tab_id) const {
+    return coordinator_.IsTabAutoMutedByAutoplay(tab_id);
+  }
 
   void SetDefaultBackgroundVideoKeepAlive(bool enabled);
   MediaHubStatus SetSiteBackgroundVideoKeepAlive(std::string_view host_or_url,

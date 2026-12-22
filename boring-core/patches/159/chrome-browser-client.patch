@@ -1,7 +1,7 @@
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -257,6 +257,11 @@
+@@ -257,6 +257,12 @@
  #include "components/autofill/core/common/autofill_features.h"
  #include "components/autofill/core/common/autofill_switches.h"
  #include "components/blocked_content/popup_blocker.h"
@@ -10,10 +10,11 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
 +#include "components/boring/containers/container_partition_router.h"
 +#include "components/boring/containers/container_service.h"
 +#include "components/boring/core/boring_prefs.h"
++#include "components/boring/media/media_hub_controller.h"
  #include "components/captive_portal/core/buildflags.h"
  #include "components/content_settings/browser/page_specific_content_settings.h"
  #include "components/content_settings/browser/ui/javascript_optimizer_setting.h"
-@@ -270,6 +275,7 @@
+@@ -270,6 +276,7 @@
  #include "components/contextual_tasks/public/utils.h"
  #include "components/custom_handlers/protocol_handler_registry.h"
  #include "components/custom_handlers/protocol_handler_throttle.h"
@@ -21,7 +22,41 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
  #include "components/embedder_support/content_settings_utils.h"
  #include "components/embedder_support/origin_trials/origin_trials_settings_storage.h"
  #include "components/embedder_support/switches.h"
-@@ -1868,6 +1874,21 @@ ChromeContentBrowserClient::GetStoragePartitionConfigForSite(
+@@ -1079,6 +1086,33 @@ blink::mojom::AutoplayPolicy DetermineWebContentsAutoplayPolicy(
+         PolicyStatus::kAllowedByDelegatedEnterprisePolicy);
+     return blink::mojom::AutoplayPolicy::kNoUserGestureRequired;
+   }
++
++  // boring: enforce MediaHubController per-site / default autoplay rules
++  // strictly after enterprise policy and before MediaEngagementService.
++  const GURL& boring_autoplay_url = web_contents->GetLastCommittedURL();
++  if (profile && !profile->IsOffTheRecord() &&
++      boring_autoplay_url.is_valid() &&
++      boring_autoplay_url.SchemeIsHTTPOrHTTPS()) {
++    if (auto* media_hub =
++            boring::media::MediaHubController::GetForProfile(profile)) {
++      if (const std::optional<boring::media::AutoplayPolicy> policy =
++              media_hub->ResolveAutoplayPolicyOverride(
++                  boring_autoplay_url.host())) {
++        switch (*policy) {
++          case boring::media::AutoplayPolicy::kAllow:
++            observer->SetPolicyStatus(PolicyStatus::kAllowedByUserPreference);
++            return blink::mojom::AutoplayPolicy::kNoUserGestureRequired;
++          case boring::media::AutoplayPolicy::kMuteAutoplay:
++            observer->SetPolicyStatus(PolicyStatus::kBlockedByUserPreference);
++            return blink::mojom::AutoplayPolicy::
++                kDocumentUserActivationRequired;
++          case boring::media::AutoplayPolicy::kBlockAutoplay:
++            observer->SetPolicyStatus(PolicyStatus::kBlockedByUserPreference);
++            return blink::mojom::AutoplayPolicy::kUserGestureRequired;
++        }
++      }
++    }
++  }
+ 
+   // Allow Autoplay if the user provided mic/cam access. This is for cases such
+   // as received-video-call rings occurring before the user interacted with the
+@@ -1868,6 +1902,21 @@ ChromeContentBrowserClient::GetStoragePartitionConfigForSite(
      return iwa_url_info.storage_partition_config(browser_context);
    }
  #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE) && !BUILDFLAG(IS_ANDROID)
@@ -43,7 +78,7 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
  
    return default_storage_partition_config;
  }
-@@ -6407,6 +6428,12 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
+@@ -6407,6 +6456,12 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
      result.push_back(std::move(glic_throttle));
    }
  
@@ -56,7 +91,7 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
    return result;
  }
  
-@@ -6996,6 +7023,12 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
+@@ -6996,6 +7051,12 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
      bool is_for_network_service) {
@@ -69,7 +104,7 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    auto* web_request_api =
        extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(
-@@ -8469,6 +8502,22 @@ void ChromeContentBrowserClient::IsClipboardCopyAllowedByPolicy(
+@@ -8469,6 +8530,22 @@ void ChromeContentBrowserClient::IsClipboardCopyAllowedByPolicy(
    callback =
        glic::WrapClipboardCopyAllowedCallback(source, data, std::move(callback));
  

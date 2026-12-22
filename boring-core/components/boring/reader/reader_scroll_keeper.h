@@ -4,9 +4,15 @@
 #define COMPONENTS_BORING_READER_READER_SCROLL_KEEPER_H_
 
 #include <cstdint>
+#include <string>
+#include <string_view>
 
+#include "base/memory/weak_ptr.h"
+#include "components/boring/reader/reader_prefs.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
+
+class GURL;
 
 namespace base {
 class Value;
@@ -24,8 +30,13 @@ namespace boring {
 // null when it cannot tell.
 extern const char kReaderAnchorScript[];
 
+// Profile-local JSON filename storing Reader Mode typography, theme,
+// column-width, and TTS preferences read by ReaderScrollKeeper.
+inline constexpr std::string_view kReaderPrefsFileName = "Boring Reader Prefs";
+
 // Opens reader view where the reader already was, rather than back at
-// the top of the article.
+// the top of the article, and injects saved ReaderPrefs CSS into
+// chrome-distiller:// pages inside an isolated world.
 //
 // The two pages have different markup, so there is no shared scroll
 // position to carry over. What does survive is the text: the paragraph
@@ -42,10 +53,18 @@ class ReaderScrollKeeper
   ReaderScrollKeeper& operator=(const ReaderScrollKeeper&) = delete;
 
   // Takes the result of kReaderAnchorScript and remembers it for the next
-  // distilled page in this tab. A null or unreadable result is ignored,
-  // which simply leaves reader view opening at the top as before.
+  // distilled page in this tab. A null or unreadable result is ignored for
+  // scrolling (leaving reader view opening at the top as before), while still
+  // attaching ReaderScrollKeeper so saved ReaderPrefs CSS is injected once the
+  // distilled page finishes loading.
   static void Remember(content::WebContents* web_contents,
                        const base::Value& anchor);
+
+  // Builds the isolated-world JavaScript snippet that injects or updates
+  // <style id="boring-reader-prefs"> with strictly escaped CSS text.
+  static std::string BuildStylesheetInjectionScript(
+      const reader::ReaderPrefs& prefs);
+  static std::string BuildStylesheetInjectionScriptForCss(std::string_view css);
 
   // content::WebContentsObserver:
   void DocumentOnLoadCompletedInPrimaryMainFrame() override;
@@ -55,12 +74,18 @@ class ReaderScrollKeeper
 
   explicit ReaderScrollKeeper(content::WebContents* web_contents);
 
+  void LoadAndInjectReaderPrefs(content::WebContents* contents,
+                                const GURL& committed_url);
+  void OnReaderPrefsLoaded(const GURL& expected_url, reader::ReaderPrefs prefs);
+
   // Set when a place has been remembered and the reader page has not yet
   // loaded. Cleared once used, or once the tab goes somewhere else.
   bool has_remembered_place_ = false;
   int32_t paragraph_hash_ = 0;
   int paragraph_length_ = 0;
   double progress_into_paragraph_ = 0;
+
+  base::WeakPtrFactory<ReaderScrollKeeper> weak_factory_{this};
 
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };
