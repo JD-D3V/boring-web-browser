@@ -16,6 +16,9 @@ Microsoft Edge, auto-discovered or provided via CLI flags) across four suites:
                 127.0.0.1 so there is zero external network variance.
   idle_cpu      Multi-process CPU usage measured over a settled window on the
                 loaded local fixture tabs.
+  workload      Opt-in (--with-workload) deterministic local Speedometer-style
+                JS/DOM/Canvas responsiveness workload reporting workload_ms and
+                ops_per_sec with zero external network requests.
 
 All browsers receive identical launch switches, run in temporary profiles under
 TMP (never touching a real user profile), and are interleaved round-robin so
@@ -75,6 +78,8 @@ safe_ports.install()
 
 SCHEMA_VERSION = 1
 ALL_SUITES: tuple[str, ...] = ("cold_startup", "warm_startup", "memory", "idle_cpu")
+WORKLOAD_SUITE = "workload"
+VALID_SUITES: tuple[str, ...] = (*ALL_SUITES, WORKLOAD_SUITE)
 
 HISTOGRAMS: dict[str, str] = {
     "window_first_paint_ms": "Startup.BrowserWindow.FirstPaint",
@@ -86,6 +91,7 @@ DEFAULT_TABS = 50
 DEFAULT_COLD_RUNS = 5
 DEFAULT_WARM_RUNS = 5
 DEFAULT_MEMORY_RUNS = 3
+DEFAULT_WORKLOAD_RUNS = 3
 DEFAULT_SETTLE_SECONDS = 15.0
 DEFAULT_CPU_WINDOW_SECONDS = 10.0
 DEFAULT_CPU_SAMPLE_INTERVAL = 1.0
@@ -95,6 +101,7 @@ DEFAULT_HISTOGRAM_GRACE_SECONDS = 3.0
 DEFAULT_TAB_OPEN_DELAY_SECONDS = 0.05
 DEFAULT_CLOSE_TIMEOUT_SECONDS = 20.0
 DEFAULT_LAUNCH_TIMEOUT_SECONDS = 60.0
+DEFAULT_WORKLOAD_TIMEOUT_SECONDS = 60.0
 DEFAULT_COOLDOWN_SECONDS = 1.5
 
 _VERSION_DIR_RE = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
@@ -126,6 +133,7 @@ class RegressionThresholds:
     memory_pct: float = 10.0
     idle_cpu_pct: float = 25.0
     idle_cpu_abs_pct_points: float = 0.5
+    workload_pct: float = 10.0
     stat: str = "median"
 
     def to_dict(self) -> dict[str, Any]:
@@ -135,6 +143,7 @@ class RegressionThresholds:
             "memory_pct": self.memory_pct,
             "idle_cpu_pct": self.idle_cpu_pct,
             "idle_cpu_abs_pct_points": self.idle_cpu_abs_pct_points,
+            "workload_pct": self.workload_pct,
             "stat": self.stat,
         }
 
@@ -147,6 +156,7 @@ class BenchConfig:
     cold_runs: int = DEFAULT_COLD_RUNS
     warm_runs: int = DEFAULT_WARM_RUNS
     memory_runs: int = DEFAULT_MEMORY_RUNS
+    workload_runs: int = DEFAULT_WORKLOAD_RUNS
     tabs: int = DEFAULT_TABS
     settle_seconds: float = DEFAULT_SETTLE_SECONDS
     cpu_window_seconds: float = DEFAULT_CPU_WINDOW_SECONDS
@@ -156,6 +166,7 @@ class BenchConfig:
     histogram_grace_seconds: float = DEFAULT_HISTOGRAM_GRACE_SECONDS
     tab_open_delay_seconds: float = DEFAULT_TAB_OPEN_DELAY_SECONDS
     launch_timeout_seconds: float = DEFAULT_LAUNCH_TIMEOUT_SECONDS
+    workload_timeout_seconds: float = DEFAULT_WORKLOAD_TIMEOUT_SECONDS
     close_timeout_seconds: float = DEFAULT_CLOSE_TIMEOUT_SECONDS
     cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS
     headless: bool = False
@@ -602,6 +613,255 @@ def tab_title(index: int) -> str:
     return f"bench tab {index}"
 
 
+def render_workload_page() -> str:
+    """Deterministic local Speedometer-style JS/DOM/Canvas workload (zero network)."""
+    return """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bench workload</title>
+<style>
+body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; color: #111; background: #f8fafc; }
+#todo-app { max-width: 720px; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; }
+#todo-list { list-style: none; padding: 0; margin: 8px 0; }
+.todo-item { display: flex; justify-content: space-between; align-items: center; padding: 4px 8px; border-bottom: 1px solid #e2e8f0; }
+.todo-item.done label { text-decoration: line-through; color: #64748b; }
+.todo-item.hidden { display: none; }
+canvas { display: block; margin-top: 12px; border: 1px solid #cbd5e1; }
+</style>
+</head>
+<body>
+<main id="todo-app">
+  <h1>Local JS/DOM Responsiveness Workload</h1>
+  <div id="todo-meta">Items: <span id="todo-count">0</span></div>
+  <ul id="todo-list"></ul>
+  <canvas id="work-canvas" width="640" height="360"></canvas>
+</main>
+<script>
+(function() {
+  function runDomTodoRound(seed) {
+    const list = document.getElementById('todo-list');
+    const countEl = document.getElementById('todo-count');
+    list.textContent = '';
+    const itemCount = 240;
+    let ops = 0;
+    let layoutAcc = 0;
+
+    // 1. Create items with realistic sub-DOM structure.
+    for (let i = 0; i < itemCount; i++) {
+      const li = document.createElement('li');
+      li.className = 'todo-item';
+      li.dataset.id = String(i);
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      const lbl = document.createElement('label');
+      lbl.textContent = 'Task #' + seed + '-' + i + ' [' + ((i * 17 + seed) % 97) + ']';
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.textContent = 'x';
+      li.appendChild(cb);
+      li.appendChild(lbl);
+      li.appendChild(del);
+      list.appendChild(li);
+      ops++;
+    }
+    countEl.textContent = String(list.children.length);
+    layoutAcc += list.offsetHeight;
+
+    // 2. Toggle completion on half of the items.
+    const children = list.children;
+    for (let i = 0; i < children.length; i += 2) {
+      const li = children[i];
+      li.classList.add('done');
+      li.firstChild.checked = true;
+      ops++;
+    }
+    layoutAcc += list.offsetHeight;
+
+    // 3. Edit labels on every third item.
+    for (let i = 0; i < children.length; i += 3) {
+      children[i].children[1].textContent += ' (edited)';
+      ops++;
+    }
+
+    // 4. Filter: active -> completed -> all, forcing style/layout each pass.
+    const modes = ['active', 'completed', 'all'];
+    for (let m = 0; m < modes.length; m++) {
+      const mode = modes[m];
+      let visible = 0;
+      for (let i = 0; i < children.length; i++) {
+        const li = children[i];
+        const done = li.classList.contains('done');
+        const show = mode === 'all' || (mode === 'completed' ? done : !done);
+        li.classList.toggle('hidden', !show);
+        if (show) visible++;
+        ops++;
+      }
+      countEl.textContent = String(visible);
+      layoutAcc += list.offsetHeight;
+    }
+
+    // 5. Delete items from the list cleanly.
+    while (list.lastChild) {
+      list.removeChild(list.lastChild);
+      ops++;
+    }
+    countEl.textContent = '0';
+    layoutAcc += list.offsetHeight;
+    return {ops: ops, checksum: layoutAcc & 0xffff};
+  }
+
+  function runJsonTypedRound(seed) {
+    let ops = 0;
+    const n = 1200;
+    const records = new Array(n);
+    let state = (seed * 1664525 + 1013904223) >>> 0;
+    for (let i = 0; i < n; i++) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      records[i] = {
+        id: i,
+        name: 'item-' + i + '-' + (state & 255),
+        score: (state % 10000) / 10.0,
+        active: (state & 1) === 0,
+        tags: ['t' + (state % 7), 'g' + ((state >> 3) % 11)],
+        meta: {bucket: (state >> 8) % 32, rev: seed}
+      };
+      ops++;
+    }
+    const serialized = JSON.stringify(records);
+    const parsed = JSON.parse(serialized);
+    const filtered = parsed.filter(function(r) { return r.active && r.score >= 250.0; });
+    filtered.sort(function(a, b) { return b.score - a.score || a.id - b.id; });
+    let jsonSum = 0;
+    for (let i = 0; i < filtered.length; i++) {
+      jsonSum += Math.trunc(filtered[i].score) + filtered[i].meta.bucket;
+      ops++;
+    }
+
+    // Typed-array numeric churn (32K elements).
+    const len = 32768;
+    const f64 = new Float64Array(len);
+    const u32 = new Uint32Array(len);
+    for (let i = 0; i < len; i++) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      u32[i] = state;
+      f64[i] = (state & 0xffff) * 0.001 + (i % 64) * 0.25;
+    }
+    let acc = 0.0;
+    let xorAcc = 0;
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 1; i < len; i++) {
+        f64[i] = f64[i] * 0.997 + f64[i - 1] * 0.003;
+        u32[i] = (u32[i] ^ ((u32[i - 1] << 5) | (u32[i - 1] >>> 27))) >>> 0;
+      }
+      acc += f64[len - 1];
+      xorAcc ^= u32[len - 1];
+      ops += 1024;
+    }
+    const checksum = ((Math.trunc(jsonSum) ^ Math.trunc(acc * 100) ^ xorAcc) >>> 0) & 0xffff;
+    return {ops: ops, checksum: checksum};
+  }
+
+  function runCanvasRound(seed) {
+    const canvas = document.getElementById('work-canvas');
+    const ctx = canvas.getContext('2d');
+    let ops = 0;
+    const grad = ctx.createLinearGradient(0, 0, 640, 360);
+    grad.addColorStop(0, '#0f172a');
+    grad.addColorStop(1, '#1e293b');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 640, 360);
+    ops++;
+
+    for (let i = 0; i < 450; i++) {
+      const x = (i * 41 + seed * 19) % 600;
+      const y = (i * 29 + seed * 13) % 320;
+      ctx.fillStyle = 'rgb(' + ((i * 7 + seed * 3) % 255) + ',' + ((i * 11) % 255) + ',' + ((i * 17) % 255) + ')';
+      if ((i & 1) === 0) {
+        ctx.fillRect(x, y, 24, 16);
+      } else {
+        ctx.beginPath();
+        ctx.arc(x + 12, y + 8, 9, 0, 6.283185307179586);
+        ctx.fill();
+      }
+      ops++;
+    }
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < 120; i++) {
+      const px = i * 5 + 10;
+      const py = 180 + Math.sin((i + seed) * 0.25) * 90;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+      ops++;
+    }
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '14px sans-serif';
+    for (let i = 0; i < 30; i++) {
+      ctx.fillText('W-' + seed + '-' + i, 12 + (i % 6) * 102, 24 + Math.floor(i / 6) * 24);
+      ops++;
+    }
+    const sample = ctx.getImageData(16, 16, 16, 16).data;
+    let sum = 0;
+    for (let i = 0; i < sample.length; i += 4) {
+      sum += sample[i] + sample[i + 1] + sample[i + 2];
+    }
+    return {ops: ops, checksum: sum & 0xffff};
+  }
+
+  window.__runWorkload = function(rounds) {
+    const timedRounds = (typeof rounds === 'number' && rounds > 0) ? Math.floor(rounds) : 5;
+    // Untimed warmup pass so JIT/caches reach steady state uniformly across browsers.
+    runDomTodoRound(0);
+    runJsonTypedRound(0);
+    runCanvasRound(0);
+
+    let domMs = 0;
+    let jsonTypedMs = 0;
+    let canvasMs = 0;
+    let totalOps = 0;
+    let checksum = 0;
+
+    const startAll = performance.now();
+    for (let r = 1; r <= timedRounds; r++) {
+      let t = performance.now();
+      const d = runDomTodoRound(r);
+      domMs += performance.now() - t;
+
+      t = performance.now();
+      const j = runJsonTypedRound(r);
+      jsonTypedMs += performance.now() - t;
+
+      t = performance.now();
+      const c = runCanvasRound(r);
+      canvasMs += performance.now() - t;
+
+      totalOps += d.ops + j.ops + c.ops;
+      checksum = (checksum + d.checksum + j.checksum + c.checksum) & 0x7fffffff;
+    }
+    const totalMs = Math.max(performance.now() - startAll, 0.01);
+    const opsPerSec = totalOps / (totalMs / 1000.0);
+    return {
+      total_ms: totalMs,
+      dom_ms: domMs,
+      json_typed_ms: jsonTypedMs,
+      canvas_ms: canvasMs,
+      total_ops: totalOps,
+      ops_per_sec: opsPerSec,
+      rounds: timedRounds,
+      checksum: checksum
+    };
+  };
+})();
+</script>
+</body>
+</html>
+"""
+
+
 class _BenchmarkHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -631,6 +891,8 @@ class BenchmarkHTTPHandler(BaseHTTPRequestHandler):
             return
         if path in ("/", "/start"):
             body = render_start_page()
+        elif path == "/workload":
+            body = render_workload_page()
         else:
             match = _TAB_PATH_RE.match(path)
             if match is None:
@@ -1014,6 +1276,7 @@ def _kill_process_tree(pid: int) -> None:
             ["taskkill", "/F", "/T", "/PID", str(pid)],
             capture_output=True,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     else:
         with contextlib.suppress(OSError):
@@ -1037,8 +1300,13 @@ def close_browser(
         proc.wait(timeout_s)
     except subprocess.TimeoutExpired:
         kill_fn(proc.pid)
-        with contextlib.suppress(Exception):
+        try:
             proc.wait(5)
+        except Exception:  # noqa: BLE001
+            with contextlib.suppress(Exception):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                proc.wait(5)
 
 
 def fetch_page_titles(port: str | int) -> list[str]:
@@ -1048,6 +1316,26 @@ def fetch_page_titles(port: str | int) -> list[str]:
     ) as response:
         targets = json.load(response)
     return [t.get("title", "") for t in targets if t.get("type") == "page"]
+
+
+def fetch_page_ws_url(port: str | int, *, url_hint: str = "") -> str | None:
+    """Discover a page target's WebSocket URL via the DevTools HTTP endpoint."""
+    with urllib.request.urlopen(
+        f"http://127.0.0.1:{port}/json/list", timeout=5
+    ) as response:
+        targets = json.load(response)
+    fallback: str | None = None
+    for target in targets:
+        if target.get("type") != "page":
+            continue
+        ws_url = target.get("webSocketDebuggerUrl")
+        if not ws_url:
+            continue
+        if url_hint and url_hint in str(target.get("url", "")):
+            return str(ws_url)
+        if fallback is None:
+            fallback = str(ws_url)
+    return fallback
 
 
 def wait_until(
@@ -1280,6 +1568,130 @@ def measure_multitab_once(
     return result
 
 
+def measure_workload_once(
+    exe: Path,
+    site_url: str,
+    config: BenchConfig,
+    *,
+    popen_fn: Callable[..., Any] = subprocess.Popen,
+    devtools_port_fn: Callable[..., tuple[str, str]] = devtools_port,
+    devtools_factory: Callable[[str], Any] = DevTools,
+    page_ws_fn: Callable[..., str | None] = fetch_page_ws_url,
+    headful_guard: Callable[[], None] = require_headful,
+    clock: Callable[[], float] = time.monotonic,
+    sleeper: Callable[[float], None] = time.sleep,
+    kill_fn: Callable[[int], None] = _kill_process_tree,
+    profile_factory: Callable[[str], Path] = _make_temp_profile,
+) -> dict[str, Any]:
+    """Run the deterministic local JS/DOM/Canvas workload once in a clean profile."""
+    if not config.headless:
+        headful_guard()
+
+    profile = profile_factory("bench-workload-")
+    port_file = profile / "DevToolsActivePort"
+    workload_url = f"{site_url}/workload"
+    cmd = build_launch_args(
+        exe,
+        profile,
+        workload_url,
+        headless=config.headless,
+        extra_args=config.extra_browser_args,
+    )
+    proc = popen_fn(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    browser_dt = None
+    page_dt = None
+    try:
+        port, path = devtools_port_fn(port_file, proc, config.launch_timeout_seconds)
+        browser_dt = devtools_factory(f"ws://127.0.0.1:{port}{path}")
+
+        ws_holder: dict[str, str | None] = {"url": None}
+
+        def _find_page() -> bool:
+            found = page_ws_fn(port, url_hint="/workload")
+            if found:
+                ws_holder["url"] = found
+                return True
+            return False
+
+        if not wait_until(
+            _find_page,
+            config.launch_timeout_seconds,
+            poll_s=0.1,
+            clock=clock,
+            sleeper=sleeper,
+        ):
+            raise RuntimeError("workload page target did not appear in DevTools")
+
+        page_dt = devtools_factory(str(ws_holder["url"]))
+        page_dt.call("Runtime.enable")
+
+        def _page_ready() -> bool:
+            reply = page_dt.call(
+                "Runtime.evaluate",
+                expression=(
+                    "document.readyState === 'complete' && "
+                    "typeof window.__runWorkload === 'function'"
+                ),
+                returnByValue=True,
+            )
+            return bool(reply.get("result", {}).get("result", {}).get("value"))
+
+        if not wait_until(
+            _page_ready,
+            config.workload_timeout_seconds,
+            poll_s=0.1,
+            clock=clock,
+            sleeper=sleeper,
+        ):
+            raise RuntimeError("workload fixture did not finish loading")
+
+        reply = page_dt.call(
+            "Runtime.evaluate",
+            expression="window.__runWorkload()",
+            returnByValue=True,
+        )
+        eval_result = reply.get("result", {})
+        if "exceptionDetails" in eval_result:
+            raise RuntimeError(
+                f"workload JS exception: {eval_result['exceptionDetails']}"
+            )
+        payload = eval_result.get("result", {}).get("value")
+        if not isinstance(payload, Mapping):
+            raise RuntimeError(f"unexpected workload payload: {payload!r}")
+
+        total_ms = float(payload["total_ms"])
+        ops_per_sec = float(payload["ops_per_sec"])
+        if total_ms <= 0 or ops_per_sec <= 0:
+            raise RuntimeError(f"invalid workload timing result: {payload!r}")
+
+        return {
+            "workload_ms": round(total_ms, 2),
+            "ops_per_sec": round(ops_per_sec, 1),
+            "dom_ms": round(float(payload.get("dom_ms", 0.0)), 2),
+            "json_typed_ms": round(float(payload.get("json_typed_ms", 0.0)), 2),
+            "canvas_ms": round(float(payload.get("canvas_ms", 0.0)), 2),
+            "total_ops": int(payload.get("total_ops", 0)),
+            "checksum": int(payload.get("checksum", 0)),
+        }
+    finally:
+        if page_dt is not None:
+            with contextlib.suppress(Exception):
+                page_dt.close()
+        close_browser(
+            proc,
+            browser_dt,
+            timeout_s=config.close_timeout_seconds,
+            kill_fn=kill_fn,
+        )
+        if config.cooldown_seconds > 0:
+            sleeper(config.cooldown_seconds)
+        shutil.rmtree(profile, ignore_errors=True)
+
+
 # ---------------------------------------------------------------------------
 # Statistics, head-to-head comparison, regression checking, Markdown output
 # ---------------------------------------------------------------------------
@@ -1387,6 +1799,8 @@ def build_comparison(
             "memory.private_working_set_mb.median",
         ),
         ("idle_cpu_pct_diff", "idle_cpu.idle_cpu_pct.median"),
+        ("workload_ms_pct_diff", "workload.workload_ms.median"),
+        ("workload_ops_per_sec_pct_diff", "workload.ops_per_sec.median"),
     )
 
     vs: dict[str, dict[str, float | None]] = {}
@@ -1506,6 +1920,13 @@ def evaluate_regression(
             thresholds.idle_cpu_pct,
             thresholds.idle_cpu_abs_pct_points,
         ),
+        (
+            f"workload.workload_ms.{stat}",
+            f"JS/DOM workload ({stat})",
+            "ms",
+            thresholds.workload_pct,
+            None,
+        ),
     )
 
     checks: list[dict[str, Any]] = []
@@ -1615,6 +2036,10 @@ def format_markdown(report: Mapping[str, Any]) -> str:
         meta_parts.append(
             f"**Idle CPU window**: {config.get('cpu_window_seconds', DEFAULT_CPU_WINDOW_SECONDS):g}s"
         )
+    if WORKLOAD_SUITE in suites:
+        meta_parts.append(
+            f"**Workload runs**: {config.get('workload_runs', DEFAULT_WORKLOAD_RUNS)}"
+        )
     mode = "headless" if config.get("headless") else "headful (off-screen)"
     meta_parts.append(f"**Mode**: {mode}")
     lines.append("- " + " | ".join(meta_parts))
@@ -1640,6 +2065,9 @@ def format_markdown(report: Mapping[str, Any]) -> str:
     if "idle_cpu" in suites:
         headers.append("Idle CPU med (%)")
         aligns.append("---:")
+    if WORKLOAD_SUITE in suites:
+        headers.extend(["Workload med (ms)", "Workload (ops/s)"])
+        aligns.extend(["---:", "---:"])
 
     lines.append("| " + " | ".join(headers) + " |")
     lines.append("| " + " | ".join(aligns) + " |")
@@ -1699,14 +2127,37 @@ def format_markdown(report: Mapping[str, Any]) -> str:
                 else "n/a"
             )
 
+        if WORKLOAD_SUITE in suites:
+            wl_ms = _nested_get(data, "workload.workload_ms.median")
+            wl_ops = _nested_get(data, "workload.ops_per_sec.median")
+            row.append(
+                f"{_fmt_num(wl_ms, 1)}"
+                f"{_fmt_diff_suffix(diffs.get('workload_ms_pct_diff'))}"
+                if wl_ms is not None
+                else "n/a"
+            )
+            row.append(
+                f"{_fmt_num(wl_ops, 0)}"
+                f"{_fmt_diff_suffix(diffs.get('workload_ops_per_sec_pct_diff'))}"
+                if wl_ops is not None
+                else "n/a"
+            )
+
         lines.append("| " + " | ".join(row) + " |")
 
     if ref_name and len(browsers) > 1:
         lines.append("")
-        lines.append(
-            f"_Lower is better for all metrics. Percentages compare each browser "
-            f"against `{ref_name}` (`+` = higher, `-` = lower)._"
-        )
+        if WORKLOAD_SUITE in suites:
+            lines.append(
+                f"_Lower is better for timing, memory, and CPU; higher is better for "
+                f"ops/s. Percentages compare each browser against `{ref_name}` "
+                f"(`+` = higher, `-` = lower)._"
+            )
+        else:
+            lines.append(
+                f"_Lower is better for all metrics. Percentages compare each browser "
+                f"against `{ref_name}` (`+` = higher, `-` = lower)._"
+            )
 
     regression = report.get("regression")
     if regression:
@@ -1748,21 +2199,31 @@ def format_markdown(report: Mapping[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def parse_suites(raw: str | None) -> tuple[str, ...]:
+def parse_suites(raw: str | None, *, with_workload: bool = False) -> tuple[str, ...]:
     """Parse a comma-separated `--suites` list into canonical suite order."""
     if not raw or raw.strip().lower() == "all":
-        return ALL_SUITES
-    requested = {item.strip().lower() for item in raw.split(",") if item.strip()}
-    if not requested:
-        raise ValueError("--suites cannot be empty")
-    if "all" in requested:
-        return ALL_SUITES
-    unknown = sorted(requested - set(ALL_SUITES))
-    if unknown:
-        raise ValueError(
-            f"unknown suite(s): {', '.join(unknown)}; valid choices: {', '.join(ALL_SUITES)}"
-        )
-    return tuple(suite for suite in ALL_SUITES if suite in requested)
+        selected: tuple[str, ...] = ALL_SUITES
+    else:
+        requested = {item.strip().lower() for item in raw.split(",") if item.strip()}
+        if not requested:
+            raise ValueError("--suites cannot be empty")
+        if "all" in requested:
+            selected = (
+                (*ALL_SUITES, WORKLOAD_SUITE)
+                if WORKLOAD_SUITE in requested
+                else ALL_SUITES
+            )
+        else:
+            unknown = sorted(requested - set(VALID_SUITES))
+            if unknown:
+                raise ValueError(
+                    f"unknown suite(s): {', '.join(unknown)}; "
+                    f"valid choices: {', '.join(VALID_SUITES)}"
+                )
+            selected = tuple(suite for suite in VALID_SUITES if suite in requested)
+    if with_workload and WORKLOAD_SUITE not in selected:
+        selected = (*selected, WORKLOAD_SUITE)
+    return selected
 
 
 def run_benchmarks(
@@ -1771,6 +2232,7 @@ def run_benchmarks(
     *,
     startup_runner: Callable[..., dict[str, float | None]] = measure_startup_once,
     multitab_runner: Callable[..., dict[str, Any]] = measure_multitab_once,
+    workload_runner: Callable[..., dict[str, Any]] = measure_workload_once,
     server_factory: Callable[[], FixtureServer] = FixtureServer,
     profile_factory: Callable[[str], Path] = _make_temp_profile,
     progress_cb: Callable[[str], None] | None = None,
@@ -1788,6 +2250,7 @@ def run_benchmarks(
     raw_single_mem: dict[str, list[dict[str, Any]]] = {b.name: [] for b in browsers}
     raw_mem: dict[str, list[dict[str, Any]]] = {b.name: [] for b in browsers}
     raw_cpu: dict[str, list[dict[str, Any]]] = {b.name: [] for b in browsers}
+    raw_workload: dict[str, list[dict[str, Any]]] = {b.name: [] for b in browsers}
 
     warm_profiles: dict[str, Path] = {}
     try:
@@ -1876,6 +2339,21 @@ def run_benchmarks(
                             f"multitab {run_idx + 1}/{config.memory_runs} "
                             f"{browser.name} ({config.tabs} tabs): {detail}"
                         )
+
+            if WORKLOAD_SUITE in config.suites:
+                for run_idx in range(config.workload_runs):
+                    for browser in browsers:
+                        sample = workload_runner(
+                            browser.exe,
+                            server.base_url,
+                            config,
+                        )
+                        raw_workload[browser.name].append(sample)
+                        log(
+                            f"workload {run_idx + 1}/{config.workload_runs} "
+                            f"{browser.name}: {sample.get('workload_ms')} ms "
+                            f"({sample.get('ops_per_sec')} ops/s)"
+                        )
     finally:
         for profile in warm_profiles.values():
             shutil.rmtree(profile, ignore_errors=True)
@@ -1954,6 +2432,23 @@ def run_benchmarks(
                     [r.get("idle_cpu_time_s") for r in runs], digits=4
                 ),
             }
+        if WORKLOAD_SUITE in config.suites:
+            runs = raw_workload[browser.name]
+            entry["workload"] = {
+                "workload_ms": summarize_samples(
+                    [r.get("workload_ms") for r in runs], digits=2
+                ),
+                "ops_per_sec": summarize_samples(
+                    [r.get("ops_per_sec") for r in runs], digits=1
+                ),
+                "dom_ms": summarize_samples([r.get("dom_ms") for r in runs], digits=2),
+                "json_typed_ms": summarize_samples(
+                    [r.get("json_typed_ms") for r in runs], digits=2
+                ),
+                "canvas_ms": summarize_samples(
+                    [r.get("canvas_ms") for r in runs], digits=2
+                ),
+            }
         browsers_report[browser.name] = entry
 
     ref_name = pick_reference_browser(
@@ -1976,6 +2471,7 @@ def run_benchmarks(
             "cold_runs": config.cold_runs,
             "warm_runs": config.warm_runs,
             "memory_runs": config.memory_runs,
+            "workload_runs": config.workload_runs,
             "tabs": config.tabs,
             "settle_seconds": config.settle_seconds,
             "cpu_window_seconds": config.cpu_window_seconds,
@@ -2025,11 +2521,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--suites",
         default="all",
-        help="Comma-separated suites: cold_startup,warm_startup,memory,idle_cpu or all.",
+        help="Comma-separated suites: cold_startup,warm_startup,memory,idle_cpu,workload or all.",
+    )
+    parser.add_argument(
+        "--with-workload",
+        action="store_true",
+        help="Opt into the deterministic local JS/DOM/Canvas responsiveness workload suite.",
     )
     parser.add_argument("--cold-runs", type=int, default=DEFAULT_COLD_RUNS)
     parser.add_argument("--warm-runs", type=int, default=DEFAULT_WARM_RUNS)
     parser.add_argument("--memory-runs", type=int, default=DEFAULT_MEMORY_RUNS)
+    parser.add_argument("--workload-runs", type=int, default=DEFAULT_WORKLOAD_RUNS)
     parser.add_argument(
         "--tabs",
         type=int,
@@ -2139,6 +2641,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Minimum idle CPU percentage-point increase before flagging regression.",
     )
     parser.add_argument(
+        "--max-workload-regression-pct",
+        type=float,
+        default=10.0,
+        help="Maximum allowed percentage slowdown for the JS/DOM workload suite.",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print discovered browsers and benchmark plan without launching browsers.",
@@ -2158,6 +2666,8 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise ValueError("--warm-runs must be >= 1")
     if args.memory_runs < 1:
         raise ValueError("--memory-runs must be >= 1")
+    if args.workload_runs < 1:
+        raise ValueError("--workload-runs must be >= 1")
     if args.tabs < 1:
         raise ValueError("--tabs must be >= 1")
     if args.settle < 0:
@@ -2176,6 +2686,7 @@ def _validate_args(args: argparse.Namespace) -> None:
         "max_memory_regression_pct",
         "max_idle_cpu_regression_pct",
         "max_idle_cpu_abs_regression",
+        "max_workload_regression_pct",
     ):
         if getattr(args, flag) < 0:
             raise ValueError(f"--{flag.replace('_', '-')} must be >= 0")
@@ -2197,7 +2708,7 @@ def main(
     args = parser.parse_args(argv)
     try:
         _validate_args(args)
-        suites = parse_suites(args.suites)
+        suites = parse_suites(args.suites, with_workload=args.with_workload)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -2208,6 +2719,7 @@ def main(
         memory_pct=args.max_memory_regression_pct,
         idle_cpu_pct=args.max_idle_cpu_regression_pct,
         idle_cpu_abs_pct_points=args.max_idle_cpu_abs_regression,
+        workload_pct=args.max_workload_regression_pct,
         stat=args.regression_stat,
     )
 
@@ -2244,6 +2756,7 @@ def main(
             cold_runs=args.cold_runs,
             warm_runs=args.warm_runs,
             memory_runs=args.memory_runs,
+            workload_runs=args.workload_runs,
             tabs=args.tabs,
             settle_seconds=args.settle,
             cpu_window_seconds=args.cpu_window,
@@ -2266,6 +2779,7 @@ def main(
                 "cold_runs": config.cold_runs,
                 "warm_runs": config.warm_runs,
                 "memory_runs": config.memory_runs,
+                "workload_runs": config.workload_runs,
                 "tabs": config.tabs,
                 "settle_seconds": config.settle_seconds,
                 "cpu_window_seconds": config.cpu_window_seconds,

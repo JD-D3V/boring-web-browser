@@ -36,6 +36,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -136,6 +137,8 @@ class CompatSession(Protocol):
     def grant_permissions(self, origin: str, permissions: Sequence[str]) -> None: ...
 
     def dispatch_key(self, key: str, *, code: str = "", key_code: int = 0) -> None: ...
+
+    def dispatch_click(self, x: float, y: float) -> None: ...
 
 
 # ---------------------------------------------------------------------------
@@ -1275,10 +1278,26 @@ def _run_oauth_cookies(
     t0 = time.monotonic()
     # 1. Start at relying party (sets SameSite=Lax CSRF cookie).
     session.navigate(server.url("/oauth/start"))
-    # 2. Trigger popup OAuth flow via button click and wait for postMessage.
+    # 2. Trigger popup OAuth flow via a trusted mouse click on the button's
+    # bounding box (synthetic JS .click() lacks user activation and is blocked
+    # by the popup blocker) and wait for postMessage from the popup callback.
+    popup_rect = session.evaluate(
+        """(() => {
+          const el = document.getElementById('oauth-popup');
+          if (!el) return null;
+          el.scrollIntoView({block: 'center', inline: 'center'});
+          const r = el.getBoundingClientRect();
+          return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+        })()"""
+    )
+    if (
+        isinstance(popup_rect, Mapping)
+        and isinstance(popup_rect.get("x"), (int, float))
+        and isinstance(popup_rect.get("y"), (int, float))
+    ):
+        session.dispatch_click(float(popup_rect["x"]), float(popup_rect["y"]))
     popup_res = session.evaluate(
         """(async () => {
-          document.getElementById('oauth-popup').click();
           const deadline = Date.now() + 5000;
           while (!window.__popupResult && Date.now() < deadline) {
             await new Promise(r => setTimeout(r, 50));
@@ -1340,7 +1359,11 @@ def _run_clipboard_a11y(
 
     session.evaluate("document.getElementById('btn-toggle').focus()")
     session.dispatch_key("Enter", code="Enter", key_code=13)
-    expanded = session.evaluate(
+    expanded_enter = session.evaluate(
+        "document.getElementById('btn-toggle').getAttribute('aria-expanded')"
+    )
+    session.dispatch_key(" ", code="Space", key_code=32)
+    expanded_space = session.evaluate(
         "document.getElementById('btn-toggle').getAttribute('aria-expanded')"
     )
 
@@ -1361,7 +1384,7 @@ def _run_clipboard_a11y(
     probe = {
         "focus_order_ok": focused_ids
         == ["btn-toggle", "btn-open-dialog", "text-field"],
-        "aria_toggle_ok": expanded == "true",
+        "aria_toggle_ok": expanded_enter == "true" and expanded_space == "false",
         "escape_restores_focus": (
             dialog_open_focus == "btn-close-dialog"
             and bool(after_esc_map.get("hidden"))
@@ -1455,7 +1478,9 @@ class HeadlessCdpSession:
     def __enter__(self) -> HeadlessCdpSession:
         base_tmp = os.environ.get("TMP") or None
         self._tmp_dir = tempfile.TemporaryDirectory(
-            prefix="boring-compat-profile-", dir=base_tmp
+            prefix="boring-compat-profile-",
+            dir=base_tmp,
+            ignore_cleanup_errors=True,
         )
         profile = Path(self._tmp_dir.name)
         args = build_headless_chrome_args(profile, extra_args=self.extra_args)
@@ -1477,6 +1502,8 @@ class HeadlessCdpSession:
         self._page_dt = DevTools(page_ws)
         self._page_dt.call("Page.enable")
         self._page_dt.call("Runtime.enable")
+        with contextlib.suppress(Exception):
+            self._page_dt.call("Page.bringToFront")
         return self
 
     def _discover_page_ws(self, port: str) -> str:
@@ -1510,10 +1537,23 @@ class HeadlessCdpSession:
                 with contextlib.suppress(Exception):
                     self._proc.wait(timeout=8)
                 if self._proc.poll() is None:
-                    self._proc.kill()
+                    if sys.platform == "win32":
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(self._proc.pid)],
+                            capture_output=True,
+                            check=False,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                    else:
+                        self._proc.kill()
+                    with contextlib.suppress(Exception):
+                        self._proc.wait(timeout=5)
             self._proc = None
         if self._tmp_dir is not None:
-            self._tmp_dir.cleanup()
+            tmp_path = self._tmp_dir.name
+            with contextlib.suppress(OSError):
+                self._tmp_dir.cleanup()
+            shutil.rmtree(tmp_path, ignore_errors=True)
             self._tmp_dir = None
 
     def _wait_document_ready(self, timeout: float = 15.0) -> None:
@@ -1562,15 +1602,51 @@ class HeadlessCdpSession:
 
     def dispatch_key(self, key: str, *, code: str = "", key_code: int = 0) -> None:
         assert self._page_dt is not None
-        params: dict[str, Any] = {"type": "rawKeyDown", "key": key}
+        base: dict[str, Any] = {"key": key}
         if code:
-            params["code"] = code
+            base["code"] = code
         if key_code:
-            params["windowsVirtualKeyCode"] = key_code
-            params["nativeVirtualKeyCode"] = key_code
-        self._page_dt.call("Input.dispatchKeyEvent", **params)
-        params["type"] = "keyUp"
-        self._page_dt.call("Input.dispatchKeyEvent", **params)
+            base["windowsVirtualKeyCode"] = key_code
+            base["nativeVirtualKeyCode"] = key_code
+
+        char_text = ""
+        if key == "Enter":
+            char_text = "\r"
+        elif key in (" ", "Space"):
+            char_text = " "
+
+        self._page_dt.call("Input.dispatchKeyEvent", type="keyDown", **base)
+        if char_text:
+            self._page_dt.call(
+                "Input.dispatchKeyEvent",
+                type="char",
+                text=char_text,
+                unmodifiedText=char_text,
+                **base,
+            )
+        self._page_dt.call("Input.dispatchKeyEvent", type="keyUp", **base)
+
+    def dispatch_click(self, x: float, y: float) -> None:
+        assert self._page_dt is not None
+        self._page_dt.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+        self._page_dt.call(
+            "Input.dispatchMouseEvent",
+            type="mousePressed",
+            x=x,
+            y=y,
+            button="left",
+            buttons=1,
+            clickCount=1,
+        )
+        self._page_dt.call(
+            "Input.dispatchMouseEvent",
+            type="mouseReleased",
+            x=x,
+            y=y,
+            button="left",
+            buttons=0,
+            clickCount=1,
+        )
 
 
 # ---------------------------------------------------------------------------

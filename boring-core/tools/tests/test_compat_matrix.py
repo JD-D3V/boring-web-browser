@@ -75,6 +75,7 @@ class MockCompatSession:
         self.navigated: list[str] = []
         self.reloads = 0
         self.keys: list[str] = []
+        self.clicks: list[tuple[float, float]] = []
         self.granted: list[tuple[str, tuple[str, ...]]] = []
         self.current_url = ""
         self._tab_index = -1
@@ -82,6 +83,7 @@ class MockCompatSession:
         self._dialog_open = False
         self._active_id = ""
         self._session_seeded = False
+        self._popup_clicked = False
 
     def __enter__(self) -> MockCompatSession:
         return self
@@ -108,11 +110,16 @@ class MockCompatSession:
             order = ["btn-toggle", "btn-open-dialog", "text-field"]
             self._tab_index = min(self._tab_index + 1, len(order) - 1)
             self._active_id = order[self._tab_index]
-        elif key == "Enter" and self._active_id == "btn-toggle":
+        elif key in ("Enter", " ", "Space") and self._active_id == "btn-toggle":
             self._expanded = not self._expanded
         elif key == "Escape" and self._dialog_open:
             self._dialog_open = False
             self._active_id = "btn-open-dialog"
+
+    def dispatch_click(self, x: float, y: float) -> None:
+        self.clicks.append((x, y))
+        if "/oauth/start" in self.current_url:
+            self._popup_clicked = True
 
     def print_to_pdf(self) -> str:
         return "not-a-pdf" if self.fail_pdf else SAMPLE_VALID_PDF_B64
@@ -145,8 +152,13 @@ class MockCompatSession:
                 "clearkey_available": True,
                 "widevine_available": False,
             }
-        if "oauth-popup" in expression:
-            return {"type": "oauth_done", "ok": not self.fail_oauth}
+        if "oauth-popup" in expression and "getBoundingClientRect" in expression:
+            return {"x": 160.0, "y": 80.0}
+        if "__popupResult" in expression:
+            return {
+                "type": "oauth_done",
+                "ok": self._popup_clicked and not self.fail_oauth,
+            }
         if "oauth-redirect" in expression:
             parsed = urllib.parse.urlsplit(self.current_url)
             return (
@@ -247,6 +259,61 @@ class HeadlessGuardTest(unittest.TestCase):
         for bad in ("--headful", "--no-headless", "--HEADFUL=1"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 cm.build_headless_chrome_args(Path("tmp-profile"), extra_args=(bad,))
+
+    def test_cdp_input_dispatch_key_and_click_events(self) -> None:
+        class _FakePageDt:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, dict[str, Any]]] = []
+
+            def call(self, method: str, **params: Any) -> dict[str, Any]:
+                self.calls.append((method, params))
+                return {"result": {}}
+
+        session = cm.HeadlessCdpSession(Path("mock-chrome.exe"))
+        fake_dt = _FakePageDt()
+        session._page_dt = fake_dt  # type: ignore[assignment]
+
+        # Enter sends keyDown -> char(\r) -> keyUp with windowsVirtualKeyCode=13.
+        session.dispatch_key("Enter", code="Enter", key_code=13)
+        enter_types = [
+            p["type"] for m, p in fake_dt.calls if m == "Input.dispatchKeyEvent"
+        ]
+        self.assertEqual(enter_types, ["keyDown", "char", "keyUp"])
+        self.assertEqual(fake_dt.calls[0][1]["windowsVirtualKeyCode"], 13)
+        self.assertEqual(fake_dt.calls[1][1]["text"], "\r")
+        self.assertEqual(fake_dt.calls[1][1]["unmodifiedText"], "\r")
+
+        # Space sends keyDown -> char(" ") -> keyUp with windowsVirtualKeyCode=32.
+        fake_dt.calls.clear()
+        session.dispatch_key(" ", code="Space", key_code=32)
+        space_types = [
+            p["type"] for m, p in fake_dt.calls if m == "Input.dispatchKeyEvent"
+        ]
+        self.assertEqual(space_types, ["keyDown", "char", "keyUp"])
+        self.assertEqual(fake_dt.calls[1][1]["text"], " ")
+        self.assertEqual(fake_dt.calls[0][1]["windowsVirtualKeyCode"], 32)
+
+        # Tab sends keyDown -> keyUp without a char event.
+        fake_dt.calls.clear()
+        session.dispatch_key("Tab", code="Tab", key_code=9)
+        tab_types = [
+            p["type"] for m, p in fake_dt.calls if m == "Input.dispatchKeyEvent"
+        ]
+        self.assertEqual(tab_types, ["keyDown", "keyUp"])
+
+        # Click dispatches mouseMoved -> mousePressed -> mouseReleased with left button.
+        fake_dt.calls.clear()
+        session.dispatch_click(123.5, 45.25)
+        mouse_events = [p for m, p in fake_dt.calls if m == "Input.dispatchMouseEvent"]
+        self.assertEqual(
+            [e["type"] for e in mouse_events],
+            ["mouseMoved", "mousePressed", "mouseReleased"],
+        )
+        self.assertEqual(mouse_events[1]["x"], 123.5)
+        self.assertEqual(mouse_events[1]["y"], 45.25)
+        self.assertEqual(mouse_events[1]["button"], "left")
+        self.assertEqual(mouse_events[1]["clickCount"], 1)
+        self.assertEqual(mouse_events[2]["button"], "left")
 
 
 class LocalFixtureServerTest(unittest.TestCase):

@@ -106,6 +106,10 @@ def _sample_report(
     commit_chrome: float = 1600.0,
     pws_chrome: float | None = 1400.0,
     cpu_chrome: float = 0.8,
+    workload_boring_ms: float = 180.0,
+    workload_boring_ops: float = 12000.0,
+    workload_chrome_ms: float = 200.0,
+    workload_chrome_ops: float = 10800.0,
     tabs: int = 50,
     suites: tuple[str, ...] = bc.ALL_SUITES,
 ) -> dict:
@@ -184,6 +188,21 @@ def _sample_report(
             "tabs": tabs,
             "window_seconds": 10.0,
             "idle_cpu_pct": _stat(cpu_chrome, cpu_chrome + 0.1),
+        }
+    if bc.WORKLOAD_SUITE in suites:
+        browsers["boring"]["workload"] = {
+            "workload_ms": _stat(workload_boring_ms, workload_boring_ms + 15.0),
+            "ops_per_sec": _stat(workload_boring_ops, workload_boring_ops + 500.0),
+            "dom_ms": _stat(round(workload_boring_ms * 0.4, 2)),
+            "json_typed_ms": _stat(round(workload_boring_ms * 0.35, 2)),
+            "canvas_ms": _stat(round(workload_boring_ms * 0.25, 2)),
+        }
+        browsers["chrome"]["workload"] = {
+            "workload_ms": _stat(workload_chrome_ms, workload_chrome_ms + 20.0),
+            "ops_per_sec": _stat(workload_chrome_ops, workload_chrome_ops + 400.0),
+            "dom_ms": _stat(round(workload_chrome_ms * 0.4, 2)),
+            "json_typed_ms": _stat(round(workload_chrome_ms * 0.35, 2)),
+            "canvas_ms": _stat(round(workload_chrome_ms * 0.25, 2)),
         }
 
     return {
@@ -357,7 +376,11 @@ class BrowserDiscoveryTest(unittest.TestCase):
 
 class FixtureServerTest(unittest.TestCase):
     def test_pages_are_deterministic_offline_and_idle(self) -> None:
-        pages = [bc.render_start_page()] + [bc.render_tab_page(i) for i in range(8)]
+        pages = [
+            bc.render_start_page(),
+            bc.render_workload_page(),
+            *[bc.render_tab_page(i) for i in range(8)],
+        ]
         for html in pages:
             low = html.lower()
             self.assertNotIn("http://", low)
@@ -366,6 +389,14 @@ class FixtureServerTest(unittest.TestCase):
             self.assertNotIn("@import", low)
             self.assertNotIn("requestanimationframe", low)
             self.assertNotIn("setinterval", low)
+
+        wl_html = bc.render_workload_page()
+        self.assertIn("<title>bench workload</title>", wl_html)
+        self.assertIn("window.__runWorkload", wl_html)
+        self.assertIn("Float64Array", wl_html)
+        self.assertIn("work-canvas", wl_html)
+        self.assertIn("todo-list", wl_html)
+        self.assertEqual(wl_html, bc.render_workload_page())
 
         self.assertIn("<title>bench start</title>", bc.render_start_page())
         for idx in range(8):
@@ -395,6 +426,14 @@ class FixtureServerTest(unittest.TestCase):
                     self.assertIn(f"<title>bench tab {idx}</title>", body)
 
             with urllib.request.urlopen(
+                f"{server.base_url}/workload", timeout=5
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                wl_body = resp.read().decode("utf-8")
+                self.assertIn("<title>bench workload</title>", wl_body)
+                self.assertIn("window.__runWorkload", wl_body)
+
+            with urllib.request.urlopen(
                 f"{server.base_url}/favicon.ico", timeout=5
             ) as resp:
                 self.assertEqual(resp.status, 204)
@@ -403,7 +442,7 @@ class FixtureServerTest(unittest.TestCase):
                 urllib.request.urlopen(f"{server.base_url}/does-not-exist", timeout=5)
             self.assertEqual(ctx.exception.code, 404)
 
-            self.assertEqual(server.request_count, 8)
+            self.assertEqual(server.request_count, 9)
 
 
 class ProcessMetricsTest(unittest.TestCase):
@@ -893,6 +932,116 @@ class BrowserDriverMockTest(unittest.TestCase):
         self.assertNotIn("idle_cpu", mem_only)
         self.assertEqual(mem_only["memory"]["mb_per_tab_commit"], 125.0)
 
+    def test_measure_workload_once_runs_cdp_workload_and_cleans_profile(self) -> None:
+        clock = FakeClock()
+        created_profiles: list[Path] = []
+        guard_called = {"count": 0}
+
+        def failing_guard() -> None:
+            guard_called["count"] += 1
+            raise RuntimeError("headful blocked")
+
+        with self.assertRaises(RuntimeError):
+            bc.measure_workload_once(
+                Path("chrome.exe"),
+                "http://127.0.0.1:45678",
+                bc.BenchConfig(headless=False),
+                headful_guard=failing_guard,
+            )
+        self.assertEqual(guard_called["count"], 1)
+
+        class WorkloadDevTools(FakeDevTools):
+            def call(self, method: str, **params) -> dict:
+                self.calls.append((method, params))
+                if method == "Runtime.evaluate":
+                    expr = params.get("expression", "")
+                    if "readyState" in expr:
+                        return {
+                            "id": len(self.calls),
+                            "result": {"result": {"value": True}},
+                        }
+                    if "__runWorkload" in expr:
+                        return {
+                            "id": len(self.calls),
+                            "result": {
+                                "result": {
+                                    "value": {
+                                        "total_ms": 185.432,
+                                        "dom_ms": 74.12,
+                                        "json_typed_ms": 65.8,
+                                        "canvas_ms": 45.51,
+                                        "total_ops": 35000,
+                                        "ops_per_sec": 188748.4,
+                                        "rounds": 5,
+                                        "checksum": 918273,
+                                    }
+                                }
+                            },
+                        }
+                return {"id": len(self.calls), "result": {}}
+
+        created_dts: list[WorkloadDevTools] = []
+
+        def make_dt(ws_url: str) -> WorkloadDevTools:
+            dt = WorkloadDevTools(ws_url)
+            created_dts.append(dt)
+            return dt
+
+        def make_profile(prefix: str) -> Path:
+            p = Path(tempfile.mkdtemp(prefix=prefix, dir=self.root))
+            created_profiles.append(p)
+            return p
+
+        got = bc.measure_workload_once(
+            Path("chrome.exe"),
+            "http://127.0.0.1:45678",
+            bc.BenchConfig(headless=True, cooldown_seconds=0.0),
+            popen_fn=lambda _cmd, **_kw: FakeProc(pid=6161),
+            devtools_port_fn=lambda _pf, _p, _t: ("9444", "/devtools/browser/w"),
+            devtools_factory=make_dt,
+            page_ws_fn=lambda port, **_kw: f"ws://127.0.0.1:{port}/devtools/page/1",
+            headful_guard=failing_guard,
+            clock=clock,
+            sleeper=clock.sleep,
+            profile_factory=make_profile,
+        )
+        self.assertEqual(got["workload_ms"], 185.43)
+        self.assertEqual(got["ops_per_sec"], 188748.4)
+        self.assertEqual(got["dom_ms"], 74.12)
+        self.assertEqual(got["json_typed_ms"], 65.8)
+        self.assertEqual(got["canvas_ms"], 45.51)
+        self.assertEqual(got["total_ops"], 35000)
+        self.assertEqual(got["checksum"], 918273)
+        self.assertEqual(len(created_dts), 2)
+        self.assertTrue(all(dt.closed for dt in created_dts))
+        self.assertFalse(created_profiles[0].exists())
+
+        # JS exception fails loudly and cleans up profile.
+        class FailingWorkloadDevTools(FakeDevTools):
+            def call(self, method: str, **params) -> dict:
+                self.calls.append((method, params))
+                if method == "Runtime.evaluate":
+                    if "readyState" in params.get("expression", ""):
+                        return {"result": {"result": {"value": True}}}
+                    return {"result": {"exceptionDetails": {"text": "boom"}}}
+                return {"result": {}}
+
+        with self.assertRaises(RuntimeError) as err:
+            bc.measure_workload_once(
+                Path("chrome.exe"),
+                "http://127.0.0.1:45678",
+                bc.BenchConfig(headless=True, cooldown_seconds=0.0),
+                popen_fn=lambda _cmd, **_kw: FakeProc(),
+                devtools_port_fn=lambda _pf, _p, _t: ("9444", "/devtools/browser/w"),
+                devtools_factory=FailingWorkloadDevTools,
+                page_ws_fn=lambda port, **_kw: f"ws://127.0.0.1:{port}/devtools/page/1",
+                clock=clock,
+                sleeper=clock.sleep,
+                profile_factory=make_profile,
+            )
+        self.assertIn("workload JS exception", str(err.exception))
+        self.assertFalse(created_profiles[-1].exists())
+
 
 class RunBenchmarksTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -1061,6 +1210,58 @@ class RunBenchmarksTest(unittest.TestCase):
         )
         self.assertNotIn("cold_startup", report["browsers"]["boring"])
         self.assertFalse(created_profiles[0].exists())
+
+    def test_workload_suite_interleaving_summary_and_comparison(self) -> None:
+        browsers = [
+            bc.BrowserSpec("boring", Path("boring.exe"), "159.0.8154.58"),
+            bc.BrowserSpec("chrome", Path("chrome.exe"), "159.0.8154.110"),
+        ]
+        seen: list[str] = []
+
+        def fake_workload(exe: Path, _site: str, _cfg) -> dict:
+            name = exe.stem
+            seen.append(name)
+            ms = 160.0 if name == "boring" else 200.0
+            ops = 150000.0 if name == "boring" else 120000.0
+            return {
+                "workload_ms": ms,
+                "ops_per_sec": ops,
+                "dom_ms": ms * 0.4,
+                "json_typed_ms": ms * 0.35,
+                "canvas_ms": ms * 0.25,
+                "total_ops": 24000,
+                "checksum": 12345,
+            }
+
+        report = bc.run_benchmarks(
+            browsers,
+            bc.BenchConfig(
+                suites=(bc.WORKLOAD_SUITE,),
+                workload_runs=2,
+                headless=True,
+                label="wl-test",
+            ),
+            workload_runner=fake_workload,
+            server_factory=FakeServer,
+        )
+        self.assertEqual(seen, ["boring", "chrome", "boring", "chrome"])
+        self.assertEqual(
+            report["browsers"]["boring"]["workload"]["workload_ms"]["median"], 160.0
+        )
+        self.assertEqual(
+            report["browsers"]["boring"]["workload"]["ops_per_sec"]["median"], 150000.0
+        )
+        self.assertEqual(
+            report["comparison"]["vs"]["chrome"]["workload_ms_pct_diff"], 25.0
+        )
+        self.assertEqual(
+            report["comparison"]["vs"]["chrome"]["workload_ops_per_sec_pct_diff"], -20.0
+        )
+        md = bc.format_markdown(report)
+        self.assertNotIn("\u2014", md)
+        self.assertIn("Workload med (ms)", md)
+        self.assertIn("Workload (ops/s)", md)
+        self.assertIn("higher is better for ops/s", md)
 
 
 class StatsAndRegressionTest(unittest.TestCase):
@@ -1244,6 +1445,34 @@ class StatsAndRegressionTest(unittest.TestCase):
         self.assertNotIn("port_file.read_text()", source)
         self.assertNotIn("\u2014", source)
 
+    def test_workload_suite_parsing_and_regression_check(self) -> None:
+        self.assertEqual(bc.parse_suites("all"), bc.ALL_SUITES)
+        self.assertEqual(
+            bc.parse_suites("all", with_workload=True),
+            (*bc.ALL_SUITES, bc.WORKLOAD_SUITE),
+        )
+        self.assertEqual(bc.parse_suites("workload"), (bc.WORKLOAD_SUITE,))
+        self.assertEqual(
+            bc.parse_suites("memory", with_workload=True),
+            ("memory", bc.WORKLOAD_SUITE),
+        )
+
+        suites = (*bc.ALL_SUITES, bc.WORKLOAD_SUITE)
+        baseline = _sample_report(suites=suites, workload_boring_ms=200.0)
+        ok_cur = _sample_report(suites=suites, workload_boring_ms=215.0)
+        res_ok = bc.evaluate_regression(
+            ok_cur, baseline, bc.RegressionThresholds(workload_pct=10.0)
+        )
+        self.assertTrue(res_ok["passed"])
+
+        slow_cur = _sample_report(suites=suites, workload_boring_ms=230.0)
+        res_fail = bc.evaluate_regression(
+            slow_cur, baseline, bc.RegressionThresholds(workload_pct=10.0)
+        )
+        self.assertFalse(res_fail["passed"])
+        failed = [c["metric"] for c in res_fail["checks"] if c["regressed"]]
+        self.assertEqual(failed, ["workload.workload_ms.median"])
+
 
 class CliTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -1277,6 +1506,19 @@ class CliTest(unittest.TestCase):
         self.assertEqual(plan["tabs"], 25)
         self.assertEqual(plan["suites"], ["cold_startup", "memory"])
         self.assertEqual([b["name"] for b in plan["browsers"]], ["boring", "chrome"])
+
+        # --with-workload opts into the workload suite cleanly.
+        buf_wl = io.StringIO()
+        with contextlib.redirect_stdout(buf_wl):
+            rc_wl = bc.main(
+                ["--dry-run", "--headless", "--with-workload", "--workload-runs", "4"],
+                runner=lambda *_a, **_kw: called.__setitem__("runner", 1) or {},
+                browser_resolver=lambda *_a, **_kw: fake_browsers,
+            )
+        self.assertEqual(rc_wl, 0)
+        plan_wl = json.loads(buf_wl.getvalue())
+        self.assertEqual(plan_wl["suites"], [*bc.ALL_SUITES, bc.WORKLOAD_SUITE])
+        self.assertEqual(plan_wl["workload_runs"], 4)
 
     def test_cli_writes_json_markdown_and_baseline_exit_codes(self) -> None:
         baseline_path = self.root / "baseline.json"
@@ -1357,8 +1599,10 @@ class CliTest(unittest.TestCase):
         bad_cases = [
             ["--tabs", "0"],
             ["--cold-runs", "0"],
+            ["--workload-runs", "0"],
             ["--suites", "not_a_suite"],
             ["--max-memory-regression-pct", "-1"],
+            ["--max-workload-regression-pct", "-1"],
             ["--compare-only", str(self.root / "missing.json")],
             ["--browser", "invalid_without_equals"],
         ]
