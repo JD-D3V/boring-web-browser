@@ -8,12 +8,25 @@
 
 import("//components/boring/webstore/chromium_web_store.gni")
 
+# Pure C++20 bundled Web Store integrity audit, CRX3 update URL & version
+# validator, exponential backoff diagnostics, and extension permission-
+# escalation detector. Compiles standalone without Chromium headers and inside
+# Chromium 159 with BoringSSL (SHA256, CRYPTO_memcmp, OPENSSL_cleanse).
+source_set("webstore_integrity") {
+  sources = [
+    "chromium_web_store_version.h",
+    "webstore_integrity.cc",
+    "webstore_integrity.h",
+  ]
+  deps = [ "//third_party/boringssl" ]
+}
+
 static_library("webstore") {
   sources = [
     "bundled_web_store.cc",
     "bundled_web_store.h",
-    "chromium_web_store_version.h",
   ]
+  public_deps = [ ":webstore_integrity" ]
   deps = [
     "//base",
     "//components/pref_registry",

@@ -4,6 +4,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "base/base_paths.h"
 #include "base/files/file_path.h"
@@ -18,6 +19,7 @@
 #include "base/task/thread_pool.h"
 #include "base/version.h"
 #include "components/boring/webstore/chromium_web_store_version.h"
+#include "components/boring/webstore/webstore_integrity.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_prefs/user_prefs.h"
@@ -64,6 +66,35 @@ base::FilePath CopyToTemp(const base::FilePath& source,
   }
   base::FilePath copy = parent.Append(source.BaseName());
   if (!base::CopyDirectory(source, copy, /*recursive=*/true)) {
+    base::DeletePathRecursively(parent);
+    return base::FilePath();
+  }
+  // Audit the staged temp copy (eliminating TOCTOU against `source`) before
+  // handing it to CrxInstaller: verifies stripped update_url, pinned version,
+  // public key and derived ID, >= 5-hour update interval, and scoped perms.
+  std::string manifest_json;
+  std::string util_js;
+  const bool read_ok =
+      base::ReadFileToStringWithMaxSize(
+          copy.Append(FILE_PATH_LITERAL("manifest.json")), &manifest_json,
+          kMaxBundledManifestBytes) &&
+      base::ReadFileToStringWithMaxSize(
+          copy.Append(FILE_PATH_LITERAL("scripts"))
+              .Append(FILE_PATH_LITERAL("util.js")),
+          &util_js, static_cast<size_t>(kMaxBundledHelperFileBytes));
+  if (!read_ok) {
+    LOG(WARNING)
+        << "bundled Chromium Web Store is missing manifest.json or scripts/util.js";
+    base::DeletePathRecursively(parent);
+    return base::FilePath();
+  }
+  BundledHelperAuditInput audit_input;
+  audit_input.manifest_json = std::move(manifest_json);
+  audit_input.util_js_source = std::move(util_js);
+  const BundledHelperAuditResult audit = AuditBundledHelperManifest(audit_input);
+  if (!audit.ok) {
+    LOG(WARNING) << "bundled Chromium Web Store failed integrity audit: "
+                 << audit.summary;
     base::DeletePathRecursively(parent);
     return base::FilePath();
   }
