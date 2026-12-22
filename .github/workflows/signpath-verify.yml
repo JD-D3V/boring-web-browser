@@ -332,9 +332,15 @@ jobs:
             foreach ($zipFile in $zips) {
               $destRoot = Join-Path $env:EXTRACT_DIR ($zipFile.BaseName)
               New-Item -ItemType Directory -Path $destRoot -Force | Out-Null
+              $extractedBins = [System.Collections.Generic.HashSet[string]]::new(
+                [System.StringComparer]::OrdinalIgnoreCase
+              )
               $archive = [System.IO.Compression.ZipFile]::OpenRead($zipFile.FullName)
               try {
                 foreach ($entry in $archive.Entries) {
+                  if ($entry.FullName.EndsWith('/') -or $entry.FullName.EndsWith('\')) {
+                    continue
+                  }
                   $segments = @($entry.FullName -split '[\\/]' | Where-Object { $_ })
                   if ($segments.Count -eq 0 -or $segments.Count -gt 2) {
                     continue
@@ -345,12 +351,22 @@ jobs:
                   }
                   $safeDest = Join-Path $destRoot $leaf
                   [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $safeDest, $true)
+                  $null = $extractedBins.Add($leaf)
                   Inspect-Signature -TargetPath $safeDest -DisplayName $leaf -Scope "Portable Zip ($($zipFile.Name))"
                 }
               } finally {
                 $archive.Dispose()
               }
+              if ($extractedBins.Count -eq 0) {
+                $failures.Add("Portable zip $($zipFile.Name) yielded 0 expected browser binaries for signature inspection.")
+              } elseif (-not $extractedBins.Contains('chrome.exe')) {
+                $failures.Add("Portable zip $($zipFile.Name) is missing required chrome.exe for signature inspection.")
+              }
             }
+          }
+
+          if ($sigResults.Count -eq 0) {
+            $failures.Add("No release binaries were inspected for Authenticode signatures.")
           }
 
           $signedCount = @($sigResults | Where-Object { $_.status -eq 'Valid' }).Count
@@ -371,7 +387,9 @@ jobs:
             hashes = $hashResults
             attestations = $attestResults
             signatures = $sigResults
-            signing_summary = if ($badSigCount -gt 0) {
+            signing_summary = if ($sigResults.Count -eq 0) {
+              'NO_BINARIES_INSPECTED'
+            } elseif ($badSigCount -gt 0) {
               'INVALID_SIGNATURES'
             } elseif ($signedCount -gt 0 -and $unsignedCount -eq 0) {
               'SIGNED'

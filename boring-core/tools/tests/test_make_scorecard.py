@@ -914,6 +914,11 @@ class SignPathWorkflowAndDocsContractTest(unittest.TestCase):
         self.assertIn("gh attestation verify", combined)
         self.assertIn("Get-AuthenticodeSignature", combined)
         self.assertIn("GITHUB_STEP_SUMMARY", combined)
+        # Fail-closed binary inspection guards for portable zip and overall signatures
+        self.assertIn("$extractedBins.Count -eq 0", combined)
+        self.assertIn("-not $extractedBins.Contains('chrome.exe')", combined)
+        self.assertIn("$sigResults.Count -eq 0", combined)
+        self.assertIn("NO_BINARIES_INSPECTED", combined)
 
     def test_docs_and_scorecard_tool_have_zero_em_dashes_and_honest_scope(self) -> None:
         arch = (REPO / "docs" / "portfolio" / "ARCHITECTURE.md").read_text(
