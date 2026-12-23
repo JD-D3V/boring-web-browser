@@ -819,14 +819,24 @@ class SubdomainCopiesInTheBrowser(unittest.TestCase):
     """Ledger 18: the warning, the click-through, Forget and the Passport all
     speak about the site, not about the name in front of it."""
 
+    def _candidate_body(self):
+        cc = source(SCAM, "lookalike_navigation_throttle.cc")
+        after = cc.split(
+            "std::optional<LookalikeCandidate> ExtractLookalikeCandidate(", 1
+        )[1]
+        return after.split(") {", 1)[1].split("\n}\n", 1)[0]
+
     def _find_lookalike_body(self):
         cc = source(SCAM, "lookalike_navigation_throttle.cc")
         after = cc.split("std::optional<Lookalike> FindLookalike(", 1)[1]
         return after.split(") {", 1)[1].split("\n}\n", 1)[0]
 
     def test_the_early_outs_come_before_every_rule(self):
-        find = self._find_lookalike_body()
-        first_rule = find.index("GetMatchingDomain(")
+        # Wave 16B runs cheap early-outs in ExtractLookalikeCandidate() before
+        # GetLatestEngagedSites() and FindLookalike()'s GetMatchingDomain().
+        cc = source(SCAM, "lookalike_navigation_throttle.cc")
+        combined = self._candidate_body() + "\n" + self._find_lookalike_body()
+        first_rule = combined.index("GetMatchingDomain(")
         for early in (
             "HostStringIsLocalhost(host)",
             "IsHostnameNonUnique(host)",
@@ -835,7 +845,12 @@ class SubdomainCopiesInTheBrowser(unittest.TestCase):
             "IsDomainAndRegistryATopDomain(",
         ):
             with self.subTest(early=early):
-                self.assertLess(find.index(early), first_rule)
+                self.assertLess(combined.index(early), first_rule)
+        check_fn = cc.split("LookalikeNavigationThrottle::Check() {", 1)[1]
+        self.assertLess(
+            check_fn.index("ExtractLookalikeCandidate(url)"),
+            check_fn.index("GetLatestEngagedSites()"),
+        )
 
     def test_chromiums_embedding_rule_leaves_gateways_alone(self):
         cc = source(SCAM, "lookalike_navigation_throttle.cc")
@@ -877,7 +892,7 @@ class SubdomainCopiesInTheBrowser(unittest.TestCase):
         self.assertEqual(answers, ["site"] * 4)
         # The platform's public name is asked about only, never handed on.
         self.assertEqual(
-            len(re.findall(r"\bpublic_domain\b", find)), 5, "a new use of public_domain"
+            len(re.findall(r"\bpublic_domain\b", find)), 4, "a new use of public_domain"
         )
         # Forget this site and the Passport's own question ask for the same.
         views = os.path.join(CORE, "chromium_src", "chrome", "browser", "ui", "views")

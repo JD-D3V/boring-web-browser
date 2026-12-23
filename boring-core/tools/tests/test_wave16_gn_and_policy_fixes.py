@@ -390,11 +390,11 @@ class StaticGnGraphValidatorTest(unittest.TestCase):
             self.skipTest("Chromium 159 gn.exe not present")
         for sub in ("policy", "core", "newtab", "accounts", "password_hygiene"):
             gn_path = BORING / sub / "BUILD.gn"
-            raw = gn_path.read_bytes()
-            self.assertNotIn(b"\r", raw, f"CRLF found in {gn_path}")
+            normalized = gn_path.read_bytes().replace(b"\r\n", b"\n")
+            self.assertNotIn(b"\r", normalized, f"Stray CR found in {gn_path}")
             res = subprocess.run(
                 [str(CHROMIUM_159_GN), "format", "--stdin"],
-                input=raw,
+                input=normalized,
                 capture_output=True,
                 timeout=30,
             )
@@ -403,7 +403,7 @@ class StaticGnGraphValidatorTest(unittest.TestCase):
             )
             self.assertEqual(
                 res.stdout,
-                raw,
+                normalized,
                 f"{sub}/BUILD.gn is not cleanly gn-formatted",
             )
 

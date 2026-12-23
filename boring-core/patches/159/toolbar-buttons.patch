@@ -46,12 +46,13 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "browser_app_menu_button.h",
      "chrome_labs/chrome_labs_bubble_view.h",
      "chrome_labs/chrome_labs_coordinator.h",
-@@ -168,10 +170,14 @@ source_set("toolbar_button") {
+@@ -168,10 +170,15 @@ source_set("toolbar_button") {
  
  source_set("impl") {
    sources = [
 +    "../boring/boring_memory_saver_bridge.cc",
 +    "../boring/boring_popup.h",
++    "../boring/boring_gpu_diagnostics_bridge.cc",
      "ai_overlay_toolbar_button.cc",
      "app_menu.cc",
      "avatar_toolbar_button_interface.cc",
@@ -61,7 +62,7 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "browser_app_menu_button.cc",
      "chrome_labs/chrome_labs_bubble_view.cc",
      "chrome_labs/chrome_labs_coordinator.cc",
-@@ -248,6 +254,7 @@ source_set("impl") {
+@@ -248,6 +255,7 @@ source_set("impl") {
      "//chrome/browser:primitives",
      "//chrome/browser:resources",
      "//chrome/browser/bookmarks",
@@ -69,7 +70,7 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "//chrome/browser/extensions",
      "//chrome/browser/external_protocol",
      "//chrome/browser/favicon",
-@@ -346,12 +353,20 @@ source_set("impl") {
+@@ -346,12 +354,22 @@ source_set("impl") {
      "//chrome/common:chrome_features",
      "//chrome/common:constants",
      "//components/autofill/core/common:features",
@@ -87,20 +88,11 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "//components/performance_manager",
      "//components/safe_browsing/core/common",
 +    "//components/tabs:public",
++    "//gpu/config",
++    "//ui/gl:buildflags",
      "//components/send_tab_to_self",
      "//components/sessions",
      "//components/signin/public/base:signin_buildflags",
-@@ -402,5 +417,10 @@ source_set("impl") {
-   if (is_win || is_mac || is_linux || is_chromeos) {
-     deps += [ "//chrome/browser/ui/ai_overlay_dialog" ]
-   }
-+  sources += [ "../boring/boring_gpu_diagnostics_bridge.cc" ]
-+  deps += [
-+    "//gpu/config",
-+    "//ui/gl:buildflags",
-+  ]
-   deps += [ "//chrome/browser/ui/views/extensions:extensions_toolbar_desktop" ]
- }
 diff --git a/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc b/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc
 --- a/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc
 +++ b/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc

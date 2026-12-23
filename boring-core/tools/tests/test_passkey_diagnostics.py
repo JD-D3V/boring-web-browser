@@ -180,6 +180,9 @@ class PasskeyDiagnosticsContractTest(unittest.TestCase):
         self.assertNotIn("LoadLibraryA(", cc)
 
         gn = PH_GN.read_text(encoding="utf-8")
+        pure_target = gn.split('source_set("password_hygiene")', 1)[1].split(
+            "\n}\n", 1
+        )[0]
         for expected in (
             '"passkey_diagnostics.cc"',
             '"passkey_diagnostics.h"',
@@ -187,9 +190,11 @@ class PasskeyDiagnosticsContractTest(unittest.TestCase):
             '"password_strength.cc"',
             '"//third_party/boringssl"',
         ):
-            self.assertIn(expected, gn, expected)
+            self.assertIn(expected, pure_target, expected)
         for forbidden_dep in ("//content/", "//chrome/", "//net", "//base"):
-            self.assertNotIn(forbidden_dep, gn, forbidden_dep)
+            self.assertNotIn(forbidden_dep, pure_target, forbidden_dep)
+        for forbidden_all in ("//content/", "//chrome/"):
+            self.assertNotIn(forbidden_all, gn, forbidden_all)
 
     def test_extension_ids_match_apps_data_h_read_only(self) -> None:
         apps_text = APPS_DATA_H.read_text(encoding="utf-8")

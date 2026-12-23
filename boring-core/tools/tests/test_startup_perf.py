@@ -122,8 +122,19 @@ class AdblockWarmStartupInvariants(unittest.TestCase):
         )
 
     def test_adblock_lookup_checks_engines_before_blocking_on_dll_load(self) -> None:
+        check_body = self.service_cc.split("AdblockService::Check(", 1)[1].split(
+            "\n}\n", 1
+        )[0]
+        # Single-engine fast path checks main_engine before touching GetBoringLibrary().
+        first_lib = check_body.index("const BoringLibrary* lib = GetBoringLibrary();")
+        self.assertLess(check_body.index("if (!main_engine)"), first_lib)
+        # Multi-engine fallback checks EnginesFor(lists) before GetBoringLibrary().
+        multi_part = check_body[first_lib + 1 :]
+        self.assertLess(
+            multi_part.index("EnginesFor(lists)"),
+            multi_part.index("const BoringLibrary* lib = GetBoringLibrary();"),
+        )
         for fn in (
-            "AdblockService::Check(",
             "AdblockService::GetCosmeticResources(",
             "AdblockService::GetHiddenClassIdSelectors(",
         ):
@@ -159,8 +170,11 @@ class AdblockWarmStartupInvariants(unittest.TestCase):
         self.assertIn("lists->SetCustomEngine(key, nullptr);", build)
 
     def test_profile_lists_and_blocking_off_sites_cache_unchanged_prefs(self) -> None:
-        self.assertIn("last_cookie_notices", self.service_cc)
-        self.assertIn("last_regional", self.service_cc)
+        # Wave 16B upgraded ProfileListsHolder from polling comparisons to a
+        # PrefChangeRegistrar-backed ui_snapshot + prefs_dirty cache.
+        self.assertIn("PrefChangeRegistrar pref_registrar;", self.service_cc)
+        self.assertIn("EnabledLists ui_snapshot;", self.service_cc)
+        self.assertIn("bool prefs_dirty = true;", self.service_cc)
         self.assertIn("last_sites", self.off_sites_cc)
         self.assertIn(
             "if (list.empty() || !prefs->GetBoolean(prefs::kListUpdates))",

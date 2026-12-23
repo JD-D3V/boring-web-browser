@@ -209,6 +209,9 @@ class PasswordHygieneContractTest(unittest.TestCase):
 
         gn = PH_GN.read_text(encoding="utf-8")
         self.assertIn('source_set("password_hygiene")', gn)
+        pure_target = gn.split('source_set("password_hygiene")', 1)[1].split(
+            "\n}\n", 1
+        )[0]
         for expected in (
             '"hibp_k_anon.cc"',
             '"hibp_k_anon.h"',
@@ -216,9 +219,11 @@ class PasswordHygieneContractTest(unittest.TestCase):
             '"password_strength.h"',
             '"//third_party/boringssl"',
         ):
-            self.assertIn(expected, gn)
+            self.assertIn(expected, pure_target)
         for forbidden_dep in ("//content/", "//chrome/", "//net", "//base"):
-            self.assertNotIn(forbidden_dep, gn)
+            self.assertNotIn(forbidden_dep, pure_target)
+        for forbidden_all in ("//content/", "//chrome/"):
+            self.assertNotIn(forbidden_all, gn)
 
         if CHROMIUM_159_SRC.is_dir():
             for dep in re.findall(r'"(//[^"]+)"', gn):

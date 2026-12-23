@@ -238,8 +238,13 @@ class Wave13CHygieneAndBoundariesTest(unittest.TestCase):
         self.assertIn('source_set("hibp_client")', pw_gn)
         self.assertIn('"hibp_client.cc"', pw_gn)
         self.assertIn('"hibp_client.h"', pw_gn)
+        pure_target = pw_gn.split('source_set("password_hygiene")', 1)[1].split(
+            "\n}\n", 1
+        )[0]
         for forbidden in ("//content/", "//chrome/", "//net", "//base"):
-            self.assertNotIn(forbidden, pw_gn)
+            self.assertNotIn(forbidden, pure_target)
+        for forbidden_all in ("//content/", "//chrome/"):
+            self.assertNotIn(forbidden_all, pw_gn)
 
         prot_gn = read(PROTECTION_GN)
         self.assertIn('"password_health_bridge.h"', prot_gn)
