@@ -205,7 +205,8 @@ folder_copy::ProfileBackupManifest BuildProfileBackupManifestOnUi(
     const PrefService* prefs);
 
 // Worker-thread helpers for portable encrypted .bbackup archives (strictly
-// refused in OTR for export/restore; cleanses temporary passphrases on exit).
+// refused in OTR for export, preview, and restore; cleanses temporary
+// passphrases on exit).
 base::DictValue ExportProfileBackupOnWorker(
     const base::FilePath& profile_path,
     bool is_off_the_record,
@@ -213,11 +214,24 @@ base::DictValue ExportProfileBackupOnWorker(
     sync::ScopedSyncSecret passphrase);
 base::DictValue PreviewProfileBackupOnWorker(
     const base::FilePath& profile_path,
+    bool is_off_the_record,
     sync::ScopedSyncSecret passphrase);
 base::DictValue RestoreProfileBackupOnWorker(
     const base::FilePath& profile_path,
     bool is_off_the_record,
     sync::ScopedSyncSecret passphrase);
+
+// Live Site Permissions & Privacy Audit helpers backed by
+// components/boring/permissions/permissions_bridge.h (OTR read-only;
+// policy-managed grants are strictly preserved and never revoked).
+base::DictValue BuildPermissionsAuditDict(content::BrowserContext* context);
+base::DictValue RevokeSitePermissionToDict(content::BrowserContext* context,
+                                           std::string_view primary_pattern,
+                                           std::string_view secondary_pattern,
+                                           std::string_view type_id);
+base::DictValue BulkRevokePermissionsToDict(content::BrowserContext* context,
+                                            std::string_view mode,
+                                            std::string_view site_filter);
 
 // Non-secret UI state for opt-in Self-Host Sync Auto-Scheduler (default OFF)
 // and zero-network offline BORING-PAIR-V1 pairing QR bundle generator.
@@ -289,6 +303,10 @@ base::DictValue BuildPairingQrDict(content::BrowserContext* context,
 //   boringSafetyLogGetState() -> SafetyLogDict
 //   boringSafetyLogClear() -> {ok, status, error, state}
 //   boringSafetyLogExport(format) -> {ok, format, filename, mimeType, content, entryCount, error}
+//
+//   boringGetPermissionsAudit() -> PermissionsAuditDict
+//   boringRevokeSitePermission(primaryPattern, secondaryPattern, typeId) -> {ok, refusedOffTheRecord, revokedCount, skippedPolicyManaged, error, state}
+//   boringBulkRevokePermissions(mode, siteFilter) -> {ok, refusedOffTheRecord, mode, revokedCount, skippedPolicyManaged, error, state}
 class SiteRulesHandler : public content::WebUIMessageHandler {
  public:
   SiteRulesHandler();
@@ -361,6 +379,10 @@ class SiteRulesHandler : public content::WebUIMessageHandler {
   void HandleSelfHostSyncConfigureAutoSync(const base::ListValue& args);
   void HandleSelfHostSyncResumeAutoSync(const base::ListValue& args);
   void HandleSelfHostSyncBuildPairingQr(const base::ListValue& args);
+
+  void HandleGetPermissionsAudit(const base::ListValue& args);
+  void HandleRevokeSitePermission(const base::ListValue& args);
+  void HandleBulkRevokePermissions(const base::ListValue& args);
 
   PrefService* GetPrefs();
   folder_copy::FolderSyncService* GetFolderSync();

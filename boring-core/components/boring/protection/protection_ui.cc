@@ -44,6 +44,8 @@
 #include "components/boring/lists/scriptlet_updater.h"
 #include "components/boring/performance/gpu_diagnostics.h"
 #include "components/boring/performance/never_sleep_sites.h"
+#include "components/boring/permissions/permissions_audit.h"
+#include "components/boring/permissions/permissions_bridge.h"
 #include "components/boring/privacy/doh_providers.h"
 #include "components/boring/privacy/ephemeral_policy.h"
 #include "components/boring/privacy/privacy_state.h"
@@ -479,6 +481,38 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                             border: 1px solid var(--field);
                             background: var(--paper); color: var(--ink);
                             font: 12px/1.5 Consolas, "Cascadia Mono", monospace; }
+  .perm-audit-filters { display: flex; flex-wrap: wrap; gap: 8px;
+                        margin-top: 10px; }
+  .perm-filter-btn { min-height: 30px; padding: 4px 12px; border-radius: 999px;
+                     border: 1px solid var(--line); background: var(--paper);
+                     color: var(--ink); font-size: 12px; font-weight: 500;
+                     cursor: pointer; font-family: inherit; }
+  .perm-filter-btn[aria-pressed="true"] { background: var(--accent);
+                                          border-color: var(--accent);
+                                          color: var(--on-accent); }
+  .perm-site-list { list-style: none; margin: 12px 0 0; padding: 0; }
+  .perm-site-item { padding: 10px 0; border-top: 1px solid var(--line); }
+  .perm-site-item:first-child { border-top: none; }
+  .perm-site-head { display: flex; flex-wrap: wrap; align-items: center;
+                    justify-content: space-between; gap: 8px; }
+  .perm-site-origin { font: 13px/1.4 Consolas, "Cascadia Mono", monospace;
+                      font-weight: 600; color: var(--ink);
+                      overflow-wrap: anywhere; }
+  .perm-grant-list { list-style: none; margin: 8px 0 0; padding: 0; }
+  .perm-grant-row { display: flex; flex-wrap: wrap; align-items: center;
+                    justify-content: space-between; gap: 8px; padding: 5px 0;
+                    font-size: 12px; }
+  .perm-grant-meta { display: flex; flex-wrap: wrap; align-items: center;
+                     gap: 6px; min-width: 0; flex: 1; }
+  .perm-badge { font-size: 11px; font-weight: 600; padding: 2px 8px;
+                border-radius: 999px; border: 1px solid var(--line);
+                background: var(--paper); color: var(--ink); }
+  .perm-badge-high { color: var(--warning); border-color: var(--warning);
+                     background: var(--glass-warning-soft); }
+  .perm-badge-medium { color: var(--accent); border-color: var(--accent); }
+  .perm-badge-low { color: var(--muted); }
+  .perm-badge-stale { color: var(--warning); border-color: var(--warning); }
+  .perm-badge-policy { color: var(--muted); background: var(--soft); }
   @media (max-width: 540px) {
     .comfort-presets { grid-template-columns: 1fr; }
   }
@@ -830,6 +864,13 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
       <p>Removes paid results from Google and Bing searches.</p></span>
     <input class="switch" type="checkbox" id="hide-ads">
   </label>
+
+  <h2 class="section" id="permissions-audit-title">Site permissions and privacy audit</h2>
+  <p class="muted">Review camera, microphone, location, notifications,
+  clipboard, USB, Bluetooth, serial, HID, MIDI, autoplay, pop-up, JavaScript,
+  and local network access granted to websites.</p>
+  <div id="permissions-audit-box" role="region"
+      aria-labelledby="permissions-audit-title"></div>
 
   <h2 class="section" data-i18n="protection.connections_heading" id="connections-title">What the browser connects to</h2>
   <p class="muted" data-i18n="protection.connections_subtitle">Everything this browser reaches on its own. Turn off
@@ -1609,9 +1650,9 @@ function showOwnConnections(rows) {
 
 // The filter lists a person added by address, each with its host, when it
 // was last downloaded, and Remove. Rebuilt only when a row changes.
-function showUserLists(lists) {
+function showUserLists(lists, isOtr) {
   var box = el('user-list-rows');
-  var key = JSON.stringify(lists);
+  var key = JSON.stringify({lists: lists, otr: !!isOtr});
   if (box.dataset.key === key) { return; }
   var focused = document.activeElement;
   var focusUrl = focused && box.contains(focused) ? focused.dataset.url : '';
@@ -1637,8 +1678,10 @@ function showUserLists(lists) {
     remove.className = 'text-button app-remove';
     remove.textContent = 'Remove';
     remove.dataset.url = list.url;
+    remove.disabled = !!isOtr;
     remove.setAttribute('aria-label', 'Remove the list from ' + list.host);
     remove.addEventListener('click', function() {
+      if (isOtr) { return; }
       chrome.send('removeUserList', [list.url]);
       say('List removed.');
     });
@@ -2533,9 +2576,17 @@ function showRegional(lists, chosen) {
   });
 }
 
-function showLevel(level) {
-  el('level-standard').checked = level !== 1;
-  el('level-aggressive').checked = level === 1;
+function showLevel(level, managed) {
+  var std = el('level-standard');
+  var agg = el('level-aggressive');
+  var choice = el('level-choice');
+  if (std) { std.checked = level !== 1; }
+  if (agg) { agg.checked = level === 1; }
+  if (typeof managed === 'boolean') {
+    if (std) { std.disabled = managed; }
+    if (agg) { agg.disabled = managed; }
+    if (choice) { choice.disabled = managed; }
+  }
 }
 
 // The box is filled from the profile once, and again after a save, so
@@ -3683,7 +3734,28 @@ function populateDohProviderSelect(select, presets) {
   select.append(customOpt);
 }
 
+var dohSyncPending = false;
+
+function dohRestoreProviderName(pc, resolvedId) {
+  if (resolvedId === 'quad9' || (pc && pc.dohIsQuad9)) {
+    return 'Quad9';
+  }
+  if (resolvedId === 'cloudflare') {
+    return 'Cloudflare';
+  }
+  if (resolvedId === 'mullvad') {
+    return 'Mullvad';
+  }
+  if (resolvedId === 'custom') {
+    return 'Custom';
+  }
+  return '';
+}
+
 function showDohProviderStatus(text, ok) {
+  if (!ok) {
+    dohSyncPending = false;
+  }
   var status = el('doh-provider-status');
   if (!status) { return; }
   status.className = ok ? 'privacy-meta' : 'privacy-error';
@@ -3756,11 +3828,13 @@ function buildDohEch(box) {
         return;
       }
       showDohProviderStatus('', true);
+      dohSyncPending = true;
       chrome.send('setDohProvider', ['custom', raw]);
       say('Updating custom Secure DNS provider.');
       return;
     }
     showDohProviderStatus('', true);
+    dohSyncPending = true;
     chrome.send('setDohProvider', [chosen, '']);
     say('Updating Secure DNS provider.');
   };
@@ -3796,6 +3870,7 @@ function buildDohEch(box) {
   resetBtn.addEventListener('click', function() {
     if (resetBtn.disabled) { return; }
     showDohProviderStatus('', true);
+    dohSyncPending = true;
     chrome.send('resetDohProvider', []);
     say('Resetting Secure DNS to default.');
   });
@@ -3831,9 +3906,12 @@ function buildDohEch(box) {
   toggleDns.className = 'secondary';
   toggleDns.addEventListener('click', function() {
     var nextOn = toggleDns.dataset.nextOn === 'true';
+    var providerName = toggleDns.dataset.providerName || '';
     chrome.send('setConnection', ['secure_dns', nextOn]);
-    say(nextOn ? 'Restoring Quad9 Secure DNS.' :
-                 'Secure DNS paused for Wi-Fi sign-in.');
+    say(nextOn ?
+        (providerName ? ('Restoring ' + providerName + ' Secure DNS.') :
+                        'Restoring Secure DNS.') :
+        'Secure DNS paused for Wi-Fi sign-in.');
   });
   var settingsLink = appLink('chrome://settings/security',
                              'Change DNS in Settings');
@@ -3911,13 +3989,19 @@ function showDohEch(pc) {
     var isOtr = !!pc.dohIsOffTheRecord;
     var canChange = !!pc.dohCanChange && !managed && !isOtr;
 
-    if (document.activeElement !== select &&
-        document.activeElement !== customInput) {
+    if (dohSyncPending ||
+        (document.activeElement !== select &&
+         document.activeElement !== customInput)) {
+      dohSyncPending = false;
       select.value = resolvedId;
       if (customRow) { customRow.hidden = resolvedId !== 'custom'; }
-      if (customInput && resolvedId === 'custom' &&
-          typeof pc.dohTemplate === 'string') {
-        customInput.value = pc.dohTemplate;
+      if (customInput) {
+        if (resolvedId === 'custom' && typeof pc.dohTemplate === 'string') {
+          customInput.value = pc.dohTemplate;
+        } else if (document.activeElement === customInput &&
+                   typeof customInput.blur === 'function') {
+          customInput.blur();
+        }
       }
     }
     select.disabled = !canChange;
@@ -3946,11 +4030,14 @@ function showDohEch(pc) {
   el('doh-captive-show-wrap').hidden = showTip;
 
   var toggleBtn = el('doh-captive-toggle-dns');
+  var restoreProvider = dohRestoreProviderName(pc, resolvedId);
   toggleBtn.hidden = !pc.dohCanChange;
   toggleBtn.disabled = !pc.dohCanChange;
   toggleBtn.dataset.nextOn = dohOff ? 'true' : 'false';
+  toggleBtn.dataset.providerName = restoreProvider;
   toggleBtn.textContent = dohOff ?
-      'Restore Quad9 Secure DNS' :
+      (restoreProvider ? ('Restore ' + restoreProvider + ' Secure DNS') :
+                         'Restore Secure DNS') :
       'Pause Secure DNS for Wi-Fi sign-in';
 }
 
@@ -4088,18 +4175,25 @@ function showPrivacyControls(pc) {
         emptyMsg: 'Enter a valid site name, such as example.com.',
       });
     }
-    var fpManaged = !!pc.fingerprintManaged || pc.fingerprintCanChange === false;
+    var fpManaged = !!pc.fingerprintManaged;
+    var fpOtr = !!pc.isOffTheRecord;
+    var fpReadOnly = fpManaged || fpOtr || pc.fingerprintCanChange === false;
     var fpInput = el('fp-allowlist-input');
     var fpAdd = el('fp-allowlist-add');
-    if (fpInput) { fpInput.disabled = fpManaged; }
-    if (fpAdd) { fpAdd.disabled = fpManaged; }
+    if (fpInput) { fpInput.disabled = fpReadOnly; }
+    if (fpAdd) { fpAdd.disabled = fpReadOnly; }
     var fpStatus = el('fp-allowlist-status');
     if (fpStatus) {
       if (fpManaged) {
         fpStatus.textContent =
             'Fingerprint protection is managed by your organization.';
+      } else if (fpOtr) {
+        fpStatus.textContent =
+            'Site exceptions cannot be changed in a private window.';
       } else if (fpStatus.textContent ===
-                 'Fingerprint protection is managed by your organization.') {
+                 'Fingerprint protection is managed by your organization.' ||
+                 fpStatus.textContent ===
+                 'Site exceptions cannot be changed in a private window.') {
         fpStatus.textContent = '';
       }
     }
@@ -4107,7 +4201,7 @@ function showPrivacyControls(pc) {
         'fp-allowlist', pc.fingerprintAllowlist || [],
         'removeFingerprintAllowlist',
         function(host) { return 'Fingerprint protection restored for ' + host + '.'; },
-        fpManaged);
+        fpReadOnly);
   }
 
   var lnaBox = el('lna-allowlist-box');
@@ -4125,10 +4219,26 @@ function showPrivacyControls(pc) {
         emptyMsg: 'Enter a valid hostname or local IP, such as 192.168.1.1 or nas.local.',
       });
     }
+    var lnaReadOnly = !!pc.isOffTheRecord || pc.lnaCanChange === false;
+    var lnaInput = el('lna-allowlist-input');
+    var lnaAdd = el('lna-allowlist-add');
+    if (lnaInput) { lnaInput.disabled = lnaReadOnly; }
+    if (lnaAdd) { lnaAdd.disabled = lnaReadOnly; }
+    var lnaStatus = el('lna-allowlist-status');
+    if (lnaStatus) {
+      if (lnaReadOnly) {
+        lnaStatus.textContent =
+            'Site exceptions cannot be changed in a private window.';
+      } else if (lnaStatus.textContent ===
+                 'Site exceptions cannot be changed in a private window.') {
+        lnaStatus.textContent = '';
+      }
+    }
     renderAllowlistEntries(
         'lna-allowlist', pc.lnaAllowlist || [],
         'removeLnaAllowlist',
-        function(host) { return 'Removed local network exception for ' + host + '.'; });
+        function(host) { return 'Removed local network exception for ' + host + '.'; },
+        lnaReadOnly);
   }
 }
 
@@ -4137,7 +4247,7 @@ function showScriptletStatus(st) {
   var toggle = el('scriptlet-updates');
   if (toggle) {
     toggle.checked = !!st.enabled;
-    toggle.disabled = !st.available;
+    toggle.disabled = !st.available || !!st.managed || !!st.isOffTheRecord;
   }
   var badge = el('scriptlet-state');
   var desc = el('scriptlet-desc');
@@ -4187,9 +4297,13 @@ function showEphemeralKeepSiteStatus(text, clearInput) {
 
 function showEphemeralStorage(ep) {
   if (!ep) { return; }
+  var epOtr = !!ep.isOffTheRecord;
+  var epManaged = !!ep.globalManaged;
+  var keepLocked = epOtr || epManaged || !!ep.keepSitesManaged;
   var toggle = el('ephemeral-global');
   if (toggle) {
     toggle.checked = !!ep.globalEnabled;
+    toggle.disabled = epOtr || epManaged;
   }
 
   var forgetBox = el('ephemeral-sites-box');
@@ -4207,10 +4321,25 @@ function showEphemeralStorage(ep) {
         emptyMsg: 'Enter a public website domain, such as example.com.',
       });
     }
+    var forgetInput = el('ephemeral-sites-input');
+    var forgetAdd = el('ephemeral-sites-add');
+    if (forgetInput) { forgetInput.disabled = epOtr; }
+    if (forgetAdd) { forgetAdd.disabled = epOtr; }
+    var forgetStatus = el('ephemeral-sites-status');
+    if (forgetStatus) {
+      if (epOtr) {
+        forgetStatus.textContent =
+            'Site storage rules cannot be changed in a private window.';
+      } else if (forgetStatus.textContent ===
+                 'Site storage rules cannot be changed in a private window.') {
+        forgetStatus.textContent = '';
+      }
+    }
     renderAllowlistEntries(
         'ephemeral-sites', ep.ephemeralSites || [],
         'removeEphemeralSite',
-        function(host) { return 'Stopped forgetting ' + host + ' on close.'; });
+        function(host) { return 'Stopped forgetting ' + host + ' on close.'; },
+        epOtr);
   }
 
   var keepBox = el('ephemeral-keep-sites-box');
@@ -4227,10 +4356,30 @@ function showEphemeralStorage(ep) {
         emptyMsg: 'Enter a public website domain, such as example.com.',
       });
     }
+    var keepInput = el('ephemeral-keep-sites-input');
+    var keepAdd = el('ephemeral-keep-sites-add');
+    if (keepInput) { keepInput.disabled = keepLocked; }
+    if (keepAdd) { keepAdd.disabled = keepLocked; }
+    var keepStatus = el('ephemeral-keep-sites-status');
+    if (keepStatus) {
+      if (epManaged) {
+        keepStatus.textContent =
+            'Forget sites when closed is managed by your organization policy.';
+      } else if (epOtr) {
+        keepStatus.textContent =
+            'Site storage rules cannot be changed in a private window.';
+      } else if (keepStatus.textContent ===
+                 'Forget sites when closed is managed by your organization policy.' ||
+                 keepStatus.textContent ===
+                 'Site storage rules cannot be changed in a private window.') {
+        keepStatus.textContent = '';
+      }
+    }
     renderAllowlistEntries(
         'ephemeral-keep-sites', ep.keepSites || [],
         'removeEphemeralKeepSite',
-        function(host) { return 'Removed ' + host + ' from Keep signed in.'; });
+        function(host) { return 'Removed ' + host + ' from Keep signed in.'; },
+        keepLocked);
   }
 }
 
@@ -4778,6 +4927,336 @@ function renderQrModulesSvg(container, size, bits) {
   container.appendChild(svg);
 }
 
+var lastPermissionsAuditState = null;
+var permissionsAuditFilter = 'all';
+
+function buildPermissionsAudit(box) {
+  var card = document.createElement('div');
+  card.id = 'permissions-audit-card';
+  card.className = 'privacy-card';
+
+  var head = document.createElement('div');
+  head.className = 'privacy-card-head';
+  var title = document.createElement('strong');
+  title.textContent = 'Granted site permissions';
+  var badge = document.createElement('span');
+  badge.id = 'permissions-audit-badge';
+  badge.className = 'state-value loading';
+  badge.textContent = '0 grants';
+  head.append(title, badge);
+
+  var summary = document.createElement('p');
+  summary.id = 'permissions-audit-summary';
+  summary.className = 'privacy-meta';
+
+  var otrNote = document.createElement('p');
+  otrNote.id = 'permissions-audit-otr-note';
+  otrNote.className = 'health-note';
+  otrNote.hidden = true;
+
+  var filters = document.createElement('div');
+  filters.className = 'perm-audit-filters';
+  var filterSpecs = [
+    ['all', 'permissions-filter-all', 'All grants'],
+    ['high', 'permissions-filter-high', 'High risk'],
+    ['stale', 'permissions-filter-stale', 'Stale (>60d)'],
+  ];
+  filterSpecs.forEach(function(spec) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = spec[1];
+    btn.className = 'perm-filter-btn';
+    btn.dataset.filter = spec[0];
+    btn.setAttribute('aria-pressed', spec[0] === 'all' ? 'true' : 'false');
+    btn.textContent = spec[2];
+    btn.addEventListener('click', function() {
+      permissionsAuditFilter = spec[0];
+      if (lastPermissionsAuditState) {
+        renderPermissionsAudit(lastPermissionsAuditState);
+      }
+    });
+    filters.append(btn);
+  });
+
+  var actions = document.createElement('div');
+  actions.className = 'actions';
+
+  var revokeStaleBtn = document.createElement('button');
+  revokeStaleBtn.type = 'button';
+  revokeStaleBtn.id = 'permissions-revoke-stale';
+  revokeStaleBtn.className = 'secondary';
+  revokeStaleBtn.textContent = 'Revoke all stale (>60d)';
+  revokeStaleBtn.addEventListener('click', function() {
+    if (revokeStaleBtn.disabled) { return; }
+    chrome.send('boringBulkRevokePermissions', ['stale', '']);
+    say('Revoking stale site permissions.');
+  });
+
+  var revokeHighBtn = document.createElement('button');
+  revokeHighBtn.type = 'button';
+  revokeHighBtn.id = 'permissions-revoke-high';
+  revokeHighBtn.className = 'secondary';
+  revokeHighBtn.textContent = 'Revoke all high-risk';
+  revokeHighBtn.addEventListener('click', function() {
+    if (revokeHighBtn.disabled) { return; }
+    chrome.send('boringBulkRevokePermissions', ['high_risk', '']);
+    say('Revoking high-risk site permissions.');
+  });
+
+  var refreshBtn = document.createElement('button');
+  refreshBtn.type = 'button';
+  refreshBtn.id = 'permissions-refresh';
+  refreshBtn.className = 'secondary';
+  refreshBtn.textContent = 'Refresh';
+  refreshBtn.addEventListener('click', function() {
+    chrome.send('boringGetPermissionsAudit', []);
+  });
+  actions.append(revokeStaleBtn, revokeHighBtn, refreshBtn);
+
+  var status = document.createElement('p');
+  status.id = 'permissions-audit-status';
+  status.className = 'shortcut-status';
+  status.setAttribute('role', 'status');
+
+  var emptyNote = document.createElement('p');
+  emptyNote.id = 'permissions-audit-empty';
+  emptyNote.className = 'privacy-meta';
+  emptyNote.hidden = true;
+
+  var list = document.createElement('ul');
+  list.id = 'permissions-audit-list';
+  list.className = 'perm-site-list';
+  list.setAttribute('aria-label', 'Websites with granted permissions');
+
+  card.append(head, summary, otrNote, filters, actions, status, emptyNote, list);
+  box.append(card);
+}
+
+function renderPermissionsAudit(st) {
+  var box = el('permissions-audit-box');
+  if (!box || !st) { return; }
+  if (!box.firstChild) { buildPermissionsAudit(box); }
+
+  var isOtr = !!st.isOffTheRecord;
+  var totalGrants = Number(st.totalGrants) || 0;
+  var totalSites = Number(st.totalSites) || 0;
+  var highCount = Number(st.highRiskCount) || 0;
+  var staleCount = Number(st.staleCount) || 0;
+  var revocableStale = Number(st.revocableStaleCount) || 0;
+  var revocableHigh = Number(st.revocableHighRiskCount) || 0;
+  var policyCount = Number(st.policyManagedCount) || 0;
+  var thresholdDays = Number(st.staleThresholdDays) || 60;
+
+  var badge = el('permissions-audit-badge');
+  if (badge) {
+    badge.className = 'state-value' +
+        (totalGrants === 0 ? ' loading' :
+         (highCount > 0 || staleCount > 0) ? ' warn' : '');
+    badge.textContent = totalGrants === 0 ? 'None' :
+        (totalGrants === 1 ? '1 grant' : totalGrants + ' grants');
+  }
+
+  var summary = el('permissions-audit-summary');
+  if (summary) {
+    if (totalGrants === 0) {
+      summary.textContent =
+          'No websites currently hold persistent camera, microphone, ' +
+          'location, notification, clipboard, hardware, or local network grants.';
+    } else {
+      var parts = [
+        totalSites === 1 ? '1 site' : totalSites + ' sites',
+        highCount + ' high-risk',
+        staleCount + ' stale (>' + thresholdDays + 'd)',
+      ];
+      if (policyCount > 0) {
+        parts.push(policyCount + ' managed by policy');
+      }
+      summary.textContent = parts.join(' | ');
+    }
+  }
+
+  var otrNote = el('permissions-audit-otr-note');
+  if (otrNote) {
+    otrNote.hidden = !isOtr;
+    otrNote.textContent = isOtr ?
+        'Site permissions are read-only in private windows. Open a normal ' +
+        'window to revoke site permissions.' : '';
+  }
+
+  ['all', 'high', 'stale'].forEach(function(mode) {
+    var btn = el('permissions-filter-' + mode);
+    if (btn) {
+      btn.setAttribute('aria-pressed',
+                       permissionsAuditFilter === mode ? 'true' : 'false');
+    }
+  });
+
+  var revokeStaleBtn = el('permissions-revoke-stale');
+  if (revokeStaleBtn) {
+    revokeStaleBtn.disabled = isOtr || revocableStale === 0;
+    revokeStaleBtn.textContent = revocableStale > 0 ?
+        'Revoke all stale (>' + thresholdDays + 'd) (' + revocableStale + ')' :
+        'Revoke all stale (>' + thresholdDays + 'd)';
+  }
+
+  var revokeHighBtn = el('permissions-revoke-high');
+  if (revokeHighBtn) {
+    revokeHighBtn.disabled = isOtr || revocableHigh === 0;
+    revokeHighBtn.textContent = revocableHigh > 0 ?
+        'Revoke all high-risk (' + revocableHigh + ')' :
+        'Revoke all high-risk';
+  }
+
+  var list = el('permissions-audit-list');
+  var emptyNote = el('permissions-audit-empty');
+  if (!list) { return; }
+  list.textContent = '';
+
+  var sites = Array.isArray(st.sites) ? st.sites : [];
+  var shownSites = 0;
+  sites.forEach(function(site) {
+    var grants = Array.isArray(site.grants) ? site.grants : [];
+    var filteredGrants = grants.filter(function(g) {
+      if (permissionsAuditFilter === 'high') { return g.riskTier === 'high'; }
+      if (permissionsAuditFilter === 'stale') { return !!g.isStale; }
+      return true;
+    });
+    if (filteredGrants.length === 0) { return; }
+    shownSites++;
+
+    var li = document.createElement('li');
+    li.className = 'perm-site-item';
+
+    var siteHead = document.createElement('div');
+    siteHead.className = 'perm-site-head';
+
+    var originSpan = document.createElement('span');
+    originSpan.className = 'perm-site-origin';
+    originSpan.textContent = site.displayOrigin || site.primaryPattern || '';
+
+    var siteRevokeBtn = document.createElement('button');
+    siteRevokeBtn.type = 'button';
+    siteRevokeBtn.className = 'secondary';
+    siteRevokeBtn.textContent = 'Revoke site';
+    siteRevokeBtn.disabled = isOtr || !(Number(site.revocableCount) > 0);
+    siteRevokeBtn.setAttribute(
+        'aria-label', 'Revoke all revocable permissions for ' +
+        (site.displayOrigin || site.primaryPattern || 'site'));
+    siteRevokeBtn.addEventListener('click', function() {
+      if (siteRevokeBtn.disabled) { return; }
+      chrome.send('boringBulkRevokePermissions',
+                  ['single_site', site.primaryPattern || site.displayOrigin || '']);
+      say('Revoking site permissions.');
+    });
+    siteHead.append(originSpan, siteRevokeBtn);
+
+    var grantList = document.createElement('ul');
+    grantList.className = 'perm-grant-list';
+    filteredGrants.forEach(function(grant) {
+      var row = document.createElement('li');
+      row.className = 'perm-grant-row';
+
+      var meta = document.createElement('span');
+      meta.className = 'perm-grant-meta';
+
+      var name = document.createElement('strong');
+      name.textContent = grant.typeLabel || grant.typeId || '';
+      meta.append(name);
+
+      var risk = document.createElement('span');
+      var tier = grant.riskTier || 'low';
+      risk.className = 'perm-badge perm-badge-' + tier;
+      risk.textContent = grant.riskLabel || tier;
+      meta.append(risk);
+
+      if (grant.isStale) {
+        var staleBadge = document.createElement('span');
+        staleBadge.className = 'perm-badge perm-badge-stale';
+        var days = Number(grant.daysSinceActivity);
+        staleBadge.textContent = days > 0 ?
+            ('Stale (' + days + 'd)') : ('Stale (>' + thresholdDays + 'd)');
+        meta.append(staleBadge);
+      }
+
+      if (grant.isPolicyManaged) {
+        var polBadge = document.createElement('span');
+        polBadge.className = 'perm-badge perm-badge-policy';
+        polBadge.textContent = 'Managed by policy';
+        meta.append(polBadge);
+      }
+
+      var revokeBtn = document.createElement('button');
+      revokeBtn.type = 'button';
+      revokeBtn.className = 'secondary';
+      revokeBtn.textContent = grant.isPolicyManaged ? 'Policy locked' : 'Revoke';
+      revokeBtn.disabled = isOtr || !!grant.isPolicyManaged || !grant.canRevoke;
+      revokeBtn.setAttribute(
+          'aria-label',
+          'Revoke ' + (grant.typeLabel || grant.typeId || 'permission') +
+          ' for ' + (grant.displayOrigin || grant.primaryPattern || 'site'));
+      revokeBtn.addEventListener('click', function() {
+        if (revokeBtn.disabled) { return; }
+        chrome.send('boringRevokeSitePermission', [
+          grant.primaryPattern || '',
+          grant.secondaryPattern || '*',
+          grant.typeId || '',
+        ]);
+        say('Revoking permission.');
+      });
+
+      row.append(meta, revokeBtn);
+      grantList.append(row);
+    });
+
+    li.append(siteHead, grantList);
+    list.append(li);
+  });
+
+  if (emptyNote) {
+    emptyNote.hidden = shownSites > 0;
+    if (shownSites === 0) {
+      emptyNote.textContent = totalGrants === 0 ?
+          'No active site permission grants found.' :
+          'No permission grants match the current filter.';
+    }
+  }
+}
+
+function showPermissionsAudit(st) {
+  if (!st) { return; }
+  lastPermissionsAuditState = st;
+  renderPermissionsAudit(st);
+}
+
+function showPermissionsRevokeResult(reply) {
+  if (!reply) { return; }
+  if (reply.state) {
+    showPermissionsAudit(reply.state);
+  }
+  var st = el('permissions-audit-status');
+  if (!st) { return; }
+  if (!reply.ok) {
+    st.className = 'shortcut-status warn';
+    st.textContent = reply.error || 'Could not revoke site permissions.';
+    return;
+  }
+  st.className = 'shortcut-status';
+  var revoked = Number(reply.revokedCount) || 0;
+  var skipped = Number(reply.skippedPolicyManaged) || 0;
+  if (revoked === 0 && skipped > 0) {
+    st.textContent = reply.error ||
+        (skipped + ' policy-managed permission' + (skipped === 1 ? '' : 's') +
+         ' left unchanged.');
+  } else if (revoked === 0) {
+    st.textContent = 'No revocable permissions matched.';
+  } else {
+    var suffix = skipped > 0 ?
+        (' (' + skipped + ' policy-managed kept).') : '.';
+    st.textContent = 'Revoked ' + revoked + ' permission' +
+        (revoked === 1 ? '' : 's') + suffix;
+  }
+}
+
 function buildBackupSyncAuto(box) {
   var card = document.createElement('div');
   card.id = 'backup-sync-card';
@@ -4930,6 +5409,7 @@ function showBackupSyncAutoState(st) {
   var resumeBtn = el('self-host-auto-resume');
   var qrBtn = el('pairing-qr-btn');
   var exportBtn = el('backup-export-btn');
+  var previewBtn = el('backup-preview-btn');
   var restoreBtn = el('backup-restore-btn');
   var status = el('self-host-auto-status');
 
@@ -4956,6 +5436,7 @@ function showBackupSyncAutoState(st) {
   }
   if (qrBtn) { qrBtn.disabled = isOtr || managed; }
   if (exportBtn) { exportBtn.disabled = isOtr; }
+  if (previewBtn) { previewBtn.disabled = isOtr; }
   if (restoreBtn) { restoreBtn.disabled = isOtr; }
   if (status) { status.textContent = st.message || ''; }
 }
@@ -5014,18 +5495,35 @@ function load(s) {
   showLists(s.listDays, s.listUpdates, s.listUpdatesAvailable);
   showConnections(s);
   showOwnConnections(s.connections);
-  showUserLists(s.userLists);
+  var isOtr = !!s.isOffTheRecord;
+  showUserLists(s.userLists, isOtr);
+  var addUserListBtn = el('add-user-list');
+  var addUserListInput = el('user-list-address');
+  if (addUserListBtn) { addUserListBtn.disabled = isOtr; }
+  if (addUserListInput) { addUserListInput.disabled = isOtr; }
   showApps(s.apps, s.ai, s.passwords);
   showFolder(s.folder);
   showFolderSync(s.folderSync);
-  el('hide-cookies').checked = s.hideCookies;
+  var hideCookiesToggle = el('hide-cookies');
+  if (hideCookiesToggle) {
+    hideCookiesToggle.checked = s.hideCookies;
+    hideCookiesToggle.disabled = !!s.hideCookiesManaged || isOtr;
+  }
   var fpToggle = el('fingerprint');
   if (fpToggle) {
     fpToggle.checked = s.fingerprint;
-    fpToggle.disabled = !!s.fingerprintManaged;
+    fpToggle.disabled = !!s.fingerprintManaged || isOtr;
   }
-  el('strip-params').checked = s.stripParams;
-  el('skip-redirects').checked = s.skipRedirects;
+  var stripToggle = el('strip-params');
+  if (stripToggle) {
+    stripToggle.checked = s.stripParams;
+    stripToggle.disabled = !!s.stripParamsManaged || isOtr;
+  }
+  var skipToggle = el('skip-redirects');
+  if (skipToggle) {
+    skipToggle.checked = s.skipRedirects;
+    skipToggle.disabled = !!s.skipRedirectsManaged || isOtr;
+  }
   showUpdates(s.update, s.updateAuto, s.version,
       s.updateRecovery, s.portableUpdate);
   if (s.sessionRecovery) {
@@ -5037,11 +5535,13 @@ function load(s) {
   if (s.passkeyHealth) {
     showPasskeyHealth(s.passkeyHealth);
   }
-  showLevel(s.level);
+  showLevel(s.level, !!s.levelManaged || isOtr);
   if (!filtersLoaded) {
     el('my-filters').value = s.customRules;
     filtersLoaded = true;
   }
+  var saveFiltersBtn = el('save-filters');
+  if (saveFiltersBtn) { saveFiltersBtn.disabled = isOtr; }
   showMemory(s.memory);
   showNeverSleep(s.neverSleep);
   if (s.gpuDiagnostics) {
@@ -5071,14 +5571,33 @@ function load(s) {
   if (s.safetyLog) {
     showSafetyLog(s.safetyLog);
   }
+  if (s.permissionsAudit) {
+    showPermissionsAudit(s.permissionsAudit);
+  }
   if (s.backupSyncAuto) {
     showBackupSyncAutoState(s.backupSyncAuto);
   }
 
-  el('stop-takeovers').checked = s.stopTakeovers;
-  el('warn-scam-tricks').checked = s.warnScamTricks;
-  el('no-bypass').checked = s.noBypass;
-  el('hide-ads').checked = s.hideSponsored;
+  var stopToggle = el('stop-takeovers');
+  if (stopToggle) {
+    stopToggle.checked = s.stopTakeovers;
+    stopToggle.disabled = !!s.stopTakeoversManaged || isOtr;
+  }
+  var warnToggle = el('warn-scam-tricks');
+  if (warnToggle) {
+    warnToggle.checked = s.warnScamTricks;
+    warnToggle.disabled = !!s.warnScamTricksManaged || isOtr;
+  }
+  var noBypassToggle = el('no-bypass');
+  if (noBypassToggle) {
+    noBypassToggle.checked = s.noBypass;
+    noBypassToggle.disabled = !!s.noBypassManaged || isOtr;
+  }
+  var hideAdsToggle = el('hide-ads');
+  if (hideAdsToggle) {
+    hideAdsToggle.checked = s.hideSponsored;
+    hideAdsToggle.disabled = isOtr;
+  }
 
   // Keep asking only while something is still starting up.
   var starting = s.scam === 'loading' || s.ads === 'loading' ||
@@ -5268,6 +5787,10 @@ window.showFamilySafeModeResult = showFamilySafeModeResult;
 window.showSafetyLog = showSafetyLog;
 window.showSafetyLogClearResult = showSafetyLogClearResult;
 window.showSafetyLogExport = showSafetyLogExport;
+window.showPermissionsAudit = showPermissionsAudit;
+window.showPermissionsRevokeResult = showPermissionsRevokeResult;
+window.showBackupSyncAutoState = showBackupSyncAutoState;
+window.showProfileBackupResult = showProfileBackupResult;
 window.applyProtectionI18n = applyI18n;
 chrome.send('getProtection');
 )SCRIPT";
@@ -5765,6 +6288,21 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         "generatePairingQr",
         base::BindRepeating(&ProtectionMessageHandler::HandleGeneratePairingQr,
                             base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "boringGetPermissionsAudit",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleGetPermissionsAudit,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "boringRevokeSitePermission",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleRevokeSitePermission,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "boringBulkRevokePermissions",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleBulkRevokePermissions,
+            base::Unretained(this)));
   }
 
   // The list of sites can change from the shield while this page is
@@ -6743,10 +7281,16 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
 
   void SendLevel() {
     PrefService* prefs = GetPrefs();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     if (prefs && IsJavascriptAllowed()) {
+      const bool locked =
+          prefs->IsManagedPreference(prefs::kBoringBlockingLevel) ||
+          !context || context->IsOffTheRecord();
       web_ui()->CallJavascriptFunctionUnsafe(
           "showLevel",
-          base::Value(prefs->GetInteger(prefs::kBoringBlockingLevel)));
+          base::Value(prefs->GetInteger(prefs::kBoringBlockingLevel)),
+          base::Value(locked));
     }
   }
 
@@ -6836,11 +7380,17 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
       } else if (*kind == "profile") {
         const std::string* pref = sw->FindString("pref");
         PrefService* prefs = GetPrefs();
-        if (pref && prefs) {
+        if (pref && prefs && !context->IsOffTheRecord() &&
+            !prefs->IsManagedPreference(*pref)) {
           prefs->SetBoolean(*pref, on);
         }
       } else if (*kind == "updater") {
-        BrowserUpdater::SetAutomatic(on);
+        PrefService* local_state =
+            g_browser_process ? g_browser_process->local_state() : nullptr;
+        if (!(local_state &&
+              local_state->IsManagedPreference(prefs::kBoringUpdatesEnabled))) {
+          BrowserUpdater::SetAutomatic(on);
+        }
       } else if (*kind == "extension") {
         const std::string* ext = sw->FindString("extension_id");
         extensions::ExtensionRegistrar* registrar =
@@ -6871,9 +7421,18 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleRemoveUserList(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    if (!context || context->IsOffTheRecord()) {
+      AllowJavascript();
+      web_ui()->CallJavascriptFunctionUnsafe(
+          "showUserListStatus",
+          base::Value("Change filter lists in a normal window."));
+      HandleGet(args);
+      return;
+    }
     if (args.size() == 1 && args[0].is_string()) {
-      RemoveUserList(web_ui()->GetWebContents()->GetBrowserContext(),
-                     args[0].GetString());
+      RemoveUserList(context, args[0].GetString());
     }
     HandleGet(args);
   }
@@ -6944,15 +7503,28 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
       } else if (*kind == "profile") {
         const std::string* pref = sw->FindString("pref");
         on = pref && prefs && prefs->GetBoolean(*pref);
-        if (!ListUpdater::CanUpdate()) {
+        if (pref && prefs && prefs->IsManagedPreference(*pref)) {
+          can_switch = false;
+          detail = "Set by your administrator.";
+        } else if (context->IsOffTheRecord()) {
+          can_switch = false;
+          detail = "Change this in a normal window.";
+        } else if (!ListUpdater::CanUpdate()) {
           detail = "This copy gets new lists when you install a newer version.";
         }
       } else if (*kind == "updater") {
         const BrowserUpdater::State state = BrowserUpdater::GetState();
         const bool ready = state == BrowserUpdater::State::kReady;
+        PrefService* local_state =
+            g_browser_process ? g_browser_process->local_state() : nullptr;
+        const bool updates_managed =
+            local_state &&
+            local_state->IsManagedPreference(prefs::kBoringUpdatesEnabled);
         on = ready && BrowserUpdater::IsAutomatic();
-        can_switch = ready;
-        if (state == BrowserUpdater::State::kNoKey) {
+        can_switch = ready && !updates_managed;
+        if (updates_managed) {
+          detail = "Set by your administrator.";
+        } else if (state == BrowserUpdater::State::kNoKey) {
           detail = "This preview does not update itself.";
         } else if (state == BrowserUpdater::State::kNotInstalled) {
           detail = "This copy was unpacked from a zip, so it does not "
@@ -7036,30 +7608,68 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     out.Set("folder", FolderValue());
     out.Set("folderSync", FolderSyncValue());
     out.Set("adsProblem", ads->status_message());
+    PrefService* local_state =
+        g_browser_process ? g_browser_process->local_state() : nullptr;
+    const bool is_otr = context->IsOffTheRecord();
+    out.Set("isOffTheRecord", is_otr);
     out.Set("stopTakeovers",
             prefs && prefs->GetBoolean(prefs::kStopTakeovers));
+    out.Set("stopTakeoversManaged",
+            prefs && prefs->IsManagedPreference(prefs::kStopTakeovers));
     out.Set("warnScamTricks",
             prefs && prefs->GetBoolean(prefs::kWarnScamTricks));
+    out.Set("warnScamTricksManaged",
+            prefs && prefs->IsManagedPreference(prefs::kWarnScamTricks));
     out.Set("noBypass", prefs && prefs->GetBoolean(prefs::kNoScamBypass));
+    out.Set("noBypassManaged",
+            prefs && prefs->IsManagedPreference(prefs::kNoScamBypass));
     out.Set("hideSponsored",
             prefs && prefs->GetBoolean(prefs::kHideSponsoredResults));
     out.Set("listDays", ListAgeInDays(ads, scam));
     out.Set("listUpdates", ListUpdater::IsEnabled(prefs));
+    out.Set("listUpdatesManaged",
+            prefs && prefs->IsManagedPreference(prefs::kListUpdates));
     out.Set("listUpdatesAvailable", ListUpdater::CanUpdate());
+    out.Set("scriptletHotUpdatesManaged",
+            prefs &&
+                prefs->IsManagedPreference(prefs::kBoringScriptletHotUpdates));
     const PrivacyState privacy = GetPrivacyState(context);
     out.Set("httpsFirst", privacy.https_first);
     out.Set("httpsBalanced", privacy.https_balanced);
     out.Set("webrtc", privacy.webrtc_policy);
     out.Set("stripParams",
             prefs && prefs->GetBoolean(prefs::kStripTrackingParams));
+    out.Set("stripParamsManaged",
+            prefs && prefs->IsManagedPreference(prefs::kStripTrackingParams));
     out.Set("skipRedirects",
             prefs && prefs->GetBoolean(prefs::kSkipRedirects));
+    out.Set("skipRedirectsManaged",
+            prefs && prefs->IsManagedPreference(prefs::kSkipRedirects));
     out.Set("fingerprint",
             prefs && prefs->GetBoolean(prefs::kFingerprintNoise));
     out.Set("fingerprintManaged",
             prefs && prefs->IsManagedPreference(prefs::kFingerprintNoise));
     out.Set("hideCookies",
             prefs && prefs->GetBoolean(prefs::kBoringBlockCookieBanners));
+    out.Set("hideCookiesManaged",
+            prefs &&
+                prefs->IsManagedPreference(prefs::kBoringBlockCookieBanners));
+    out.Set("ephemeralGlobalManaged",
+            prefs &&
+                prefs->IsManagedPreference(prefs::kBoringEphemeralGlobal));
+    out.Set("selfHostSyncManaged",
+            prefs &&
+                prefs->IsManagedPreference(prefs::kBoringSelfHostSyncEnabled));
+    out.Set("containerProxyManaged",
+            prefs && prefs->IsManagedPreference(
+                         prefs::kBoringContainerProxyAllowed));
+    out.Set("webAppInstallApisManaged",
+            local_state &&
+                local_state->IsManagedPreference(
+                    prefs::kBoringWebAppInstallApis));
+    out.Set("updatesManaged",
+            local_state &&
+                local_state->IsManagedPreference(prefs::kBoringUpdatesEnabled));
     out.Set("update", UpdateStateName(BrowserUpdater::GetState()));
     out.Set("updateAuto", BrowserUpdater::IsAutomatic());
     out.Set("version", BrowserUpdater::BuildVersion());
@@ -7068,15 +7678,18 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     out.Set("sessionRecovery", SessionRecoveryDict());
     out.Set("level",
             prefs ? prefs->GetInteger(prefs::kBoringBlockingLevel) : 0);
+    out.Set("levelManaged",
+            prefs && prefs->IsManagedPreference(prefs::kBoringBlockingLevel));
     out.Set("customRules", prefs ? prefs->GetString(prefs::kBoringCustomRules)
                                  : std::string());
-    out.Set("memory", MemoryDict(context->IsOffTheRecord()));
+    out.Set("memory", MemoryDict(is_otr));
     out.Set("neverSleep", NeverSleepSites());
     out.Set("gpuDiagnostics", GpuDiagnosticsDict());
     out.Set("readingComfort", ReadingComfortValue());
     out.Set("privacyControls", PrivacyControlsValue());
     out.Set("scriptletStatus", ScriptletStatusBaseValue(prefs));
     out.Set("ephemeralStorage", EphemeralStorageValue());
+    out.Set("permissionsAudit", BuildPermissionsAuditDict(context));
     out.Set("backupSyncAuto",
             BuildAutoSyncStatusDict(context, prefs,
                                     self_host_sync_client_.get()));
@@ -7099,56 +7712,82 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleSetStopTakeovers(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && !args.empty() && args[0].is_bool()) {
+    if (context && !context->IsOffTheRecord() && prefs && !args.empty() &&
+        args[0].is_bool() &&
+        !prefs->IsManagedPreference(prefs::kStopTakeovers)) {
       prefs->SetBoolean(prefs::kStopTakeovers, args[0].GetBool());
     }
     HandleGet(args);
   }
 
   void HandleSetWarnScamTricks(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && !args.empty() && args[0].is_bool()) {
+    if (context && !context->IsOffTheRecord() && prefs && !args.empty() &&
+        args[0].is_bool() &&
+        !prefs->IsManagedPreference(prefs::kWarnScamTricks)) {
       prefs->SetBoolean(prefs::kWarnScamTricks, args[0].GetBool());
     }
     HandleGet(args);
   }
 
   void HandleSetNoScamBypass(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && !args.empty() && args[0].is_bool()) {
+    if (context && !context->IsOffTheRecord() && prefs && !args.empty() &&
+        args[0].is_bool() &&
+        !prefs->IsManagedPreference(prefs::kNoScamBypass)) {
       prefs->SetBoolean(prefs::kNoScamBypass, args[0].GetBool());
     }
     HandleGet(args);
   }
 
   void HandleSetHide(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && !args.empty() && args[0].is_bool()) {
+    if (context && !context->IsOffTheRecord() && prefs && !args.empty() &&
+        args[0].is_bool()) {
       prefs->SetBoolean(prefs::kHideSponsoredResults, args[0].GetBool());
     }
     HandleGet(args);
   }
 
   void HandleSetStripParams(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && !args.empty() && args[0].is_bool()) {
+    if (context && !context->IsOffTheRecord() && prefs && !args.empty() &&
+        args[0].is_bool() &&
+        !prefs->IsManagedPreference(prefs::kStripTrackingParams)) {
       prefs->SetBoolean(prefs::kStripTrackingParams, args[0].GetBool());
     }
     HandleGet(args);
   }
 
   void HandleSetSkipRedirects(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && !args.empty() && args[0].is_bool()) {
+    if (context && !context->IsOffTheRecord() && prefs && !args.empty() &&
+        args[0].is_bool() &&
+        !prefs->IsManagedPreference(prefs::kSkipRedirects)) {
       prefs->SetBoolean(prefs::kSkipRedirects, args[0].GetBool());
     }
     HandleGet(args);
   }
 
   void HandleSetFingerprint(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && !args.empty() && args[0].is_bool() &&
+    if (context && !context->IsOffTheRecord() && prefs && !args.empty() &&
+        args[0].is_bool() &&
         !prefs->IsManagedPreference(prefs::kFingerprintNoise)) {
       prefs->SetBoolean(prefs::kFingerprintNoise, args[0].GetBool());
     }
@@ -7156,7 +7795,14 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleSetAutoUpdate(const base::ListValue& args) {
-    if (!args.empty() && args[0].is_bool()) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    PrefService* local_state =
+        g_browser_process ? g_browser_process->local_state() : nullptr;
+    if (context && !context->IsOffTheRecord() &&
+        !(local_state &&
+          local_state->IsManagedPreference(prefs::kBoringUpdatesEnabled)) &&
+        !args.empty() && args[0].is_bool()) {
       BrowserUpdater::SetAutomatic(args[0].GetBool());
     }
     HandleGet(args);
@@ -7396,16 +8042,24 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleSetListUpdates(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && !args.empty() && args[0].is_bool()) {
+    if (context && !context->IsOffTheRecord() && prefs && !args.empty() &&
+        args[0].is_bool() &&
+        !prefs->IsManagedPreference(prefs::kListUpdates)) {
       prefs->SetBoolean(prefs::kListUpdates, args[0].GetBool());
     }
     HandleGet(args);
   }
 
   void HandleSetHideCookies(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && !args.empty() && args[0].is_bool()) {
+    if (context && !context->IsOffTheRecord() && prefs && !args.empty() &&
+        args[0].is_bool() &&
+        !prefs->IsManagedPreference(prefs::kBoringBlockCookieBanners)) {
       prefs->SetBoolean(prefs::kBoringBlockCookieBanners, args[0].GetBool());
     }
     HandleGet(args);
@@ -7413,9 +8067,12 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
 
   // [id, on]. Only ids this build ships are written to the pref.
   void HandleSetRegionalList(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (!prefs || args.size() != 2 || !args[0].is_string() ||
-        !args[1].is_bool() || !ShipsRegionalList(args[0].GetString())) {
+    if (!context || context->IsOffTheRecord() || !prefs || args.size() != 2 ||
+        !args[0].is_string() || !args[1].is_bool() ||
+        !ShipsRegionalList(args[0].GetString())) {
       SendRegional();
       return;
     }
@@ -7437,12 +8094,13 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   // [site, on]. Only turning blocking back on is offered here; a site is
   // added from the shield, on the site itself.
   void HandleSetSiteBlocking(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && args.size() == 2 && args[0].is_string() && args[1].is_bool() &&
-        args[1].GetBool()) {
+    if (context && !context->IsOffTheRecord() && prefs && args.size() == 2 &&
+        args[0].is_string() && args[1].is_bool() && args[1].GetBool()) {
       SetBlockingOffForSite(prefs, args[0].GetString(), /*off=*/false);
-      BlockingOffSites::ForContext(
-          web_ui()->GetWebContents()->GetBrowserContext());
+      BlockingOffSites::ForContext(context);
     }
     // The pref observer repaints the list; this covers a request that
     // changed nothing.
@@ -7451,9 +8109,12 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
 
   // [0 or 1]. The pref observer repaints.
   void HandleSetBlockingLevel(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && args.size() == 1 && args[0].is_int() &&
-        (args[0].GetInt() == 0 || args[0].GetInt() == 1)) {
+    if (context && !context->IsOffTheRecord() && prefs && args.size() == 1 &&
+        args[0].is_int() && (args[0].GetInt() == 0 || args[0].GetInt() == 1) &&
+        !prefs->IsManagedPreference(prefs::kBoringBlockingLevel)) {
       prefs->SetInteger(prefs::kBoringBlockingLevel, args[0].GetInt());
     }
     SendLevel();
@@ -7462,8 +8123,11 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   // [text]. Saved as typed, applied at once, then checked off the UI
   // thread so the page can list the lines the engine will not use.
   void HandleSetCustomRules(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (!prefs || args.size() != 1 || !args[0].is_string() ||
+    if (!context || context->IsOffTheRecord() || !prefs || args.size() != 1 ||
+        !args[0].is_string() ||
         args[0].GetString().size() > kMaxCustomRulesLength) {
       return;
     }
@@ -7524,12 +8188,13 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   // [site, false]. Only taking a site off is offered here; a site is
   // added from the shield, on the site itself.
   void HandleSetNeverSleep(const base::ListValue& args) {
-    if (args.size() == 2 && args[0].is_string() && args[1].is_bool() &&
-        !args[1].GetBool()) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    if (context && !context->IsOffTheRecord() && args.size() == 2 &&
+        args[0].is_string() && args[1].is_bool() && !args[1].GetBool()) {
       const GURL site(args[0].GetString());
       if (site.is_valid() && site.SchemeIsHTTPOrHTTPS()) {
-        performance::SetNeverSleep(
-            web_ui()->GetWebContents()->GetBrowserContext(), site, false);
+        performance::SetNeverSleep(context, site, false);
       }
     }
     // The pref observer repaints; this covers a request that changed
@@ -7715,15 +8380,21 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleSetWebRtcPolicy(const base::ListValue& args) {
-    if (args.size() == 1 && args[0].is_string()) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    if (context && !context->IsOffTheRecord() && args.size() == 1 &&
+        args[0].is_string()) {
       WriteWebRtcPolicy(GetPrefs(), args[0].GetString());
     }
     HandleGet(args);
   }
 
   void HandleSetDohCaptivePortalBanner(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && args.size() == 1 && args[0].is_bool() &&
+    if (context && !context->IsOffTheRecord() && prefs && args.size() == 1 &&
+        args[0].is_bool() &&
         prefs->FindPreference(prefs::kBoringDohCaptivePortalBanner)) {
       prefs->SetBoolean(prefs::kBoringDohCaptivePortalBanner,
                         args[0].GetBool());
@@ -7768,6 +8439,16 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
                                  const char* status_js_fn,
                                  const char* invalid_msg) {
     AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    if (!context || context->IsOffTheRecord()) {
+      web_ui()->CallJavascriptFunctionUnsafe(
+          status_js_fn,
+          base::Value("Site exceptions cannot be changed in a private window."),
+          base::Value(false));
+      SendPrivacyControls();
+      return;
+    }
     PrefService* prefs = GetPrefs();
     std::string status_text = invalid_msg;
     bool clear_input = false;
@@ -7796,6 +8477,17 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleAddFingerprintAllowlist(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    if (!context || context->IsOffTheRecord()) {
+      AllowJavascript();
+      web_ui()->CallJavascriptFunctionUnsafe(
+          "showFingerprintAllowlistStatus",
+          base::Value("Site exceptions cannot be changed in a private window."),
+          base::Value(false));
+      SendPrivacyControls();
+      return;
+    }
     PrefService* prefs = GetPrefs();
     if (prefs &&
         (prefs->IsManagedPreference(prefs::kFingerprintNoise) ||
@@ -7817,10 +8509,13 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleRemoveFingerprintAllowlist(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs &&
-        (prefs->IsManagedPreference(prefs::kFingerprintNoise) ||
-         prefs->IsManagedPreference(prefs::kBoringFingerprintAllowlist))) {
+    if (!context || context->IsOffTheRecord() ||
+        (prefs &&
+         (prefs->IsManagedPreference(prefs::kFingerprintNoise) ||
+          prefs->IsManagedPreference(prefs::kBoringFingerprintAllowlist)))) {
       SendPrivacyControls();
       return;
     }
@@ -7841,7 +8536,10 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleRemoveLnaAllowlist(const base::ListValue& args) {
-    if (args.size() == 1 && args[0].is_string()) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    if (context && !context->IsOffTheRecord() && args.size() == 1 &&
+        args[0].is_string()) {
       RemovePrivacyAllowlistHost(GetPrefs(), prefs::kBoringLnaAllowlist,
                                  args[0].GetString(),
                                  /*allow_ip_literals=*/true);
@@ -7850,9 +8548,15 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   base::DictValue ScriptletStatusBaseValue(const PrefService* prefs) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     base::DictValue out;
     out.Set("enabled", ScriptletUpdater::IsEnabled(prefs));
     out.Set("available", ScriptletUpdater::CanUpdate());
+    out.Set("managed",
+            prefs &&
+                prefs->IsManagedPreference(prefs::kBoringScriptletHotUpdates));
+    out.Set("isOffTheRecord", !context || context->IsOffTheRecord());
     out.Set("usingHotUpdate", false);
     out.Set("activeVersion", 0);
     out.Set("activeTag", std::string());
@@ -7888,19 +8592,20 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleSetScriptletHotUpdates(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && args.size() == 1 && args[0].is_bool() &&
-        prefs->FindPreference(prefs::kBoringScriptletHotUpdates)) {
+    if (context && !context->IsOffTheRecord() && prefs && args.size() == 1 &&
+        args[0].is_bool() &&
+        prefs->FindPreference(prefs::kBoringScriptletHotUpdates) &&
+        !prefs->IsManagedPreference(prefs::kBoringScriptletHotUpdates)) {
       prefs->SetBoolean(prefs::kBoringScriptletHotUpdates, args[0].GetBool());
     }
-    if (prefs && ScriptletUpdater::IsEnabled(prefs)) {
-      content::BrowserContext* context =
-          web_ui()->GetWebContents()->GetBrowserContext();
-      if (!context->IsOffTheRecord()) {
-        ScriptletUpdater::GetInstance()->MaybeCheck(
-            prefs, context->GetDefaultStoragePartition()
-                       ->GetURLLoaderFactoryForBrowserProcess());
-      }
+    if (context && !context->IsOffTheRecord() && prefs &&
+        ScriptletUpdater::IsEnabled(prefs)) {
+      ScriptletUpdater::GetInstance()->MaybeCheck(
+          prefs, context->GetDefaultStoragePartition()
+                     ->GetURLLoaderFactoryForBrowserProcess());
     }
     RequestScriptletStatus();
   }
@@ -7931,11 +8636,20 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   base::DictValue EphemeralStorageValue() {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     const PrefService* prefs = GetPrefs();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    const bool global_managed =
+        prefs && prefs->IsManagedPreference(prefs::kBoringEphemeralGlobal);
     base::DictValue out;
     out.Set("globalEnabled",
             prefs && prefs->FindPreference(prefs::kBoringEphemeralGlobal) &&
                 prefs->GetBoolean(prefs::kBoringEphemeralGlobal));
+    out.Set("globalManaged", global_managed);
+    out.Set("keepSitesManaged", global_managed);
+    out.Set("isOffTheRecord", is_otr);
+    out.Set("canChange", !is_otr && !global_managed);
     out.Set("ephemeralSites",
             ReadNormalizedEphemeralList(prefs, prefs::kBoringEphemeralSites));
     out.Set("keepSites", ReadNormalizedEphemeralList(
@@ -7951,9 +8665,13 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleSetEphemeralGlobal(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && args.size() == 1 && args[0].is_bool() &&
-        prefs->FindPreference(prefs::kBoringEphemeralGlobal)) {
+    if (context && !context->IsOffTheRecord() && prefs && args.size() == 1 &&
+        args[0].is_bool() &&
+        prefs->FindPreference(prefs::kBoringEphemeralGlobal) &&
+        !prefs->IsManagedPreference(prefs::kBoringEphemeralGlobal)) {
       prefs->SetBoolean(prefs::kBoringEphemeralGlobal, args[0].GetBool());
     }
     SendEphemeralStorage();
@@ -7964,6 +8682,17 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
                                     const char* opposite_pref,
                                     const char* status_js_fn) {
     AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    if (!context || context->IsOffTheRecord()) {
+      web_ui()->CallJavascriptFunctionUnsafe(
+          status_js_fn,
+          base::Value(
+              "Site storage rules cannot be changed in a private window."),
+          base::Value(false));
+      SendEphemeralStorage();
+      return;
+    }
     PrefService* prefs = GetPrefs();
     std::string status_text =
         "Enter a public website domain, such as example.com.";
@@ -8002,9 +8731,11 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
 
   void HandleRemoveEphemeralSiteFromPref(const base::ListValue& args,
                                          const char* target_pref) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
     PrefService* prefs = GetPrefs();
-    if (prefs && args.size() == 1 && args[0].is_string() &&
-        prefs->FindPreference(target_pref)) {
+    if (context && !context->IsOffTheRecord() && prefs && args.size() == 1 &&
+        args[0].is_string() && prefs->FindPreference(target_pref)) {
       const std::string normalized =
           privacy::NormalizeEphemeralSite(args[0].GetString());
       ScopedListPrefUpdate update(prefs, target_pref);
@@ -8027,12 +8758,41 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleAddEphemeralKeepSite(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    if (!context || context->IsOffTheRecord()) {
+      AllowJavascript();
+      web_ui()->CallJavascriptFunctionUnsafe(
+          "showEphemeralKeepSiteStatus",
+          base::Value(
+              "Site storage rules cannot be changed in a private window."),
+          base::Value(false));
+      SendEphemeralStorage();
+      return;
+    }
+    PrefService* prefs = GetPrefs();
+    if (prefs && prefs->IsManagedPreference(prefs::kBoringEphemeralGlobal)) {
+      AllowJavascript();
+      web_ui()->CallJavascriptFunctionUnsafe(
+          "showEphemeralKeepSiteStatus",
+          base::Value(
+              "Forget sites when closed is managed by your organization's "
+              "policy."),
+          base::Value(false));
+      SendEphemeralStorage();
+      return;
+    }
     HandleAddEphemeralSiteToPref(args, prefs::kBoringEphemeralKeepSites,
                                  prefs::kBoringEphemeralSites,
                                  "showEphemeralKeepSiteStatus");
   }
 
   void HandleRemoveEphemeralKeepSite(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs && prefs->IsManagedPreference(prefs::kBoringEphemeralGlobal)) {
+      SendEphemeralStorage();
+      return;
+    }
     HandleRemoveEphemeralSiteFromPref(args, prefs::kBoringEphemeralKeepSites);
   }
 
@@ -8591,10 +9351,11 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         web_ui()->GetWebContents()->GetBrowserContext();
     const base::FilePath profile_path =
         context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
     GetProfileBackupTaskRunner(profile_path)
         ->PostTaskAndReplyWithResult(
             FROM_HERE,
-            base::BindOnce(&PreviewProfileBackupOnWorker, profile_path,
+            base::BindOnce(&PreviewProfileBackupOnWorker, profile_path, is_otr,
                            std::move(scoped_pass)),
             base::BindOnce(&ProtectionMessageHandler::OnProfileBackupDone,
                            weak_factory_.GetWeakPtr()));
@@ -8685,6 +9446,51 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     web_ui()->CallJavascriptFunctionUnsafe(
         "showPairingQrResult",
         BuildPairingQrDict(context, GetPrefs(), url, vid, fp));
+  }
+
+  void SendPermissionsAudit() {
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    web_ui()->CallJavascriptFunctionUnsafe("showPermissionsAudit",
+                                           BuildPermissionsAuditDict(context));
+  }
+
+  void HandleGetPermissionsAudit(const base::ListValue& args) {
+    AllowJavascript();
+    SendPermissionsAudit();
+  }
+
+  void HandleRevokeSitePermission(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    if (args.size() != 3 || !args[0].is_string() || !args[1].is_string() ||
+        !args[2].is_string()) {
+      SendPermissionsAudit();
+      return;
+    }
+    web_ui()->CallJavascriptFunctionUnsafe(
+        "showPermissionsRevokeResult",
+        RevokeSitePermissionToDict(context, args[0].GetString(),
+                                   args[1].GetString(), args[2].GetString()));
+  }
+
+  void HandleBulkRevokePermissions(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    if (args.size() < 1 || !args[0].is_string()) {
+      SendPermissionsAudit();
+      return;
+    }
+    const std::string site_filter =
+        (args.size() >= 2 && args[1].is_string()) ? args[1].GetString() : "";
+    web_ui()->CallJavascriptFunctionUnsafe(
+        "showPermissionsRevokeResult",
+        BulkRevokePermissionsToDict(context, args[0].GetString(), site_filter));
   }
 
   PrefChangeRegistrar registrar_;

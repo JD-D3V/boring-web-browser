@@ -35,6 +35,8 @@
 #include "components/boring/folder_copy/profile_backup.h"
 #include "components/boring/importer/extension_inventory.h"
 #include "components/boring/performance/never_sleep_sites.h"
+#include "components/boring/permissions/permissions_audit.h"
+#include "components/boring/permissions/permissions_bridge.h"
 #include "components/boring/privacy/doh_providers.h"
 #include "components/boring/privacy/privacy_state.h"
 #include "components/boring/reader/reader_prefs.h"
@@ -138,8 +140,78 @@ constexpr char kSelfHostSyncResumeAutoSyncMessage[] =
     "boringSelfHostSyncResumeAutoSync";
 constexpr char kSelfHostSyncBuildPairingQrMessage[] =
     "boringSelfHostSyncBuildPairingQr";
+constexpr char kGetPermissionsAuditMessage[] = "boringGetPermissionsAudit";
+constexpr char kRevokeSitePermissionMessage[] = "boringRevokeSitePermission";
+constexpr char kBulkRevokePermissionsMessage[] = "boringBulkRevokePermissions";
 constexpr base::FilePath::CharType kDefaultProfileBackupFileName[] =
     FILE_PATH_LITERAL("boring-profile-backup.bbackup");
+
+base::DictValue AuditedGrantToDict(
+    const permissions::AuditedPermissionGrant& grant) {
+  base::DictValue item;
+  item.Set("primaryPattern", grant.primary_pattern);
+  item.Set("secondaryPattern", grant.secondary_pattern);
+  item.Set("displayOrigin", grant.display_origin);
+  item.Set("typeId", grant.type_id);
+  item.Set("typeLabel", grant.type_label);
+  item.Set("riskTier",
+           std::string(permissions::PermissionRiskTierToString(grant.risk_tier)));
+  item.Set("riskLabel", grant.risk_label);
+  item.Set("riskReason", grant.risk_reason);
+  item.Set("isPolicyManaged", grant.is_policy_managed);
+  item.Set("canRevoke", grant.can_revoke);
+  item.Set("isStale", grant.is_stale);
+  item.Set("daysSinceActivity", static_cast<int>(grant.days_since_activity));
+  item.Set("lastActivityEpochSec",
+           static_cast<double>(grant.last_activity_epoch_sec));
+  return item;
+}
+
+base::DictValue PermissionsAuditReportToDict(
+    const permissions::PermissionsAuditReport& report) {
+  base::DictValue out;
+  out.Set("isOffTheRecord", report.is_off_the_record);
+  out.Set("auditedAtEpochSec",
+          static_cast<double>(report.audited_at_epoch_sec));
+  out.Set("staleThresholdDays", static_cast<int>(report.stale_threshold_days));
+  out.Set("totalGrants", static_cast<int>(report.total_grants));
+  out.Set("totalSites", static_cast<int>(report.total_sites));
+  out.Set("highRiskCount", static_cast<int>(report.high_risk_count));
+  out.Set("mediumRiskCount", static_cast<int>(report.medium_risk_count));
+  out.Set("lowRiskCount", static_cast<int>(report.low_risk_count));
+  out.Set("staleCount", static_cast<int>(report.stale_count));
+  out.Set("revocableStaleCount",
+          static_cast<int>(report.revocable_stale_count));
+  out.Set("revocableHighRiskCount",
+          static_cast<int>(report.revocable_high_risk_count));
+  out.Set("policyManagedCount",
+          static_cast<int>(report.policy_managed_count));
+
+  base::ListValue sites;
+  for (const permissions::SitePermissionGroup& group : report.sites) {
+    base::DictValue site;
+    site.Set("displayOrigin", group.display_origin);
+    site.Set("primaryPattern", group.primary_pattern);
+    site.Set("highestRisk",
+             std::string(
+                 permissions::PermissionRiskTierToString(group.highest_risk)));
+    site.Set("highestRiskLabel",
+             std::string(permissions::PermissionRiskTierDisplayLabel(
+                 group.highest_risk)));
+    site.Set("staleCount", static_cast<int>(group.stale_count));
+    site.Set("policyManagedCount",
+             static_cast<int>(group.policy_managed_count));
+    site.Set("revocableCount", static_cast<int>(group.revocable_count));
+    base::ListValue grants;
+    for (const permissions::AuditedPermissionGrant& grant : group.grants) {
+      grants.Append(AuditedGrantToDict(grant));
+    }
+    site.Set("grants", std::move(grants));
+    sites.Append(std::move(site));
+  }
+  out.Set("sites", std::move(sites));
+  return out;
+}
 
 base::DictValue BackupCountsToDict(
     const folder_copy::BackupSectionCounts& counts) {
@@ -690,11 +762,14 @@ base::DictValue BuildPrivacyControlsDict(content::BrowserContext* context,
   }
 
   base::DictValue out;
+  out.Set("isOffTheRecord", is_otr);
   out.Set("webrtcPolicy", webrtc_policy);
   out.Set("webrtcManaged", webrtc_pref && webrtc_pref->IsManaged());
-  out.Set("webrtcCanChange", webrtc_pref && webrtc_pref->IsUserModifiable());
+  out.Set("webrtcCanChange",
+          !is_otr && webrtc_pref && webrtc_pref->IsUserModifiable());
   out.Set("fingerprintManaged", fingerprint_managed);
-  out.Set("fingerprintCanChange", !fingerprint_managed);
+  out.Set("fingerprintCanChange", !fingerprint_managed && !is_otr);
+  out.Set("lnaCanChange", !is_otr);
   out.Set("fingerprintAllowlist",
           ReadNormalizedAllowlist(prefs, prefs::kBoringFingerprintAllowlist,
                                   /*allow_ip_literals=*/false));
@@ -1600,6 +1675,18 @@ void SiteRulesHandler::RegisterMessages() {
       kSelfHostSyncBuildPairingQrMessage,
       base::BindRepeating(&SiteRulesHandler::HandleSelfHostSyncBuildPairingQr,
                           base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kGetPermissionsAuditMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleGetPermissionsAudit,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kRevokeSitePermissionMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleRevokeSitePermission,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kBulkRevokePermissionsMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleBulkRevokePermissions,
+                          base::Unretained(this)));
 }
 
 void SiteRulesHandler::OnJavascriptAllowed() {
@@ -1680,6 +1767,9 @@ void SiteRulesHandler::HandleSet(const base::ListValue& args) {
   }
   content::BrowserContext* context =
       web_ui()->GetWebContents()->GetBrowserContext();
+  if (!context || context->IsOffTheRecord()) {
+    return;
+  }
   const GURL url(args[0].GetString());
   const std::string& rule = args[1].GetString();
   const bool on = args[2].GetBool();
@@ -2047,10 +2137,12 @@ void SiteRulesHandler::HandleSetWebRtcPolicy(const base::ListValue& args) {
     return;
   }
   AllowJavascript();
-  PrefService* prefs = GetPrefs();
-  WriteWebRtcPolicy(prefs, args[1].GetString());
   content::BrowserContext* context =
       web_ui()->GetWebContents()->GetBrowserContext();
+  PrefService* prefs = GetPrefs();
+  if (context && !context->IsOffTheRecord()) {
+    WriteWebRtcPolicy(prefs, args[1].GetString());
+  }
   ResolveJavascriptCallback(args[0], BuildPrivacyControlsDict(context, prefs));
 }
 
@@ -2103,6 +2195,16 @@ void SiteRulesHandler::HandleAddFingerprintAllowlist(
   content::BrowserContext* context =
       web_ui()->GetWebContents()->GetBrowserContext();
   PrefService* prefs = GetPrefs();
+  if (!context || context->IsOffTheRecord()) {
+    base::DictValue reply;
+    reply.Set("ok", false);
+    reply.Set("host", std::string());
+    reply.Set("error",
+              "Site exceptions cannot be changed in a private window.");
+    reply.Set("state", BuildPrivacyControlsDict(context, prefs));
+    ResolveJavascriptCallback(args[0], reply);
+    return;
+  }
   if (IsFingerprintAllowlistManaged(prefs)) {
     base::DictValue reply;
     reply.Set("ok", false);
@@ -2129,14 +2231,15 @@ void SiteRulesHandler::HandleRemoveFingerprintAllowlist(
     return;
   }
   AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
   PrefService* prefs = GetPrefs();
-  if (!IsFingerprintAllowlistManaged(prefs)) {
+  if (context && !context->IsOffTheRecord() &&
+      !IsFingerprintAllowlistManaged(prefs)) {
     RemovePrivacyAllowlistHost(prefs, prefs::kBoringFingerprintAllowlist,
                                args[1].GetString(),
                                /*allow_ip_literals=*/false);
   }
-  content::BrowserContext* context =
-      web_ui()->GetWebContents()->GetBrowserContext();
   ResolveJavascriptCallback(args[0], BuildPrivacyControlsDict(context, prefs));
 }
 
@@ -2148,10 +2251,21 @@ void SiteRulesHandler::HandleAddLnaAllowlist(const base::ListValue& args) {
   AllowJavascript();
   content::BrowserContext* context =
       web_ui()->GetWebContents()->GetBrowserContext();
+  PrefService* prefs = GetPrefs();
+  if (!context || context->IsOffTheRecord()) {
+    base::DictValue reply;
+    reply.Set("ok", false);
+    reply.Set("host", std::string());
+    reply.Set("error",
+              "Site exceptions cannot be changed in a private window.");
+    reply.Set("state", BuildPrivacyControlsDict(context, prefs));
+    ResolveJavascriptCallback(args[0], reply);
+    return;
+  }
   ResolveJavascriptCallback(
       args[0],
       BuildAllowlistMutationResponse(
-          context, GetPrefs(), prefs::kBoringLnaAllowlist, args[1].GetString(),
+          context, prefs, prefs::kBoringLnaAllowlist, args[1].GetString(),
           /*allow_ip_literals=*/true,
           "Enter a valid hostname or local IP, such as 192.168.1.1 or "
           "nas.local."));
@@ -2163,11 +2277,13 @@ void SiteRulesHandler::HandleRemoveLnaAllowlist(const base::ListValue& args) {
     return;
   }
   AllowJavascript();
-  PrefService* prefs = GetPrefs();
-  RemovePrivacyAllowlistHost(prefs, prefs::kBoringLnaAllowlist,
-                             args[1].GetString(), /*allow_ip_literals=*/true);
   content::BrowserContext* context =
       web_ui()->GetWebContents()->GetBrowserContext();
+  PrefService* prefs = GetPrefs();
+  if (context && !context->IsOffTheRecord()) {
+    RemovePrivacyAllowlistHost(prefs, prefs::kBoringLnaAllowlist,
+                               args[1].GetString(), /*allow_ip_literals=*/true);
+  }
   ResolveJavascriptCallback(args[0], BuildPrivacyControlsDict(context, prefs));
 }
 
@@ -3204,13 +3320,19 @@ base::DictValue ExportProfileBackupOnWorker(
 
 base::DictValue PreviewProfileBackupOnWorker(
     const base::FilePath& profile_path,
+    bool is_off_the_record,
     sync::ScopedSyncSecret passphrase) {
   base::DictValue reply;
-  if (profile_path.empty()) {
+  if (is_off_the_record || profile_path.empty()) {
     passphrase.Scrub();
     reply.Set("ok", false);
-    reply.Set("status", "invalid_profile_dir");
-    reply.Set("message", "Profile directory is unavailable.");
+    reply.Set("status", is_off_the_record ? "off_the_record_refused"
+                                          : "invalid_profile_dir");
+    reply.Set("message",
+              is_off_the_record
+                  ? "Profile backup preview is not available in private "
+                    "windows."
+                  : "Profile directory is unavailable.");
     return reply;
   }
   const base::FilePath archive_path =
@@ -3419,10 +3541,11 @@ void SiteRulesHandler::HandleProfileBackupPreview(const base::ListValue& args) {
       web_ui()->GetWebContents()->GetBrowserContext();
   const base::FilePath profile_path =
       context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
   GetProfileBackupTaskRunner(profile_path)
       ->PostTaskAndReplyWithResult(
           FROM_HERE,
-          base::BindOnce(&PreviewProfileBackupOnWorker, profile_path,
+          base::BindOnce(&PreviewProfileBackupOnWorker, profile_path, is_otr,
                          std::move(scoped_pass)),
           base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
                          weak_factory_.GetWeakPtr(), args[0].GetString()));
@@ -3522,6 +3645,116 @@ void SiteRulesHandler::HandleSelfHostSyncBuildPairingQr(
   ResolveJavascriptCallback(
       base::Value(args[0].GetString()),
       BuildPairingQrDict(context, GetPrefs(), url, vid, fp));
+}
+
+base::DictValue BuildPermissionsAuditDict(content::BrowserContext* context) {
+  return PermissionsAuditReportToDict(
+      permissions::GetSitePermissionsAudit(context));
+}
+
+base::DictValue RevokeSitePermissionToDict(content::BrowserContext* context,
+                                           std::string_view primary_pattern,
+                                           std::string_view secondary_pattern,
+                                           std::string_view type_id) {
+  base::DictValue reply;
+  const bool is_otr = !context || context->IsOffTheRecord();
+  const std::optional<permissions::PermissionType> parsed_type =
+      permissions::PermissionTypeFromId(type_id);
+  if (!parsed_type.has_value()) {
+    reply.Set("ok", false);
+    reply.Set("refusedOffTheRecord", is_otr);
+    reply.Set("revokedCount", 0);
+    reply.Set("skippedPolicyManaged", 0);
+    reply.Set("error", "Unknown permission type.");
+    reply.Set("state", BuildPermissionsAuditDict(context));
+    return reply;
+  }
+
+  const permissions::PermissionRevokeResult res =
+      permissions::RevokeSitePermission(context, primary_pattern,
+                                        secondary_pattern, *parsed_type);
+  reply.Set("ok", res.ok);
+  reply.Set("refusedOffTheRecord", res.refused_off_the_record);
+  reply.Set("revokedCount", static_cast<int>(res.revoked_count));
+  reply.Set("skippedPolicyManaged",
+            static_cast<int>(res.skipped_policy_managed));
+  reply.Set("error", res.error);
+  reply.Set("state", PermissionsAuditReportToDict(res.updated_report));
+  return reply;
+}
+
+base::DictValue BulkRevokePermissionsToDict(content::BrowserContext* context,
+                                            std::string_view mode,
+                                            std::string_view site_filter) {
+  base::DictValue reply;
+  const bool is_otr = !context || context->IsOffTheRecord();
+  const std::optional<permissions::BulkRevokeMode> parsed_mode =
+      permissions::BulkRevokeModeFromString(mode);
+  if (!parsed_mode.has_value()) {
+    reply.Set("ok", false);
+    reply.Set("refusedOffTheRecord", is_otr);
+    reply.Set("mode", std::string(mode));
+    reply.Set("revokedCount", 0);
+    reply.Set("skippedPolicyManaged", 0);
+    reply.Set("error", "Unsupported bulk revoke mode.");
+    reply.Set("state", BuildPermissionsAuditDict(context));
+    return reply;
+  }
+
+  const permissions::PermissionRevokeResult res =
+      permissions::BulkRevokeSitePermissions(context, *parsed_mode,
+                                             site_filter);
+  reply.Set("ok", res.ok);
+  reply.Set("refusedOffTheRecord", res.refused_off_the_record);
+  reply.Set("mode", std::string(permissions::BulkRevokeModeToString(*parsed_mode)));
+  reply.Set("revokedCount", static_cast<int>(res.revoked_count));
+  reply.Set("skippedPolicyManaged",
+            static_cast<int>(res.skipped_policy_managed));
+  reply.Set("error", res.error);
+  reply.Set("state", PermissionsAuditReportToDict(res.updated_report));
+  return reply;
+}
+
+// [callback id]
+void SiteRulesHandler::HandleGetPermissionsAudit(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  ResolveJavascriptCallback(args[0], BuildPermissionsAuditDict(context));
+}
+
+// [callback id, primary_pattern, secondary_pattern, type_id]
+void SiteRulesHandler::HandleRevokeSitePermission(const base::ListValue& args) {
+  if (args.size() != 4 || !args[0].is_string() || !args[1].is_string() ||
+      !args[2].is_string() || !args[3].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  ResolveJavascriptCallback(
+      args[0],
+      RevokeSitePermissionToDict(context, args[1].GetString(),
+                                 args[2].GetString(), args[3].GetString()));
+}
+
+// [callback id, mode, site_filter]
+void SiteRulesHandler::HandleBulkRevokePermissions(
+    const base::ListValue& args) {
+  if (args.size() < 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const std::string site_filter =
+      (args.size() >= 3 && args[2].is_string()) ? args[2].GetString() : "";
+  ResolveJavascriptCallback(
+      args[0],
+      BulkRevokePermissionsToDict(context, args[1].GetString(), site_filter));
 }
 
 }  // namespace boring

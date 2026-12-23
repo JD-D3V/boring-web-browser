@@ -1,0 +1,17 @@
+# Copyright 2026 boring. BSD style license.
+
+# Pure C++20 Site Permissions & Privacy Audit engine (zero //chrome/,
+# //content/, or //base/ dependencies).
+source_set("permissions_audit") {
+  sources = [
+    "permissions_audit.cc",
+    "permissions_audit.h",
+  ]
+}
+
+# Cycle-free header-only bridge interface; implemented in
+# chrome/browser/boring/permissions_bridge_impl.cc inside chrome/browser:core.
+source_set("permissions") {
+  sources = [ "permissions_bridge.h" ]
+  public_deps = [ ":permissions_audit" ]
+}

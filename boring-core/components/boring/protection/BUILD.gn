@@ -37,6 +37,7 @@ static_library("protection") {
     "//components/boring/importer",
     "//components/boring/lists",
     "//components/boring/performance",
+    "//components/boring/permissions",
     "//components/boring/privacy",
     "//components/boring/reader:reader_prefs",
     "//components/boring/scam",
