@@ -608,10 +608,253 @@ SelfHostSyncClient::~SelfHostSyncClient() {
 }
 
 void SelfHostSyncClient::Cancel() {
+  if (scheduler_) {
+    scheduler_->Disable();
+  }
+  auto_sync_context_ = nullptr;
+  auto_sync_endpoint_url_.clear();
+  auto_sync_passphrase_.Scrub();
   weak_factory_.InvalidateWeakPtrs();
   active_loader_.reset();
   active_context_ = nullptr;
   in_flight_ = false;
+}
+
+AutoSyncStatus SelfHostSyncClient::ConfigureAutoSync(
+    content::BrowserContext* context,
+    const AutoSyncScheduleConfig& config,
+    std::string_view endpoint_url,
+    ScopedSyncSecret passphrase,
+    bool explicit_user_click) {
+  if (!scheduler_) {
+    scheduler_ = std::make_unique<SelfHostSyncScheduler>(base::BindRepeating(
+        &SelfHostSyncClient::OnAutoSyncTimerTick, base::Unretained(this)));
+  }
+
+  if (!config.enabled) {
+    passphrase.Scrub();
+    return DisableAutoSync();
+  }
+
+  if (!explicit_user_click) {
+    passphrase.Scrub();
+    return scheduler_->status();
+  }
+
+  if (!context || context->IsOffTheRecord()) {
+    passphrase.Scrub();
+    auto_sync_context_ = nullptr;
+    auto_sync_endpoint_url_.clear();
+    auto_sync_passphrase_.Scrub();
+    return scheduler_->Pause(AutoSyncPauseReason::kOffTheRecord);
+  }
+
+  if (IsContextBlockedByPolicy(context)) {
+    passphrase.Scrub();
+    auto_sync_context_ = nullptr;
+    auto_sync_endpoint_url_.clear();
+    auto_sync_passphrase_.Scrub();
+    return scheduler_->Pause(AutoSyncPauseReason::kPolicyDisabled,
+                             kPolicyBlockedMessage);
+  }
+
+  const EndpointValidationResult url_check =
+      ValidateSelfHostSyncUrl(endpoint_url);
+  if (!url_check.valid) {
+    passphrase.Scrub();
+    return scheduler_->Disable();
+  }
+
+  if (passphrase.empty() ||
+      passphrase.value().size() > folder_copy::kMaxPassphraseBytes) {
+    passphrase.Scrub();
+    return scheduler_->Disable();
+  }
+
+  auto_sync_context_ = context;
+  auto_sync_endpoint_url_ = url_check.normalized_base_url;
+  auto_sync_passphrase_ = std::move(passphrase);
+  return scheduler_->Configure(context, config);
+}
+
+AutoSyncStatus SelfHostSyncClient::DisableAutoSync() {
+  auto_sync_context_ = nullptr;
+  auto_sync_endpoint_url_.clear();
+  auto_sync_passphrase_.Scrub();
+  if (!scheduler_) {
+    AutoSyncSchedulerStateMachine default_sm;
+    return default_sm.status();
+  }
+  return scheduler_->Disable();
+}
+
+AutoSyncStatus SelfHostSyncClient::PauseAutoSync(AutoSyncPauseReason reason,
+                                                 std::string_view detail) {
+  if (!scheduler_) {
+    AutoSyncSchedulerStateMachine default_sm;
+    return default_sm.Pause(reason, detail);
+  }
+  return scheduler_->Pause(reason, detail);
+}
+
+bool SelfHostSyncClient::ResumeAutoSync(content::BrowserContext* context,
+                                        bool explicit_user_click) {
+  if (!scheduler_ || !explicit_user_click) {
+    return false;
+  }
+  if (!context || context->IsOffTheRecord()) {
+    scheduler_->Pause(AutoSyncPauseReason::kOffTheRecord);
+    return false;
+  }
+  if (IsContextBlockedByPolicy(context)) {
+    scheduler_->Pause(AutoSyncPauseReason::kPolicyDisabled,
+                      kPolicyBlockedMessage);
+    return false;
+  }
+  if (auto_sync_endpoint_url_.empty() || auto_sync_passphrase_.empty()) {
+    return false;
+  }
+  auto_sync_context_ = context;
+  return scheduler_->Resume(context, explicit_user_click);
+}
+
+AutoSyncStatus SelfHostSyncClient::GetAutoSyncStatus() const {
+  if (!scheduler_) {
+    AutoSyncSchedulerStateMachine default_sm;
+    return default_sm.status();
+  }
+  return scheduler_->status();
+}
+
+bool SelfHostSyncClient::IsAutoSyncEnabled() const {
+  return scheduler_ && scheduler_->is_enabled();
+}
+
+AutoSyncOutcomeKind SelfHostSyncClient::ClassifyAutoSyncOutcome(
+    const SelfHostSyncResult& result) const {
+  if (result.ok) {
+    return AutoSyncOutcomeKind::kSuccess;
+  }
+  if (result.birthday_mismatch) {
+    return AutoSyncOutcomeKind::kBirthdayMismatch;
+  }
+  if (result.wipe_guard_triggered) {
+    return AutoSyncOutcomeKind::kWipeGuardTriggered;
+  }
+  if (result.conflict_paused) {
+    return AutoSyncOutcomeKind::kConflictDetected;
+  }
+  if (result.auth_error || result.http_status == 401) {
+    return AutoSyncOutcomeKind::kAuthRejected;
+  }
+  return AutoSyncOutcomeKind::kTransientFailure;
+}
+
+void SelfHostSyncClient::OnAutoSyncTimerTick() {
+  if (!scheduler_ || !scheduler_->is_enabled()) {
+    return;
+  }
+  content::BrowserContext* context = auto_sync_context_;
+  if (!context || context->IsOffTheRecord()) {
+    scheduler_->RecordSyncOutcome(AutoSyncOutcomeKind::kOffTheRecord);
+    return;
+  }
+  if (IsContextBlockedByPolicy(context)) {
+    scheduler_->RecordSyncOutcome(AutoSyncOutcomeKind::kPolicyDisabled,
+                                  kPolicyBlockedMessage);
+    return;
+  }
+  if (auto_sync_endpoint_url_.empty() || auto_sync_passphrase_.empty()) {
+    scheduler_->Disable();
+    return;
+  }
+  if (in_flight_) {
+    scheduler_->RecordSyncOutcome(
+        AutoSyncOutcomeKind::kTransientFailure,
+        "Skipped scheduled sync because another sync request is active.");
+    return;
+  }
+
+  const EndpointValidationResult url_check =
+      ValidateSelfHostSyncUrl(auto_sync_endpoint_url_);
+  if (!url_check.valid) {
+    scheduler_->Pause(AutoSyncPauseReason::kUserPaused, url_check.error);
+    return;
+  }
+
+  in_flight_ = true;
+  active_context_ = context;
+  ScopedSyncSecret pull_pass(auto_sync_passphrase_.value());
+  scoped_refptr<base::SequencedTaskRunner> state_runner =
+      ResolveStateTaskRunner(context);
+  state_runner->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(&SelfHostSyncClient::PreparePullOnWorker,
+                     context->GetPath(), store_birthday_),
+      base::BindOnce(&SelfHostSyncClient::OnPullPrepared,
+                     weak_factory_.GetWeakPtr(), url_check.command_url,
+                     std::move(pull_pass),
+                     base::BindOnce(&SelfHostSyncClient::OnAutoSyncPullFinished,
+                                    weak_factory_.GetWeakPtr())));
+}
+
+void SelfHostSyncClient::OnAutoSyncPullFinished(
+    SelfHostSyncResult pull_result) {
+  if (!scheduler_ || scheduler_->status().state != AutoSyncState::kRunning) {
+    return;
+  }
+  if (!pull_result.ok) {
+    scheduler_->RecordSyncOutcome(ClassifyAutoSyncOutcome(pull_result),
+                                  pull_result.message);
+    return;
+  }
+  content::BrowserContext* context = auto_sync_context_;
+  if (!context || context->IsOffTheRecord()) {
+    scheduler_->RecordSyncOutcome(AutoSyncOutcomeKind::kOffTheRecord);
+    return;
+  }
+  if (IsContextBlockedByPolicy(context)) {
+    scheduler_->RecordSyncOutcome(AutoSyncOutcomeKind::kPolicyDisabled,
+                                  kPolicyBlockedMessage);
+    return;
+  }
+  if (auto_sync_endpoint_url_.empty() || auto_sync_passphrase_.empty()) {
+    scheduler_->Disable();
+    return;
+  }
+
+  const EndpointValidationResult url_check =
+      ValidateSelfHostSyncUrl(auto_sync_endpoint_url_);
+  if (!url_check.valid) {
+    scheduler_->Pause(AutoSyncPauseReason::kUserPaused, url_check.error);
+    return;
+  }
+
+  LiveBrowserSnapshot live_snapshot = CaptureLiveBrowserSnapshot(context);
+  in_flight_ = true;
+  active_context_ = context;
+  const int64_t now_ms = base::Time::Now().InMillisecondsSinceUnixEpoch();
+  ScopedSyncSecret push_pass(auto_sync_passphrase_.value());
+  scoped_refptr<base::SequencedTaskRunner> state_runner =
+      ResolveStateTaskRunner(context);
+  state_runner->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(&SelfHostSyncClient::PreparePushOnWorker,
+                     context->GetPath(), std::move(live_snapshot),
+                     store_birthday_, std::move(push_pass), now_ms),
+      base::BindOnce(&SelfHostSyncClient::OnPushPrepared,
+                     weak_factory_.GetWeakPtr(), url_check.command_url,
+                     base::BindOnce(&SelfHostSyncClient::OnAutoSyncPushFinished,
+                                    weak_factory_.GetWeakPtr())));
+}
+
+void SelfHostSyncClient::OnAutoSyncPushFinished(
+    SelfHostSyncResult push_result) {
+  if (!scheduler_) {
+    return;
+  }
+  scheduler_->RecordSyncOutcome(ClassifyAutoSyncOutcome(push_result),
+                                push_result.message);
 }
 
 // static
@@ -1311,8 +1554,13 @@ void SelfHostSyncClient::OnPushResponse(
   SelfHostSyncResult res;
   res.http_status = http_status;
   if (http_status == 401) {
+    res.auth_error = true;
     res.message =
         "Server rejected the bearer token (HTTP 401). Check your token.";
+  } else if (http_status == 409) {
+    res.conflict_paused = true;
+    res.message =
+        "Server reported a sync conflict (HTTP 409). Resolve before retrying.";
   } else if (http_status == 413) {
     res.message = "Encrypted vault exceeds the server request size limit.";
   } else if (http_status == 429) {
@@ -1328,6 +1576,7 @@ void SelfHostSyncClient::OnPushResponse(
             reinterpret_cast<const uint8_t*>(response_body->data()),
             response_body->size()));
     if (parsed.birthday_mismatch) {
+      res.birthday_mismatch = true;
       store_birthday_.clear();
       PersistStoreBirthdaySerialized(context, std::string());
       res.message =
@@ -1349,6 +1598,9 @@ void SelfHostSyncClient::OnPushResponse(
                     std::to_string(settings_count) + " settings, " +
                     std::to_string(rules_count) + " rules).";
     } else {
+      if (parsed.ok && !parsed.commit_success) {
+        res.conflict_paused = true;
+      }
       res.message = parsed.error_message.empty()
                         ? "Server rejected the encrypted vault commit."
                         : parsed.error_message;
@@ -1524,6 +1776,7 @@ void SelfHostSyncClient::OnPullResponse(
     SelfHostSyncResult res;
     res.http_status = http_status;
     if (http_status == 401) {
+      res.auth_error = true;
       res.message =
           "Server rejected the bearer token (HTTP 401). Check your token.";
     } else if (http_status == 429) {
@@ -1549,6 +1802,7 @@ void SelfHostSyncClient::OnPullResponse(
     active_context_ = nullptr;
     in_flight_ = false;
     SelfHostSyncResult res;
+    res.birthday_mismatch = true;
     res.http_status = http_status;
     res.message = "Sync chain was reset on the server. Click Pull again.";
     FinishAndRecordStatus(context, std::move(res), std::move(callback));
@@ -1628,8 +1882,9 @@ SelfHostSyncClient::VerifyAndMergePullOnWorker(
   passphrase.Scrub();
   if (!dec.ok()) {
     CleanseString(&dec.plaintext);
+    out.auth_error = (dec.error == folder_copy::CryptoError::kAuthFailed);
     out.message =
-        dec.error == folder_copy::CryptoError::kAuthFailed
+        out.auth_error
             ? "Wrong vault passphrase or corrupted remote vault."
             : "Could not decrypt remote vault.";
     return out;
@@ -1661,6 +1916,7 @@ SelfHostSyncClient::VerifyAndMergePullOnWorker(
   folder_copy::MergeResult merged = folder_copy::MergeSnapshots(
       pre_merge_local, remote_doc.snapshot, merge_options);
   if (merged.status == folder_copy::MergeStatus::kBlockedAccidentalWipe) {
+    out.wipe_guard_triggered = true;
     out.message =
         "Blocked pull because the remote vault would remove most of your "
         "local data.";
@@ -1708,6 +1964,8 @@ void SelfHostSyncClient::OnPullVerified(int64_t remote_version,
   SelfHostSyncResult res;
   res.ok = outcome.ok;
   res.applied_remote_changes = outcome.ok && outcome.remote_changed_local;
+  res.wipe_guard_triggered = outcome.wipe_guard_triggered;
+  res.auth_error = outcome.auth_error;
   res.http_status = 200;
   res.remote_version = remote_version;
   res.bookmarks_count = outcome.bookmarks_count;
@@ -1759,6 +2017,19 @@ void SelfHostSyncClient::FinishAndRecordStatus(content::BrowserContext* context,
                                                SelfHostSyncResult result,
                                                ActionCallback callback) {
   RecordLastStatusPref(context, result.message);
+  if (scheduler_ && scheduler_->is_enabled() &&
+      scheduler_->status().state != AutoSyncState::kRunning) {
+    if (result.birthday_mismatch) {
+      scheduler_->Pause(AutoSyncPauseReason::kBirthdayMismatch, result.message);
+    } else if (result.wipe_guard_triggered) {
+      scheduler_->Pause(AutoSyncPauseReason::kWipeGuardTriggered,
+                        result.message);
+    } else if (result.conflict_paused) {
+      scheduler_->Pause(AutoSyncPauseReason::kConflictDetected, result.message);
+    } else if (result.auth_error || result.http_status == 401) {
+      scheduler_->Pause(AutoSyncPauseReason::kAuthRejected, result.message);
+    }
+  }
   if (callback) {
     std::move(callback).Run(std::move(result));
   }

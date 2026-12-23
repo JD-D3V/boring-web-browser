@@ -20,6 +20,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "components/boring/folder_copy/folder_sync_merge.h"
 #include "components/boring/sync/self_host_sync_config.h"
+#include "components/boring/sync/self_host_sync_scheduler.h"
 
 class PrefService;
 
@@ -70,11 +71,16 @@ class ScopedSyncSecret {
   std::string value_;
 };
 
-// Non-secret outcome of an explicit user-triggered self-hosted sync action.
-// Never contains bearer tokens, passphrases, or decrypted vault contents.
+// Non-secret outcome of an explicit user-triggered or opted-in scheduled
+// self-hosted sync action. Never contains bearer tokens, passphrases, or
+// decrypted vault contents.
 struct SelfHostSyncResult {
   bool ok = false;
   bool applied_remote_changes = false;
+  bool birthday_mismatch = false;
+  bool wipe_guard_triggered = false;
+  bool conflict_paused = false;
+  bool auth_error = false;
   int http_status = 0;
   int64_t remote_version = 0;
   size_t bookmarks_count = 0;
@@ -184,8 +190,27 @@ class SelfHostSyncClient {
                           bool explicit_user_click,
                           ActionCallback callback);
 
-  // Cancels any in-flight request and scrubs temporary secrets.
+  // Cancels any in-flight request, stops background auto-sync, and scrubs
+  // temporary secrets.
   void Cancel();
+
+  // Opt-in background auto-sync controller (default OFF; zero default network
+  // traffic). Enabling requires explicit_user_click=true, a non-OTR profile,
+  // no GPO deny, a valid endpoint URL, and an in-memory passphrase (scrubbed
+  // on DisableAutoSync, Cancel, and destruction). Manual Test/Push/Pull
+  // methods continue to require explicit_user_click=true unconditionally.
+  AutoSyncStatus ConfigureAutoSync(content::BrowserContext* context,
+                                   const AutoSyncScheduleConfig& config,
+                                   std::string_view endpoint_url,
+                                   ScopedSyncSecret passphrase,
+                                   bool explicit_user_click);
+  AutoSyncStatus DisableAutoSync();
+  AutoSyncStatus PauseAutoSync(AutoSyncPauseReason reason,
+                               std::string_view detail = {});
+  bool ResumeAutoSync(content::BrowserContext* context,
+                      bool explicit_user_click);
+  AutoSyncStatus GetAutoSyncStatus() const;
+  bool IsAutoSyncEnabled() const;
 
  private:
   struct LiveBookmarkRecord {
@@ -228,6 +253,8 @@ class SelfHostSyncClient {
   struct VerifiedPullOutcome {
     bool ok = false;
     bool remote_changed_local = false;
+    bool wipe_guard_triggered = false;
+    bool auth_error = false;
     std::string message;
     folder_copy::SyncSnapshot merged_document;
     size_t bookmarks_count = 0;
@@ -303,11 +330,25 @@ class SelfHostSyncClient {
   void PersistStoreBirthdaySerialized(content::BrowserContext* context,
                                       std::string birthday);
 
+  void OnAutoSyncTimerTick();
+  void OnAutoSyncPullFinished(SelfHostSyncResult pull_result);
+  void OnAutoSyncPushFinished(SelfHostSyncResult push_result);
+  AutoSyncOutcomeKind ClassifyAutoSyncOutcome(
+      const SelfHostSyncResult& result) const;
+
   bool in_flight_ = false;
   raw_ptr<content::BrowserContext> active_context_ = nullptr;
   std::string store_birthday_;
   scoped_refptr<base::SequencedTaskRunner> fallback_io_task_runner_;
   std::unique_ptr<network::SimpleURLLoader> active_loader_;
+
+  // Opt-in background auto-sync state (default OFF; passphrase held in memory
+  // only and scrubbed on DisableAutoSync, Cancel, and destructor).
+  std::unique_ptr<SelfHostSyncScheduler> scheduler_;
+  raw_ptr<content::BrowserContext> auto_sync_context_ = nullptr;
+  std::string auto_sync_endpoint_url_;
+  ScopedSyncSecret auto_sync_passphrase_;
+
   base::WeakPtrFactory<SelfHostSyncClient> weak_factory_{this};
 };
 

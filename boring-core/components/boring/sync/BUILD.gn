@@ -9,17 +9,31 @@ source_set("sync_config") {
   ]
 }
 
+# Zero-network offline device-pairing bundle (BORING-PAIR-V1) and pure C++20
+# ISO/IEC 18004 QR Code Version 1-10 deterministic numeric SVG generator.
+source_set("pairing_qr") {
+  sources = [
+    "pairing_qr.cc",
+    "pairing_qr.h",
+  ]
+  public_deps = [ ":sync_config" ]
+}
+
 # Opt-in self-hosted sync server client storing bearer tokens via Windows DPAPI
 # (CryptProtectData), persisting store_birthday atomically, capturing live
 # profile snapshots (bookmarks, settings, rules, open tabs), and merging pulled
 # BSYNC01 encrypted vaults through FolderSyncService's 3-way LWW CRDT engine.
+# Includes opt-in background auto-sync scheduler (default OFF).
 # Zero unsolicited requests; disabled in private windows and under GPO deny.
 static_library("sync") {
   sources = [
     "self_host_sync_client.cc",
     "self_host_sync_client.h",
+    "self_host_sync_scheduler.cc",
+    "self_host_sync_scheduler.h",
   ]
   public_deps = [
+    ":pairing_qr",
     ":sync_config",
     "//components/boring/folder_copy",
   ]

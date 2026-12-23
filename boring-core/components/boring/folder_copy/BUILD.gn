@@ -1,5 +1,27 @@
 # Copyright 2026 boring. BSD style license.
 
+# Authenticated BSYNC01 binary encryption envelope (scrypt / PBKDF2-HMAC-SHA256
+# + AES-256-GCM / ChaCha20-Poly1305) with zero //chrome/ or //content/ deps.
+source_set("folder_sync_crypto") {
+  sources = [
+    "folder_sync_crypto.cc",
+    "folder_sync_crypto.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [ "//third_party/boringssl" ]
+}
+
+# Portable encrypted .bbackup profile archive builder, dry-run previewer, and
+# rollback-safe restorer. Pure C++20 with zero //chrome/ or //content/ deps.
+source_set("profile_backup") {
+  sources = [
+    "profile_backup.cc",
+    "profile_backup.h",
+  ]
+  public_deps = [ ":folder_sync_crypto" ]
+  deps = [ "//third_party/boringssl" ]
+}
+
 # "Keep a copy in a folder". Reaches into chrome/browser for the bookmark
 # export and import, so it is only depended on from the Protection page
 # and the tab helper hook, never from chrome/browser itself.
@@ -11,12 +33,14 @@ static_library("folder_copy") {
     "folder_copy_settings.h",
     "folder_picker.cc",
     "folder_picker.h",
-    "folder_sync_crypto.cc",
-    "folder_sync_crypto.h",
     "folder_sync_merge.cc",
     "folder_sync_merge.h",
     "folder_sync_service.cc",
     "folder_sync_service.h",
+  ]
+  public_deps = [
+    ":folder_sync_crypto",
+    ":profile_backup",
   ]
   deps = [
     "//base",
