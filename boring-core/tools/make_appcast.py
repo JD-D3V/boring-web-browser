@@ -30,10 +30,13 @@ import base64
 import binascii
 import datetime
 import hashlib
+import json
 import os
 import re
 import subprocess
 import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
@@ -76,7 +79,7 @@ TEMPLATE = """<?xml version="1.0" encoding="utf-8"?>
                  sparkle:os="{os_attr}"
                  boring:sha256="{sha256}"{extra}
                  length="{size}"
-                 type="application/octet-stream" />
+                 type="application/octet-stream" />{deltas_block}
     </item>
   </channel>
 </rss>
@@ -87,6 +90,20 @@ DEFAULT_NOTES = """<h2>What changed</h2>
 the release notes on the project page.</p>"""
 
 _UPDATE_KEY_LINE = re.compile(r'constexpr\s+char\s+kUpdateKey\[\]\s*=\s*"([^"]*)"\s*;')
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_BORING_VERSION_RE = re.compile(r"^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){4}$")
+
+
+@dataclass(frozen=True)
+class DeltaEntry:
+    """One verified delta enclosure emitted inside <sparkle:deltas>."""
+
+    delta_from_version: str
+    url: str
+    length_bytes: int
+    sha256: str
+    ed_signature: str | None = None
+    delta_path: str | None = None
 
 
 class SigningError(RuntimeError):
@@ -172,6 +189,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="target Windows architecture (x64 -> windows-x64, arm64 -> windows-arm64; omitted -> windows)",
     )
+    ap.add_argument(
+        "--delta",
+        action="append",
+        default=None,
+        metavar="SPEC_OR_JSON",
+        help=(
+            "repeatable binary delta offer: either a make_delta.py --json-meta "
+            "file path or FROM_VERSION:PATH:URL:SIG[:SHA256]"
+        ),
+    )
     return ap
 
 
@@ -197,6 +224,211 @@ def is_ed25519_public_key(value: str) -> bool:
 
 def is_ed25519_signature(value: str) -> bool:
     return decoded_length(value) == 64
+
+
+def is_sha256_hex(value: str) -> bool:
+    return bool(_SHA256_HEX_RE.match(value.strip()))
+
+
+def _parse_version_tuple(version: str) -> tuple[int, ...] | None:
+    if not _BORING_VERSION_RE.match(version):
+        return None
+    parts = tuple(int(p) for p in version.split("."))
+    if parts[0] < 1 or parts[4] < 1:
+        return None
+    return parts
+
+
+def parse_delta_spec(spec: str, *, base_url: str | None = None) -> DeltaEntry:
+    """Parse a repeatable --delta argument (JSON metadata path or colon spec).
+
+    Colon spec syntax:
+      FROM_VERSION:PATH:URL:SIG[:SHA256]
+    Handles Windows drive letters in PATH (e.g. C:\\...) and ports in URL.
+    """
+    raw = spec.strip()
+    if not raw:
+        raise SigningError("empty --delta specification")
+
+    candidate_path = Path(raw)
+    if candidate_path.is_file() and candidate_path.suffix.lower() == ".json":
+        try:
+            meta = json.loads(candidate_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
+            raise SigningError(f"could not read delta JSON metadata: {err}") from err
+        if not isinstance(meta, dict):
+            raise SigningError("delta JSON metadata must be an object")
+
+        from_ver = str(meta.get("from_version") or meta.get("delta_from") or "").strip()
+        delta_path_raw = str(meta.get("delta_path") or "").strip()
+        delta_path: str | None = delta_path_raw or None
+        url = str(meta.get("url") or "").strip()
+        if not url and base_url:
+            fname = str(
+                meta.get("delta_filename")
+                or (os.path.basename(delta_path) if delta_path else "")
+            ).strip()
+            if fname:
+                url = f"{base_url.rstrip('/')}/{fname}"
+
+        sig_raw = str(
+            meta.get("delta_ed_signature") or meta.get("ed_signature") or ""
+        ).strip()
+        sig = sig_raw or None
+        digest = (
+            str(meta.get("delta_sha256") or meta.get("sha256") or "").strip().lower()
+        )
+        length_val = meta.get("delta_size", meta.get("length", 0))
+        try:
+            length_bytes = int(length_val)
+        except (TypeError, ValueError) as err:
+            raise SigningError("delta JSON length must be an integer") from err
+
+        if delta_path and os.path.isfile(delta_path):
+            actual_size = os.path.getsize(delta_path)
+            actual_sha = sha256_of(delta_path).lower()
+            if length_bytes <= 0:
+                length_bytes = actual_size
+            elif length_bytes != actual_size:
+                raise SigningError("delta JSON size does not match file on disk")
+            if not digest:
+                digest = actual_sha
+            elif digest != actual_sha:
+                raise SigningError("delta JSON sha256 does not match file on disk")
+
+        if not from_ver or not url:
+            raise SigningError("delta JSON metadata must include from_version and url")
+        if length_bytes <= 0:
+            raise SigningError("delta length must be greater than zero")
+        if not is_sha256_hex(digest):
+            raise SigningError("delta metadata sha256 must be 64 hex characters")
+        if sig is not None and not is_ed25519_signature(sig):
+            raise SigningError("delta Ed25519 signature in JSON metadata is invalid")
+        return DeltaEntry(
+            delta_from_version=from_ver,
+            url=url,
+            length_bytes=length_bytes,
+            sha256=digest,
+            ed_signature=sig,
+            delta_path=delta_path,
+        )
+
+    first_colon = raw.find(":")
+    if first_colon <= 0:
+        raise SigningError(
+            "invalid --delta spec; expected FROM_VERSION:PATH:URL:SIG[:SHA256] or .json"
+        )
+    from_ver = raw[:first_colon].strip()
+    rest = raw[first_colon + 1 :]
+
+    scheme_idx = -1
+    for marker in (":https://", ":http://"):
+        idx = rest.find(marker)
+        if idx >= 0 and (scheme_idx < 0 or idx < scheme_idx):
+            scheme_idx = idx
+    if scheme_idx < 0:
+        raise SigningError(
+            "invalid --delta spec: expected :https:// or :http:// URL field"
+        )
+
+    delta_path = rest[:scheme_idx].strip()
+    url_and_tail = rest[scheme_idx + 1 :]
+    if not delta_path or not os.path.isfile(delta_path):
+        raise SigningError(f"delta file not found: {delta_path}")
+
+    tail_sep = url_and_tail.rfind(":")
+    if tail_sep <= 0:
+        raise SigningError(
+            "invalid --delta spec: expected :SIG (or :SIG:SHA256) after URL"
+        )
+    last_token = url_and_tail[tail_sep + 1 :].strip()
+    prefix = url_and_tail[:tail_sep]
+
+    explicit_sha: str | None = None
+    if is_sha256_hex(last_token):
+        explicit_sha = last_token.lower()
+        sig_sep = prefix.rfind(":")
+        if sig_sep <= 0:
+            raise SigningError("invalid --delta spec: missing SIG before SHA256")
+        sig_token = prefix[sig_sep + 1 :].strip()
+        url = prefix[:sig_sep].strip()
+    else:
+        sig_token = last_token
+        url = prefix.strip()
+
+    if not url or not (url.startswith("https://") or url.startswith("http://")):
+        raise SigningError("invalid --delta URL")
+
+    actual_sha = sha256_of(delta_path).lower()
+    if explicit_sha is not None and explicit_sha != actual_sha:
+        raise SigningError("explicit --delta SHA-256 does not match delta file")
+    digest = explicit_sha or actual_sha
+
+    sig = sig_token or None
+    if sig is not None and not is_ed25519_signature(sig):
+        raise SigningError("--delta Ed25519 signature is not a valid base64 signature")
+
+    size = os.path.getsize(delta_path)
+    if size <= 0:
+        raise SigningError("delta file must be non-empty")
+
+    return DeltaEntry(
+        delta_from_version=from_ver,
+        url=url,
+        length_bytes=size,
+        sha256=digest,
+        ed_signature=sig,
+        delta_path=delta_path,
+    )
+
+
+def _render_deltas_block(
+    deltas: Sequence[DeltaEntry] | None,
+    *,
+    build_version: str,
+    os_attr: str,
+) -> str:
+    if not deltas:
+        return ""
+    target_tuple = _parse_version_tuple(build_version)
+    lines = ["\n      <sparkle:deltas>"]
+    for delta in deltas:
+        from_ver = delta.delta_from_version.strip()
+        if not from_ver:
+            raise SigningError("delta_from_version cannot be empty")
+        from_tuple = _parse_version_tuple(from_ver)
+        if (
+            target_tuple is not None
+            and from_tuple is not None
+            and not (from_tuple < target_tuple)
+        ):
+            raise SigningError(
+                f"delta_from_version {from_ver} must be older than {build_version}"
+            )
+        if delta.length_bytes <= 0:
+            raise SigningError("delta length_bytes must be positive")
+        if not is_sha256_hex(delta.sha256):
+            raise SigningError("delta sha256 must be 64 hex characters")
+        extra_sig = ""
+        if delta.ed_signature:
+            if not is_ed25519_signature(delta.ed_signature):
+                raise SigningError(
+                    "delta ed_signature is not a valid Ed25519 signature"
+                )
+            extra_sig = "\n                   sparkle:edSignature=" + quoteattr(
+                delta.ed_signature
+            )
+        lines.append(
+            f"        <enclosure url={quoteattr(delta.url)}\n"
+            f"                   sparkle:version={quoteattr(build_version)}\n"
+            f"                   sparkle:deltaFrom={quoteattr(from_ver)}\n"
+            f"                   sparkle:os={quoteattr(os_attr)}\n"
+            f"                   boring:sha256={quoteattr(delta.sha256.strip().lower())}{extra_sig}\n"
+            f'                   length="{delta.length_bytes}"\n'
+            '                   type="application/octet-stream" />'
+        )
+    lines.append("      </sparkle:deltas>")
+    return "\n".join(lines)
 
 
 def read_update_key(path: str) -> str:
@@ -283,9 +515,10 @@ def render_feed(
     installer_arguments: str | None = None,
     arch: str | None = None,
     sha256: str | None = None,
+    deltas: Sequence[DeltaEntry] | None = None,
     now: datetime.datetime | None = None,
 ) -> str:
-    """The appcast XML for one installer."""
+    """The appcast XML for one installer (with optional <sparkle:deltas>)."""
     build_version = version if release is None else f"{version}.{release}"
     os_attr = os_for_arch(arch)
     digest = (sha256 if sha256 is not None else sha256_of(installer)).strip().lower()
@@ -296,6 +529,9 @@ def render_feed(
         extra += "\n                 sparkle:installerArguments=" + quoteattr(
             installer_arguments
         )
+    deltas_block = _render_deltas_block(
+        deltas, build_version=build_version, os_attr=os_attr
+    )
     now = now or datetime.datetime.now(datetime.UTC)
     return TEMPLATE.format(
         name=escape(NAME),
@@ -308,6 +544,7 @@ def render_feed(
         filename=escape(os.path.basename(installer)),
         size=os.path.getsize(installer),
         extra=extra,
+        deltas_block=deltas_block,
         date=now.strftime("%a, %d %b %Y %H:%M:%S +0000"),
         notes=notes,
     )
@@ -363,23 +600,55 @@ def main(argv: list[str] | None = None) -> int:
                 args.winsparkle_tool, public_key, signature, args.installer
             )
             print("the signature checks out against the browser's key")
+
+        delta_entries: list[DeltaEntry] = []
+        for raw_delta in args.delta or ():
+            entry = parse_delta_spec(raw_delta, base_url=args.base_url)
+            entry_sig = entry.ed_signature
+            if entry_sig is None and key_file and entry.delta_path:
+                entry_sig = sign_installer(
+                    args.winsparkle_tool, key_file, entry.delta_path
+                )
+            if args.require_signature and not entry_sig:
+                raise SigningError(
+                    "refusing to write an unsigned delta offer with --require-signature"
+                )
+            if public_key and entry_sig and entry.delta_path:
+                verify_signature(
+                    args.winsparkle_tool, public_key, entry_sig, entry.delta_path
+                )
+            delta_entries.append(
+                DeltaEntry(
+                    delta_from_version=entry.delta_from_version,
+                    url=entry.url,
+                    length_bytes=entry.length_bytes,
+                    sha256=entry.sha256,
+                    ed_signature=entry_sig,
+                    delta_path=entry.delta_path,
+                )
+            )
     except (SigningError, OSError) as error:
         print(str(error), file=sys.stderr)
         return CONFIG_ERROR
 
     installer_sha256 = sha256_of(args.installer)
-    xml = render_feed(
-        installer=args.installer,
-        version=args.version,
-        base_url=args.base_url,
-        feed_url=args.feed_url,
-        release=args.release,
-        ed_signature=signature,
-        notes=args.notes,
-        installer_arguments=args.installer_arguments,
-        arch=args.arch,
-        sha256=installer_sha256,
-    )
+    try:
+        xml = render_feed(
+            installer=args.installer,
+            version=args.version,
+            base_url=args.base_url,
+            feed_url=args.feed_url,
+            release=args.release,
+            ed_signature=signature,
+            notes=args.notes,
+            installer_arguments=args.installer_arguments,
+            arch=args.arch,
+            sha256=installer_sha256,
+            deltas=delta_entries or None,
+        )
+    except (SigningError, ValueError, OSError) as error:
+        print(str(error), file=sys.stderr)
+        return CONFIG_ERROR
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8", newline="\n") as f:

@@ -2,6 +2,7 @@
 
 #include "components/boring/update/update_policy.h"
 
+#include <algorithm>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -383,6 +384,15 @@ std::string DescribeDecision(UpdatePolicyDecision decision) {
     case UpdatePolicyDecision::kRejectStaleFeed:
       return "Update blocked because the update feed timestamp is stale or "
              "outside the allowed clock window.";
+    case UpdatePolicyDecision::kRejectInvalidDeltaFromVersion:
+      return "Delta update skipped because its base version does not match "
+             "the 5-part Boring version format.";
+    case UpdatePolicyDecision::kRejectDeltaBaseMismatch:
+      return "Delta update skipped because its base version does not match "
+             "the currently installed browser version.";
+    case UpdatePolicyDecision::kRejectDeltaNotMonotonic:
+      return "Delta update skipped because its base version is not strictly "
+             "older than the target version.";
   }
   return "Update blocked by policy.";
 }
@@ -717,6 +727,84 @@ UpdateValidationResult ValidateUpdateOffer(const UpdateOffer& offer,
           DescribeDecision(UpdatePolicyDecision::kAllow)};
 }
 
+UpdateValidationResult ValidateDeltaOffer(const DeltaOffer& delta,
+                                          std::string_view current_version,
+                                          std::string_view target_version,
+                                          const UpdatePolicyConfig& config) {
+  const UpdatePolicyDecision upgrade_decision =
+      EvaluateVersionUpgrade(current_version, target_version);
+  if (upgrade_decision != UpdatePolicyDecision::kAllow) {
+    return {upgrade_decision, DescribeDecision(upgrade_decision)};
+  }
+
+  const std::optional<BoringVersion> current =
+      ParseBoringVersion(current_version);
+  const std::optional<BoringVersion> target =
+      ParseBoringVersion(target_version);
+  const std::optional<BoringVersion> delta_from =
+      ParseBoringVersion(delta.delta_from_version);
+  if (!current.has_value()) {
+    return {UpdatePolicyDecision::kRejectInvalidCurrentVersion,
+            DescribeDecision(
+                UpdatePolicyDecision::kRejectInvalidCurrentVersion)};
+  }
+  if (!target.has_value()) {
+    return {UpdatePolicyDecision::kRejectInvalidCandidateVersion,
+            DescribeDecision(
+                UpdatePolicyDecision::kRejectInvalidCandidateVersion)};
+  }
+  if (!delta_from.has_value()) {
+    return {UpdatePolicyDecision::kRejectInvalidDeltaFromVersion,
+            DescribeDecision(
+                UpdatePolicyDecision::kRejectInvalidDeltaFromVersion)};
+  }
+
+  if (!(*delta_from < *target) || delta_from->chromium == target->chromium) {
+    return {UpdatePolicyDecision::kRejectDeltaNotMonotonic,
+            DescribeDecision(UpdatePolicyDecision::kRejectDeltaNotMonotonic)};
+  }
+
+  if (*delta_from != *current) {
+    return {UpdatePolicyDecision::kRejectDeltaBaseMismatch,
+            DescribeDecision(UpdatePolicyDecision::kRejectDeltaBaseMismatch)};
+  }
+
+  const UpdatePolicyDecision url_decision = ValidatePinnedUrl(
+      delta.url, config.allowed_enclosure_hosts, config.allow_localhost_http);
+  if (url_decision != UpdatePolicyDecision::kAllow) {
+    return {url_decision, DescribeDecision(url_decision)};
+  }
+
+  const uint64_t effective_delta_cap = std::min(
+      {config.max_delta_bytes, config.max_installer_bytes, kMaxDeltaBytes});
+  if (delta.length_bytes == 0 || delta.length_bytes > effective_delta_cap) {
+    return {UpdatePolicyDecision::kRejectInvalidPayloadLength,
+            DescribeDecision(
+                UpdatePolicyDecision::kRejectInvalidPayloadLength)};
+  }
+
+  if (delta.ed_signature_b64.empty()) {
+    return {UpdatePolicyDecision::kRejectMissingSignature,
+            DescribeDecision(UpdatePolicyDecision::kRejectMissingSignature)};
+  }
+  if (!IsValidEd25519SignatureBase64(delta.ed_signature_b64)) {
+    return {UpdatePolicyDecision::kRejectMalformedSignature,
+            DescribeDecision(UpdatePolicyDecision::kRejectMalformedSignature)};
+  }
+
+  if (delta.sha256_hex.empty()) {
+    return {UpdatePolicyDecision::kRejectMissingSha256,
+            DescribeDecision(UpdatePolicyDecision::kRejectMissingSha256)};
+  }
+  if (!IsValidSha256Hex(delta.sha256_hex)) {
+    return {UpdatePolicyDecision::kRejectMalformedSha256,
+            DescribeDecision(UpdatePolicyDecision::kRejectMalformedSha256)};
+  }
+
+  return {UpdatePolicyDecision::kAllow,
+          DescribeDecision(UpdatePolicyDecision::kAllow)};
+}
+
 bool IsFeedStale(int64_t feed_published_unix_seconds,
                  int64_t now_unix_seconds,
                  const UpdateRecoveryPolicy& policy) {
@@ -860,6 +948,12 @@ std::string_view DecisionToString(UpdatePolicyDecision decision) {
       return "reject_malformed_sha256";
     case UpdatePolicyDecision::kRejectStaleFeed:
       return "reject_stale_feed";
+    case UpdatePolicyDecision::kRejectInvalidDeltaFromVersion:
+      return "reject_invalid_delta_from_version";
+    case UpdatePolicyDecision::kRejectDeltaBaseMismatch:
+      return "reject_delta_base_mismatch";
+    case UpdatePolicyDecision::kRejectDeltaNotMonotonic:
+      return "reject_delta_not_monotonic";
   }
   return "unknown";
 }

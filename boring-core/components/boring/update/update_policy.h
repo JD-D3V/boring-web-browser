@@ -24,6 +24,7 @@ inline constexpr size_t kEd25519SignatureBytes = 64;
 inline constexpr size_t kSha256HexLength = 64;
 inline constexpr size_t kMaxUpdateUrlLength = 2048;
 inline constexpr uint64_t kMaxInstallerBytes = 512ULL * 1024ULL * 1024ULL;
+inline constexpr uint64_t kMaxDeltaBytes = 256ULL * 1024ULL * 1024ULL;
 
 inline constexpr int64_t kDefaultBaseBackoffSeconds = 300;       // 5 minutes
 inline constexpr int64_t kDefaultMaxBackoffSeconds = 86400;      // 24 hours
@@ -85,6 +86,9 @@ enum class UpdatePolicyDecision {
   kRejectMissingSha256,
   kRejectMalformedSha256,
   kRejectStaleFeed,
+  kRejectInvalidDeltaFromVersion,
+  kRejectDeltaBaseMismatch,
+  kRejectDeltaNotMonotonic,
 };
 
 struct UpdateValidationResult {
@@ -106,11 +110,22 @@ struct UpdateOffer {
   int64_t now_unix_seconds = 0;
 };
 
+struct DeltaOffer {
+  std::string delta_from_version;
+  std::string url;
+  std::string ed_signature_b64;
+  std::string sha256_hex;
+  uint64_t length_bytes = 0;
+
+  bool operator==(const DeltaOffer&) const = default;
+};
+
 struct UpdatePolicyConfig {
   bool allow_localhost_http = false;
   bool require_sha256 = true;
   bool enforce_feed_freshness = true;
   uint64_t max_installer_bytes = kMaxInstallerBytes;
+  uint64_t max_delta_bytes = kMaxDeltaBytes;
   int64_t max_feed_age_seconds = kDefaultMaxFeedAgeSeconds;
   int64_t max_future_skew_seconds = kDefaultMaxFutureSkewSeconds;
   std::span<const std::string_view> allowed_feed_hosts =
@@ -205,6 +220,17 @@ bool Sha256HexEquals(std::string_view a, std::string_view b);
 // Validates a complete appcast update offer against all policy invariants.
 UpdateValidationResult ValidateUpdateOffer(
     const UpdateOffer& offer,
+    const UpdatePolicyConfig& config = {});
+
+// Validates an optional binary delta offer from <sparkle:deltas>. Enforces
+// the exact same pinned enclosure hosts, strict monotonic versions
+// (delta_from_version < target_version and delta_from_version ==
+// current_version), strict Ed25519 base64 and SHA-256 hex syntax, and bounded
+// delta size cap.
+UpdateValidationResult ValidateDeltaOffer(
+    const DeltaOffer& delta,
+    std::string_view current_version,
+    std::string_view target_version,
     const UpdatePolicyConfig& config = {});
 
 // Feed freshness check (rejects missing/stale timestamps and future skew).

@@ -43,10 +43,18 @@ from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape, quoteattr
 
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+import make_delta  # noqa: E402
+
 SCHEMA_VERSION = 1
 
 SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 SPARKLE_TAG = f"{{{SPARKLE_NS}}}"
+BORING_NS = "https://jd-d3v.github.io/boring-web-browser/ns/appcast"
+BORING_TAG = f"{{{BORING_NS}}}"
 
 DEFAULT_ALLOWED_FEED_HOSTS: tuple[str, ...] = ("jd-d3v.github.io",)
 DEFAULT_ALLOWED_ENCLOSURE_HOSTS: tuple[str, ...] = (
@@ -724,7 +732,7 @@ class RecoveryState:
 # Appcast rendering & local fault-injecting loopback HTTP server.
 
 _APPCAST_TEMPLATE = """<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="{ns}">
+<rss version="2.0" xmlns:sparkle="{ns}" xmlns:boring="{boring_ns}">
   <channel>
     <title>Boring Browser updates</title>
     <link>{feed_url}</link>
@@ -739,7 +747,7 @@ _APPCAST_TEMPLATE = """<?xml version="1.0" encoding="utf-8"?>
                  sparkle:shortVersionString="{build_version}"
                  sparkle:os="windows"{sig_attr}
                  length="{size}"
-                 type="application/octet-stream" />
+                 type="application/octet-stream" />{deltas_block}
     </item>
   </channel>
 </rss>
@@ -759,18 +767,48 @@ def render_appcast_xml(
     size_bytes: int,
     published_unix_seconds: int,
     ed_signature: str | None = None,
+    deltas: Sequence[dict[str, Any]] | None = None,
 ) -> str:
     sig_attr = ""
     if ed_signature is not None:
         sig_attr = "\n                 sparkle:edSignature=" + quoteattr(ed_signature)
+    deltas_block = ""
+    if deltas:
+        lines = ["\n      <sparkle:deltas>"]
+        for entry in deltas:
+            d_sig = ""
+            if entry.get("ed_signature"):
+                d_sig = "\n                   sparkle:edSignature=" + quoteattr(
+                    str(entry["ed_signature"])
+                )
+            lines.append(
+                "        <enclosure url={url}\n"
+                "                   sparkle:version={ver}\n"
+                "                   sparkle:deltaFrom={dfrom}\n"
+                '                   sparkle:os="windows"\n'
+                "                   boring:sha256={sha}{sig}\n"
+                '                   length="{length}"\n'
+                '                   type="application/octet-stream" />'.format(
+                    url=quoteattr(str(entry["url"])),
+                    ver=quoteattr(build_version),
+                    dfrom=quoteattr(str(entry["delta_from"])),
+                    sha=quoteattr(str(entry["sha256"])),
+                    sig=d_sig,
+                    length=int(entry["length"]),
+                )
+            )
+        lines.append("      </sparkle:deltas>")
+        deltas_block = "\n".join(lines)
     return _APPCAST_TEMPLATE.format(
         ns=SPARKLE_NS,
+        boring_ns=BORING_NS,
         feed_url=escape(feed_url),
         enclosure_url=escape(enclosure_url),
         build_version=escape(build_version),
         pub_date=escape(format_rfc2822_utc(published_unix_seconds)),
         sig_attr=sig_attr,
         size=size_bytes,
+        deltas_block=deltas_block,
     )
 
 
@@ -2386,6 +2424,625 @@ def scenario_pinned_url_policy_hardening(server: LocalAppcastServer) -> Scenario
     )
 
 
+# ---------------------------------------------------------------------------
+# Delta update (BDELTA1) 3-stage verification and automatic full fallback.
+
+
+@dataclass
+class DeltaAttemptOutcome:
+    applied: bool
+    used_delta: bool
+    fallback_to_full: bool
+    delta_status: str
+    part_cleaned_before_fallback: bool
+    full_outcome: AttemptOutcome | None
+
+
+def _run_delta_with_fallback(
+    *,
+    fixture: ProfileAndAppFixture,
+    recovery: RecoveryState,
+    feed_url: str,
+    pinned_public_key_b64: str,
+    now_unix: int,
+    cached_base_path: Path,
+    sha256sums_url: str,
+) -> DeltaAttemptOutcome:
+    """Attempt 3-stage verified BDELTA1 update, falling back to full enclosure."""
+    current_version = fixture.current_version()
+    status, _, xml_bytes, truncated = _fetch_loopback_bytes(feed_url)
+    if status != 200 or truncated:
+        full_out = run_update_attempt(
+            fixture=fixture,
+            recovery=recovery,
+            feed_url=feed_url,
+            pinned_public_key_b64=pinned_public_key_b64,
+            now_unix=now_unix,
+            sha256sums_url=sha256sums_url,
+        )
+        return DeltaAttemptOutcome(
+            applied=full_out.applied,
+            used_delta=False,
+            fallback_to_full=True,
+            delta_status="feed_fetch_failed",
+            part_cleaned_before_fallback=not fixture.staging_files(),
+            full_outcome=full_out,
+        )
+
+    root = ElementTree.fromstring(xml_bytes.decode("utf-8"))
+    item = root.find("./channel/item")
+    assert item is not None
+    full_enc = item.find("enclosure")
+    pub_date_el = item.find("pubDate")
+    assert full_enc is not None
+    candidate_version = full_enc.get(SPARKLE_TAG + "version", "")
+    full_sig_b64 = full_enc.get(SPARKLE_TAG + "edSignature", "")
+    pub_unix = (
+        _parse_pubdate_unix(pub_date_el.text or "") if pub_date_el is not None else 0
+    )
+
+    deltas_el = item.find(SPARKLE_TAG + "deltas")
+    selected_delta = None
+    if deltas_el is not None:
+        for d_enc in deltas_el.findall("enclosure"):
+            if d_enc.get(SPARKLE_TAG + "deltaFrom", "") == current_version:
+                selected_delta = d_enc
+                break
+
+    delta_status = "no_matching_delta"
+    part_path = fixture.staging_dir / f"{_installer_name(candidate_version)}.part"
+    if selected_delta is not None:
+        d_url = selected_delta.get("url", "")
+        d_sig_b64 = selected_delta.get(SPARKLE_TAG + "edSignature", "")
+        d_sha = selected_delta.get(BORING_TAG + "sha256", "")
+        d_len = int(selected_delta.get("length", "0"))
+        pub_bytes = base64.b64decode(pinned_public_key_b64)
+
+        try:
+            # Policy pre-check before download.
+            if (
+                evaluate_version_upgrade(current_version, candidate_version) != "allow"
+                or validate_pinned_url(
+                    d_url, DEFAULT_ALLOWED_ENCLOSURE_HOSTS, allow_localhost_http=True
+                )
+                != "allow"
+                or d_len <= 0
+                or not is_valid_ed25519_signature_b64(d_sig_b64)
+                or not is_valid_sha256_hex(d_sha)
+            ):
+                delta_status = "delta_policy_rejected"
+            else:
+                d_code, _, delta_bytes, d_trunc = _fetch_loopback_bytes(d_url)
+                if d_code != 200 or d_trunc or len(delta_bytes) != d_len:
+                    delta_status = "delta_download_failed"
+                else:
+                    # Stage 1: Verify .bdelta SHA-256 + Ed25519 signature against kUpdateKey.
+                    d_sig_bytes = base64.b64decode(d_sig_b64)
+                    if not hmac.compare_digest(
+                        sha256_hex(delta_bytes).lower(), d_sha.lower()
+                    ):
+                        delta_status = "delta_sha256_mismatch"
+                    elif not ed25519_verify(pub_bytes, delta_bytes, d_sig_bytes):
+                        delta_status = "delta_signature_invalid"
+                    else:
+                        header = make_delta.parse_delta_header(delta_bytes)
+                        # Stage 2: Verify cached base installer SHA-256 BEFORE decoding.
+                        if not cached_base_path.is_file():
+                            delta_status = "base_missing"
+                        else:
+                            base_bytes = cached_base_path.read_bytes()
+                            if len(base_bytes) != header.from_size:
+                                delta_status = "base_size_mismatch"
+                            elif not hmac.compare_digest(
+                                hashlib.sha256(base_bytes).digest(), header.from_sha256
+                            ):
+                                delta_status = "base_sha256_mismatch"
+                            else:
+                                # Stage 3: Reconstruct to temp .part, verify target_sha256
+                                # AND full-installer Ed25519 signature, then promote.
+                                reconstructed = make_delta.apply_delta_bytes(
+                                    base_bytes, delta_bytes
+                                )
+                                part_path.write_bytes(reconstructed)
+                                staged = part_path.read_bytes()
+                                full_sig_bytes = base64.b64decode(full_sig_b64)
+                                if not hmac.compare_digest(
+                                    hashlib.sha256(staged).digest(),
+                                    header.target_sha256,
+                                ):
+                                    delta_status = "target_sha256_mismatch"
+                                elif not ed25519_verify(
+                                    pub_bytes, staged, full_sig_bytes
+                                ):
+                                    delta_status = "target_signature_invalid"
+                                else:
+                                    fixture.apply_verified_installer(
+                                        candidate_version, staged
+                                    )
+                                    recovery.record_success(
+                                        candidate_version, pub_unix, now_unix
+                                    )
+                                    part_path.unlink(missing_ok=True)
+                                    return DeltaAttemptOutcome(
+                                        applied=True,
+                                        used_delta=True,
+                                        fallback_to_full=False,
+                                        delta_status="ok",
+                                        part_cleaned_before_fallback=True,
+                                        full_outcome=None,
+                                    )
+        except (make_delta.DeltaError, OSError, ValueError):
+            delta_status = "delta_decode_failed"
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                part_path.unlink()
+
+    part_cleaned = not fixture.staging_files()
+    full_out = run_update_attempt(
+        fixture=fixture,
+        recovery=recovery,
+        feed_url=feed_url,
+        pinned_public_key_b64=pinned_public_key_b64,
+        now_unix=now_unix,
+        sha256sums_url=sha256sums_url,
+    )
+    return DeltaAttemptOutcome(
+        applied=full_out.applied,
+        used_delta=False,
+        fallback_to_full=True,
+        delta_status=delta_status,
+        part_cleaned_before_fallback=part_cleaned,
+        full_outcome=full_out,
+    )
+
+
+def _make_delta_fixture_payloads(
+    base_version: str, target_version: str
+) -> tuple[bytes, bytes]:
+    """Create realistic base and target payloads sharing large unchanged blocks."""
+    shared_a = hashlib.sha512(b"boring-installer-section-a").digest() * 128
+    shared_b = hashlib.sha512(b"boring-installer-section-b").digest() * 128
+    base_mid = f"VERSION={base_version};BUILD=OLD\x00".encode("ascii").ljust(
+        64, b"\x00"
+    )
+    targ_mid = f"VERSION={target_version};BUILD=NEW\x00".encode("ascii").ljust(
+        64, b"\x00"
+    )
+    base_payload = b"MZ-BORING-BASE\x00\x00" + shared_a + base_mid + shared_b
+    target_payload = (
+        b"MZ-BORING-TARG\x00\x00" + shared_a + targ_mid + shared_b + b"DELTA-TAIL-17A"
+    )
+    return base_payload, target_payload
+
+
+def scenario_delta_valid_roundtrip(server: LocalAppcastServer) -> ScenarioResult:
+    current = "159.0.8154.58.1"
+    candidate = "159.0.8154.112.1"
+    base_payload, target_payload = _make_delta_fixture_payloads(current, candidate)
+    delta_bytes, _, backend = make_delta.build_delta_bytes(base_payload, target_payload)
+
+    full_name = _installer_name(candidate)
+    delta_name = f"BoringBrowser_{current}_to_{candidate}.bdelta"
+    full_sig_b64 = base64.b64encode(ed25519_sign(_TRUSTED_SEED, target_payload)).decode(
+        "ascii"
+    )
+    delta_sig_b64 = base64.b64encode(ed25519_sign(_TRUSTED_SEED, delta_bytes)).decode(
+        "ascii"
+    )
+    full_digest = sha256_hex(target_payload)
+    delta_digest = sha256_hex(delta_bytes)
+
+    base = server.base_url()
+    xml = render_appcast_xml(
+        feed_url=f"{base}/appcast.xml",
+        enclosure_url=f"{base}/files/{full_name}",
+        build_version=candidate,
+        size_bytes=len(target_payload),
+        published_unix_seconds=_FIXED_NOW_UNIX - 3600,
+        ed_signature=full_sig_b64,
+        deltas=[
+            {
+                "delta_from": current,
+                "url": f"{base}/files/{delta_name}",
+                "ed_signature": delta_sig_b64,
+                "sha256": delta_digest,
+                "length": len(delta_bytes),
+            }
+        ],
+    )
+    server.set_routes(
+        {
+            "/appcast.xml": FaultRoute(xml.encode("utf-8"), "application/xml"),
+            "/SHA256SUMS.txt": FaultRoute(
+                f"{full_digest}  {full_name}\n".encode("ascii"), "text/plain"
+            ),
+            f"/files/{full_name}": FaultRoute(target_payload),
+            f"/files/{delta_name}": FaultRoute(delta_bytes),
+        }
+    )
+
+    with tempfile.TemporaryDirectory(prefix="boring-upd-delta-ok-") as tmp:
+        work = Path(tmp)
+        fixture, recovery, before, pub_b64 = _setup_fixture_and_keys(work, current)
+        cached_base = work / "cached_base_installer.exe"
+        cached_base.write_bytes(base_payload)
+
+        out = _run_delta_with_fallback(
+            fixture=fixture,
+            recovery=recovery,
+            feed_url=f"{base}/appcast.xml",
+            pinned_public_key_b64=pub_b64,
+            now_unix=_FIXED_NOW_UNIX,
+            cached_base_path=cached_base,
+            sha256sums_url=f"{base}/SHA256SUMS.txt",
+        )
+        profile_intact = fixture.snapshot_profile_hashes() == before
+        leftovers = fixture.staging_files()
+        final_version = fixture.current_version()
+        applied_sha = (
+            (fixture.app_dir / "LAST_APPLIED_SHA256.txt")
+            .read_text(encoding="utf-8")
+            .strip()
+        )
+        delta_reqs = server.request_count(f"/files/{delta_name}")
+        full_reqs = server.request_count(f"/files/{full_name}")
+
+    passed = (
+        out.applied
+        and out.used_delta
+        and not out.fallback_to_full
+        and out.delta_status == "ok"
+        and delta_reqs == 1
+        and full_reqs == 0
+        and len(delta_bytes) < len(target_payload)
+        and applied_sha == full_digest
+        and final_version == candidate
+        and profile_intact
+        and not leftovers
+    )
+    return ScenarioResult(
+        name="delta_valid_roundtrip",
+        passed=passed,
+        summary=(
+            f"Verified 3-stage BDELTA1 ({len(delta_bytes)}B vs {len(target_payload)}B "
+            f"full, backend={backend}) reconstructed {candidate} with 0 full-installer "
+            "downloads and profile intact."
+            if passed
+            else f"Delta round-trip failed: status={out.delta_status}, full_reqs={full_reqs}"
+        ),
+        details={
+            "delta_bytes": len(delta_bytes),
+            "target_bytes": len(target_payload),
+            "delta_requests": delta_reqs,
+            "full_requests": full_reqs,
+            "final_version": final_version,
+            "profile_intact": profile_intact,
+            "staging_leftovers": leftovers,
+            "outcome": asdict(out),
+        },
+    )
+
+
+def scenario_delta_tampered_signature_fallback(
+    server: LocalAppcastServer,
+) -> ScenarioResult:
+    current = "159.0.8154.58.1"
+    candidate = "159.0.8154.112.1"
+    base_payload, target_payload = _make_delta_fixture_payloads(current, candidate)
+    delta_bytes, _, _ = make_delta.build_delta_bytes(base_payload, target_payload)
+
+    full_name = _installer_name(candidate)
+    delta_name = f"BoringBrowser_{current}_to_{candidate}.bdelta"
+    full_sig_b64 = base64.b64encode(ed25519_sign(_TRUSTED_SEED, target_payload)).decode(
+        "ascii"
+    )
+    # Flip 1 bit in the .bdelta Ed25519 signature while keeping delta SHA-256 valid.
+    bad_delta_sig = bytearray(ed25519_sign(_TRUSTED_SEED, delta_bytes))
+    bad_delta_sig[0] ^= 0x01
+    bad_delta_sig_b64 = base64.b64encode(bytes(bad_delta_sig)).decode("ascii")
+    full_digest = sha256_hex(target_payload)
+    delta_digest = sha256_hex(delta_bytes)
+
+    base = server.base_url()
+    xml = render_appcast_xml(
+        feed_url=f"{base}/appcast.xml",
+        enclosure_url=f"{base}/files/{full_name}",
+        build_version=candidate,
+        size_bytes=len(target_payload),
+        published_unix_seconds=_FIXED_NOW_UNIX - 3600,
+        ed_signature=full_sig_b64,
+        deltas=[
+            {
+                "delta_from": current,
+                "url": f"{base}/files/{delta_name}",
+                "ed_signature": bad_delta_sig_b64,
+                "sha256": delta_digest,
+                "length": len(delta_bytes),
+            }
+        ],
+    )
+    server.set_routes(
+        {
+            "/appcast.xml": FaultRoute(xml.encode("utf-8"), "application/xml"),
+            "/SHA256SUMS.txt": FaultRoute(
+                f"{full_digest}  {full_name}\n".encode("ascii"), "text/plain"
+            ),
+            f"/files/{full_name}": FaultRoute(target_payload),
+            f"/files/{delta_name}": FaultRoute(delta_bytes),
+        }
+    )
+
+    with tempfile.TemporaryDirectory(prefix="boring-upd-delta-badsig-") as tmp:
+        work = Path(tmp)
+        fixture, recovery, before, pub_b64 = _setup_fixture_and_keys(work, current)
+        cached_base = work / "cached_base_installer.exe"
+        cached_base.write_bytes(base_payload)
+
+        out = _run_delta_with_fallback(
+            fixture=fixture,
+            recovery=recovery,
+            feed_url=f"{base}/appcast.xml",
+            pinned_public_key_b64=pub_b64,
+            now_unix=_FIXED_NOW_UNIX,
+            cached_base_path=cached_base,
+            sha256sums_url=f"{base}/SHA256SUMS.txt",
+        )
+        profile_intact = fixture.snapshot_profile_hashes() == before
+        leftovers = fixture.staging_files()
+        final_version = fixture.current_version()
+        delta_reqs = server.request_count(f"/files/{delta_name}")
+        full_reqs = server.request_count(f"/files/{full_name}")
+
+    passed = (
+        out.applied
+        and not out.used_delta
+        and out.fallback_to_full
+        and out.delta_status == "delta_signature_invalid"
+        and out.part_cleaned_before_fallback
+        and delta_reqs == 1
+        and full_reqs == 1
+        and final_version == candidate
+        and profile_intact
+        and not leftovers
+    )
+    return ScenarioResult(
+        name="delta_tampered_signature_fallback",
+        passed=passed,
+        summary=(
+            "Tampered .bdelta Ed25519 signature rejected at Stage 1; automatically "
+            f"fell back to verified full enclosure and upgraded to {candidate}."
+            if passed
+            else f"Tampered delta signature fallback mismatch: {out.delta_status}"
+        ),
+        details={
+            "delta_requests": delta_reqs,
+            "full_requests": full_reqs,
+            "final_version": final_version,
+            "profile_intact": profile_intact,
+            "staging_leftovers": leftovers,
+            "outcome": asdict(out),
+        },
+    )
+
+
+def scenario_delta_corrupted_base_fallback(
+    server: LocalAppcastServer,
+) -> ScenarioResult:
+    current = "159.0.8154.58.1"
+    candidate = "159.0.8154.112.1"
+    base_payload, target_payload = _make_delta_fixture_payloads(current, candidate)
+    delta_bytes, _, _ = make_delta.build_delta_bytes(base_payload, target_payload)
+
+    full_name = _installer_name(candidate)
+    delta_name = f"BoringBrowser_{current}_to_{candidate}.bdelta"
+    full_sig_b64 = base64.b64encode(ed25519_sign(_TRUSTED_SEED, target_payload)).decode(
+        "ascii"
+    )
+    delta_sig_b64 = base64.b64encode(ed25519_sign(_TRUSTED_SEED, delta_bytes)).decode(
+        "ascii"
+    )
+    full_digest = sha256_hex(target_payload)
+    delta_digest = sha256_hex(delta_bytes)
+
+    base = server.base_url()
+    xml = render_appcast_xml(
+        feed_url=f"{base}/appcast.xml",
+        enclosure_url=f"{base}/files/{full_name}",
+        build_version=candidate,
+        size_bytes=len(target_payload),
+        published_unix_seconds=_FIXED_NOW_UNIX - 3600,
+        ed_signature=full_sig_b64,
+        deltas=[
+            {
+                "delta_from": current,
+                "url": f"{base}/files/{delta_name}",
+                "ed_signature": delta_sig_b64,
+                "sha256": delta_digest,
+                "length": len(delta_bytes),
+            }
+        ],
+    )
+    server.set_routes(
+        {
+            "/appcast.xml": FaultRoute(xml.encode("utf-8"), "application/xml"),
+            "/SHA256SUMS.txt": FaultRoute(
+                f"{full_digest}  {full_name}\n".encode("ascii"), "text/plain"
+            ),
+            f"/files/{full_name}": FaultRoute(target_payload),
+            f"/files/{delta_name}": FaultRoute(delta_bytes),
+        }
+    )
+
+    with tempfile.TemporaryDirectory(prefix="boring-upd-delta-badbase-") as tmp:
+        work = Path(tmp)
+        fixture, recovery, before, pub_b64 = _setup_fixture_and_keys(work, current)
+        corrupted_base = bytearray(base_payload)
+        corrupted_base[len(corrupted_base) // 2] ^= 0x80
+        cached_base = work / "cached_base_installer.exe"
+        cached_base.write_bytes(bytes(corrupted_base))
+
+        out = _run_delta_with_fallback(
+            fixture=fixture,
+            recovery=recovery,
+            feed_url=f"{base}/appcast.xml",
+            pinned_public_key_b64=pub_b64,
+            now_unix=_FIXED_NOW_UNIX,
+            cached_base_path=cached_base,
+            sha256sums_url=f"{base}/SHA256SUMS.txt",
+        )
+        profile_intact = fixture.snapshot_profile_hashes() == before
+        leftovers = fixture.staging_files()
+        final_version = fixture.current_version()
+        delta_reqs = server.request_count(f"/files/{delta_name}")
+        full_reqs = server.request_count(f"/files/{full_name}")
+
+    passed = (
+        out.applied
+        and not out.used_delta
+        and out.fallback_to_full
+        and out.delta_status == "base_sha256_mismatch"
+        and out.part_cleaned_before_fallback
+        and delta_reqs == 1
+        and full_reqs == 1
+        and final_version == candidate
+        and profile_intact
+        and not leftovers
+    )
+    return ScenarioResult(
+        name="delta_corrupted_base_fallback",
+        passed=passed,
+        summary=(
+            "Corrupted cached base installer rejected at Stage 2 before decoding; "
+            f"automatically fell back to verified full enclosure for {candidate}."
+            if passed
+            else f"Corrupted base fallback mismatch: {out.delta_status}"
+        ),
+        details={
+            "delta_requests": delta_reqs,
+            "full_requests": full_reqs,
+            "final_version": final_version,
+            "profile_intact": profile_intact,
+            "staging_leftovers": leftovers,
+            "outcome": asdict(out),
+        },
+    )
+
+
+def scenario_delta_tampered_target_cleanup_fallback(
+    server: LocalAppcastServer,
+) -> ScenarioResult:
+    current = "159.0.8154.58.1"
+    candidate = "159.0.8154.112.1"
+    base_payload, target_payload = _make_delta_fixture_payloads(current, candidate)
+    # Build a valid .bdelta that reconstructs a tampered target (1 bit flipped),
+    # signed with _TRUSTED_SEED so Stages 1 & 2 pass, while Stage 3 must reject
+    # against the full installer's Ed25519 signature, delete .part, and fall back.
+    tampered_target = bytearray(target_payload)
+    tampered_target[-1] ^= 0x01
+    delta_bytes, _, _ = make_delta.build_delta_bytes(
+        base_payload, bytes(tampered_target)
+    )
+
+    full_name = _installer_name(candidate)
+    delta_name = f"BoringBrowser_{current}_to_{candidate}.bdelta"
+    full_sig_b64 = base64.b64encode(ed25519_sign(_TRUSTED_SEED, target_payload)).decode(
+        "ascii"
+    )
+    delta_sig_b64 = base64.b64encode(ed25519_sign(_TRUSTED_SEED, delta_bytes)).decode(
+        "ascii"
+    )
+    full_digest = sha256_hex(target_payload)
+    delta_digest = sha256_hex(delta_bytes)
+
+    base = server.base_url()
+    xml = render_appcast_xml(
+        feed_url=f"{base}/appcast.xml",
+        enclosure_url=f"{base}/files/{full_name}",
+        build_version=candidate,
+        size_bytes=len(target_payload),
+        published_unix_seconds=_FIXED_NOW_UNIX - 3600,
+        ed_signature=full_sig_b64,
+        deltas=[
+            {
+                "delta_from": current,
+                "url": f"{base}/files/{delta_name}",
+                "ed_signature": delta_sig_b64,
+                "sha256": delta_digest,
+                "length": len(delta_bytes),
+            }
+        ],
+    )
+    server.set_routes(
+        {
+            "/appcast.xml": FaultRoute(xml.encode("utf-8"), "application/xml"),
+            "/SHA256SUMS.txt": FaultRoute(
+                f"{full_digest}  {full_name}\n".encode("ascii"), "text/plain"
+            ),
+            f"/files/{full_name}": FaultRoute(target_payload),
+            f"/files/{delta_name}": FaultRoute(delta_bytes),
+        }
+    )
+
+    with tempfile.TemporaryDirectory(prefix="boring-upd-delta-badtarget-") as tmp:
+        work = Path(tmp)
+        fixture, recovery, before, pub_b64 = _setup_fixture_and_keys(work, current)
+        cached_base = work / "cached_base_installer.exe"
+        cached_base.write_bytes(base_payload)
+
+        out = _run_delta_with_fallback(
+            fixture=fixture,
+            recovery=recovery,
+            feed_url=f"{base}/appcast.xml",
+            pinned_public_key_b64=pub_b64,
+            now_unix=_FIXED_NOW_UNIX,
+            cached_base_path=cached_base,
+            sha256sums_url=f"{base}/SHA256SUMS.txt",
+        )
+        profile_intact = fixture.snapshot_profile_hashes() == before
+        leftovers = fixture.staging_files()
+        final_version = fixture.current_version()
+        applied_sha = (
+            (fixture.app_dir / "LAST_APPLIED_SHA256.txt")
+            .read_text(encoding="utf-8")
+            .strip()
+        )
+        delta_reqs = server.request_count(f"/files/{delta_name}")
+        full_reqs = server.request_count(f"/files/{full_name}")
+
+    passed = (
+        out.applied
+        and not out.used_delta
+        and out.fallback_to_full
+        and out.delta_status == "target_signature_invalid"
+        and out.part_cleaned_before_fallback
+        and delta_reqs == 1
+        and full_reqs == 1
+        and applied_sha == full_digest
+        and final_version == candidate
+        and profile_intact
+        and not leftovers
+    )
+    return ScenarioResult(
+        name="delta_tampered_target_cleanup_fallback",
+        passed=passed,
+        summary=(
+            "Reconstructed target failing Stage 3 full-installer Ed25519 check had "
+            "its .part file deleted cleanly and automatically fell back to the "
+            f"verified full enclosure for {candidate}."
+            if passed
+            else f"Tampered target cleanup fallback mismatch: {out.delta_status}"
+        ),
+        details={
+            "delta_requests": delta_reqs,
+            "full_requests": full_reqs,
+            "final_version": final_version,
+            "profile_intact": profile_intact,
+            "staging_leftovers": leftovers,
+            "outcome": asdict(out),
+        },
+    )
+
+
 SCENARIOS: tuple[
     tuple[str, str, Callable[[LocalAppcastServer], ScenarioResult]], ...
 ] = (
@@ -2433,6 +3090,26 @@ SCENARIOS: tuple[
         "pinned_url_policy_hardening",
         "HTTPS-only pinned URL policy rejects HTTP, credentials, bad hosts, traversal",
         scenario_pinned_url_policy_hardening,
+    ),
+    (
+        "delta_valid_roundtrip",
+        "Valid 3-stage BDELTA1 round-trip reconstructs target without full download",
+        scenario_delta_valid_roundtrip,
+    ),
+    (
+        "delta_tampered_signature_fallback",
+        "Tampered .bdelta signature rejected at Stage 1 and falls back to full enclosure",
+        scenario_delta_tampered_signature_fallback,
+    ),
+    (
+        "delta_corrupted_base_fallback",
+        "Corrupted cached base SHA-256 rejected at Stage 2 and falls back to full enclosure",
+        scenario_delta_corrupted_base_fallback,
+    ),
+    (
+        "delta_tampered_target_cleanup_fallback",
+        "Tampered reconstructed target rejected at Stage 3, .part deleted, falls back",
+        scenario_delta_tampered_target_cleanup_fallback,
     ),
 )
 

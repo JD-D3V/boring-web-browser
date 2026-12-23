@@ -28,12 +28,28 @@ source_set("update_policy") {
   ]
 }
 
+# Cryptographically verified BDELTA1 binary delta applier (zstd + BoringSSL
+# Ed25519/SHA-256). Pure C++20 module free of browser and UI dependencies.
+source_set("delta_patch") {
+  sources = [
+    "delta_patch.cc",
+    "delta_patch.h",
+  ]
+  deps = [
+    "//third_party/boringssl",
+    "//third_party/zstd:decompress",
+  ]
+}
+
 static_library("update") {
   sources = [
     "browser_updater.cc",
     "browser_updater.h",
   ]
-  public_deps = [ ":update_policy" ]
+  public_deps = [
+    ":delta_patch",
+    ":update_policy",
+  ]
   deps = [
     "//base",
     "//components/boring/core",

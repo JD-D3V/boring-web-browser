@@ -95,6 +95,7 @@ constexpr wchar_t kAutomaticValue[] = L"CheckForUpdates";
 
 // Strict 64 KB ceiling for appcast XML pre-flight fetches.
 constexpr size_t kMaxAppcastBytes = 64 * 1024;
+constexpr size_t kMaxAppcastDeltas = 32;
 constexpr base::TimeDelta kPreflightTimeout = base::Seconds(15);
 
 // The part of WinSparkle's API we call, from include/winsparkle.h.
@@ -459,7 +460,11 @@ update::UpdateFailureKind DecisionToFailureKind(
     case update::UpdatePolicyDecision::kRejectInvalidCurrentVersion:
     case update::UpdatePolicyDecision::kRejectInvalidCandidateVersion:
     case update::UpdatePolicyDecision::kRejectInvalidPayloadLength:
+    case update::UpdatePolicyDecision::kRejectInvalidDeltaFromVersion:
+    case update::UpdatePolicyDecision::kRejectDeltaBaseMismatch:
       return update::UpdateFailureKind::kFeedUnreachable;
+    case update::UpdatePolicyDecision::kRejectDeltaNotMonotonic:
+      return update::UpdateFailureKind::kDowngradeBlocked;
   }
   return update::UpdateFailureKind::kFeedUnreachable;
 }
@@ -1165,16 +1170,96 @@ BrowserUpdater::ParseAppcastXml(std::string_view xml_body) {
     }
   }
 
-  const size_t enc_open = FindOpeningTag(item_scope, "enclosure", 0);
+  // Optional <sparkle:deltas> block containing per-base <enclosure
+  // sparkle:deltaFrom="..."> offers. Excise its span before searching for the
+  // primary full-installer <enclosure> so ordering inside <item> cannot spoof
+  // or shadow the main enclosure.
+  std::string item_without_deltas;
+  std::string_view main_enclosure_scope = item_scope;
+  const size_t deltas_open = FindOpeningTag(item_scope, "sparkle:deltas", 0);
+  if (deltas_open != std::string_view::npos) {
+    const size_t deltas_open_end = FindTagEnd(item_scope, deltas_open);
+    if (deltas_open_end == std::string_view::npos) {
+      return std::nullopt;
+    }
+    size_t deltas_block_end = deltas_open_end + 1;
+    if (item_scope[deltas_open_end - 1] != '/') {
+      constexpr std::string_view kDeltasClose = "</sparkle:deltas>";
+      const size_t deltas_close =
+          item_scope.find(kDeltasClose, deltas_open_end + 1);
+      if (deltas_close == std::string_view::npos) {
+        return std::nullopt;
+      }
+      deltas_block_end = deltas_close + kDeltasClose.size();
+
+      const std::string_view deltas_scope = item_scope.substr(
+          deltas_open_end + 1, deltas_close - deltas_open_end - 1);
+      size_t delta_pos = 0;
+      while (delta_pos < deltas_scope.size() &&
+             result.deltas.size() < kMaxAppcastDeltas) {
+        const size_t d_open =
+            FindOpeningTag(deltas_scope, "enclosure", delta_pos);
+        if (d_open == std::string_view::npos) {
+          break;
+        }
+        const size_t d_end = FindTagEnd(deltas_scope, d_open);
+        if (d_end == std::string_view::npos) {
+          return std::nullopt;
+        }
+        const std::string_view d_tag =
+            deltas_scope.substr(d_open, d_end - d_open + 1);
+        std::vector<std::pair<std::string, std::string>> d_attrs;
+        if (!ParseXmlAttributes(d_tag, &d_attrs)) {
+          return std::nullopt;
+        }
+
+        update::DeltaOffer delta_offer;
+        std::string delta_sparkle_sha256;
+        for (const auto& [d_name, d_value] : d_attrs) {
+          if (d_name == "sparkle:deltaFrom") {
+            delta_offer.delta_from_version = d_value;
+          } else if (d_name == "url") {
+            delta_offer.url = d_value;
+          } else if (d_name == "sparkle:edSignature") {
+            delta_offer.ed_signature_b64 = d_value;
+          } else if (d_name == "boring:sha256") {
+            delta_offer.sha256_hex = d_value;
+          } else if (d_name == "sparkle:sha256") {
+            delta_sparkle_sha256 = d_value;
+          } else if (d_name == "length") {
+            uint64_t parsed_delta_len = 0;
+            if (base::StringToUint64(d_value, &parsed_delta_len)) {
+              delta_offer.length_bytes = parsed_delta_len;
+            }
+          }
+        }
+        if (delta_offer.sha256_hex.empty() && !delta_sparkle_sha256.empty()) {
+          delta_offer.sha256_hex = std::move(delta_sparkle_sha256);
+        }
+        if (!delta_offer.delta_from_version.empty() &&
+            !delta_offer.url.empty()) {
+          result.deltas.push_back(std::move(delta_offer));
+        }
+        delta_pos = d_end + 1;
+      }
+    }
+
+    item_without_deltas.reserve(item_scope.size());
+    item_without_deltas.append(item_scope.substr(0, deltas_open));
+    item_without_deltas.append(item_scope.substr(deltas_block_end));
+    main_enclosure_scope = item_without_deltas;
+  }
+
+  const size_t enc_open = FindOpeningTag(main_enclosure_scope, "enclosure", 0);
   if (enc_open == std::string_view::npos) {
     return std::nullopt;
   }
-  const size_t enc_end = FindTagEnd(item_scope, enc_open);
+  const size_t enc_end = FindTagEnd(main_enclosure_scope, enc_open);
   if (enc_end == std::string_view::npos) {
     return std::nullopt;
   }
   const std::string_view enc_tag =
-      item_scope.substr(enc_open, enc_end - enc_open + 1);
+      main_enclosure_scope.substr(enc_open, enc_end - enc_open + 1);
 
   std::vector<std::pair<std::string, std::string>> attrs;
   if (!ParseXmlAttributes(enc_tag, &attrs)) {
@@ -1207,6 +1292,22 @@ BrowserUpdater::ParseAppcastXml(std::string_view xml_body) {
     return std::nullopt;
   }
   return result;
+}
+
+// static
+std::optional<update::DeltaOffer> BrowserUpdater::SelectDeltaOfferForVersion(
+    const ParsedAppcastItem& item,
+    std::string_view current_version,
+    bool allow_localhost_http) {
+  update::UpdatePolicyConfig cfg;
+  cfg.allow_localhost_http = allow_localhost_http;
+  for (const update::DeltaOffer& delta : item.deltas) {
+    if (update::ValidateDeltaOffer(delta, current_version, item.version, cfg)
+            .allowed()) {
+      return delta;
+    }
+  }
+  return std::nullopt;
 }
 
 // static

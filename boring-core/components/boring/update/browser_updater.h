@@ -7,9 +7,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/callback_list.h"
 #include "base/functional/callback_forward.h"
+#include "components/boring/update/update_policy.h"
 
 namespace content {
 class BrowserContext;
@@ -54,7 +56,9 @@ class BrowserUpdater {
     std::string sha256;
     uint64_t length_bytes = 0;
     int64_t published_unix_seconds = 0;
+    std::vector<update::DeltaOffer> deltas;
   };
+  using AppcastItem = ParsedAppcastItem;
 
   // Read-only update availability and recovery messaging for portable zip
   // copies (State::kNotInstalled). Never auto-downloads or modifies files.
@@ -116,6 +120,14 @@ class BrowserUpdater {
   // Bounded (<= 64 KB) strict appcast XML parser for the first <item>.
   static std::optional<ParsedAppcastItem> ParseAppcastXml(
       std::string_view xml_body);
+
+  // Selects a policy-validated delta offer matching |current_version| for
+  // upgrading to |item.version|, or returns std::nullopt to fall back to the
+  // full <enclosure> installer.
+  static std::optional<update::DeltaOffer> SelectDeltaOfferForVersion(
+      const ParsedAppcastItem& item,
+      std::string_view current_version,
+      bool allow_localhost_http = false);
 
   // The version WinSparkle compares against the feed: Chromium's version
   // plus our own release number, e.g. 153.0.8010.52.1.
