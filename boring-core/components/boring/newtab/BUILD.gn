@@ -10,7 +10,10 @@ static_library("newtab") {
     "newtab_wallpapers.h",
     "search_engine_menu.h",
   ]
-  public_deps = [ "//components/boring/i18n" ]
+  public_deps = [
+    "//components/boring/downloads",
+    "//components/boring/i18n",
+  ]
   deps = [
     "//base",
     "//components/boring/accounts",

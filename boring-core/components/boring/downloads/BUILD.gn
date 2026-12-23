@@ -4,6 +4,8 @@
 #   - Windows Mark-of-the-Web (MotW) :Zone.Identifier privacy sanitizer
 #   - Offline ZIP Central Directory security inspector (header-only parsing,
 #     zero payload decompression, strictly immune to zip bombs)
+#   - Offline static binary/shortcut/disc-image inspector (.lnk, ISO-9660, PE)
+#     and streaming FIPS 180-4 SHA-256
 #
 # Kept free of Chromium headers and external dependencies so offline unit
 # probes and Chromium 159 builds compile and exercise the exact same
@@ -12,6 +14,8 @@ source_set("downloads_core") {
   sources = [
     "archive_inspector.cc",
     "archive_inspector.h",
+    "binary_inspector.cc",
+    "binary_inspector.h",
     "download_hygiene.cc",
     "download_hygiene.h",
   ]

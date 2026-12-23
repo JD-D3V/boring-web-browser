@@ -8,6 +8,12 @@
 #include <string_view>
 #include <utility>
 
+#if !defined(BORING_DOWNLOAD_GUARD_STANDALONE) || \
+    defined(BORING_DOWNLOAD_GUARD_WITH_BINARY_INSPECTOR)
+#define BORING_DOWNLOAD_GUARD_HAS_BINARY_INSPECTOR 1
+#include "components/boring/downloads/binary_inspector.h"
+#endif
+
 #if !defined(BORING_DOWNLOAD_GUARD_STANDALONE)
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
@@ -244,15 +250,22 @@ class CompletedDownloadObserver : public base::SupportsUserData::Data,
     const bool guards_enabled = !wc || IsEnabled(wc->GetBrowserContext());
     const bool looks_like_scam = wc && TakeoverTabHelper::LooksLikeScam(wc);
 
+    const std::string path_utf8 = file_path.AsUTF8Unsafe();
     const bool inspect_archive =
-        guards_enabled &&
-        IsInspectableZipArchivePath(file_path.AsUTF8Unsafe());
+        guards_enabled && IsInspectableZipArchivePath(path_utf8);
+#if defined(BORING_DOWNLOAD_GUARD_HAS_BINARY_INSPECTOR)
+    const bool inspect_binary =
+        guards_enabled && downloads::IsInspectableBinaryPath(path_utf8);
+#else
+    const bool inspect_binary = false;
+#endif
+    const bool inspect_content = inspect_archive || inspect_binary;
 #if BUILDFLAG(IS_WIN)
     const bool apply_motw_hygiene = is_network_download;
 #else
     const bool apply_motw_hygiene = false;
 #endif
-    if (!inspect_archive && !apply_motw_hygiene) {
+    if (!inspect_content && !apply_motw_hygiene) {
       return;
     }
 
@@ -262,8 +275,8 @@ class CompletedDownloadObserver : public base::SupportsUserData::Data,
         {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
          base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
         base::BindOnce(&InspectAndSanitizeCompletedDownload, std_path,
-                       is_network_download, apply_motw_hygiene, inspect_archive,
-                       looks_like_scam),
+                       is_network_download, apply_motw_hygiene,
+                       inspect_content, looks_like_scam),
         base::BindOnce(&CompletedDownloadObserver::OnPostCheckComplete,
                        weak_factory_.GetWeakPtr(), web_contents_));
   }
@@ -412,8 +425,8 @@ CompletedDownloadSafetyReport InspectAndSanitizeCompletedDownload(
         file_path, &report.motw_result, motw_options);
   }
 
-  if (inspect_archive &&
-      IsInspectableZipArchivePath(PathToUtf8ForExtensionCheck(file_path))) {
+  const std::string filename_utf8 = PathToUtf8ForExtensionCheck(file_path);
+  if (inspect_archive && IsInspectableZipArchivePath(filename_utf8)) {
     downloads::ArchiveInspectOptions archive_options;
     archive_options.max_entries = downloads::kMaxEntries;
     archive_options.max_central_directory_bytes =
@@ -436,6 +449,37 @@ CompletedDownloadSafetyReport InspectAndSanitizeCompletedDownload(
           FormatArchiveWarningMessage(report.archive_result, looks_like_scam);
     }
   }
+#if defined(BORING_DOWNLOAD_GUARD_HAS_BINARY_INSPECTOR)
+  else if (inspect_archive &&
+           downloads::IsInspectableBinaryPath(filename_utf8)) {
+    const downloads::BinaryInspectionReport binary_report =
+        downloads::InspectBinaryFile(file_path, /*compute_sha256=*/false);
+    if (binary_report.risk_level == downloads::BinaryRiskLevel::kDangerous ||
+        binary_report.risk_level == downloads::BinaryRiskLevel::kCaution) {
+      report.is_dangerous =
+          (binary_report.risk_level == downloads::BinaryRiskLevel::kDangerous);
+      report.should_warn = true;
+      std::string message;
+      if (looks_like_scam) {
+        message.append("This tab looked like a scam. ");
+      }
+      if (!binary_report.summary.empty()) {
+        message.append(binary_report.summary);
+      } else if (report.is_dangerous) {
+        message.append(
+            "This downloaded file contains suspicious executable or command "
+            "content. Do not open it unless you trust the sender.");
+      } else {
+        message.append(
+            "This downloaded file requires caution before opening.");
+      }
+      if (report.is_dangerous) {
+        message.append(" Only open it if you trust the sender.");
+      }
+      report.warning_message = std::move(message);
+    }
+  }
+#endif  // defined(BORING_DOWNLOAD_GUARD_HAS_BINARY_INSPECTOR)
 
   return report;
 }

@@ -2,17 +2,27 @@
 
 #include "chrome/browser/ui/views/side_panel/boring_shelf/shelf_data.h"
 
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <utility>
+#include <vector>
 
+#include "base/files/file_util.h"
 #include "base/i18n/case_conversion.h"
 #include "base/i18n/time_formatting.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
+#include "build/build_config.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/views/boring/boring_earlier_tabs_service.h"
+#include "components/boring/downloads/archive_inspector.h"
+#include "components/boring/downloads/binary_inspector.h"
+#include "components/boring/downloads/download_hygiene.h"
 #include "components/boring/newtab/newtab_ui.h"
 #include "components/prefs/pref_service.h"
 #include "components/url_formatter/elide_url.h"
@@ -56,7 +66,54 @@ std::u16string TileMark(const std::u16string& name) {
   return base::i18n::ToUpper(std::u16string_view(name).substr(0, length));
 }
 
+bool EndsWithIgnoreCaseAscii(std::string_view text, std::string_view suffix) {
+  if (text.size() < suffix.size()) {
+    return false;
+  }
+  const size_t start = text.size() - suffix.size();
+  for (size_t i = 0; i < suffix.size(); ++i) {
+    char a = text[start + i];
+    char b = suffix[i];
+    if (a >= 'A' && a <= 'Z') {
+      a = static_cast<char>(a - 'A' + 'a');
+    }
+    if (b >= 'A' && b <= 'Z') {
+      b = static_cast<char>(b - 'A' + 'a');
+    }
+    if (a != b) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsZipFamilyPath(std::string_view name) {
+  while (!name.empty()) {
+    const unsigned char tail = static_cast<unsigned char>(name.back());
+    if (tail == ' ' || tail == '\t' || tail == '\r' || tail == '\n' ||
+        tail == '.') {
+      name.remove_suffix(1);
+    } else {
+      break;
+    }
+  }
+  return EndsWithIgnoreCaseAscii(name, ".zip") ||
+         EndsWithIgnoreCaseAscii(name, ".zipx") ||
+         EndsWithIgnoreCaseAscii(name, ".jar");
+}
+
 }  // namespace
+
+DownloadSafetySnapshot::DownloadSafetySnapshot() = default;
+DownloadSafetySnapshot::DownloadSafetySnapshot(const DownloadSafetySnapshot&) =
+    default;
+DownloadSafetySnapshot::DownloadSafetySnapshot(DownloadSafetySnapshot&&) =
+    default;
+DownloadSafetySnapshot& DownloadSafetySnapshot::operator=(
+    const DownloadSafetySnapshot&) = default;
+DownloadSafetySnapshot& DownloadSafetySnapshot::operator=(
+    DownloadSafetySnapshot&&) = default;
+DownloadSafetySnapshot::~DownloadSafetySnapshot() = default;
 
 std::u16string ShelfTitle(std::u16string_view title, const GURL& url) {
   // A page controls its title, so it is flattened to one plain line: every
@@ -166,6 +223,205 @@ std::vector<ShelfItem> PinnedItems(Profile* profile) {
     items.push_back(std::move(item));
   }
   return items;
+}
+
+std::string EncodeRawSha256Hex(std::string_view raw_hash) {
+  if (raw_hash.size() != 32u) {
+    return {};
+  }
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(64u);
+  for (unsigned char b : raw_hash) {
+    out.push_back(kHex[(b >> 4u) & 0x0Fu]);
+    out.push_back(kHex[b & 0x0Fu]);
+  }
+  return out;
+}
+
+std::u16string FormatShortSha256(std::string_view sha256_hex) {
+  if (sha256_hex.size() <= 16u) {
+    return base::UTF8ToUTF16(sha256_hex);
+  }
+  std::string short_hex;
+  short_hex.reserve(19u);
+  short_hex.append(sha256_hex.substr(0u, 8u));
+  short_hex.append("...");
+  short_hex.append(sha256_hex.substr(sha256_hex.size() - 8u));
+  return base::UTF8ToUTF16(short_hex);
+}
+
+std::u16string FormatMotwStatusLabel(DownloadMotwState state, int zone_id) {
+  switch (state) {
+    case DownloadMotwState::kProtectedInternetZone:
+      return u"MotW: Internet zone (ZoneId=3)";
+    case DownloadMotwState::kProtectedRestrictedZone:
+      return u"MotW: Restricted zone (ZoneId=4)";
+    case DownloadMotwState::kWeakOrMissing:
+      if (zone_id >= 0 && zone_id < boring::downloads::kInternetZoneId) {
+        return u"MotW: Weak zone (ZoneId=" +
+               base::NumberToString16(zone_id) + u")";
+      }
+      return u"MotW: Missing or unverified";
+    case DownloadMotwState::kNotApplicable:
+      return u"MotW: Not applicable";
+    case DownloadMotwState::kUnknown:
+      return u"MotW: Unknown";
+  }
+  return u"MotW: Unknown";
+}
+
+std::u16string FormatDownloadRiskLabel(
+    boring::downloads::BinaryRiskLevel level) {
+  switch (level) {
+    case boring::downloads::BinaryRiskLevel::kSafe:
+      return u"Clean";
+    case boring::downloads::BinaryRiskLevel::kCaution:
+      return u"Caution";
+    case boring::downloads::BinaryRiskLevel::kDangerous:
+      return u"High risk";
+  }
+  return u"Clean";
+}
+
+DownloadSafetySnapshot InspectDownloadFileOffThread(
+    std::string guid,
+    base::FilePath file_path,
+    std::string chromium_raw_hash,
+    int64_t total_bytes,
+    bool is_network_download) {
+  DownloadSafetySnapshot snapshot;
+  snapshot.guid = std::move(guid);
+  snapshot.file_path = std::move(file_path);
+  snapshot.file_name =
+      ShelfTitle(snapshot.file_path.BaseName().AsUTF16Unsafe(), GURL());
+  snapshot.total_bytes = total_bytes;
+
+  if (snapshot.file_path.empty()) {
+    snapshot.risk_level = boring::downloads::BinaryRiskLevel::kCaution;
+    snapshot.summary = "Download file path is unavailable.";
+    return snapshot;
+  }
+
+  const std::filesystem::path std_path(snapshot.file_path.value());
+  std::error_code ec;
+  snapshot.file_exists = std::filesystem::is_regular_file(std_path, ec) && !ec;
+  if (!snapshot.file_exists) {
+    snapshot.sha256_hex = EncodeRawSha256Hex(chromium_raw_hash);
+    snapshot.motw_state = DownloadMotwState::kUnknown;
+    snapshot.risk_level = boring::downloads::BinaryRiskLevel::kCaution;
+    snapshot.summary = "File is no longer on disk.";
+    return snapshot;
+  }
+
+  const uint64_t disk_size = std::filesystem::file_size(std_path, ec);
+  if (!ec) {
+    if (disk_size <= boring::downloads::kMaxSha256FileBytes) {
+      snapshot.sha256_hex = boring::downloads::ComputeFileSha256Hex(
+          std_path, boring::downloads::kMaxSha256FileBytes);
+    } else {
+      snapshot.sha256_skipped_too_large = true;
+    }
+  }
+  if (snapshot.sha256_hex.empty()) {
+    snapshot.sha256_hex = EncodeRawSha256Hex(chromium_raw_hash);
+  }
+
+#if BUILDFLAG(IS_WIN)
+  if (!is_network_download) {
+    snapshot.motw_state = DownloadMotwState::kNotApplicable;
+  } else if (auto ads_path =
+                 boring::downloads::BuildZoneIdentifierStreamPath(std_path)) {
+    std::ifstream ads_in(*ads_path, std::ios::binary);
+    if (!ads_in.is_open()) {
+      snapshot.motw_state = DownloadMotwState::kWeakOrMissing;
+    } else {
+      std::vector<char> buf(boring::downloads::kMaxMotwInputBytes + 1u);
+      ads_in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+      const std::streamsize got = ads_in.gcount();
+      std::string raw_ini;
+      if (got > 0) {
+        raw_ini.assign(buf.data(), static_cast<size_t>(got));
+      }
+      boring::downloads::MotwSanitizeOptions opts;
+      opts.url_mode = boring::downloads::MotwUrlPrivacyMode::kCollapseToOrigin;
+      opts.min_zone_id = boring::downloads::kInternetZoneId;
+      const boring::downloads::MotwSanitizeResult motw =
+          boring::downloads::SanitizeZoneIdentifier(raw_ini, opts);
+      snapshot.motw_zone_id = motw.original_zone_id;
+      snapshot.motw_host_origin = motw.sanitized_host_url;
+      if (motw.original_zone_id == boring::downloads::kRestrictedSitesZoneId &&
+          !motw.zone_id_enforced) {
+        snapshot.motw_state = DownloadMotwState::kProtectedRestrictedZone;
+      } else if (motw.original_zone_id == boring::downloads::kInternetZoneId &&
+                 !motw.zone_id_enforced) {
+        snapshot.motw_state = DownloadMotwState::kProtectedInternetZone;
+      } else {
+        snapshot.motw_state = DownloadMotwState::kWeakOrMissing;
+      }
+    }
+  } else {
+    snapshot.motw_state = DownloadMotwState::kWeakOrMissing;
+  }
+#else
+  snapshot.motw_state = DownloadMotwState::kNotApplicable;
+#endif
+
+  const std::string name_utf8 = snapshot.file_path.BaseName().AsUTF8Unsafe();
+  if (IsZipFamilyPath(name_utf8)) {
+    const boring::downloads::ArchiveInspectionResult zip_res =
+        boring::downloads::InspectZipFile(std_path);
+    const bool zip_dangerous =
+        zip_res.verdict == boring::downloads::ArchiveVerdict::kDangerous ||
+        ((zip_res.threat_flags & boring::downloads::kThreatZipBombSuspected) !=
+         0u);
+    if (zip_dangerous) {
+      snapshot.risk_level = boring::downloads::BinaryRiskLevel::kDangerous;
+    } else if (zip_res.verdict == boring::downloads::ArchiveVerdict::kCaution ||
+               zip_res.verdict ==
+                   boring::downloads::ArchiveVerdict::kCorruptOrTruncated) {
+      snapshot.risk_level = boring::downloads::BinaryRiskLevel::kCaution;
+    } else {
+      snapshot.risk_level = boring::downloads::BinaryRiskLevel::kSafe;
+    }
+    snapshot.summary = zip_res.summary;
+    const size_t max_items = std::min<size_t>(zip_res.warnings.size(), 4u);
+    for (size_t i = 0; i < max_items; ++i) {
+      snapshot.findings.push_back(zip_res.warnings[i]);
+    }
+  } else {
+    const boring::downloads::BinaryInspectionReport bin_res =
+        boring::downloads::InspectBinaryFile(std_path,
+                                             /*compute_sha256=*/false);
+    snapshot.risk_level = bin_res.risk_level;
+    snapshot.summary = bin_res.summary;
+    snapshot.has_authenticode_table = bin_res.has_authenticode_table;
+    const size_t max_items = std::min<size_t>(bin_res.findings.size(), 4u);
+    for (size_t i = 0; i < max_items; ++i) {
+      snapshot.findings.push_back(bin_res.findings[i]);
+    }
+    if (!bin_res.extracted_target.empty() && snapshot.findings.size() < 5u) {
+      snapshot.findings.push_back("Target: " + bin_res.extracted_target);
+    }
+    if (!bin_res.extracted_args.empty() && snapshot.findings.size() < 6u) {
+      snapshot.findings.push_back("Args: " + bin_res.extracted_args);
+    }
+  }
+
+  return snapshot;
+}
+
+bool DeleteDownloadFileOffThread(const base::FilePath& file_path) {
+  if (file_path.empty()) {
+    return false;
+  }
+  if (!base::PathExists(file_path)) {
+    return true;
+  }
+  if (base::DirectoryExists(file_path)) {
+    return false;
+  }
+  return base::DeleteFile(file_path);
 }
 
 }  // namespace boring::shelf

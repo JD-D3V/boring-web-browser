@@ -11,9 +11,12 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/i18n/rtl.h"
 #include "base/no_destructor.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/task_traits.h"
+#include "base/task/thread_pool.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "chrome/app/vector_icons/vector_icons.h"
@@ -45,18 +48,26 @@
 #include "components/saved_tab_groups/public/types.h"
 #include "components/tabs/public/tab_group.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/base/clipboard/clipboard_buffer.h"
+#include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/color/color_provider.h"
 #include "ui/gfx/canvas.h"
+#include "ui/gfx/font.h"
+#include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/scoped_canvas.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/background.h"
 #include "ui/views/border.h"
+#include "ui/views/controls/button/md_text_button.h"
+#include "ui/views/controls/label.h"
 #include "ui/views/controls/scroll_view.h"
+#include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
 #include "ui/views/layout/table_layout_view.h"
 #include "ui/views/view_class_properties.h"
@@ -69,6 +80,30 @@ constexpr int kSectionGap = 18;
 constexpr int kRowGap = 2;
 constexpr int kTileGap = 6;
 constexpr int kTileColumns = 4;
+constexpr int kInspectorCardRadius = 8;
+
+void SetInspectorLabelFont(views::Label* label,
+                           int size,
+                           gfx::Font::Weight weight) {
+  const gfx::FontList base = label->font_list();
+  label->SetFontList(base.DeriveWithSizeDelta(size - base.GetFontSize())
+                         .DeriveWithWeight(weight));
+}
+
+std::unique_ptr<views::MdTextButton> MakeCompactInspectorButton(
+    views::Button::PressedCallback callback,
+    const std::u16string& label,
+    const std::u16string& tooltip,
+    ui::ButtonStyle style = ui::ButtonStyle::kTonal) {
+  auto button = std::make_unique<views::MdTextButton>(std::move(callback),
+                                                      label);
+  button->SetStyle(style);
+  button->SetCornerRadius(6.0f);
+  button->SetCustomPadding(gfx::Insets::VH(3, 8));
+  button->SetTooltipText(tooltip);
+  button->GetViewAccessibility().SetName(label);
+  return button;
+}
 
 // A vertical column of children.
 std::unique_ptr<views::BoxLayoutView> Column(int spacing) {
@@ -319,6 +354,8 @@ void BoringShelfView::OnTabGroupChanged(const TabGroupChange& change) {
 void BoringShelfView::OnTabStripModelDestroyed(TabStripModel* tab_strip_model) {
   // Tear down the mounted BoringWorkspaceStrip before the TabStripModel dies so
   // its destructor removes its TabStripModelObserver cleanly without dangling.
+  ++download_inspection_generation_;
+  download_inspections_in_flight_.clear();
   DetachWorkspaceSection();
   // The window is going away; the model goes first.
   if (tabs_ == tab_strip_model) {
@@ -354,17 +391,35 @@ void BoringShelfView::OnDownloadCreated(content::DownloadManager* manager,
 }
 
 void BoringShelfView::ManagerGoingDown(content::DownloadManager* manager) {
+  ++download_inspection_generation_;
+  download_snapshots_.clear();
+  download_inspections_in_flight_.clear();
+  inspected_download_guid_.clear();
+  copied_sha256_guid_.clear();
   download_items_.RemoveAllObservations();
   downloads_.Reset();
 }
 
 void BoringShelfView::OnDownloadUpdated(download::DownloadItem* download) {
-  if (download->GetState() == download::DownloadItem::COMPLETE) {
+  if (download->GetState() == download::DownloadItem::COMPLETE ||
+      download->GetFileExternallyRemoved()) {
+    const std::string& guid = download->GetGuid();
+    download_snapshots_.erase(guid);
+    download_inspections_in_flight_.erase(guid);
     ScheduleRebuild();
   }
 }
 
 void BoringShelfView::OnDownloadDestroyed(download::DownloadItem* download) {
+  const std::string guid = download->GetGuid();
+  download_snapshots_.erase(guid);
+  download_inspections_in_flight_.erase(guid);
+  if (inspected_download_guid_ == guid) {
+    inspected_download_guid_.clear();
+  }
+  if (copied_sha256_guid_ == guid) {
+    copied_sha256_guid_.clear();
+  }
   if (download_items_.IsObservingSource(download)) {
     download_items_.RemoveObservation(download);
   }
@@ -634,8 +689,12 @@ std::unique_ptr<views::View> BoringShelfView::BuildSaved() {
     manager->GetAllDownloads(&all);
     for (download::DownloadItem* download : all) {
       if (download->GetState() != download::DownloadItem::COMPLETE ||
-          download->IsTemporary() || download->IsDangerous()) {
+          download->IsTemporary() || download->IsDangerous() ||
+          download->GetFileExternallyRemoved()) {
         continue;
+      }
+      if (!download_items_.IsObservingSource(download)) {
+        download_items_.AddObservation(download);
       }
       ShelfItem item;
       item.title = ShelfTitle(
@@ -656,14 +715,40 @@ std::unique_ptr<views::View> BoringShelfView::BuildSaved() {
   for (size_t i = 0; i < saved.size() && i < kMaxSaved; ++i) {
     const ShelfItem& item = saved[i].item;
     if (item.kind == ShelfKind::kDownload) {
-      rows.push_back(std::make_unique<ShelfRow>(
+      auto container = Column(4);
+      auto line = std::make_unique<views::BoxLayoutView>();
+      line->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+      line->SetCrossAxisAlignment(
+          views::BoxLayout::CrossAxisAlignment::kCenter);
+      line->SetBetweenChildSpacing(4);
+
+      auto* dl_row = line->AddChildView(std::make_unique<ShelfRow>(
           base::BindRepeating(&BoringShelfView::ActivateDownload,
-                              base::Unretained(this), item.id),
+                              weak_factory_.GetWeakPtr(), item.id),
           *item.icon, item.title, item.meta));
+      line->SetFlexForView(dl_row, 1);
+
+      const bool is_expanded = (inspected_download_guid_ == item.id);
+      auto inspect_btn = MakeCompactInspectorButton(
+          base::BindRepeating(&BoringShelfView::ToggleDownloadInspector,
+                              weak_factory_.GetWeakPtr(), item.id),
+          is_expanded ? u"Hide" : u"Safety",
+          u"Inspect SHA-256, Mark-of-the-Web, and safety findings");
+      inspect_btn->GetViewAccessibility().SetName(
+          (is_expanded ? u"Hide safety inspector for "
+                       : u"Inspect safety for ") +
+          item.title);
+      line->AddChildView(std::move(inspect_btn));
+      container->AddChildView(std::move(line));
+
+      if (is_expanded) {
+        container->AddChildView(BuildDownloadInspectorCard(item.id));
+      }
+      rows.push_back(std::move(container));
     } else {
       rows.push_back(std::make_unique<ShelfRow>(
           base::BindRepeating(&BoringShelfView::ActivateItem,
-                              base::Unretained(this), item),
+                              weak_factory_.GetWeakPtr(), item),
           *item.icon, item.title, item.meta));
     }
   }
@@ -735,6 +820,271 @@ void BoringShelfView::ActivateDownload(const std::string& guid) {
     return;
   }
   item->OpenDownload();
+}
+
+std::unique_ptr<views::View> BoringShelfView::BuildDownloadInspectorCard(
+    const std::string& guid) {
+  auto card = Column(5);
+  card->SetInsideBorderInsets(gfx::Insets::VH(8, 10));
+  card->SetBackground(views::CreateRoundedRectBackground(
+      kColorBoringShelfTile, kInspectorCardRadius));
+  card->SetBorder(views::CreateRoundedRectBorder(1, kInspectorCardRadius,
+                                                 kColorBoringShelfTileRing));
+
+  auto add_text = [&](const std::u16string& text, int size,
+                      gfx::Font::Weight weight, ui::ColorId color,
+                      const std::u16string& tooltip = {}) {
+    auto* label = card->AddChildView(std::make_unique<views::Label>(text));
+    label->SetEnabledColor(color);
+    label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    label->SetMultiLine(true);
+    label->SetAllowCharacterBreak(true);
+    SetInspectorLabelFont(label, size, weight);
+    if (!tooltip.empty()) {
+      label->SetTooltipText(tooltip);
+    }
+    return label;
+  };
+
+  auto it = download_snapshots_.find(guid);
+  if (it == download_snapshots_.end()) {
+    add_text(u"Inspecting file locally...", 12, gfx::Font::Weight::NORMAL,
+             kColorBoringShelfHeading);
+    return card;
+  }
+
+  const DownloadSafetySnapshot& snap = it->second;
+  add_text(u"Safety: " + FormatDownloadRiskLabel(snap.risk_level), 12,
+           gfx::Font::Weight::SEMIBOLD, kColorBoringShelfText);
+
+  if (!snap.summary.empty()) {
+    add_text(base::UTF8ToUTF16(snap.summary), 12, gfx::Font::Weight::NORMAL,
+             kColorBoringShelfText);
+  }
+
+  const size_t max_findings = std::min<size_t>(snap.findings.size(), 3u);
+  for (size_t i = 0; i < max_findings; ++i) {
+    add_text(u"- " + base::UTF8ToUTF16(snap.findings[i]), 11,
+             gfx::Font::Weight::NORMAL, kColorBoringShelfHeading);
+  }
+
+  add_text(FormatMotwStatusLabel(snap.motw_state, snap.motw_zone_id), 11,
+           gfx::Font::Weight::NORMAL, kColorBoringShelfHeading);
+
+  if (!snap.sha256_hex.empty()) {
+    const std::u16string full_hash = base::UTF8ToUTF16(snap.sha256_hex);
+    add_text(u"SHA-256: " + FormatShortSha256(snap.sha256_hex), 11,
+             gfx::Font::Weight::NORMAL, kColorBoringShelfHeading, full_hash);
+  } else if (snap.sha256_skipped_too_large) {
+    add_text(u"SHA-256: File exceeds 256 MB local cap", 11,
+             gfx::Font::Weight::NORMAL, kColorBoringShelfHeading);
+  } else {
+    add_text(u"SHA-256: Unavailable", 11, gfx::Font::Weight::NORMAL,
+             kColorBoringShelfHeading);
+  }
+
+  auto actions = std::make_unique<views::BoxLayoutView>();
+  actions->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  actions->SetBetweenChildSpacing(6);
+
+  if (!snap.sha256_hex.empty()) {
+    const bool copied = (copied_sha256_guid_ == guid);
+    actions->AddChildView(MakeCompactInspectorButton(
+        base::BindRepeating(&BoringShelfView::CopyDownloadSha256,
+                            weak_factory_.GetWeakPtr(), guid),
+        copied ? u"Copied" : u"Copy SHA-256",
+        u"Copy full SHA-256 checksum to clipboard"));
+  }
+
+  actions->AddChildView(MakeCompactInspectorButton(
+      base::BindRepeating(&BoringShelfView::QuarantineDownload,
+                          weak_factory_.GetWeakPtr(), guid),
+      u"Quarantine",
+      u"Delete file from disk and remove from downloads"));
+
+  card->AddChildView(std::move(actions));
+  return card;
+}
+
+void BoringShelfView::ToggleDownloadInspector(const std::string& guid) {
+  if (!browser_ || !IsRegular() || guid.empty()) {
+    return;
+  }
+  copied_sha256_guid_.clear();
+  if (inspected_download_guid_ == guid) {
+    inspected_download_guid_.clear();
+    ScheduleRebuild();
+    return;
+  }
+  inspected_download_guid_ = guid;
+  if (!download_snapshots_.contains(guid)) {
+    RequestDownloadInspection(guid);
+  }
+  ScheduleRebuild();
+}
+
+void BoringShelfView::RequestDownloadInspection(const std::string& guid) {
+  if (!browser_ || !IsRegular() || guid.empty() ||
+      download_inspections_in_flight_.contains(guid)) {
+    return;
+  }
+  content::DownloadManager* manager =
+      browser_->GetProfile()->GetDownloadManager();
+  if (!manager) {
+    return;
+  }
+  download::DownloadItem* item = manager->GetDownloadByGuid(guid);
+  if (!item || item->GetState() != download::DownloadItem::COMPLETE ||
+      item->IsTemporary()) {
+    return;
+  }
+
+  base::FilePath file_path = item->GetTargetFilePath();
+  if (file_path.empty()) {
+    file_path = item->GetFullPath();
+  }
+  const std::string raw_hash = item->GetHash();
+  const int64_t total_bytes = item->GetTotalBytes();
+  const bool is_network_download = !item->GetURL().SchemeIsFile();
+  const uint64_t generation = download_inspection_generation_;
+
+  download_inspections_in_flight_.insert(guid);
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+      base::BindOnce(&InspectDownloadFileOffThread, guid, std::move(file_path),
+                     raw_hash, total_bytes, is_network_download),
+      base::BindOnce(&BoringShelfView::OnDownloadInspectionComplete,
+                     weak_factory_.GetWeakPtr(), generation));
+}
+
+void BoringShelfView::OnDownloadInspectionComplete(
+    uint64_t generation,
+    DownloadSafetySnapshot snapshot) {
+  if (!browser_ || !IsRegular() ||
+      generation != download_inspection_generation_) {
+    return;
+  }
+  download_inspections_in_flight_.erase(snapshot.guid);
+  content::DownloadManager* manager =
+      browser_->GetProfile()->GetDownloadManager();
+  if (!manager) {
+    return;
+  }
+  download::DownloadItem* item = manager->GetDownloadByGuid(snapshot.guid);
+  if (!item || item->GetFileExternallyRemoved()) {
+    return;
+  }
+  const std::string guid = snapshot.guid;
+  download_snapshots_[guid] = std::move(snapshot);
+  if (inspected_download_guid_ == guid) {
+    ScheduleRebuild();
+  }
+}
+
+void BoringShelfView::CopyDownloadSha256(const std::string& guid) {
+  if (!browser_ || !IsRegular()) {
+    return;
+  }
+  auto it = download_snapshots_.find(guid);
+  if (it == download_snapshots_.end() || it->second.sha256_hex.empty()) {
+    return;
+  }
+  ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+  if (browser_->GetProfile()->IsOffTheRecord()) {
+    writer.MarkAsOffTheRecord();
+  }
+  writer.WriteText(base::UTF8ToUTF16(it->second.sha256_hex));
+  copied_sha256_guid_ = guid;
+  ScheduleRebuild();
+}
+
+void BoringShelfView::QuarantineDownload(const std::string& guid) {
+  if (!browser_ || !IsRegular() || guid.empty()) {
+    return;
+  }
+  content::DownloadManager* manager =
+      browser_->GetProfile()->GetDownloadManager();
+  if (!manager) {
+    return;
+  }
+  download::DownloadItem* item = manager->GetDownloadByGuid(guid);
+  if (!item) {
+    FinalizeQuarantineRemoval(guid);
+    return;
+  }
+
+  base::FilePath target_path = item->GetTargetFilePath();
+  if (target_path.empty()) {
+    target_path = item->GetFullPath();
+  }
+
+  if (item->GetState() == download::DownloadItem::IN_PROGRESS ||
+      item->GetState() == download::DownloadItem::INTERRUPTED) {
+    item->Cancel(/*user_cancel=*/true);
+    item->Remove();
+    FinalizeQuarantineRemoval(guid);
+    return;
+  }
+
+  if (item->GetState() == download::DownloadItem::COMPLETE) {
+    item->DeleteFile(base::BindOnce(&BoringShelfView::OnQuarantineFileDeleted,
+                                    weak_factory_.GetWeakPtr(), guid,
+                                    std::move(target_path)));
+    return;
+  }
+
+  item->Remove();
+  FinalizeQuarantineRemoval(guid);
+}
+
+void BoringShelfView::OnQuarantineFileDeleted(const std::string& guid,
+                                              base::FilePath target_path,
+                                              bool deleted) {
+  if (!browser_ || !IsRegular()) {
+    return;
+  }
+  if (!deleted && !target_path.empty()) {
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE,
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+        base::BindOnce(&DeleteDownloadFileOffThread, std::move(target_path)),
+        base::BindOnce(&BoringShelfView::OnQuarantineFallbackDeleted,
+                       weak_factory_.GetWeakPtr(), guid));
+    return;
+  }
+  FinalizeQuarantineRemoval(guid);
+}
+
+void BoringShelfView::OnQuarantineFallbackDeleted(const std::string& guid,
+                                                  bool /*deleted*/) {
+  if (!browser_ || !IsRegular()) {
+    return;
+  }
+  FinalizeQuarantineRemoval(guid);
+}
+
+void BoringShelfView::FinalizeQuarantineRemoval(const std::string& guid) {
+  if (!browser_ || !IsRegular()) {
+    return;
+  }
+  if (content::DownloadManager* manager =
+          browser_->GetProfile()->GetDownloadManager()) {
+    if (download::DownloadItem* item = manager->GetDownloadByGuid(guid)) {
+      item->Remove();
+    }
+  }
+  download_snapshots_.erase(guid);
+  download_inspections_in_flight_.erase(guid);
+  if (inspected_download_guid_ == guid) {
+    inspected_download_guid_.clear();
+  }
+  if (copied_sha256_guid_ == guid) {
+    copied_sha256_guid_.clear();
+  }
+  ScheduleRebuild();
 }
 
 // static

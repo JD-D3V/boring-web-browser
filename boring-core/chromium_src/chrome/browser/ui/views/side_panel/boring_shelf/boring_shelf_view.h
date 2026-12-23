@@ -3,10 +3,14 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_SIDE_PANEL_BORING_SHELF_BORING_SHELF_VIEW_H_
 #define CHROME_BROWSER_UI_VIEWS_SIDE_PANEL_BORING_SHELF_BORING_SHELF_VIEW_H_
 
+#include <cstdint>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 
 #include "base/callback_list.h"
+#include "base/files/file_path.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_multi_source_observation.h"
@@ -128,6 +132,22 @@ class BoringShelfView : public views::ScrollView,
   void ActivateDownload(const std::string& guid);
   void ShowAllEarlier();
 
+  // Offline Download Safety Inspector controls (all disk I/O runs strictly off
+  // the UI thread on a MayBlock ThreadPool sequence).
+  std::unique_ptr<views::View> BuildDownloadInspectorCard(
+      const std::string& guid);
+  void ToggleDownloadInspector(const std::string& guid);
+  void RequestDownloadInspection(const std::string& guid);
+  void OnDownloadInspectionComplete(uint64_t generation,
+                                    DownloadSafetySnapshot snapshot);
+  void CopyDownloadSha256(const std::string& guid);
+  void QuarantineDownload(const std::string& guid);
+  void OnQuarantineFileDeleted(const std::string& guid,
+                               base::FilePath target_path,
+                               bool deleted);
+  void OnQuarantineFallbackDeleted(const std::string& guid, bool deleted);
+  void FinalizeQuarantineRemoval(const std::string& guid);
+
   // The Shelf lists the regular profile's history of things; a private or
   // guest window shows Pinned and its own open groups only.
   bool IsRegular() const;
@@ -137,6 +157,12 @@ class BoringShelfView : public views::ScrollView,
   bool rebuild_pending_ = false;
   bool earlier_expanded_ = false;
   raw_ptr<boring::earlier::EarlierTabsService> earlier_service_ = nullptr;
+
+  std::string inspected_download_guid_;
+  std::string copied_sha256_guid_;
+  uint64_t download_inspection_generation_ = 0;
+  std::map<std::string, DownloadSafetySnapshot> download_snapshots_;
+  std::set<std::string> download_inspections_in_flight_;
 
   raw_ptr<views::BoxLayoutView> root_container_ = nullptr;
   raw_ptr<views::View> workspace_section_ = nullptr;
