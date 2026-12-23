@@ -290,13 +290,6 @@ class Wave11LiveHooksTest(unittest.TestCase):
                 "boring::translate::TranslateTabHelper::CreateForWebContents(web_contents);",
                 '"//components/boring/translate"',
             ),
-            (
-                "screenshot/screenshot_service.h",
-                "namespace boring::screenshot {",
-                "class ScreenshotService",
-                "boring::screenshot::ScreenshotService::CreateForWebContents(web_contents);",
-                '"//components/boring/screenshot"',
-            ),
         )
         for rel_hdr, ns_token, cls_token, call, gn_dep in helper_specs:
             with self.subTest(header=rel_hdr):
@@ -307,6 +300,16 @@ class Wave11LiveHooksTest(unittest.TestCase):
                 self.assertIn(ns_token, hdr_text)
                 self.assertIn(cls_token, hdr_text)
                 self.assertIn("WebContentsUserData<", hdr_text)
+
+        # ScreenshotService is instantiated lazily on demand by callers rather
+        # than eagerly attached to every tab.
+        self.assertNotIn("ScreenshotService::CreateForWebContents", tf_diff)
+        ss_hdr = (COMPONENTS / "screenshot/screenshot_service.h").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("namespace boring::screenshot {", ss_hdr)
+        self.assertIn("class ScreenshotService", ss_hdr)
+        self.assertIn("WebContentsUserData<", ss_hdr)
 
         # DrmHandoffTabHelper MUST be inside the non-OTR branch (never incognito).
         otr_start = tf_diff.index("+  if (!profile->IsOffTheRecord()) {")

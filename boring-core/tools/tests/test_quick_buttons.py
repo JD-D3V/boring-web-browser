@@ -179,10 +179,11 @@ class PatchTest(unittest.TestCase):
             if line.strip() and not line.startswith("#")
         ]
         self.assertNotIn("toolbar-quick-buttons.patch", names)
+        self.assertNotIn("toolbar-buttons.patch", names)
         self.assertEqual(names.count("cui-toolbar.patch"), 1)
         self.assertGreater(
             names.index("cui-toolbar.patch"),
-            names.index("toolbar-buttons.patch"),
+            names.index("bookmark-bar-hint.patch"),
         )
 
     def test_no_em_dash_anywhere_in_what_we_add(self):

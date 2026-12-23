@@ -1,3 +1,15 @@
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1297,6 +1297,8 @@ source_set("core") {
+     "//components/application_locale_storage",
+     "//components/autofill/content/browser",
+     "//components/blocked_content",
++    # boring: Accounts.
++    "//components/boring/accounts",
+     "//components/boring/adblock:browser",
+     "//components/boring/adblock/mojom",
+     "//components/boring/ai",
 diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
 --- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
 +++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
@@ -30,13 +42,35 @@ diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chro
    // Miscellaneous
    (*s_allowlist)[::embedder_support::kAlternateErrorPagesEnabled] =
        settings_api::PrefType::kBoolean;
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -114,6 +114,8 @@
+ #include "chrome/common/secure_origin_allowlist.h"
+ #include "components/autofill/core/common/autofill_prefs.h"
+ #include "components/blocked_content/safe_browsing_triggered_popup_blocker.h"
++// boring: Accounts.
++#include "components/boring/accounts/accounts_store.h"
+ #include "components/boring/ai/ai_prefs.h"
+ #include "components/boring/core/boring_prefs.h"
+ #include "components/boring/newtab/newtab_ui.h"
+@@ -2122,6 +2124,8 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+   AnnouncementNotificationService::RegisterProfilePrefs(registry);
+   autofill::prefs::RegisterProfilePrefs(registry);
+   boring::RegisterProfilePrefs(registry);
++  // boring: Accounts, the list of shortcuts (not syncable).
++  boring::accounts::RegisterProfilePrefs(registry);
+   boring::ai::RegisterProfilePrefs(registry);
+   boring::RegisterNewTabPrefs(registry);
+   boring::webstore::RegisterProfilePrefs(registry);
 diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
 --- a/chrome/browser/resources/settings/BUILD.gn
 +++ b/chrome/browser/resources/settings/BUILD.gn
-@@ -51,6 +51,10 @@ build_webui("build") {
+@@ -51,6 +51,11 @@ build_webui("build") {
  
    # -----------------web_component_files start ---------------------------------
    web_component_files = [
++    "boring_page/boring_accounts_page.ts",
 +    "boring_page/boring_protection_page.ts",
 +    "boring_page/boring_reading_page.ts",
 +    "boring_page/boring_summaries_page.ts",
@@ -44,163 +78,6 @@ diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resourc
      "privacy_page/privacy_page_index.ts",
      "site_settings/ads_page.ts",
      "site_settings/all_sites.ts",
-diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/browser/resources/settings/page_visibility.ts
---- a/chrome/browser/resources/settings/page_visibility.ts
-+++ b/chrome/browser/resources/settings/page_visibility.ts
-@@ -22,6 +22,12 @@ export interface PageVisibility {
-   people?: boolean;
-   performance?: boolean;
-   privacy?: boolean|PrivacyPageVisibility;
-+  // boring: our own pages. Left out of the guest-mode overrides below on
-+  // purpose, so Protection, Reading and Page summaries stay reachable even
-+  // in a guest session.
-+  protection?: boolean;
-+  reading?: boolean;
-+  summaries?: boolean;
-   reset?: boolean;
-   safetyHub?: boolean;
-   system?: boolean;
-diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
---- a/chrome/browser/resources/settings/route.ts
-+++ b/chrome/browser/resources/settings/route.ts
-@@ -190,6 +190,13 @@ function createRoutes(): SettingsRoutes {
- 
-   const visibility = pageVisibility || {};
- 
-+  // boring: our own pages. Titles are plain strings rather than
-+  // $i18n{...} lookups since these are not upstream Chromium strings.
-+  if (visibility.protection !== false) {
-+    r.PROTECTION = r.BASIC.createSection('/protection', 'protection',
-+        'Protection');
-+  }
-+
-   if (isSettingsRefresh2026Enabled) {
-     if (visibility.home !== false) {
-       addSharedPeopleRoutes(r, r.BASIC);
-@@ -245,14 +252,29 @@ function createRoutes(): SettingsRoutes {
-     }
-     // </if>
-   }
- 
-+  // boring: our own AI feature, kept apart from Chromium's r.AI section
-+  // above since it is a different (and much smaller) thing: one page,
-+  // backed by components/boring/ai, with its own setup flow at
-+  // chrome://boring-ai.
-+  if (visibility.summaries !== false) {
-+    r.SUMMARIES = r.BASIC.createSection('/summaries', 'summaries',
-+        'Page summaries');
-+  }
-+
-   if (visibility.appearance !== false) {
-     r.APPEARANCE = r.BASIC.createSection(
-         '/appearance', 'appearance',
-         loadTimeData.getString('appearancePageTitle'));
-     r.FONTS = r.APPEARANCE.createChild('/fonts');
-   }
- 
-+  // boring: reading sits with appearance in the nav, so its route is
-+  // created here too.
-+  if (visibility.reading !== false) {
-+    r.READING = r.BASIC.createSection('/reading', 'reading', 'Reading');
-+  }
-+
-   if (visibility.yourSavedInfo !== false) {
-     r.AUTOFILL = r.BASIC.createSection(
-         '/autofill', 'yourSavedInfo',
-diff --git a/chrome/browser/resources/settings/router.ts b/chrome/browser/resources/settings/router.ts
---- a/chrome/browser/resources/settings/router.ts
-+++ b/chrome/browser/resources/settings/router.ts
-@@ -55,6 +55,8 @@ export interface SettingsRoutes {
-   PRELOADING: Route;
-   PRIVACY: Route;
-   PRIVACY_GUIDE: Route;
-+  PROTECTION: Route;
-+  READING: Route;
-   RESET: Route;
-   RESET_DIALOG: Route;
-   SAFETY_HUB: Route;
-@@ -118,6 +120,7 @@ export interface SettingsRoutes {
-   SITE_SETTINGS_WEB_PRINTING: Route;
-   SKILLS: Route;
-   SUGGESTIONS_FROM_GEMINI: Route;
-+  SUMMARIES: Route;
-   SYNC: Route;
-   SYNC_ADVANCED: Route;
-   SYSTEM: Route;
-diff --git a/chrome/browser/resources/settings/settings_main/settings_main.html.ts b/chrome/browser/resources/settings/settings_main/settings_main.html.ts
---- a/chrome/browser/resources/settings/settings_main/settings_main.html.ts
-+++ b/chrome/browser/resources/settings/settings_main/settings_main.html.ts
-@@ -22,6 +22,14 @@ ${this.showResetProfileBanner_ ? html`
- ` : ''}
- 
- <cr-view-manager id="switcher" ?show-all="${this.shouldShowAll_()}">
-+  ${this.showPage_(this.pageVisibility_?.protection) ? html`
-+    <div slot="view" id="protection">
-+      ${this.renderPlugin_(this.routes_.PROTECTION) ? html`
-+        <boring-protection-page></boring-protection-page>
-+      ` : ''}
-+    </div>
-+  ` : ''}
-+
-   ${this.settingsRefresh2026Enabled_ &&
-           this.showPage_(this.pageVisibility_?.home) ?
-       html`
-@@ -39,6 +47,8 @@ ${this.showResetProfileBanner_ ? html`
-       ${this.renderPlugin_(this.routes_.PEOPLE) ? html`
-         <settings-people-page-index ?in-search-mode="${this.inSearchMode_}">
-         </settings-people-page-index>
-+        <boring-switching-sync-card ?in-search-mode="${this.inSearchMode_}">
-+        </boring-switching-sync-card>
-       ` : ''}
-     </div>
-   ` : ''}
-@@ -79,16 +89,32 @@ ${this.showResetProfileBanner_ ? html`
-       ` : ''}
-     </div>
-   ` : ''}
- 
-+  ${this.showPage_(this.pageVisibility_?.summaries) ? html`
-+    <div slot="view" id="summaries">
-+      ${this.renderPlugin_(this.routes_.SUMMARIES) ? html`
-+        <boring-summaries-page></boring-summaries-page>
-+      ` : ''}
-+    </div>
-+  ` : ''}
-+
-   ${this.showPage_(this.pageVisibility_?.appearance) ? html`
-     <div slot="view" id="appearance">
-       ${this.renderPlugin_(this.routes_.APPEARANCE) ? html`
-         <settings-appearance-page-index ?in-search-mode="${this.inSearchMode_}">
-         </settings-appearance-page-index>
-       ` : ''}
-     </div>
-   ` : ''}
- 
-+  ${this.showPage_(this.pageVisibility_?.reading) ? html`
-+    <div slot="view" id="reading">
-+      ${this.renderPlugin_(this.routes_.READING) ? html`
-+        <boring-reading-page></boring-reading-page>
-+      ` : ''}
-+    </div>
-+  ` : ''}
-+
-   <div slot="view" id="search">
-     ${this.renderPlugin_(this.routes_.SEARCH) ? html`
-       <settings-search-page-index ?in-search-mode="${this.inSearchMode_}">
-diff --git a/chrome/browser/resources/settings/settings_main/settings_main.ts b/chrome/browser/resources/settings/settings_main/settings_main.ts
---- a/chrome/browser/resources/settings/settings_main/settings_main.ts
-+++ b/chrome/browser/resources/settings/settings_main/settings_main.ts
-@@ -13,6 +13,10 @@ import '../about_page/about_page.js';
- import '../ai_page/ai_page_index.js';
- import '../appearance_page/appearance_page_index.js';
- import '../autofill_page/autofill_page_index.js';
-+import '../boring_page/boring_protection_page.js';
-+import '../boring_page/boring_reading_page.js';
-+import '../boring_page/boring_summaries_page.js';
-+import '../boring_page/boring_switching_sync_card.js';
- import '../on_startup_page/on_startup_page.js';
- import '../people_page/people_page_index.js';
- import '../performance_page/performance_page_index.js';
 diff --git a/chrome/browser/resources/settings/boring_page/boring_protection_page.html b/chrome/browser/resources/settings/boring_page/boring_protection_page.html
 new file mode 100644
 --- /dev/null
@@ -1417,6 +1294,114 @@ new file mode 100644
 +
 +customElements.define(
 +    BoringSwitchingSyncCardElement.is, BoringSwitchingSyncCardElement);
+diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/browser/resources/settings/page_visibility.ts
+--- a/chrome/browser/resources/settings/page_visibility.ts
++++ b/chrome/browser/resources/settings/page_visibility.ts
+@@ -22,6 +22,15 @@ export interface PageVisibility {
+   people?: boolean;
+   performance?: boolean;
+   privacy?: boolean|PrivacyPageVisibility;
++  // boring: Accounts. Hidden in a guest session (below): nobody is
++  // signed in to anything there.
++  accounts?: boolean;
++  // boring: our own pages. Left out of the guest-mode overrides below on
++  // purpose, so Protection, Reading and Page summaries stay reachable even
++  // in a guest session.
++  protection?: boolean;
++  reading?: boolean;
++  summaries?: boolean;
+   reset?: boolean;
+   safetyHub?: boolean;
+   system?: boolean;
+@@ -52,6 +61,8 @@ function createPageVisibility(): PageVisibility|undefined {
+   // <if expr="not is_chromeos">
+   const pageVisibility: PageVisibility = {
+     a11y: false,
++    // boring: Accounts.
++    accounts: false,
+     ai: false,
+     appearance: false,
+     autofill: false,
+diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
+--- a/chrome/browser/resources/settings/route.ts
++++ b/chrome/browser/resources/settings/route.ts
+@@ -190,6 +190,13 @@ function createRoutes(): SettingsRoutes {
+ 
+   const visibility = pageVisibility || {};
+ 
++  // boring: our own pages. Titles are plain strings rather than
++  // $i18n{...} lookups since these are not upstream Chromium strings.
++  if (visibility.protection !== false) {
++    r.PROTECTION = r.BASIC.createSection('/protection', 'protection',
++        'Protection');
++  }
++
+   if (isSettingsRefresh2026Enabled) {
+     if (visibility.home !== false) {
+       addSharedPeopleRoutes(r, r.BASIC);
+@@ -246,6 +253,15 @@ function createRoutes(): SettingsRoutes {
+     // </if>
+   }
+ 
++  // boring: our own AI feature, kept apart from Chromium's r.AI section
++  // above since it is a different (and much smaller) thing: one page,
++  // backed by components/boring/ai, with its own setup flow at
++  // chrome://boring-ai.
++  if (visibility.summaries !== false) {
++    r.SUMMARIES = r.BASIC.createSection('/summaries', 'summaries',
++        'Page summaries');
++  }
++
+   if (visibility.appearance !== false) {
+     r.APPEARANCE = r.BASIC.createSection(
+         '/appearance', 'appearance',
+@@ -253,6 +269,18 @@ function createRoutes(): SettingsRoutes {
+     r.FONTS = r.APPEARANCE.createChild('/fonts');
+   }
+ 
++  // boring: reading sits with appearance in the nav, so its route is
++  // created here too.
++  if (visibility.reading !== false) {
++    r.READING = r.BASIC.createSection('/reading', 'reading', 'Reading');
++  }
++
++  // boring: Accounts, shortcuts to the mail and other accounts the
++  // person keeps. Placed with Passwords in the nav.
++  if (visibility.accounts !== false) {
++    r.ACCOUNTS = r.BASIC.createSection('/accounts', 'accounts', 'Accounts');
++  }
++
+   if (visibility.yourSavedInfo !== false) {
+     r.AUTOFILL = r.BASIC.createSection(
+         '/autofill', 'yourSavedInfo',
+diff --git a/chrome/browser/resources/settings/router.ts b/chrome/browser/resources/settings/router.ts
+--- a/chrome/browser/resources/settings/router.ts
++++ b/chrome/browser/resources/settings/router.ts
+@@ -16,6 +16,7 @@ import {loadTimeData} from './i18n_setup.js';
+ export interface SettingsRoutes {
+   ABOUT: Route;
+   ACCESSIBILITY: Route;
++  ACCOUNTS: Route;  // boring
+   ADDRESSES: Route;
+   ADVANCED: Route;
+   AI: Route;
+@@ -55,6 +56,8 @@ export interface SettingsRoutes {
+   PRELOADING: Route;
+   PRIVACY: Route;
+   PRIVACY_GUIDE: Route;
++  PROTECTION: Route;
++  READING: Route;
+   RESET: Route;
+   RESET_DIALOG: Route;
+   SAFETY_HUB: Route;
+@@ -118,6 +121,7 @@ export interface SettingsRoutes {
+   SITE_SETTINGS_WEB_PRINTING: Route;
+   SKILLS: Route;
+   SUGGESTIONS_FROM_GEMINI: Route;
++  SUMMARIES: Route;
+   SYNC: Route;
+   SYNC_ADVANCED: Route;
+   SYSTEM: Route;
 diff --git a/chrome/browser/resources/settings/settings_main/settings_main.css b/chrome/browser/resources/settings/settings_main/settings_main.css
 --- a/chrome/browser/resources/settings/settings_main/settings_main.css
 +++ b/chrome/browser/resources/settings/settings_main/settings_main.css
@@ -1431,3 +1416,407 @@ diff --git a/chrome/browser/resources/settings/settings_main/settings_main.css b
 +    [slot=view] {
 +  margin-top: 28px;
 +}
+diff --git a/chrome/browser/resources/settings/settings_main/settings_main.html.ts b/chrome/browser/resources/settings/settings_main/settings_main.html.ts
+--- a/chrome/browser/resources/settings/settings_main/settings_main.html.ts
++++ b/chrome/browser/resources/settings/settings_main/settings_main.html.ts
+@@ -22,6 +22,14 @@ ${this.showResetProfileBanner_ ? html`
+ ` : ''}
+ 
+ <cr-view-manager id="switcher" ?show-all="${this.shouldShowAll_()}">
++  ${this.showPage_(this.pageVisibility_?.protection) ? html`
++    <div slot="view" id="protection">
++      ${this.renderPlugin_(this.routes_.PROTECTION) ? html`
++        <boring-protection-page></boring-protection-page>
++      ` : ''}
++    </div>
++  ` : ''}
++
+   ${this.settingsRefresh2026Enabled_ &&
+           this.showPage_(this.pageVisibility_?.home) ?
+       html`
+@@ -39,6 +47,8 @@ ${this.showResetProfileBanner_ ? html`
+       ${this.renderPlugin_(this.routes_.PEOPLE) ? html`
+         <settings-people-page-index ?in-search-mode="${this.inSearchMode_}">
+         </settings-people-page-index>
++        <boring-switching-sync-card ?in-search-mode="${this.inSearchMode_}">
++        </boring-switching-sync-card>
+       ` : ''}
+     </div>
+   ` : ''}
+@@ -80,6 +90,23 @@ ${this.showResetProfileBanner_ ? html`
+     </div>
+   ` : ''}
+ 
++  <!-- boring: Accounts. -->
++  ${this.showPage_(this.pageVisibility_?.accounts) ? html`
++    <div slot="view" id="accounts">
++      ${this.renderPlugin_(this.routes_.ACCOUNTS) ? html`
++        <boring-accounts-page></boring-accounts-page>
++      ` : ''}
++    </div>
++  ` : ''}
++
++  ${this.showPage_(this.pageVisibility_?.summaries) ? html`
++    <div slot="view" id="summaries">
++      ${this.renderPlugin_(this.routes_.SUMMARIES) ? html`
++        <boring-summaries-page></boring-summaries-page>
++      ` : ''}
++    </div>
++  ` : ''}
++
+   ${this.showPage_(this.pageVisibility_?.appearance) ? html`
+     <div slot="view" id="appearance">
+       ${this.renderPlugin_(this.routes_.APPEARANCE) ? html`
+@@ -89,6 +116,14 @@ ${this.showResetProfileBanner_ ? html`
+     </div>
+   ` : ''}
+ 
++  ${this.showPage_(this.pageVisibility_?.reading) ? html`
++    <div slot="view" id="reading">
++      ${this.renderPlugin_(this.routes_.READING) ? html`
++        <boring-reading-page></boring-reading-page>
++      ` : ''}
++    </div>
++  ` : ''}
++
+   <div slot="view" id="search">
+     ${this.renderPlugin_(this.routes_.SEARCH) ? html`
+       <settings-search-page-index ?in-search-mode="${this.inSearchMode_}">
+diff --git a/chrome/browser/resources/settings/settings_main/settings_main.ts b/chrome/browser/resources/settings/settings_main/settings_main.ts
+--- a/chrome/browser/resources/settings/settings_main/settings_main.ts
++++ b/chrome/browser/resources/settings/settings_main/settings_main.ts
+@@ -13,6 +13,11 @@ import '../about_page/about_page.js';
+ import '../ai_page/ai_page_index.js';
+ import '../appearance_page/appearance_page_index.js';
+ import '../autofill_page/autofill_page_index.js';
++import '../boring_page/boring_accounts_page.js';
++import '../boring_page/boring_protection_page.js';
++import '../boring_page/boring_reading_page.js';
++import '../boring_page/boring_summaries_page.js';
++import '../boring_page/boring_switching_sync_card.js';
+ import '../on_startup_page/on_startup_page.js';
+ import '../people_page/people_page_index.js';
+ import '../performance_page/performance_page_index.js';
+diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
+--- a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
++++ b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
+@@ -42,6 +42,14 @@ export function getHtml(this: SettingsMenuElement) {
+       <span class="menu-label">$i18n{autofillPageTitle}</span>
+       <cr-ripple></cr-ripple>
+     </a>
++    <!-- boring: Accounts, after Passwords as drawn. Hidden in a
++         guest session. -->
++    <a role="menuitem" id="accounts" href="/accounts"
++        class="cr-nav-menu-item"
++        ?hidden="${!!this.pageVisibility_ && !this.pageVisibility_.accounts}">
++      <span class="menu-label">Accounts</span>
++      <cr-ripple></cr-ripple>
++    </a>
+     <a role="menuitem" id="privacy" href="/privacy"
+         ?hidden="${this.shouldHideMenuItem_(this.pageVisibility_?.privacy)}"
+         class="cr-nav-menu-item">
+diff --git a/chrome/browser/resources/settings/site_settings/site_details.html b/chrome/browser/resources/settings/site_settings/site_details.html
+--- a/chrome/browser/resources/settings/site_settings/site_details.html
++++ b/chrome/browser/resources/settings/site_settings/site_details.html
+@@ -136,6 +136,31 @@
+       </div>
+     </div>
+ 
++    <!-- boring: this site's rules, next to the permissions. -->
++    <template is="dom-if" if="[[boringSite_]]">
++      <div class="cr-row first">
++        <h2 class="flex">Protection</h2>
++      </div>
++      <settings-toggle-button id="boringBlocking"
++          label="Block ads and trackers"
++          sub-label="Turn this off if the site does not work."
++          checked="[[boringBlockingOn_]]"
++          on-change="onBoringBlockingChange_">
++      </settings-toggle-button>
++      <settings-toggle-button id="boringClearOnClose" class="hr"
++          label="Clear data when the browser closes"
++          sub-label="Removes this site's cookies and saved data when you quit."
++          checked="[[boringClearOnClose_]]"
++          on-change="onBoringClearOnCloseChange_">
++      </settings-toggle-button>
++      <settings-toggle-button id="boringNeverSleep" class="hr"
++          label="Never sleep this site"
++          sub-label="Keeps its tab running when you are not looking at it."
++          checked="[[boringNeverSleep_]]"
++          on-change="onBoringNeverSleepChange_">
++      </settings-toggle-button>
++    </template>
++
+     <div class="cr-row first">
+       <h2 class="flex">$i18n{siteSettingsPermissions}</h2>
+       <cr-button id="resetSettingsButton" class="header-aligned-button"
+diff --git a/chrome/browser/resources/settings/site_settings/site_details.ts b/chrome/browser/resources/settings/site_settings/site_details.ts
+--- a/chrome/browser/resources/settings/site_settings/site_details.ts
++++ b/chrome/browser/resources/settings/site_settings/site_details.ts
+@@ -20,6 +20,7 @@ import 'chrome://resources/cr_elements/cr_shared_vars.css.js';
+ import '/shared/settings/controls/cr_policy_pref_indicator.js';
+ import '../icons.html.js';
+ import '../privacy_icons.html.js';
++import '../controls/settings_toggle_button.js';
+ import '../settings_page/settings_subpage.js';
+ import '../settings_shared.css.js';
+ import './action_link.css.js';
+@@ -32,6 +33,7 @@ import {WebUiListenerMixin} from '/shared/settings/web_ui_listener_mixin.js';
+ import type {CrDialogElement} from 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
+ import {I18nMixin} from 'chrome://resources/cr_elements/i18n_mixin.js';
+ import {assert} from 'chrome://resources/js/assert.js';
++import {sendWithPromise} from 'chrome://resources/js/cr.js';
+ import {focusWithoutInk} from 'chrome://resources/js/focus_without_ink.js';
+ import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
+ 
+@@ -54,6 +56,13 @@ interface BlockAutoplayStatus {
+   pref: chrome.settingsPrivate.PrefObject<boolean>;
+ }
+ 
++// boring: see components/boring/protection/site_rules_handler.h.
++interface BoringSiteRules {
++  site: string;
++  blockingOff: boolean;
++  neverSleep: boolean;
++}
++
+ export interface SiteDetailsElement {
+   $: {
+     confirmClearStorage: CrDialogElement,
+@@ -217,6 +226,19 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
+         type: String,
+         value: '',
+       },
++
++      /**
++       * boring: the site the Protection rows are about. Empty until they
++       * are loaded, and when the origin is not a web page.
++       */
++      boringSite_: {
++        type: String,
++        value: '',
++      },
++
++      boringBlockingOn_: Boolean,
++      boringClearOnClose_: Boolean,
++      boringNeverSleep_: Boolean,
+     };
+   }
+ 
+@@ -245,6 +267,10 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
+   declare private useBlockIfUnfamiliarLabelForV8OptimizerDefault_: boolean;
+   declare private subAppsPermissionExplanation_: string;
+   private parentAppOrigin_: string|null = null;
++  declare private boringSite_: string;
++  declare private boringBlockingOn_: boolean;
++  declare private boringClearOnClose_: boolean;
++  declare private boringNeverSleep_: boolean;
+ 
+   override connectedCallback() {
+     super.connectedCallback();
+@@ -297,6 +323,7 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
+         this.browserProxy.getCategoryList(this.origin_).then((categoryList) => {
+           this.updatePermissions_(categoryList, /*hideOthers=*/ true);
+         });
++        this.loadBoringRules_();
+ 
+         this.browserProxy.getSubAppsPermissionExplanation(this.origin_)
+             .then((info) => {
+@@ -319,6 +346,92 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
+     });
+   }
+ 
++  /**
++   * boring: fills the Protection rows. Blocking and never sleep come from
++   * the browser, whether the site's cookies clear on close from Chromium's
++   * own site settings.
++   */
++  private loadBoringRules_() {
++    const origin = this.origin_;
++    this.boringSite_ = '';
++    sendWithPromise<BoringSiteRules>('boringGetSiteRules', origin)
++        .then((rules) => {
++          if (origin !== this.origin_) {
++            return;
++          }
++          this.boringBlockingOn_ = !rules.blockingOff;
++          this.boringNeverSleep_ = rules.neverSleep;
++          // The exception list, not getOriginPermissions(): that one
++          // cannot turn a clear on exit answer into a permission and
++          // stops the browser.
++          const cookies = ContentSettingsTypes.COOKIES;
++          Promise
++              .all([
++                this.browserProxy.getExceptionList(cookies),
++                this.browserProxy.getDefaultValueForContentType(cookies),
++              ])
++              .then(([exceptions, everySite]) => {
++                if (origin !== this.origin_) {
++                  return;
++                }
++                const pattern = this.boringCookiePattern_(rules.site);
++                const own = exceptions.find(
++                    (e) => e.origin === pattern && !e.embeddingOrigin &&
++                        !e.incognito);
++                this.boringClearOnClose_ =
++                    (own ? own.setting : everySite.setting) ===
++                    ContentSetting.SESSION_ONLY;
++                this.boringSite_ = rules.site;
++              });
++        });
++  }
++
++  /**
++   * The whole site, the way Chromium's own list writes it. An address or
++   * a bare host is exact.
++   */
++  private boringCookiePattern_(site: string): string {
++    const isDomain =
++        site.includes('.') && !site.includes(':') && !/^[\d.]+$/.test(site);
++    return isDomain ? `[*.]${site}` : site;
++  }
++
++  private onBoringBlockingChange_(e: CustomEvent<boolean>) {
++    this.boringBlockingOn_ = e.detail;
++    chrome.send('boringSetSiteRule', [this.origin_, 'blocking', e.detail]);
++  }
++
++  private onBoringNeverSleepChange_(e: CustomEvent<boolean>) {
++    this.boringNeverSleep_ = e.detail;
++    chrome.send('boringSetSiteRule', [this.origin_, 'neverSleep', e.detail]);
++  }
++
++  /**
++   * Clear on close is Chromium's own "clear on exit" cookie setting for the
++   * site, the one its cookies page lists, not a setting of ours.
++   */
++  private onBoringClearOnCloseChange_(e: CustomEvent<boolean>) {
++    this.boringClearOnClose_ = e.detail;
++    const pattern = this.boringCookiePattern_(this.boringSite_);
++    const cookies = ContentSettingsTypes.COOKIES;
++    if (e.detail) {
++      this.browserProxy.setCategoryPermissionForPattern(
++          pattern, '*', cookies, ContentSetting.SESSION_ONLY, false);
++      return;
++    }
++    this.browserProxy.resetCategoryPermissionForPattern(
++        pattern, '*', cookies, false);
++    // Where every site clears already, resetting this one gives that
++    // back, so say keep for this site outright.
++    this.browserProxy.getDefaultValueForContentType(cookies).then(
++        (everySite) => {
++          if (everySite.setting === ContentSetting.SESSION_ONLY) {
++            this.browserProxy.setCategoryPermissionForPattern(
++                pattern, '*', cookies, ContentSetting.ALLOW, false);
++          }
++        });
++  }
++
+   /**
+    * Called when a site within a category has been changed.
+    * @param category The category that changed.
+diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
+--- a/chrome/browser/ui/views/toolbar/BUILD.gn
++++ b/chrome/browser/ui/views/toolbar/BUILD.gn
+@@ -25,6 +25,7 @@ source_set("toolbar") {
+     "app_menu.h",
+     "avatar_toolbar_button_interface.h",
+     "back_forward_button.h",
++    "boring_accounts_button.h",
+     "boring_protection_button.h",
+     "boring_reader_button.h",
+     "boring_toolbar_menu.h",
+@@ -196,6 +197,7 @@ source_set("impl") {
+     "app_menu.cc",
+     "avatar_toolbar_button_interface.cc",
+     "back_forward_button.cc",
++    "boring_accounts_button.cc",
+     "boring_protection_button.cc",
+     "boring_reader_button.cc",
+     "boring_toolbar_menu.cc",
+@@ -382,6 +384,7 @@ source_set("impl") {
+     "//chrome/common:chrome_features",
+     "//chrome/common:constants",
+     "//components/autofill/core/common:features",
++    "//components/boring/accounts",
+     "//components/boring/adblock:browser",
+     "//components/boring/core",
+     "//components/boring/passport",  # boring: forget its registry answers
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -99,6 +99,8 @@
+ #include "chrome/browser/ui/views/toolbar/app_menu_control.h"
+ #include "chrome/browser/ui/views/toolbar/avatar_toolbar_button_interface.h"
+ #include "chrome/browser/ui/views/toolbar/back_forward_button.h"
++// boring: Accounts.
++#include "chrome/browser/ui/views/toolbar/boring_accounts_button.h"
+ #include "chrome/browser/ui/views/toolbar/boring_protection_button.h"
+ #include "chrome/browser/ui/views/toolbar/boring_reader_button.h"
+ #include "chrome/browser/ui/views/toolbar/boring_toolbar_menu.h"
+@@ -646,10 +648,13 @@ void ToolbarView::Init() {
+     avatar_->SetVisible(show_avatar_toolbar_button);
+   }
+ 
+-  // boring: the Accounts button (ledger item 11) goes in this slot, after
+-  // the pinned buttons and ahead of the menu. Nothing is drawn until then.
+-  boring_accounts_slot_ = AddChildView(std::make_unique<views::View>());
+-  boring_accounts_slot_->SetVisible(false);
++  // boring: the Accounts button (ledger item 11), after the pinned buttons
++  // and ahead of the menu. Not in Incognito or guest windows: nobody is
++  // signed in to anything there.
++  if (browser_->GetProfile()->IsRegularProfile()) {
++    boring_accounts_slot_ =
++        AddChildView(std::make_unique<BoringAccountsButton>(browser_));
++  }
+ 
+   // Only manage the overflow button when there are at least some views
+   // controls. If there aren't any, the WebUIToolbarWebView will handle all
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/views/toolbar/toolbar_view.h
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.h
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
+@@ -412,7 +412,8 @@ class ToolbarView : public views::AccessiblePaneView,
+   raw_ptr<BoringProtectionButton> boring_protection_ = nullptr;
+   // boring: shows itself only on pages with an article in them.
+   raw_ptr<BoringReaderButton> boring_reader_ = nullptr;
+-  // boring: where the Accounts button will sit; empty and hidden for now.
++  // boring: the Accounts button (BoringAccountsButton); null in Incognito
++  // and guest windows.
+   raw_ptr<views::View> boring_accounts_slot_ = nullptr;
+   // boring: the hairline ahead of the menu button.
+   raw_ptr<ToolbarDivider> boring_menu_divider_ = nullptr;
+diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
+--- a/chrome/browser/ui/webui/settings/BUILD.gn
++++ b/chrome/browser/ui/webui/settings/BUILD.gn
+@@ -323,6 +323,8 @@ source_set("impl") {
+     "//chrome/browser/webauthn",
+     "//chrome/browser/webauthn:local_credential_management",
+     "//chrome/common",
++    "//components/boring/accounts",
++    "//components/boring/protection",
+     "//components/browsing_data/content",
+     "//components/browsing_data/core",
+     "//components/browsing_data/core:cookie_or_cache_deletion_choice",
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -118,6 +118,8 @@
+ #include "components/autofill/core/browser/permissions/autofill_ai/autofill_ai_permission_util.h"
+ #include "components/autofill/core/common/autofill_features.h"
+ #include "components/autofill/core/common/autofill_payments_features.h"
++#include "components/boring/accounts/accounts_handler.h"
++#include "components/boring/protection/site_rules_handler.h"
+ #include "components/browsing_data/core/features.h"
+ #include "components/commerce/core/commerce_feature_list.h"
+ #include "components/commerce/core/feature_utils.h"
+@@ -311,6 +313,10 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+       std::make_unique<OmniboxEverywhereSettingsHandler>());
+   AddSettingsPageUIHandler(std::make_unique<SecureDnsHandler>());
+   AddSettingsPageUIHandler(std::make_unique<SiteSettingsHandler>(profile));
++  AddSettingsPageUIHandler(std::make_unique<boring::SiteRulesHandler>());
++  // boring: Accounts.
++  AddSettingsPageUIHandler(
++      std::make_unique<boring::accounts::AccountsHandler>());
+   AddSettingsPageUIHandler(std::make_unique<StartupPagesHandler>(web_ui));
+   AddSettingsPageUIHandler(std::make_unique<SettingsTelemetryHandler>());
+   AddSettingsPageUIHandler(std::make_unique<SecurityKeysPINHandler>());

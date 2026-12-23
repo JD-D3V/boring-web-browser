@@ -192,7 +192,7 @@ class FieldTests(unittest.TestCase):
         rule = CHIP[CHIP.index("bool MayDropWord(") :]
         rule = rule[: rule.index("\n}\n")]
         self.assertEqual(re.findall(r"Chip::(\w+)", rule), ["kKnown", "kNewToYou"])
-        self.assertIn("PassportChip::ShowsWord(this)", added("passport.patch"))
+        self.assertIn("PassportChip::ShowsWord(this)", added("bar.patch"))
         # The dot still says the word: name and tooltip.
         self.assertIn("a11y.SetName(boring::passport::ChipText(chip));", CHIP)
         self.assertIn("icon->SetTooltipText(Text(icon));", CHIP)

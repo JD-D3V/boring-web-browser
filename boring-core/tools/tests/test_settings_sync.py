@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Source-level tests for Settings routing, Appearance <-> Customize profile
 theme sync, dynamic glass mesh, dead Google link removal, and Protection
-security parity in cui-glass-webui.patch.
+security parity in settings-restyle.patch.
 
 Usage:
   pytest boring-core/tools/tests/test_settings_sync.py
@@ -13,7 +13,7 @@ from pathlib import Path
 from newest_set import patch as patch_file
 
 CORE = Path(__file__).resolve().parents[2]
-PATCH = patch_file("cui-glass-webui.patch")
+PATCH = patch_file("settings-restyle.patch")
 ACCOUNTS_HTML = (
     CORE
     / "chromium_src"
@@ -27,7 +27,7 @@ ACCOUNTS_HTML = (
 
 
 def section(relpath):
-    """Unified diff chunk for one file in cui-glass-webui.patch."""
+    """Unified diff chunk for one file in settings-restyle.patch."""
     text = PATCH.read_text(encoding="utf-8")
     marker = f"+++ b/{relpath}\n"
     if marker not in text:

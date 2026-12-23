@@ -149,10 +149,14 @@ class Wiring(unittest.TestCase):
 
     def test_patch_is_last_in_series(self):
         series = [s for s in read("patches", "series").splitlines() if s.strip()]
-        # Later pieces (the Passport) follow it; it stays after the Bar.
-        self.assertIn("accounts.patch", series)
-        self.assertGreater(series.index("accounts.patch"), series.index("bar.patch"))
-        patch = patch_file("accounts.patch").read_text(encoding="utf-8")
+        # Accounts settings and toolbar wiring are consolidated into
+        # settings-boring-pages.patch right after the Bar.
+        self.assertNotIn("accounts.patch", series)
+        self.assertIn("settings-boring-pages.patch", series)
+        self.assertGreater(
+            series.index("settings-boring-pages.patch"), series.index("bar.patch")
+        )
+        patch = patch_file("settings-boring-pages.patch").read_text(encoding="utf-8")
         self.assertIn("IsRegularProfile()", patch)
         self.assertIn("BoringAccountsButton", patch)
         self.assertIn("accounts: false,", patch)

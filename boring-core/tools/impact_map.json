@@ -8,8 +8,6 @@
     "boring-core/patches/*/chrome-browser-build-gn.patch",
     "boring-core/patches/*/chrome-browser-client.patch",
     "boring-core/patches/*/chrome-browser-prefs.patch",
-    "boring-core/patches/*/chrome-browser-receiver-bindings.patch",
-    "boring-core/patches/*/chrome-renderer-build-gn.patch",
     "boring-core/patches/*/chrome-renderer-throttle-provider.patch",
     "boring-core/patches/*/chrome-ui-tab-helpers.patch",
     "boring-core/patches/*/package-boring-files.patch",
@@ -18,8 +16,6 @@
     "boring-core/patches/chrome-browser-build-gn.patch",
     "boring-core/patches/chrome-browser-client.patch",
     "boring-core/patches/chrome-browser-prefs.patch",
-    "boring-core/patches/chrome-browser-receiver-bindings.patch",
-    "boring-core/patches/chrome-renderer-build-gn.patch",
     "boring-core/patches/chrome-renderer-throttle-provider.patch",
     "boring-core/patches/chrome-ui-tab-helpers.patch",
     "boring-core/patches/package-boring-files.patch",
@@ -311,12 +307,6 @@
       ]
     },
     {
-      "glob": "boring-core/patches/*accounts*.patch",
-      "smokes": [
-        "smoke_accounts.py"
-      ]
-    },
-    {
       "glob": "boring-core/patches/*ai-webui*.patch",
       "smokes": [
         "smoke_ai.py",
@@ -357,6 +347,7 @@
         "smoke_bar.py",
         "smoke_toolbar.py",
         "smoke_passport.py",
+        "smoke_site_panel.py",
         "smoke_ui_polish.py",
         "smoke_search_menu.py"
       ]
@@ -395,27 +386,12 @@
       ]
     },
     {
-      "glob": "boring-core/patches/*chrome-renderer-cosmetic*.patch",
-      "smokes": [
-        "smoke_cosmetic.py",
-        "smoke_picker.py",
-        "smoke_serp.py"
-      ]
-    },
-    {
       "glob": "boring-core/patches/*chrome-browser-navigation-throttles*.patch",
       "smokes": [
         "smoke_scam.py",
         "smoke_lookalike.py",
         "smoke_dns_warning.py",
         "smoke_debounce.py"
-      ]
-    },
-    {
-      "glob": "boring-core/patches/*chrome-browser-extensions-build-gn*.patch",
-      "smokes": [
-        "smoke_webstore.py",
-        "smoke_apps_rows.py"
       ]
     },
     {
@@ -448,13 +424,6 @@
         "smoke_ui_polish.py",
         "smoke_settings_appearance.py",
         "smoke_newtab.py"
-      ]
-    },
-    {
-      "glob": "boring-core/patches/*cui-old-colours*.patch",
-      "smokes": [
-        "smoke_colours.py",
-        "smoke_settings_appearance.py"
       ]
     },
     {
@@ -500,7 +469,11 @@
         "smoke_protection.py",
         "smoke_small_batch.py",
         "smoke_passwords.py",
-        "smoke_privacy.py"
+        "smoke_privacy.py",
+        "smoke_accounts.py",
+        "smoke_colours.py",
+        "smoke_site_panel.py",
+        "smoke_siteoff.py"
       ]
     },
     {
@@ -533,14 +506,6 @@
     },
     {
       "glob": "boring-core/patches/*default-search*.patch",
-      "smokes": [
-        "smoke_search_menu.py",
-        "smoke_privacy.py",
-        "smoke_bar.py"
-      ]
-    },
-    {
-      "glob": "boring-core/patches/*google-search*.patch",
       "smokes": [
         "smoke_search_menu.py",
         "smoke_privacy.py",
@@ -591,19 +556,6 @@
       ]
     },
     {
-      "glob": "boring-core/patches/*chrome-importer-build-gn*.patch",
-      "smokes": [
-        "smoke_import.py"
-      ]
-    },
-    {
-      "glob": "boring-core/patches/*memory-saver*.patch",
-      "smokes": [
-        "smoke_memory.py",
-        "smoke_site_panel.py"
-      ]
-    },
-    {
       "glob": "boring-core/patches/*performance-tab-sleeping*.patch",
       "smokes": [
         "smoke_memory.py",
@@ -628,13 +580,6 @@
       "smokes": [
         "smoke_newtab.py",
         "smoke_final_batch.py"
-      ]
-    },
-    {
-      "glob": "boring-core/patches/*passport*.patch",
-      "smokes": [
-        "smoke_passport.py",
-        "smoke_site_panel.py"
       ]
     },
     {
@@ -718,13 +663,6 @@
         "smoke_sidetabs.py",
         "smoke_vtabs.py",
         "smoke_shelf.py"
-      ]
-    },
-    {
-      "glob": "boring-core/patches/*site-rules*.patch",
-      "smokes": [
-        "smoke_site_panel.py",
-        "smoke_siteoff.py"
       ]
     },
     {

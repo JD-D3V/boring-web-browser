@@ -1132,7 +1132,7 @@ console.log('WELCOME_DOM_OK');
 
 class Wave14GuardrailsAndDocsTest(unittest.TestCase):
     def test_google_sync_rows_remain_hidden(self) -> None:
-        drop_google = (PATCHES_159 / "settings-drop-google.patch").read_text(
+        drop_google = (PATCHES_159 / "settings-restyle.patch").read_text(
             encoding="utf-8"
         )
         for sel in ("#sync-setup", "#google-services", "#manage-google-account"):

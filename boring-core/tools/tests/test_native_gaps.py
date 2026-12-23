@@ -22,12 +22,20 @@ def text(subdir, name):
 class NativeGapsTest(unittest.TestCase):
     def test_address_bar_stays_chromiums_full_pill_at_34(self):
         self.assertNotIn("kFieldCornerRadius", text(NEWEST, "bar.patch"))
-        for d in SETS:
-            self.assertNotIn("kLocationBarHeight", text(d, "toolbar-buttons.patch"))
+        for d, name in (
+            ("153", "toolbar-buttons.patch"),
+            ("154", "toolbar-buttons.patch"),
+            (NEWEST, "cui-toolbar.patch"),
+        ):
+            self.assertNotIn("kLocationBarHeight", text(d, name))
 
     def test_toolbar_buttons_are_the_mocks_32_circles(self):
-        for d in SETS:
-            t = text(d, "toolbar-buttons.patch")
+        for d, name in (
+            ("153", "toolbar-buttons.patch"),
+            ("154", "toolbar-buttons.patch"),
+            (NEWEST, "cui-toolbar.patch"),
+        ):
+            t = text(d, name)
             self.assertIn("return touch_ui ? 48 : 32;", t)
             self.assertIn("gfx::Insets(touch_ui ? 12 : 6)", t)
             self.assertIn(".SetViewHidden(toolbar_divider_, true);", t)

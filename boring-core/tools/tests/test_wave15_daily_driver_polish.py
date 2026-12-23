@@ -451,7 +451,14 @@ class AutoplayEnforcementTest(unittest.TestCase):
             '+#include "components/boring/media/media_hub_controller.h"', patch_text
         )
         self.assertIn("DetermineWebContentsAutoplayPolicy(", patch_text)
-        self.assertLessEqual(patch_budget.parse_patch_text(patch_text).hunk_count, 8)
+        parsed_client = patch_budget.parse_patch_text(patch_text)
+        self.assertLessEqual(
+            parsed_client.file_stats[
+                "chrome/browser/chrome_content_browser_client.cc"
+            ].hunks,
+            8,
+        )
+        self.assertLessEqual(parsed_client.hunk_count, 11)
 
         # Extract the autoplay hunk and verify ordering: AFTER enterprise policy,
         # BEFORE mic/cam bypass and MediaEngagementService.

@@ -1,7 +1,7 @@
 diff --git a/components/search_engines/template_url_prepopulate_data.cc b/components/search_engines/template_url_prepopulate_data.cc
 --- a/components/search_engines/template_url_prepopulate_data.cc
 +++ b/components/search_engines/template_url_prepopulate_data.cc
-@@ -307,8 +307,11 @@ std::unique_ptr<TemplateURLData> GetPrepopulatedFallbackSearch(
+@@ -354,8 +354,11 @@ std::unique_ptr<TemplateURLData> GetPrepopulatedFallbackSearch(
      PrefService& prefs,
      const std::vector<raw_ptr<const PrepopulatedEngine>>&
          regional_prepopulated_engines) {
@@ -13,4 +13,37 @@ diff --git a/components/search_engines/template_url_prepopulate_data.cc b/compon
 +                                        duckduckgo.id,
                                          /*use_first_as_fallback=*/true);
  }
+ 
+diff --git a/third_party/search_engines_data/resources/definitions/prepopulated_engines.json b/third_party/search_engines_data/resources/definitions/prepopulated_engines.json
+--- a/third_party/search_engines_data/resources/definitions/prepopulated_engines.json
++++ b/third_party/search_engines_data/resources/definitions/prepopulated_engines.json
+@@ -28,7 +28,7 @@
+     // existing data should get a new version. Otherwise, existing data may
+     // continue to be used and updates made here will not always appear.
+     // Also then run tools/search_engine_choice/generate_search_engine_icons.py.
+-    "kCurrentDataVersion": 216
++    "kCurrentDataVersion": 217
+   },
+ 
+   // The following engines are included in country lists and are added to the
+@@ -173,15 +173,12 @@
+     },
+ 
+     "google": {
+-      "name": "No Search",
+-      "keyword": "nosearch",
+-      "favicon_url": "about:blank",
+-      "search_url": "http://{searchTerms}",
+-      "new_tab_url": "about:blank",
++      "name": "Google",
++      "keyword": "google.com",
++      "favicon_url": "https://www.google.com/favicon.ico",
++      "search_url": "https://www.google.com/search?q={searchTerms}&ie={inputEncoding}",
++      "suggest_url": "https://www.google.com/complete/search?client=chrome&q={searchTerms}&ie={inputEncoding}",
+       "type": "SEARCH_ENGINE_GOOGLE",
+-      "preconnect_to_search_url" : "ALLOWED",
+-      "prefetch_likely_navigations" : "ALLOWED",
+-      "send_x_geo_header": true,
+       "id": 1
+     },
  

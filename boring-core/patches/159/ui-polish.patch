@@ -295,30 +295,6 @@ diff --git a/chrome/browser/resources/settings/search_page/search_engine_icon.ht
      aria-hidden="true" ?hidden="${this.shouldShowDownloadedIcon_()}">
  </site-favicon>
  <!--_html_template_end_-->`;
-diff --git a/chrome/browser/resources/settings/search_page/search_engines_page.css b/chrome/browser/resources/settings/search_page/search_engines_page.css
---- a/chrome/browser/resources/settings/search_page/search_engines_page.css
-+++ b/chrome/browser/resources/settings/search_page/search_engines_page.css
-@@ -23,3 +23,8 @@ settings-omnibox-extension-entry {
-   background-size: 100% var(--cr-separator-height);
-   border-top: var(--cr-row-divider-border, var(--cr-separator-line));
- }
-+
-+/* boring: the two choices in line with the words above them. */
-+.list-frame:has(> #keyboardShortcutSettingGroup) {
-+  padding-inline-start: var(--cr-section-padding);
-+}
-diff --git a/chrome/browser/resources/settings/search_page/search_page.css b/chrome/browser/resources/settings/search_page/search_page.css
---- a/chrome/browser/resources/settings/search_page/search_page.css
-+++ b/chrome/browser/resources/settings/search_page/search_page.css
-@@ -28,6 +28,8 @@
-   /* boring: its own words are a row title like the others. */
-   font-size: var(--cr-row-title-font-size, inherit);
-   font-weight: var(--cr-row-title-font-weight, inherit);
-+  /* The last row is 55px high round a 40px button, which leaves 7px. */
-+  padding-bottom: calc(var(--cr-section-vertical-padding) - 7px);
-   padding-top: var(--cr-section-vertical-padding);
- }
- 
 diff --git a/chrome/browser/resources/settings/settings_page/settings_subpage.css b/chrome/browser/resources/settings/settings_page/settings_subpage.css
 --- a/chrome/browser/resources/settings/settings_page/settings_subpage.css
 +++ b/chrome/browser/resources/settings/settings_page/settings_subpage.css
@@ -336,7 +312,7 @@ diff --git a/chrome/browser/resources/settings/settings_page/settings_subpage.cs
    padding-bottom: 60px;
    position: absolute;
    right: 0;
-@@ -64,10 +63,15 @@
+@@ -57,10 +56,15 @@
    }
  }
  
@@ -354,9 +330,9 @@ diff --git a/chrome/browser/resources/settings/settings_page/settings_subpage.cs
  }
  
  #learnMore {
-@@ -98,6 +102,9 @@
-    * boring: the row's own gap is taken off, so 10px stay 10px. */
-   margin-inline-end: calc(10px - var(--cr-row-gap, 0px));
+@@ -89,6 +93,9 @@
+   /* Centers the ripple on the icon with appropriate margin on right. */
+   margin-inline-end: 10px;
    margin-inline-start: -10px;
 +  /* boring: level with the title's letters, which are 1px under its middle. */
 +  position: relative;
@@ -364,8 +340,8 @@ diff --git a/chrome/browser/resources/settings/settings_page/settings_subpage.cs
  }
  
  .cr-title-text {
-@@ -114,11 +121,33 @@
-   line-height: 1.35;
+@@ -99,11 +106,33 @@
+   text-overflow: ellipsis;
  }
  
 +/* boring: in a narrow window a long title takes a second line instead of
@@ -401,89 +377,10 @@ diff --git a/chrome/browser/resources/settings/settings_page/settings_subpage.cs
 -  margin-inline-start: 16px;
 +  margin-inline-start: 0;
  }
-diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chrome/browser/resources/settings/settings_ui/settings_ui.css
---- a/chrome/browser/resources/settings/settings_ui/settings_ui.css
-+++ b/chrome/browser/resources/settings/settings_ui/settings_ui.css
-@@ -33,6 +33,8 @@
-       1px);
-   background: var(--boring-surface);
-   color: var(--boring-ink);
-+  /* No sentence ends with one short word on a line of its own. */
-+  text-wrap: pretty;
- 
-   /* ---- boring browser chrome://settings token remap ----
-    * Declaring a --cr-* and --color-* custom property here, on settings-ui's
-@@ -150,7 +152,37 @@
-   /* Field edges use the higher-contrast field token (3:1 or more
-    * against the page in both themes); --boring-line is for dividers. */
-   --color-combobox-container-outline: var(--boring-field);
--  --color-textfield-filled-underline: var(--boring-field);
-+
-+  /* Text fields (cr-input) as every other field in the browser: paper, the
-+   * field edge all the way round and 7px corners, not a tinted block with a
-+   * line under it. The focus ring is the one the drop-downs have. */
-+  --color-textfield-filled-background: var(--boring-paper);
-+  --cr-input-border: 1px solid var(--boring-field);
-+  --cr-input-filled-line: none;
-+  --cr-input-filled-radius: 7px;
-+  --cr-input-focus-outline: 2px solid var(--boring-accent);
-+  --cr-input-underline-display: none;
-+  --cr-textarea-border: var(--cr-input-border);
-+
-+  /* A page's own search field (cr-search-field) the same, 32px high like the
-+   * drop-downs: 1 + 7 + 16 + 7 + 1. Its icon is in the field, 10px in, and the
-+   * words 8px after it: a field with a line to itself starts with the page. */
-+  --cr-search-field-input-min-height: 16px;
-+  --cr-search-field-input-padding-bottom: 7px;
-+  --cr-search-field-input-padding-start: 33px;
-+  --cr-search-field-input-padding-top: 7px;
-+  --cr-search-field-input-width: 224px;
-+  --cr-search-field-outlined-background: var(--boring-paper);
-+  --cr-search-field-outlined-border: 1px solid var(--boring-field);
-+  --cr-search-field-outlined-font-size: 13px;
-+  --cr-search-field-outlined-icon-position: absolute;
-+  --cr-search-field-outlined-icon-start: 6px;
-+  --cr-search-field-outlined-line: none;
-+  --cr-search-field-outlined-radius: 7px;
-+  --cr-search-field-underline-display: none;
-+
-+  /* A dialog with no width of its own fits a narrow window. */
-+  --cr-dialog-width: min(512px, 100vw - 32px);
- 
-   /* Toolbar (address-bar-styled search), via the cr_toolbar*.css
-    * hooks plus the already-var()-driven background/text/icon colors.
-@@ -275,7 +307,7 @@ settings-search-dropdown {
-   flex-direction: column;
-   height: 100%;
-   min-width: var(--settings-menu-width);
--  padding: 36px 20px;
-+  padding: 36px 20px 0;
-   position: sticky;
-   top: 0;
-   width: var(--settings-menu-width);
-@@ -296,7 +328,8 @@ settings-search-dropdown {
- /* The entries always have the sidebar's full inside width, 20px from both
-  * of its edges. Beside them, in those 20px, are 4px on each side that the
-  * focus ring needs (2px wide, 2px away) and the 10px of the thin scroll
-- * bar, with and without the bar. */
-+ * bar, with and without the bar. The 36px under the last entry scroll with
-+ * the entries, so a list that is longer than the window runs to its edge. */
- #left settings-menu {
-   box-sizing: border-box;
-   display: block;
-@@ -305,7 +338,7 @@ settings-search-dropdown {
-   min-height: 0;
-   overflow: auto;
-   overscroll-behavior: contain;
--  padding-inline: 4px;
-+  padding: 0 4px 36px;
-   scrollbar-color: var(--boring-line) transparent;
-   scrollbar-gutter: stable;
-   scrollbar-width: thin;
 diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.ts b/chrome/browser/resources/settings/settings_ui/settings_ui.ts
 --- a/chrome/browser/resources/settings/settings_ui/settings_ui.ts
 +++ b/chrome/browser/resources/settings/settings_ui/settings_ui.ts
-@@ -188,8 +188,10 @@ export class SettingsUiElement extends SettingsUiElementBase {
+@@ -191,8 +191,10 @@ export class SettingsUiElement extends SettingsUiElementBase {
    }
  
    override currentRouteChanged(route: Route) {
@@ -948,7 +845,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    const page_actions::PageActionViewParams page_action_params{
        .icon_size =
            GetLayoutConstant(LayoutConstant::kLocationBarTrailingIconSize),
-@@ -1132,11 +1155,14 @@ void LocationBarView::Layout(PassKey) {
+@@ -1149,11 +1172,14 @@ void LocationBarView::Layout(PassKey) {
      location_icon_view_->SetVisible(false);
    }
  
@@ -964,7 +861,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
            /*max_fraction=*/0, intra_item_padding, edge_padding, view);
      }
    };
-@@ -1171,10 +1197,11 @@ void LocationBarView::Layout(PassKey) {
+@@ -1188,10 +1214,11 @@ void LocationBarView::Layout(PassKey) {
                    LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding)
              : trailing_decorations_edge_padding);
    }
@@ -980,7 +877,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    if (width() >= 320) {
      constexpr int kAtTheEnd = 10;
      const bool page_icons =
-@@ -1183,7 +1210,7 @@ void LocationBarView::Layout(PassKey) {
+@@ -1200,7 +1227,7 @@ void LocationBarView::Layout(PassKey) {
      trailing_decorations.AddDecoration(
          vertical_padding, location_height, /*auto_collapse=*/true,
          /*max_fraction=*/0, /*intra_item_padding=*/
@@ -989,7 +886,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
          /*edge_padding=*/kAtTheEnd, boring_bar_hint_);
    } else {
      boring_bar_hint_->SetVisible(false);
-@@ -1795,6 +1822,11 @@ void LocationBarView::RefreshBackground() {
+@@ -1812,6 +1839,11 @@ void LocationBarView::RefreshBackground() {
          is_caret_visible
              ? color_provider->GetColor(kColorOmniboxResultsBackground)
              : color_provider->GetColor(kColorLocationBarBorder);
@@ -1001,7 +898,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    } else if (is_caret_visible) {
      // boring: a focused field takes the accent on its edge, and the focus
      // ring adds the soft glow around it.
-@@ -2050,6 +2082,17 @@ bool LocationBarView::IsContentSettingImageVisible(size_t index) {
+@@ -2067,6 +2099,17 @@ bool LocationBarView::IsContentSettingImageVisible(size_t index) {
  void LocationBarView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
    RefreshBackground();
    NotifyBoundsChanged();

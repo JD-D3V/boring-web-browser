@@ -26,23 +26,8 @@ diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chro
 +  (*s_allowlist)["boring.earlier.enabled"] =
 +      settings_api::PrefType::kBoolean;
    (*s_allowlist)["boring.ai.provider"] = settings_api::PrefType::kString;
-   // boring: cui-settings, the Look on Settings, Appearance ("soft_white",
-   // "slate" or "dusk"). components/boring/core/boring_prefs.h's
-diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
---- a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
-+++ b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
-@@ -119,6 +119,11 @@ export function getHtml(this: SettingsAppearancePageElement) {
-         </settings-toggle-button>
-       </div>
-     ` : ''}
-+    <settings-toggle-button id="earlierTabsToggle" class="hr"
-+        pref-key="boring.earlier.enabled"
-+        label="Earlier tabs"
-+        sub-label="Move tabs you have not used for a day to Earlier. They are kept for 30 days.">
-+    </settings-toggle-button>
-     <div id="bookmarksRow" class="cr-row"
-         ?hidden="${!this.pageVisibility_.bookmarksBar}">
-       <div class="flex cr-padded-text" aria-hidden="true">
+ 
+   // Miscellaneous
 diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
 --- a/chrome/browser/ui/browser_command_controller.cc
 +++ b/chrome/browser/ui/browser_command_controller.cc
@@ -56,7 +41,7 @@ diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui
  #include "chrome/browser/ui/views/frame/browser_view.h"
  #include "chrome/browser/ui/views/side_panel/tabs_from_other_devices/tabs_from_other_devices_side_panel_coordinator.h"
  #include "chrome/browser/ui/web_applications/app_browser_controller.h"
-@@ -1397,6 +1399,18 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -1423,6 +1425,18 @@ void BrowserCommandController::HandleCommandWithDisposition(
      case IDC_BORING_FORGET_SESSION:
        boring::ShowForgetSessionDialog(browser_);
        break;
@@ -75,7 +60,7 @@ diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui
      case IDC_EDIT_SEARCH_ENGINES:
        ShowSearchEngineSettings(webui::GetBrowserForOpeningWebUi(browser_));
        break;
-@@ -1855,6 +1869,19 @@ void BrowserCommandController::InitCommandState() {
+@@ -1881,6 +1895,19 @@ void BrowserCommandController::InitCommandState() {
      return;
    }
  
@@ -559,7 +544,7 @@ diff --git a/chrome/browser/ui/views/side_panel/BUILD.gn b/chrome/browser/ui/vie
      "bookmarks/bookmarks_side_panel_coordinator.cc",
      "bookmarks/bookmarks_side_panel_coordinator.h",
      "comments/comments_side_panel_coordinator.cc",
-@@ -92,6 +101,18 @@ source_set("side_panel") {
+@@ -92,6 +101,20 @@ source_set("side_panel") {
    ]
    deps = [
      "//base:i18n",
@@ -569,12 +554,14 @@ diff --git a/chrome/browser/ui/views/side_panel/BUILD.gn b/chrome/browser/ui/vie
 +    "//chrome/browser/reading_list",
 +    "//chrome/browser/ui/navigator",
 +    "//components/bookmarks/browser",
++    "//components/boring/downloads",
 +    "//components/boring/newtab",
 +    "//components/download/public/common:public",
 +    "//components/reading_list/core",
 +    "//components/saved_tab_groups/public",
 +    "//components/url_formatter",
 +    "//third_party/icu",
++    "//ui/base/clipboard",
      "//chrome/app:generated_resources",
      "//chrome/app:generated_resources_grit",
      "//chrome/app/vector_icons",

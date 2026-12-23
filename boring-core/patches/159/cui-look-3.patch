@@ -37,101 +37,10 @@ diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources
      </message>
  
      <!-- Chrome for Testing infobar main text -->
-diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.css b/chrome/browser/resources/settings/appearance_page/appearance_page.css
---- a/chrome/browser/resources/settings/appearance_page/appearance_page.css
-+++ b/chrome/browser/resources/settings/appearance_page/appearance_page.css
-@@ -48,10 +48,8 @@
-  * outline buttons use the edge token. line2 is the line a fifth of the way
-  * to the edge, which is the drawn line2 in both rows. */
- :host {
--  /* The section is a card on the page, as drawn. */
--  background: var(--cui-surface);
--  border-radius: 10px;
--  box-shadow: 0 0 0 1px var(--cui-line);
-+  /* boring: cui-look-3. The rows sit on two cards (.cui-card below), as
-+   * drawn; the page's title stays on the page. */
-   display: block;
-   --cui-surface: var(--color-toolbar, #fff);
-   --cui-field: var(--color-location-bar-background, #f4f3ef);
-@@ -71,6 +69,15 @@
-   }
- }
- 
-+/* boring: cui-look-3. A card on the page token (screen C10): the surface,
-+ * the hairline and 10px corners, 20px apart. */
-+.cui-card {
-+  background: var(--cui-surface);
-+  border-radius: 10px;
-+  box-shadow: 0 0 0 1px var(--cui-line);
-+  margin-block: 16px 20px;
-+}
-+
- .boring-subline {
-   color: var(--cui-ink2);
-   font-size: 13px;
-diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
---- a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
-+++ b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
-@@ -16,6 +16,8 @@ export function getHtml(this: SettingsAppearancePageElement) {
-     <div class="boring-subline">
-       How the browser looks. Changes apply straight away.
-     </div>
-+    <!-- boring: cui-look-3. Light or dark, Look and Accent on one card. -->
-+    <div id="boringLookCard" class="cui-card">
-     <div id="colorSchemeModeRow" class="cr-row first"
-         ?hidden="${!this.showColorSchemeMode_()}">
-       <div id="colorSchemeModeLabel" class="flex cr-padded-text">
-@@ -81,10 +83,14 @@ export function getHtml(this: SettingsAppearancePageElement) {
-         </div>
-       </div>
-     ` : ''}
--    <div id="tabsRow" class="cr-row">
-+    </div>
-+    <!-- boring: cui-look-3. Tabs, Earlier tabs, Bookmarks and Toolbar
-+         buttons on the second card. -->
-+    <div id="boringLayoutCard" class="cui-card">
-+    <div id="tabsRow" class="cr-row first">
-       <div class="flex cr-padded-text" aria-hidden="true">
-         <div class="cui-title">Tabs</div>
--        <div class="secondary">Along the top, or down the side.</div>
-+        <div class="secondary">Along the top, or down the side in the Shelf.</div>
-       </div>
-       <settings-dropdown-menu id="tabStripPosition" label="Tabs"
-           pref-key="vertical_tabs.enabled"
-@@ -163,6 +169,7 @@ export function getHtml(this: SettingsAppearancePageElement) {
-         Customize
-       </cr-button>
-     </div>
-+    </div>
-     <!-- boring: cui-settings, no Theme row (ledger item 41): a store theme
-          would switch our palette off. -->
-     <div class="hr"
-diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chrome/browser/resources/settings/settings_ui/settings_ui.css
---- a/chrome/browser/resources/settings/settings_ui/settings_ui.css
-+++ b/chrome/browser/resources/settings/settings_ui/settings_ui.css
-@@ -242,6 +242,9 @@ settings-search-dropdown {
- }
- 
- #container {
-+  /* boring: cui-look-3. The pages sit on the page token, the sidebar on
-+   * the surface (screen C10), so a card shows. */
-+  background: var(--color-new-tab-page-background, var(--boring-surface));
-   display: flex;
-   flex: 1;
-   overflow: auto;
-@@ -261,6 +264,8 @@ settings-search-dropdown {
-  * by its labels changed width when the selected label turned
-  * semibold (205px to 209px), which moved the whole page. */
- #left {
-+  /* boring: cui-look-3, see #container. */
-+  background: var(--boring-surface);
-   border-inline-end: 1px solid var(--boring-line);
-   box-sizing: border-box;
-   flex: none;
 diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
 --- a/chrome/browser/ui/BUILD.gn
 +++ b/chrome/browser/ui/BUILD.gn
-@@ -740,7 +740,11 @@ if (!is_android) {
+@@ -741,7 +741,11 @@ if (!is_android) {
        "//chrome/browser/ui/webui/side_panel/customize_chrome",
        "//chrome/browser/ui/webui/util",
        "//chrome/browser/ui/window_feature_controller",
@@ -235,7 +144,7 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
      "horizontal_tab_strip_region_view.cc",
    ]
    public_deps = [
-@@ -546,12 +557,49 @@ source_set("horizontal_tab_strip_region_view") {
+@@ -546,12 +557,54 @@ source_set("horizontal_tab_strip_region_view") {
      "//ui/base/dragdrop:types",
      "//ui/compositor",
      "//ui/gfx/geometry",
@@ -244,13 +153,16 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
 +    "//chrome/app:command_ids",
 +    "//chrome/browser/bookmarks",
 +    "//chrome/browser/download",
++    "//chrome/browser/media/webrtc",
 +    "//chrome/browser/profiles:profile",
 +    "//chrome/browser/reader_mode",
-+    "//chrome/browser/ui/navigator",
-+    "//chrome/browser/ui/views/location_bar",
++    "//chrome/browser/resource_coordinator:mojo_bindings",
 +    "//chrome/browser/ui/color:color_headers",
++    "//chrome/browser/ui/navigator",
++    "//chrome/browser/ui/performance_controls",
 +    "//chrome/browser/ui/tabs:tab_enums",
 +    "//chrome/browser/ui/tabs:tab_strip_model_observer",
++    "//chrome/browser/ui/views/location_bar",
 +    "//components/bookmarks/browser",
 +    "//components/boring/command_palette",
 +    "//components/boring/containers",
@@ -260,6 +172,8 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
 +    "//components/boring/screenshot",
 +    "//components/boring/translate",
 +    "//components/boring/workspaces",
++    "//components/keyed_service/core",
++    "//components/prefs",
 +    "//content/public/browser",
 +    "//skia",
 +    "//ui/accessibility:ax_base",
@@ -286,7 +200,7 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
    public_deps = [
      ":base_tab_strip_region_view",
      "//base",
-@@ -594,6 +645,13 @@ source_set("vertical_tab_strip_region_view") {
+@@ -594,6 +647,13 @@ source_set("vertical_tab_strip_region_view") {
      "//ui/base/dragdrop:types",
      "//ui/compositor",
      "//ui/display",
@@ -300,7 +214,7 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
    ]
  }
  
-@@ -950,6 +1008,7 @@ source_set("browser_view") {
+@@ -954,6 +1014,7 @@ source_set("browser_view") {
      "//chrome/common:constants",
      "//chrome/common:non_code_constants",
      "//components/autofill/core/common:features",
@@ -368,9 +282,9 @@ diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/c
 diff --git a/chrome/browser/ui/views/side_panel/BUILD.gn b/chrome/browser/ui/views/side_panel/BUILD.gn
 --- a/chrome/browser/ui/views/side_panel/BUILD.gn
 +++ b/chrome/browser/ui/views/side_panel/BUILD.gn
-@@ -108,6 +108,7 @@ source_set("side_panel") {
-     "//chrome/browser/ui/navigator",
+@@ -109,6 +109,7 @@ source_set("side_panel") {
      "//components/bookmarks/browser",
+     "//components/boring/downloads",
      "//components/boring/newtab",
 +    "//components/boring/workspaces",
      "//components/download/public/common:public",
@@ -779,7 +693,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/c
 diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
 --- a/chrome/browser/ui/views/toolbar/BUILD.gn
 +++ b/chrome/browser/ui/views/toolbar/BUILD.gn
-@@ -14,6 +14,7 @@ source_set("toolbar") {
+@@ -26,6 +26,7 @@ source_set("toolbar") {
      "avatar_toolbar_button_interface.h",
      "back_forward_button.h",
      "boring_accounts_button.h",
@@ -787,7 +701,7 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "boring_protection_button.h",
      "boring_reader_button.h",
      "boring_toolbar_menu.h",
-@@ -183,6 +184,7 @@ source_set("impl") {
+@@ -198,6 +199,7 @@ source_set("impl") {
      "avatar_toolbar_button_interface.cc",
      "back_forward_button.cc",
      "boring_accounts_button.cc",
@@ -795,7 +709,7 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "boring_protection_button.cc",
      "boring_reader_button.cc",
      "boring_toolbar_menu.cc",
-@@ -369,6 +371,7 @@ source_set("impl") {
+@@ -387,6 +389,7 @@ source_set("impl") {
      "//components/boring/accounts",
      "//components/boring/adblock:browser",
      "//components/boring/core",

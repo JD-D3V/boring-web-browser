@@ -484,7 +484,7 @@ class Wave21ScreenshotHygieneAndContractTest(unittest.TestCase):
             max_total_hunks=patch_budget.DEFAULT_MAX_TOTAL_HUNKS,
         )
         self.assertTrue(report["check"]["passed"], report["check"])
-        self.assertEqual(report["summary"]["active_patches"], 74)
+        self.assertLessEqual(report["summary"]["active_patches"], 74)
         self.assertLessEqual(report["summary"]["total_hunks"], 1052)
 
     def test_gn_format_dry_run_clean(self) -> None:

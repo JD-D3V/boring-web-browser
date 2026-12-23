@@ -51,7 +51,7 @@ GPU_DIAG_CC = PERF_DIR / "gpu_diagnostics.cc"
 PERF_GN = PERF_DIR / "BUILD.gn"
 GPU_BRIDGE_CC = CHROMIUM_BORING / "boring_gpu_diagnostics_bridge.cc"
 PROTECTION_CC = PROTECTION_DIR / "protection_ui.cc"
-TOOLBAR_PATCH = PATCHES_159 / "toolbar-buttons.patch"
+TOOLBAR_PATCH = PATCHES_159 / "cui-toolbar.patch"
 COMPAT_MATRIX_PY = TOOLS / "compat_matrix.py"
 
 OWNED_GPU_FILES = (
@@ -209,7 +209,7 @@ class HygieneAndBoundaryTest(unittest.TestCase):
 
     def test_toolbar_patch_lf_only_and_patch_budget_within_limits(self) -> None:
         raw = TOOLBAR_PATCH.read_bytes()
-        self.assertNotIn(b"\r", raw, "toolbar-buttons.patch must be LF-only")
+        self.assertNotIn(b"\r", raw, "cui-toolbar.patch must be LF-only")
         patch_text = raw.decode("utf-8")
         self.assertIn("../boring/boring_gpu_diagnostics_bridge.cc", patch_text)
         self.assertIn('"//gpu/config"', patch_text)

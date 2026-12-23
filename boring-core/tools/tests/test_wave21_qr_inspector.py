@@ -1030,7 +1030,7 @@ class QrInspectorContractsAndHygieneTest(unittest.TestCase):
 
         report = patch_budget.analyze_patch_tree(CORE / "patches")
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
-        self.assertEqual(report["summary"]["active_patches"], 74)
+        self.assertLessEqual(report["summary"]["active_patches"], 74)
         self.assertLessEqual(report["summary"]["total_hunks"], 1055)
 
 

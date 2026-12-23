@@ -153,8 +153,9 @@ class PatchTests(unittest.TestCase):
     def test_shelf_patch_follows_passport_and_precedes_side_tabs(self):
         names = series()
         # Shelf, Side tabs, and Earlier tabs live together in sidetabs.patch
-        # right after Passport and toolbar alignment.
-        self.assertLess(names.index("passport.patch"), names.index("sidetabs.patch"))
+        # right after Bar (including consolidated Passport) and toolbar alignment.
+        self.assertNotIn("passport.patch", names)
+        self.assertLess(names.index("bar.patch"), names.index("sidetabs.patch"))
         self.assertTrue(SHELF_PATCH.exists())
 
     def test_command_id_is_in_the_shelf_block(self):

@@ -1,3 +1,17 @@
+diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
+--- a/chrome/app/chrome_command_ids.h
++++ b/chrome/app/chrome_command_ids.h
+@@ -289,6 +289,10 @@
+ #define IDC_BORING_PROTECTION 40308
+ // boring: close every window and clear this session's data.
+ #define IDC_BORING_FORGET_SESSION 40309
++// boring: the main menu's tile row (new tab, window, Incognito) and its
++// bottom bar (Settings, Exit). Placeholders, like IDC_ZOOM_MENU.
++#define IDC_BORING_APP_MENU_TILES 40310
++#define IDC_BORING_APP_MENU_BAR 40311
+ 
+ // Spell-check
+ #define IDC_SPELLCHECK_SUGGESTION_0     41000
 diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/toolbar/app_menu_model.cc
 --- a/chrome/browser/ui/toolbar/app_menu_model.cc
 +++ b/chrome/browser/ui/toolbar/app_menu_model.cc
@@ -218,44 +232,31 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
    uma_action_recorded_ = false;
  }
  
-diff --git a/ui/views/controls/menu/menu_config_win.cc b/ui/views/controls/menu/menu_config_win.cc
---- a/ui/views/controls/menu/menu_config_win.cc
-+++ b/ui/views/controls/menu/menu_config_win.cc
-@@ -22,8 +22,19 @@ void MenuConfig::InitPlatform() {
-        show_cues == TRUE);
+diff --git a/chrome/browser/ui/toolbar/app_menu_model.h b/chrome/browser/ui/toolbar/app_menu_model.h
+--- a/chrome/browser/ui/toolbar/app_menu_model.h
++++ b/chrome/browser/ui/toolbar/app_menu_model.h
+@@ -419,6 +419,9 @@ class AppMenuModel : public ui::SimpleMenuModel,
+   // Models for the special menu items with buttons.
+   std::unique_ptr<ui::ButtonMenuItemModel> edit_menu_item_model_;
+   std::unique_ptr<ui::ButtonMenuItemModel> zoom_menu_item_model_;
++  // boring: the tile row at the top and the bar at the bottom.
++  std::unique_ptr<ui::ButtonMenuItemModel> boring_tiles_model_;
++  std::unique_ptr<ui::ButtonMenuItemModel> boring_bar_model_;
  
-   SystemParametersInfo(SPI_GETMENUSHOWDELAY, 0, &show_delay, 0);
-+  // boring: the menu we drew in design/v7/icons-dotted. Every number is
-+  // read back from that mock's CSS by tests/test_menu_style.py, but for the
-+  // corners: the compiled design's 12, as on our other pop-ups.
-+  corner_radius = 12;
-+  item_corner_radius = 10;
-+  rounded_menu_vertical_border_size = 6;
-+  item_vertical_margin = 7;
-+  item_horizontal_padding = 12;
-   separator_upper_height = 5;
--  separator_lower_height = 7;
-+  separator_lower_height = 5;
-+  // One pixel above the system menu font; the mock's 13.5 px rounds to 13.
-+  font_list = font_list.DeriveWithSizeDelta(1);
-+  context_menu_font_list = font_list;
+   // Bookmark submenu.
+   std::unique_ptr<BookmarkSubMenuModel> bookmark_sub_menu_model_;
+diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
+--- a/chrome/browser/ui/views/toolbar/BUILD.gn
++++ b/chrome/browser/ui/views/toolbar/BUILD.gn
+@@ -180,6 +180,8 @@ source_set("toolbar_button") {
  
-   use_bubble_border = corner_radius > 0;
- }
-diff --git a/ui/views/controls/menu/submenu_view.cc b/ui/views/controls/menu/submenu_view.cc
---- a/ui/views/controls/menu/submenu_view.cc
-+++ b/ui/views/controls/menu/submenu_view.cc
-@@ -321,7 +321,9 @@ gfx::Size SubmenuView::CalculatePreferredSize(
-   }
-   const auto& config = MenuConfig::instance();
-   if (max_minor_text_width_ > 0) {
--    max_minor_text_width_ += config.item_horizontal_padding;
-+    // boring: 24 DIP between a label and its shortcut, not the 12 of the
-+    // icon gap, so "Delete browsing data..." does not touch "Ctrl+Shift+Del".
-+    max_minor_text_width_ += 2 * config.item_horizontal_padding;
-   }
- 
-   // Finish calculating our optimum width.
+ source_set("impl") {
+   sources = [
++    "../boring/boring_app_menu.cc",
++    "../boring/boring_app_menu.h",
+     "../boring/boring_forget.cc",
+     "../boring/boring_forget.h",
+     "../boring/boring_password_health_bridge.cc",
 diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/views/toolbar/app_menu.cc
 --- a/chrome/browser/ui/views/toolbar/app_menu.cc
 +++ b/chrome/browser/ui/views/toolbar/app_menu.cc
@@ -404,33 +405,6 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
        case AppMenuModel::kBookmarksMenuPlaceholder:
          CHECK(!bookmark_menu_, base::NotFatalUntil::M162);
          bookmark_menu_ = item;
-diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
---- a/chrome/app/chrome_command_ids.h
-+++ b/chrome/app/chrome_command_ids.h
-@@ -289,6 +289,10 @@
- #define IDC_BORING_PROTECTION 40308
- // boring: close every window and clear this session's data.
- #define IDC_BORING_FORGET_SESSION 40309
-+// boring: the main menu's tile row (new tab, window, Incognito) and its
-+// bottom bar (Settings, Exit). Placeholders, like IDC_ZOOM_MENU.
-+#define IDC_BORING_APP_MENU_TILES 40310
-+#define IDC_BORING_APP_MENU_BAR 40311
- 
- // Spell-check
- #define IDC_SPELLCHECK_SUGGESTION_0     41000
-diff --git a/chrome/browser/ui/toolbar/app_menu_model.h b/chrome/browser/ui/toolbar/app_menu_model.h
---- a/chrome/browser/ui/toolbar/app_menu_model.h
-+++ b/chrome/browser/ui/toolbar/app_menu_model.h
-@@ -419,6 +419,9 @@ class AppMenuModel : public ui::SimpleMenuModel,
-   // Models for the special menu items with buttons.
-   std::unique_ptr<ui::ButtonMenuItemModel> edit_menu_item_model_;
-   std::unique_ptr<ui::ButtonMenuItemModel> zoom_menu_item_model_;
-+  // boring: the tile row at the top and the bar at the bottom.
-+  std::unique_ptr<ui::ButtonMenuItemModel> boring_tiles_model_;
-+  std::unique_ptr<ui::ButtonMenuItemModel> boring_bar_model_;
- 
-   // Bookmark submenu.
-   std::unique_ptr<BookmarkSubMenuModel> bookmark_sub_menu_model_;
 diff --git a/chrome/browser/ui/views/toolbar/app_menu.h b/chrome/browser/ui/views/toolbar/app_menu.h
 --- a/chrome/browser/ui/views/toolbar/app_menu.h
 +++ b/chrome/browser/ui/views/toolbar/app_menu.h
@@ -444,33 +418,56 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.h b/chrome/browser/ui/view
  
    // BookmarkMergedSurfaceServiceObserver overrides:
    void BookmarkMergedSurfaceServiceLoaded() override;
-diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
---- a/chrome/browser/ui/views/toolbar/BUILD.gn
-+++ b/chrome/browser/ui/views/toolbar/BUILD.gn
-@@ -182,6 +182,8 @@ source_set("toolbar_button") {
+diff --git a/ui/views/controls/menu/menu_config_win.cc b/ui/views/controls/menu/menu_config_win.cc
+--- a/ui/views/controls/menu/menu_config_win.cc
++++ b/ui/views/controls/menu/menu_config_win.cc
+@@ -22,8 +22,19 @@ void MenuConfig::InitPlatform() {
+        show_cues == TRUE);
  
- source_set("impl") {
-   sources = [
-+    "../boring/boring_app_menu.cc",
-+    "../boring/boring_app_menu.h",
-     "../boring/boring_forget.cc",
-     "../boring/boring_forget.h",
-     "../boring/boring_memory_saver_bridge.cc",
-diff --git a/ui/views/controls/menu/menu_item_view.h b/ui/views/controls/menu/menu_item_view.h
---- a/ui/views/controls/menu/menu_item_view.h
-+++ b/ui/views/controls/menu/menu_item_view.h
-@@ -146,6 +146,11 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
-     // only the row.
-     int top_padding = 0;
-     int bottom_padding = 0;
-+    // boring: when set, the selection highlight is a rounded rect of this
-+    // radius, inset `highlight_inset` more from the background's sides,
-+    // rather than filling the row from edge to edge.
-+    std::optional<int> highlight_radius = std::nullopt;
-+    int highlight_inset = 0;
-   };
+   SystemParametersInfo(SPI_GETMENUSHOWDELAY, 0, &show_delay, 0);
++  // boring: the menu we drew in design/v7/icons-dotted. Every number is
++  // read back from that mock's CSS by tests/test_menu_style.py, but for the
++  // corners: the compiled design's 12, as on our other pop-ups.
++  corner_radius = 12;
++  item_corner_radius = 10;
++  rounded_menu_vertical_border_size = 6;
++  item_vertical_margin = 7;
++  item_horizontal_padding = 12;
+   separator_upper_height = 5;
+-  separator_lower_height = 7;
++  separator_lower_height = 5;
++  // One pixel above the system menu font; the mock's 13.5 px rounds to 13.
++  font_list = font_list.DeriveWithSizeDelta(1);
++  context_menu_font_list = font_list;
  
-   // Constructor for use with the top level menu item. This menu is never
+   use_bubble_border = corner_radius > 0;
+ }
+diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/menu_controller.cc
+--- a/ui/views/controls/menu/menu_controller.cc
++++ b/ui/views/controls/menu/menu_controller.cc
+@@ -2372,6 +2372,22 @@ bool MenuController::OnKeyPressed(const ui::KeyEvent& event) {
+   bool handled_key_code = false;
+ 
+   const ui::KeyboardCode key_code = event.key_code();
++  // boring: Left and Right move across a row of buttons (the zoom and edit
++  // rows, the main menu's tiles and bottom bar), as Up and Down do. At the
++  // end of a row, or on a button that opens a submenu, they act as before.
++  if ((key_code == ui::VKEY_LEFT || key_code == ui::VKEY_RIGHT) &&
++      pending_state_.item && !IsEditableCombobox()) {
++    MenuItemView* row = pending_state_.item;
++    Button* button = GetFirstHotTrackedView(row);
++    if (button && !button->GetProperty(kSubmenuItemKey)) {
++      const bool forward = (key_code == ui::VKEY_RIGHT) != base::i18n::IsRTL();
++      if (Button* next =
++              Button::AsButton(GetNextFocusableView(row, button, forward))) {
++        SetHotTrackedButton(next);
++        return true;
++      }
++    }
++  }
+   switch (key_code) {
+     case ui::VKEY_HOME:
+       if (IsEditableCombobox()) {
 diff --git a/ui/views/controls/menu/menu_item_view.cc b/ui/views/controls/menu/menu_item_view.cc
 --- a/ui/views/controls/menu/menu_item_view.cc
 +++ b/ui/views/controls/menu/menu_item_view.cc
@@ -504,29 +501,32 @@ diff --git a/ui/views/controls/menu/menu_item_view.cc b/ui/views/controls/menu/m
      } else {
        radii[2].set(bottom_rounded_corners_.lower_right(),
                     bottom_rounded_corners_.lower_right());
-diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/menu_controller.cc
---- a/ui/views/controls/menu/menu_controller.cc
-+++ b/ui/views/controls/menu/menu_controller.cc
-@@ -2372,6 +2372,22 @@ bool MenuController::OnKeyPressed(const ui::KeyEvent& event) {
-   bool handled_key_code = false;
+diff --git a/ui/views/controls/menu/menu_item_view.h b/ui/views/controls/menu/menu_item_view.h
+--- a/ui/views/controls/menu/menu_item_view.h
++++ b/ui/views/controls/menu/menu_item_view.h
+@@ -146,6 +146,11 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
+     // only the row.
+     int top_padding = 0;
+     int bottom_padding = 0;
++    // boring: when set, the selection highlight is a rounded rect of this
++    // radius, inset `highlight_inset` more from the background's sides,
++    // rather than filling the row from edge to edge.
++    std::optional<int> highlight_radius = std::nullopt;
++    int highlight_inset = 0;
+   };
  
-   const ui::KeyboardCode key_code = event.key_code();
-+  // boring: Left and Right move across a row of buttons (the zoom and edit
-+  // rows, the main menu's tiles and bottom bar), as Up and Down do. At the
-+  // end of a row, or on a button that opens a submenu, they act as before.
-+  if ((key_code == ui::VKEY_LEFT || key_code == ui::VKEY_RIGHT) &&
-+      pending_state_.item && !IsEditableCombobox()) {
-+    MenuItemView* row = pending_state_.item;
-+    Button* button = GetFirstHotTrackedView(row);
-+    if (button && !button->GetProperty(kSubmenuItemKey)) {
-+      const bool forward = (key_code == ui::VKEY_RIGHT) != base::i18n::IsRTL();
-+      if (Button* next =
-+              Button::AsButton(GetNextFocusableView(row, button, forward))) {
-+        SetHotTrackedButton(next);
-+        return true;
-+      }
-+    }
-+  }
-   switch (key_code) {
-     case ui::VKEY_HOME:
-       if (IsEditableCombobox()) {
+   // Constructor for use with the top level menu item. This menu is never
+diff --git a/ui/views/controls/menu/submenu_view.cc b/ui/views/controls/menu/submenu_view.cc
+--- a/ui/views/controls/menu/submenu_view.cc
++++ b/ui/views/controls/menu/submenu_view.cc
+@@ -321,7 +321,9 @@ gfx::Size SubmenuView::CalculatePreferredSize(
+   }
+   const auto& config = MenuConfig::instance();
+   if (max_minor_text_width_ > 0) {
+-    max_minor_text_width_ += config.item_horizontal_padding;
++    // boring: 24 DIP between a label and its shortcut, not the 12 of the
++    // icon gap, so "Delete browsing data..." does not touch "Ctrl+Shift+Del".
++    max_minor_text_width_ += 2 * config.item_horizontal_padding;
+   }
+ 
+   // Finish calculating our optimum width.

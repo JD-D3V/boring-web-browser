@@ -39,7 +39,7 @@ CONNECTIONS_DATA_H = BORING / "protection" / "connections_data.h"
 PRIVACY_PATCH = PATCHES_159 / "privacy-defaults.patch"
 FP_PATCH = PATCHES_159 / "fingerprint-uniform.patch"
 SETTINGS_PATCH = PATCHES_159 / "settings-boring-pages.patch"
-GLASS_WEBUI_PATCH = PATCHES_159 / "cui-glass-webui.patch"
+GLASS_WEBUI_PATCH = PATCHES_159 / "settings-restyle.patch"
 
 CHROMIUM_159_SRC = Path(r"E:\ung-159-112\build\src")
 

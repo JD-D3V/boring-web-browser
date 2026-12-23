@@ -26,7 +26,7 @@ class GuestSettingsLinks(unittest.TestCase):
     """P2a. In a guest session our three Settings links are hidden, as on 154."""
 
     def test_links_hide_when_the_guest_overrides_leave_the_key_out(self):
-        patch = read(patch_file("cui-glass-webui.patch"))
+        patch = read(patch_file("settings-restyle.patch"))
         for key in ("protection", "reading", "summaries"):
             self.assertRegex(
                 patch,

@@ -36,7 +36,7 @@ diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
 diff --git a/chrome/browser/renderer_context_menu/BUILD.gn b/chrome/browser/renderer_context_menu/BUILD.gn
 --- a/chrome/browser/renderer_context_menu/BUILD.gn
 +++ b/chrome/browser/renderer_context_menu/BUILD.gn
-@@ -110,10 +110,31 @@ source_set("impl") {
+@@ -110,10 +110,32 @@ source_set("impl") {
        "render_view_context_menu.cc",
        "spelling_bubble_model.cc",
        "spelling_menu_observer.cc",
@@ -52,6 +52,7 @@ diff --git a/chrome/browser/renderer_context_menu/BUILD.gn b/chrome/browser/rend
 +      "//components/boring/adblock:browser",
 +      "//components/boring/ai",
 +      "//components/boring/containers",
++      "//components/boring/core",
 +      "//components/boring/guards",
 +      "//components/boring/privacy",
 +      "//components/boring/reader",
@@ -71,7 +72,7 @@ diff --git a/chrome/browser/renderer_context_menu/BUILD.gn b/chrome/browser/rend
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-@@ -59,7 +59,23 @@
+@@ -59,7 +59,24 @@
  #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
  #include "chrome/browser/devtools/devtools_window.h"
  #include "chrome/browser/dictation/features.h"
@@ -87,6 +88,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
 +#include "components/boring/ai/ai_summary_service.h"
 +#include "components/boring/reader/reader_scroll_keeper.h"
 +#include "components/boring/adblock/adblock_service.h"
++#include "components/boring/core/boring_prefs.h"
 +#include "components/boring/adblock/element_picker.h"
 +#include "components/boring/privacy/tracking_params.h"
 +#include "base/functional/callback_helpers.h"
@@ -95,16 +97,22 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
  #include "chrome/browser/download/download_stats.h"
  #include "chrome/browser/enterprise/data_protection/data_protection_clipboard_utils.h"
  #include "chrome/browser/enterprise/isolated_mode/isolated_mode_settings_service_factory.h"
-@@ -1600,6 +1616,22 @@ void RenderViewContextMenu::InitMenu() {
+@@ -1600,6 +1617,28 @@ void RenderViewContextMenu::InitMenu() {
      added_accessibility_labels_items = AppendAccessibilityLabelsItems();
    }
  
 +  // boring: right-click "Block element" launches the cosmetic element picker
-+  // on non-editable HTTP(S) page elements.
++  // on non-editable HTTP(S) page elements. Hidden in Off-The-Record windows
++  // and when blocking is off for the site (kBlockingOffSites).
++  Profile* boring_block_profile = GetProfile();
 +  if (!params_.is_editable && params_.page_url.is_valid() &&
 +      params_.page_url.SchemeIsHTTPOrHTTPS() &&
 +      !IsDevToolsURL(params_.page_url) &&
-+      !boring::AdblockService::IsDisabled()) {
++      !boring::AdblockService::IsDisabled() && browser_context_ &&
++      !browser_context_->IsOffTheRecord() &&
++      (!boring_block_profile ||
++       !boring::IsBlockingOffForSite(boring_block_profile->GetPrefs(),
++                                      params_.page_url))) {
 +    const size_t item_count = menu_model_.GetItemCount();
 +    if (item_count > 0 &&
 +        menu_model_.GetTypeAt(item_count - 1) !=
@@ -118,7 +126,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    if (content_type_->SupportsGroup(
            ContextMenuContentType::ITEM_GROUP_DEVELOPER)) {
      AppendDeveloperItems();
-@@ -2064,6 +2096,7 @@ void RenderViewContextMenu::AppendLinkItems() {
+@@ -2064,6 +2103,7 @@ void RenderViewContextMenu::AppendLinkItems() {
            IDC_CONTENT_CONTEXT_OPENLINKNEWTAB,
            in_app ? IDS_CONTENT_CONTEXT_OPENLINKNEWTAB_INAPP
                   : IDS_CONTENT_CONTEXT_OPENLINKNEWTAB);
@@ -126,7 +134,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
      }
  
      if (show_open_in_new_window) {
-@@ -2267,6 +2300,12 @@ void RenderViewContextMenu::AppendCopyLinkLocationItem() {
+@@ -2267,6 +2307,12 @@ void RenderViewContextMenu::AppendCopyLinkLocationItem() {
                                    params_.link_url.SchemeIs(url::kMailToScheme)
                                        ? IDS_CONTENT_CONTEXT_COPYEMAILADDRESS
                                        : IDS_CONTENT_CONTEXT_COPYLINKLOCATION);
@@ -139,7 +147,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    if (features::IsMenuSimplificationEnabled() && !params_.has_image_contents &&
        GetLoadedReadingListModelForUrl(browser_context_, params_.link_url)) {
      menu_model_.AddItemWithStringIdAndIcon(
-@@ -2403,6 +2442,14 @@ void RenderViewContextMenu::AppendImageItems() {
+@@ -2403,6 +2449,14 @@ void RenderViewContextMenu::AppendImageItems() {
    menu_model_.AddItemWithStringId(IDC_CONTENT_CONTEXT_COPYIMAGELOCATION,
                                    IDS_CONTENT_CONTEXT_COPYIMAGELOCATION);
  
@@ -154,7 +162,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    // Don't double-add for linked images, which also add the item.
    if (params_.link_url.is_empty()) {
      AppendQRCodeGeneratorItem(/*for_image=*/true, /*draw_icon=*/false,
-@@ -2671,9 +2718,300 @@ bool RenderViewContextMenu::IsFullPagePlugin() const {
+@@ -2671,9 +2725,307 @@ bool RenderViewContextMenu::IsFullPagePlugin() const {
            (!embedder_web_contents_ || !embedder_web_contents_->IsSavable()));
  }
  
@@ -410,11 +418,18 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
 +
 +void RenderViewContextMenu::BoringBlockElement() {
 +  if (!source_web_contents_ || source_web_contents_->IsBeingDestroyed() ||
-+      boring::AdblockService::IsDisabled()) {
++      boring::AdblockService::IsDisabled() || !browser_context_ ||
++      browser_context_->IsOffTheRecord()) {
 +    return;
 +  }
 +  if (!params_.page_url.is_valid() || !params_.page_url.SchemeIsHTTPOrHTTPS()) {
 +    return;
++  }
++  if (Profile* boring_block_profile = GetProfile()) {
++    if (boring::IsBlockingOffForSite(boring_block_profile->GetPrefs(),
++                                     params_.page_url)) {
++      return;
++    }
 +  }
 +  boring::StartElementPicker(source_web_contents_);
 +}
@@ -455,7 +470,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    const bool glic_below_search =
        base::FeatureList::IsEnabled(features::kGlicContextMenuBelowSearch);
  
-@@ -3657,6 +3995,19 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+@@ -3657,6 +4009,19 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
    bool isolated_mode_enabled =
        enterprise_isolated_mode::IsolatedModeReplacesIncognito(GetProfile());
  
@@ -475,7 +490,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    switch (id) {
      case IDC_BACK:
        return embedder_web_contents_->GetController().CanGoBack();
-@@ -3774,6 +4125,29 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+@@ -3774,6 +4139,35 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
      case IDC_SAVE_PAGE:
        return IsSavePageEnabled();
  
@@ -490,11 +505,17 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
 +             (params_.link_url.is_valid() &&
 +              params_.link_url.SchemeIsHTTPOrHTTPS());
 +
-+    case IDC_CONTENT_CONTEXT_BORING_BLOCK_ELEMENT:
++    case IDC_CONTENT_CONTEXT_BORING_BLOCK_ELEMENT: {
++      Profile* boring_block_profile = GetProfile();
 +      return source_web_contents_ && !source_web_contents_->IsBeingDestroyed() &&
 +             params_.page_url.is_valid() &&
 +             params_.page_url.SchemeIsHTTPOrHTTPS() &&
-+             !boring::AdblockService::IsDisabled();
++             !boring::AdblockService::IsDisabled() && browser_context_ &&
++             !browser_context_->IsOffTheRecord() &&
++             (!boring_block_profile ||
++              !boring::IsBlockingOffForSite(boring_block_profile->GetPrefs(),
++                                             params_.page_url));
++    }
 +
 +    case IDC_CONTENT_CONTEXT_BORING_INSPECT_QR:
 +      return source_web_contents_ && !source_web_contents_->IsBeingDestroyed() &&
@@ -505,7 +526,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
      case IDC_CONTENT_CONTEXT_RELOADFRAME:
        return params_.is_subframe &&
               params_.frame_url.DeprecatedGetOriginAsURL() !=
-@@ -4026,6 +4400,16 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+@@ -4026,6 +4420,16 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
      return;
    }
  
@@ -522,7 +543,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    switch (id) {
      case IDC_CONTENT_CONTEXT_OPENLINKNEWTAB: {
        ui::mojom::WindowOpenDisposition new_tab_disposition =
-@@ -4393,6 +4777,30 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+@@ -4393,6 +4797,30 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
        ExecPartialTranslate();
        break;
  
@@ -553,7 +574,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
      case IDC_CONTENT_CONTEXT_RELOADFRAME:
        source_web_contents_->ReloadFocusedFrame();
        break;
-@@ -4984,6 +5392,9 @@ bool RenderViewContextMenu::AppendQRCodeGeneratorItem(
+@@ -4984,6 +5412,9 @@ bool RenderViewContextMenu::AppendQRCodeGeneratorItem(
  #if BUILDFLAG(IS_MAC)
    draw_icon &= features::IsMenuSimplificationEnabled();
  #endif

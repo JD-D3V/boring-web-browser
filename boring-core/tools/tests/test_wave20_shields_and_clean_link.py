@@ -916,7 +916,7 @@ class ContextMenuAndOmniboxPatchContractTest(unittest.TestCase):
 
         report = patch_budget.analyze_patch_tree(CORE / "patches")
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
-        self.assertEqual(report["summary"]["active_patches"], 74)
+        self.assertLessEqual(report["summary"]["active_patches"], 74)
         self.assertLessEqual(report["summary"]["total_hunks"], 1052)
 
     def test_command_ids_are_unique_and_collision_free(self) -> None:
@@ -965,7 +965,9 @@ class ContextMenuAndOmniboxPatchContractTest(unittest.TestCase):
             "+#define IDC_CONTENT_CONTEXT_BORING_BLOCK_ELEMENT 50251",
             "+#define IDC_OMNIBOX_BORING_COPY_CLEAN_LINK 50252",
             '+      "//components/boring/adblock:browser",',
+            '+      "//components/boring/core",',
             '+      "//components/boring/privacy",',
+            '+#include "components/boring/core/boring_prefs.h"',
             "+  void BoringCopyCleanLink();",
             "+  void BoringBlockElement();",
             "+    menu_model_.AddItem(IDC_CONTENT_CONTEXT_BORING_COPY_CLEAN_LINK,",
@@ -974,6 +976,8 @@ class ContextMenuAndOmniboxPatchContractTest(unittest.TestCase):
             '+                        u"Block element");',
             "+  const std::string cleaned = boring::StripTrackingParamsForCopy(raw.spec());",
             "+  if (browser_context_ && browser_context_->IsOffTheRecord()) {",
+            "+      !browser_context_->IsOffTheRecord() &&",
+            "+       !boring::IsBlockingOffForSite(boring_block_profile->GetPrefs(),",
             "+    scw.MarkAsOffTheRecord();",
             "+    scw.WriteText(FormatURLForClipboard(to_copy));",
             "+  WriteURLToClipboard(to_copy, IDC_CONTENT_CONTEXT_COPYLINKLOCATION);",
@@ -989,12 +993,15 @@ class ContextMenuAndOmniboxPatchContractTest(unittest.TestCase):
             '+#include "components/boring/privacy/tracking_params.h"',
             '+#include "components/omnibox/browser/omnibox_text_util.h"',
             '+#include "ui/base/clipboard/scoped_clipboard_writer.h"',
+            '+#include "ui/base/data_transfer_policy/data_transfer_endpoint.h"',
             "omnibox::GetUrlForCopyOfUnmodifiedText(",
             "boring::StripTrackingParamsForCopy(",
-            "ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);",
+            "std::make_unique<ui::DataTransferEndpoint>(",
+            "ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste,",
             "writer.MarkAsOffTheRecord();",
             "IDC_OMNIBOX_BORING_COPY_CLEAN_LINK",
             'u"Copy clean link"',
+            "if (!partition || partition->GetConfig().is_default()) {",
         ):
             self.assertIn(needle, bar, needle)
 

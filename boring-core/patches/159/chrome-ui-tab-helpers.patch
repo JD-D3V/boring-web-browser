@@ -1,3 +1,26 @@
+diff --git a/chrome/browser/ui/tabs/BUILD.gn b/chrome/browser/ui/tabs/BUILD.gn
+--- a/chrome/browser/ui/tabs/BUILD.gn
++++ b/chrome/browser/ui/tabs/BUILD.gn
+@@ -697,6 +697,19 @@ if (!is_android) {
+       "//chrome/browser/web_applications/isolated_web_apps:isolated_web_apps_no_pwa_core_deps",
+       "//chrome/common",
+       "//components/blocked_content",
++      "//components/boring/accessibility:a11y_applier",
++      "//components/boring/core",
++      "//components/boring/drm_handoff",
++      "//components/boring/folder_copy",
++      "//components/boring/guards",
++      "//components/boring/lists",
++      "//components/boring/privacy",
++      "//components/boring/privacy:ephemeral_site_cleaner",
++      "//components/boring/scam/phone",
++      "//components/boring/scam/takeover",
++      "//components/boring/serp",
++      "//components/boring/translate",
++      "//components/boring/update",
+       "//components/breadcrumbs/core",
+       "//components/breadcrumbs/core:status",
+       "//components/captive_portal/core:buildflags",
 diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
 --- a/chrome/browser/ui/tabs/tab_features.cc
 +++ b/chrome/browser/ui/tabs/tab_features.cc
@@ -17,7 +40,7 @@ diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab
  #include "chrome/browser/loader/from_gws_navigation_and_keep_alive_request_observer.h"
  #include "chrome/browser/login_detection/login_detection_tab_helper.h"
  #include "chrome/browser/lookalikes/safety_tip_web_contents_observer.h"
-@@ -268,6 +270,21 @@
+@@ -268,6 +270,20 @@
  #include "components/autofill/core/common/autofill_features.h"
  #include "components/blocked_content/popup_blocker_tab_helper.h"
  #include "components/blocked_content/popup_opener_tab_helper.h"
@@ -32,14 +55,13 @@ diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab
 +#include "components/boring/privacy/ephemeral_site_cleaner.h"
 +#include "components/boring/scam/phone/phone_scam_tab_helper.h"
 +#include "components/boring/scam/takeover/takeover_tab_helper.h"
-+#include "components/boring/screenshot/screenshot_service.h"
 +#include "components/boring/serp/serp_tab_helper.h"
 +#include "components/boring/translate/translate_tab_helper.h"
 +#include "components/boring/update/browser_updater.h"
  #include "components/breadcrumbs/core/breadcrumbs_status.h"
  #include "components/client_hints/browser/client_hints_web_contents_observer.h"
  #include "components/commerce/content/browser/commerce_tab_helper.h"
-@@ -298,6 +315,7 @@
+@@ -298,6 +314,7 @@
  #include "components/web_modal/web_contents_modal_dialog_manager.h"
  #include "components/webapps/browser/installable/installable_manager.h"
  #include "components/webapps/browser/installable/ml_installability_promoter.h"
@@ -47,7 +69,7 @@ diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab
  #include "net/base/features.h"
  #include "ui/accessibility/accessibility_features.h"
  #include "ui/base/unowned_user_data/user_data_factory.h"
-@@ -417,6 +435,46 @@ std::optional<int64_t> GetPageContentAnnotationsTabId(
+@@ -417,6 +434,45 @@ std::optional<int64_t> GetPageContentAnnotationsTabId(
    return std::nullopt;
  }
  
@@ -88,13 +110,12 @@ diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab
 +  boring::PhoneScamTabHelper::CreateForWebContents(web_contents);
 +  boring::guards::NotificationGuardTabHelper::CreateForWebContents(web_contents);
 +  boring::translate::TranslateTabHelper::CreateForWebContents(web_contents);
-+  boring::screenshot::ScreenshotService::CreateForWebContents(web_contents);
 +}
 +
  }  // namespace
  
  TabFeatures::TabFeatures() = default;
-@@ -448,6 +506,8 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+@@ -448,6 +504,8 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
      ChromePasswordManagerClient::CreateForWebContents(tab.GetContents());
    }
  
@@ -103,7 +124,7 @@ diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab
    CreateSubresourceFilterWebContentsHelper(tab.GetContents());
  
    ChromeTranslateClient::CreateForWebContents(tab.GetContents());
-@@ -1529,6 +1589,8 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+@@ -1529,6 +1587,8 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
      ChromePasswordManagerClient::CreateForWebContents(new_contents);
    }
  
@@ -112,27 +133,3 @@ diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab
    CreateSubresourceFilterWebContentsHelper(new_contents);
  
    ChromeTranslateClient::CreateForWebContents(new_contents);
-diff --git a/chrome/browser/ui/tabs/BUILD.gn b/chrome/browser/ui/tabs/BUILD.gn
---- a/chrome/browser/ui/tabs/BUILD.gn
-+++ b/chrome/browser/ui/tabs/BUILD.gn
-@@ -697,6 +697,20 @@ if (!is_android) {
-       "//chrome/browser/web_applications/isolated_web_apps:isolated_web_apps_no_pwa_core_deps",
-       "//chrome/common",
-       "//components/blocked_content",
-+      "//components/boring/accessibility:a11y_applier",
-+      "//components/boring/core",
-+      "//components/boring/drm_handoff",
-+      "//components/boring/folder_copy",
-+      "//components/boring/guards",
-+      "//components/boring/lists",
-+      "//components/boring/privacy",
-+      "//components/boring/privacy:ephemeral_site_cleaner",
-+      "//components/boring/scam/phone",
-+      "//components/boring/scam/takeover",
-+      "//components/boring/screenshot",
-+      "//components/boring/serp",
-+      "//components/boring/translate",
-+      "//components/boring/update",
-       "//components/breadcrumbs/core",
-       "//components/breadcrumbs/core:status",
-       "//components/captive_portal/core:buildflags",

@@ -32,7 +32,7 @@ PASSPORT = [
     PARTS / "registry_answers.cc",
     PARTS / "registry_rules.cc",
 ]
-PATCH = patch_file("passport.patch")
+PATCH = patch_file("bar.patch")
 
 
 def text(path):
@@ -51,7 +51,7 @@ def function(body, name):
 
 
 def patch_part(rel):
-    """What passport.patch changes in the Chromium file `rel`."""
+    """What bar.patch (including consolidated passport hunks) changes in `rel`."""
     body = text(PATCH).replace("\r\n", "\n")
     start = body.index(f"diff --git a/{rel} b/{rel}\n")
     end = body.find("\ndiff --git ", start)
@@ -522,12 +522,38 @@ class PassportSourceTest(unittest.TestCase):
         self.assertIn("return {kLeaveThisSite};", scam[:200])
 
     def test_patch_hunks_are_marked(self):
-        hunks = text(PATCH).split("\n@@")[1:]
-        self.assertTrue(hunks)
-        for hunk in hunks:
-            added = [line for line in hunk.splitlines() if line.startswith("+")]
-            if added:
-                self.assertTrue(any("boring" in line for line in added), hunk[:200])
+        # After passport.patch was consolidated into bar.patch, check every
+        # hunk in passport's dedicated files and every passport hunk in shared
+        # location_bar files.
+        passport_files = (
+            "chrome/browser/browsing_data/BUILD.gn",
+            "chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc",
+            "chrome/browser/ui/color/chrome_color_id.h",
+            "chrome/browser/ui/views/location_bar/location_bar_view.h",
+            "chrome/browser/ui/views/location_bar/location_icon_view.cc",
+            "chrome/browser/ui/views/toolbar/BUILD.gn",
+        )
+        checked = 0
+        for rel in passport_files:
+            for hunk in patch_part(rel).split("\n@@")[1:]:
+                added = [line for line in hunk.splitlines() if line.startswith("+")]
+                if added:
+                    checked += 1
+                    self.assertTrue(
+                        any("boring" in line.lower() for line in added), hunk[:200]
+                    )
+        for rel in (
+            "chrome/browser/ui/views/location_bar/BUILD.gn",
+            "chrome/browser/ui/views/location_bar/location_bar_view.cc",
+        ):
+            for hunk in patch_part(rel).split("\n@@")[1:]:
+                added = [line for line in hunk.splitlines() if line.startswith("+")]
+                if added and any("passport" in line.lower() for line in added):
+                    checked += 1
+                    self.assertTrue(
+                        any("boring" in line.lower() for line in added), hunk[:200]
+                    )
+        self.assertGreaterEqual(checked, 10)
 
     def test_card_question_skips_frames_with_javascript_blocked(self):
         # Ledger 59 (S-D7): checked before the isolated-world script runs.

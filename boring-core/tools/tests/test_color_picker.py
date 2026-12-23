@@ -35,9 +35,9 @@ from newest_set import patch as patch_file
 CORE = Path(__file__).resolve().parents[2]
 SERIES = CORE / "patches" / "series"
 OLD_PATCH = "colour-picker-schemes.patch"
-NEW_PATCH = patch_file("cui-old-colours.patch")
+NEW_PATCH = patch_file("settings-restyle.patch")
 COLOURS_PATCH = patch_file("cui-colours.patch")
-SETTINGS_PATCH = patch_file("cui-glass-webui.patch")
+SETTINGS_PATCH = patch_file("settings-restyle.patch")
 FRAME_PATCH = patch_file("frame-color.patch")
 MIXER = (
     CORE
@@ -209,7 +209,8 @@ class D2NoSwatchesInTheSidePanel(unittest.TestCase):
         self.assertFalse((SET / OLD_PATCH).exists())
 
     def test_the_appearance_card_and_its_line_are_not_shown(self):
-        self.assertIn("cui-old-colours.patch", series())
+        self.assertNotIn("cui-old-colours.patch", series())
+        self.assertIn("settings-restyle.patch", series())
         css = added(
             NEW_PATCH, "chrome/browser/resources/side_panel/customize_chrome/app.css"
         )
@@ -219,23 +220,17 @@ class D2NoSwatchesInTheSidePanel(unittest.TestCase):
         )
 
     def test_the_toolbar_card_is_untouched(self):
-        text = NEW_PATCH.read_text(encoding="utf-8")
-        self.assertNotIn("toolbar", added(NEW_PATCH).replace("Toolbar card", ""))
-        files = [ln for ln in text.splitlines() if ln.startswith("+++ ")]
-        self.assertEqual(
-            files,
-            ["+++ b/chrome/browser/resources/side_panel/customize_chrome/app.css"],
+        css = added(
+            NEW_PATCH, "chrome/browser/resources/side_panel/customize_chrome/app.css"
         )
+        self.assertNotIn("toolbar", css.replace("Toolbar card", ""))
 
     def test_the_new_patch_sits_before_the_tail_other_tests_pin(self):
         names = series()
         self.assertNotIn("cui-settings.patch", names)
-        self.assertLess(
-            names.index("settings-restyle.patch"), names.index("cui-old-colours.patch")
-        )
-        self.assertLess(
-            names.index("cui-old-colours.patch"), names.index("sidetabs.patch")
-        )
+        self.assertNotIn("cui-old-colours.patch", names)
+        self.assertNotIn("cui-glass-webui.patch", names)
+        self.assertEqual(names[-1], "settings-restyle.patch")
 
 
 class D3UpgradedProfilesStartFresh(unittest.TestCase):

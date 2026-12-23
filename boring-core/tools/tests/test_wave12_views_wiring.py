@@ -373,7 +373,7 @@ class MediaHubToolbarObserverWiringTest(unittest.TestCase):
         btn_h = (VIEWS_TOOLBAR / "boring_media_button.h").read_text(encoding="utf-8")
         btn_cc = (VIEWS_TOOLBAR / "boring_media_button.cc").read_text(encoding="utf-8")
         popup_cc = (VIEWS_BORING / "boring_media_popup.cc").read_text(encoding="utf-8")
-        tb_patch = (PATCHES_159 / "toolbar-buttons.patch").read_text(encoding="utf-8")
+        tb_patch = (PATCHES_159 / "cui-toolbar.patch").read_text(encoding="utf-8")
         cui_patch = (PATCHES_159 / "cui-look-3.patch").read_text(encoding="utf-8")
 
         for needle in (
@@ -738,7 +738,7 @@ class Wave12BudgetHygieneAndCompileTest(unittest.TestCase):
             DISTILLER_DIR / "javascript" / "web_distiller_viewer_main.js",
             DISTILLER_DIR / "css" / "distilledpage_desktop.css",
             PATCHES_159 / "protection-menu.patch",
-            PATCHES_159 / "toolbar-buttons.patch",
+            PATCHES_159 / "cui-toolbar.patch",
             PATCHES_159 / "cui-look-3.patch",
         )
         for path in touched:

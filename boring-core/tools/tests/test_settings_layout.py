@@ -140,11 +140,13 @@ class PatchTest(unittest.TestCase):
             "settings-page-dividers.patch",
             "settings-saved-info.patch",
             "ui-align-settings.patch",
+            "cui-glass-webui.patch",
+            "settings-drop-google.patch",
+            "cui-old-colours.patch",
         ):
             self.assertNotIn(retired, names)
         self.assertEqual(names.count("settings-restyle.patch"), 1)
-        at = names.index("settings-restyle.patch")
-        self.assertLess(at, names.index("sidetabs.patch"))
+        self.assertEqual(names[-1], "settings-restyle.patch")
 
     def test_column_and_search_field_share_one_sum(self):
         css = added("settings-restyle.patch", SETTINGS + "settings_ui/settings_ui.css")
@@ -167,7 +169,7 @@ class PatchTest(unittest.TestCase):
             "padding-inline-start: max(0px, 16px - var(--cr-row-gap, 0px));", shared
         )
         select = added(
-            "cui-glass-webui.patch", "ui/webui/resources/cr_elements/md_select_lit.css"
+            "settings-restyle.patch", "ui/webui/resources/cr_elements/md_select_lit.css"
         )
         self.assertIn("font-size: var(--cr-md-select-font-size, 12px);", select)
         self.assertIn("font-weight: var(--cr-md-select-font-weight, 400);", select)
@@ -176,7 +178,7 @@ class PatchTest(unittest.TestCase):
     def test_later_parts_are_marked_on_every_page_that_splits_them(self):
         flag = "--boring-later-part: 1;"
         css = added(
-            "cui-glass-webui.patch", SETTINGS + "settings_page/settings_section.css"
+            "settings-restyle.patch", SETTINGS + "settings_page/settings_section.css"
         )
         self.assertIn("@container style(--boring-later-part: 1)", css)
         self.assertIn(
@@ -196,7 +198,9 @@ class PatchTest(unittest.TestCase):
         self.assertIn(
             'id="listUpdatesToggle" class="hr"', patch("settings-boring-pages.patch")
         )
-        self.assertIn('id="earlierTabsToggle" class="hr"', patch("sidetabs.patch"))
+        self.assertIn(
+            'id="earlierTabsToggle" class="hr"', patch("settings-restyle.patch")
+        )
         page = added(
             "settings-restyle.patch", SETTINGS + "system_page/system_page.html.ts"
         )

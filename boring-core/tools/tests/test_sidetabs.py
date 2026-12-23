@@ -259,10 +259,10 @@ class SheetTests(unittest.TestCase):
         self.assertNotIn("cui-sheet.patch", names)
         if "cui-glass-native.patch" not in names:
             self.skipTest("cui-glass-native.patch taken out of the series")
-        # Only cui-glass-webui.patch may come after cui-glass-native.patch.
+        # Only settings-restyle.patch may come after cui-glass-native.patch.
         self.assertTrue(
             set(names[names.index("cui-glass-native.patch") + 1 :])
-            <= {"cui-glass-webui.patch"},
+            <= {"settings-restyle.patch"},
             names[names.index("cui-glass-native.patch") + 1 :],
         )
         text = self.SHEET.read_text()
@@ -555,7 +555,8 @@ class PatchTests(unittest.TestCase):
     def test_last_in_series_after_shelf(self):
         names = series()
         at = names.index("sidetabs.patch")
-        self.assertGreater(at, names.index("passport.patch"))
+        self.assertNotIn("passport.patch", names)
+        self.assertGreater(at, names.index("bar.patch"))
         # Only later pieces' patches come after sidetabs.patch (which now
         # consolidates Shelf, Side tabs, and Earlier tabs).
         self.assertTrue(
@@ -564,7 +565,7 @@ class PatchTests(unittest.TestCase):
                 "cui-look-3.patch",
                 "ui-polish.patch",
                 "cui-glass-native.patch",
-                "cui-glass-webui.patch",
+                "settings-restyle.patch",
             },
             names[at + 1 :],
         )

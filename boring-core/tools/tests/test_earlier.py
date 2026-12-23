@@ -82,7 +82,7 @@ class PatchTests(unittest.TestCase):
                 "cui-look-3.patch",
                 "ui-polish.patch",
                 "cui-glass-native.patch",
-                "cui-glass-webui.patch",
+                "settings-restyle.patch",
             },
             names[names.index("sidetabs.patch") + 1 :],
         )

@@ -26,7 +26,6 @@ HELPERS = {
         "boring::PhoneScamTabHelper::CreateForWebContents(web_contents);",
         "boring::guards::NotificationGuardTabHelper::CreateForWebContents(web_contents);",
         "boring::translate::TranslateTabHelper::CreateForWebContents(web_contents);",
-        "boring::screenshot::ScreenshotService::CreateForWebContents(web_contents);",
     ],
 }
 
@@ -69,6 +68,10 @@ class TabHelpers(unittest.TestCase):
         text = patch("chrome-ui-tab-helpers.patch").read_text(encoding="utf-8")
         check = text.index("+  if (!profile->IsOffTheRecord()) {")
         self.assertLess(check, text.index("ListUpdater::GetInstance()->MaybeCheck("))
+
+    def test_screenshot_service_is_lazy_not_eager_per_tab(self):
+        text = patch("chrome-ui-tab-helpers.patch").read_text(encoding="utf-8")
+        self.assertNotIn("ScreenshotService::CreateForWebContents", text)
 
 
 if __name__ == "__main__":

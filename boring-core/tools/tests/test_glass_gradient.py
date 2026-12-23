@@ -49,7 +49,7 @@ SHELF_CC = (
 )
 COLOURS_PATCH = patch_file("cui-colours.patch")
 NATIVE_PATCH = patch_file("cui-glass-native.patch")
-WEBUI_PATCH = patch_file("cui-glass-webui.patch")
+WEBUI_PATCH = patch_file("settings-restyle.patch")
 
 INK_LIGHT = (0x1F, 0x1E, 0x1C)
 INK_DARK = (0xEC, 0xEB, 0xE7)
