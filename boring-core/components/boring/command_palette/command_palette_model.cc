@@ -42,7 +42,7 @@ constexpr int64_t kSevenDaysMs = 7LL * 24 * 60 * 60 * 1000;
 
 constexpr size_t kMaxQueryTokens = 6;
 
-constexpr std::array<BuiltinActionSpec, 10> kBuiltinActions = {{
+constexpr std::array<BuiltinActionSpec, 16> kBuiltinActions = {{
     {
         BuiltinActionId::kCaptureScreenshotRegion,
         "action:capture_screenshot_region",
@@ -121,6 +121,54 @@ constexpr std::array<BuiltinActionSpec, 10> kBuiltinActions = {{
         "Toggle split view",
         "Quick action",
         "split view side by side dual pane compare tabs",
+        "",
+    },
+    {
+        BuiltinActionId::kCloseDuplicateTabs,
+        "action:close_duplicate_tabs",
+        "Close duplicate tabs",
+        "Quick action",
+        "close duplicate tabs dedup cleanup tidy merge identical urls",
+        "",
+    },
+    {
+        BuiltinActionId::kSleepBackgroundTabs,
+        "action:sleep_background_tabs",
+        "Sleep background tabs",
+        "Quick action",
+        "sleep discard suspend unload background tabs memory saver free ram",
+        "",
+    },
+    {
+        BuiltinActionId::kMuteOtherTabs,
+        "action:mute_other_tabs",
+        "Mute other tabs",
+        "Quick action",
+        "mute silence other background tabs audio sound media quiet",
+        "",
+    },
+    {
+        BuiltinActionId::kReopenClosedTab,
+        "action:reopen_closed_tab",
+        "Reopen closed tab",
+        "Quick action",
+        "reopen restore undo closed tab history last",
+        "Ctrl+Shift+T",
+    },
+    {
+        BuiltinActionId::kOpenCrashDiagnostics,
+        "action:open_crash_diagnostics",
+        "Open crash diagnostics",
+        "Quick action",
+        "crash diagnostics reports dumps local boring-crashes debug",
+        "",
+    },
+    {
+        BuiltinActionId::kOpenGraphicsDiagnostics,
+        "action:open_graphics_diagnostics",
+        "Open graphics diagnostics",
+        "Quick action",
+        "graphics gpu webgl hardware acceleration swiftshader diagnostics",
         "",
     },
 }};
@@ -787,6 +835,18 @@ std::string_view BuiltinActionIdToString(BuiltinActionId action_id) {
       return "toggle_side_tabs";
     case BuiltinActionId::kToggleSplitView:
       return "toggle_split_view";
+    case BuiltinActionId::kCloseDuplicateTabs:
+      return "close_duplicate_tabs";
+    case BuiltinActionId::kSleepBackgroundTabs:
+      return "sleep_background_tabs";
+    case BuiltinActionId::kMuteOtherTabs:
+      return "mute_other_tabs";
+    case BuiltinActionId::kReopenClosedTab:
+      return "reopen_closed_tab";
+    case BuiltinActionId::kOpenCrashDiagnostics:
+      return "open_crash_diagnostics";
+    case BuiltinActionId::kOpenGraphicsDiagnostics:
+      return "open_graphics_diagnostics";
   }
   return "none";
 }

@@ -24,18 +24,24 @@ tuning::UserPerformanceTuningManager* Manager() {
              : nullptr;
 }
 
+PrefService* LocalState() {
+  return g_browser_process ? g_browser_process->local_state() : nullptr;
+}
+
 }  // namespace
 
 MemorySaverState GetMemorySaverState() {
   MemorySaverState state;
   tuning::UserPerformanceTuningManager* manager = Manager();
-  PrefService* local_state = g_browser_process->local_state();
+  PrefService* local_state = LocalState();
   if (!manager || !local_state) {
     return state;
   }
   state.available = true;
   state.on = manager->IsMemorySaverModeActive();
   state.managed = manager->IsMemorySaverModeManaged();
+  state.discard_timeout_minutes = GetMemorySaverDiscardMinutes();
+  state.discard_timeout_managed = IsMemorySaverDiscardMinutesManaged();
   switch (tuning::prefs::GetCurrentMemorySaverMode(local_state)) {
     case tuning::prefs::MemorySaverModeAggressiveness::kConservative:
       state.level = MemorySaverLevel::kModerate;
@@ -59,7 +65,7 @@ void SetMemorySaverOn(bool on) {
 
 void SetMemorySaverLevel(MemorySaverLevel level) {
   tuning::UserPerformanceTuningManager* manager = Manager();
-  PrefService* local_state = g_browser_process->local_state();
+  PrefService* local_state = LocalState();
   if (!manager || !local_state || manager->IsMemorySaverModeManaged()) {
     return;
   }
@@ -67,6 +73,48 @@ void SetMemorySaverLevel(MemorySaverLevel level) {
   // follows it.
   local_state->SetInteger(tuning::prefs::kMemorySaverModeAggressiveness,
                           static_cast<int>(level));
+}
+
+int GetMemorySaverDiscardMinutes() {
+  // Registered in Local State by
+  // performance_manager::user_tuning::prefs::RegisterLocalStatePrefs().
+  PrefService* local_state = LocalState();
+  if (!local_state ||
+      !local_state->FindPreference(
+          tuning::prefs::kMemorySaverModeTimeBeforeDiscardInMinutes)) {
+    return kDefaultDiscardTimeoutMinutes;
+  }
+  const int raw = local_state->GetInteger(
+      tuning::prefs::kMemorySaverModeTimeBeforeDiscardInMinutes);
+  return ClampMemorySaverDiscardMinutes(raw);
+}
+
+bool IsMemorySaverDiscardMinutesManaged() {
+  PrefService* local_state = LocalState();
+  if (local_state &&
+      local_state->IsManagedPreference(
+          tuning::prefs::kMemorySaverModeTimeBeforeDiscardInMinutes)) {
+    return true;
+  }
+  tuning::UserPerformanceTuningManager* manager = Manager();
+  return manager && manager->IsMemorySaverModeManaged();
+}
+
+bool SetMemorySaverDiscardMinutes(int minutes, bool is_off_the_record) {
+  if (is_off_the_record) {
+    return false;
+  }
+  PrefService* local_state = LocalState();
+  if (!local_state ||
+      !local_state->FindPreference(
+          tuning::prefs::kMemorySaverModeTimeBeforeDiscardInMinutes) ||
+      IsMemorySaverDiscardMinutesManaged()) {
+    return false;
+  }
+  const int clamped = ClampMemorySaverDiscardMinutes(minutes);
+  local_state->SetInteger(
+      tuning::prefs::kMemorySaverModeTimeBeforeDiscardInMinutes, clamped);
+  return true;
 }
 
 }  // namespace boring

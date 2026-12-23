@@ -78,6 +78,12 @@ enum class BuiltinActionId {
   kOpenProtectionSettings,
   kToggleSideTabs,
   kToggleSplitView,
+  kCloseDuplicateTabs,
+  kSleepBackgroundTabs,
+  kMuteOtherTabs,
+  kReopenClosedTab,
+  kOpenCrashDiagnostics,
+  kOpenGraphicsDiagnostics,
 };
 
 // Structural quality tier of a fuzzy match (higher is stronger).

@@ -17,13 +17,18 @@
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/download/download_prefs.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
+#include "chrome/browser/performance_manager/mechanisms/page_discarder.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/reader_mode/tab_utils.h"
+#include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/views/boring/boring_earlier_tabs_service.h"
@@ -35,14 +40,21 @@
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/bookmarks/browser/bookmark_utils.h"
+#include "components/boring/command_palette/tab_cleanup_planner.h"
 #include "components/boring/containers/container_model.h"
 #include "components/boring/containers/container_partition_router.h"
+#include "components/boring/core/boring_prefs.h"
 #include "components/boring/folder_copy/folder_sync_service.h"
 #include "components/boring/media/media_hub_controller.h"
 #include "components/boring/reader/reader_scroll_keeper.h"
 #include "components/boring/screenshot/screenshot_service.h"
 #include "components/boring/translate/translate_tab_helper.h"
 #include "components/boring/workspaces/workspace_controller.h"
+#include "components/performance_manager/public/decorators/page_live_state_decorator.h"
+#include "components/performance_manager/public/graph/page_node.h"
+#include "components/performance_manager/public/performance_manager.h"
+#include "components/performance_manager/public/user_tuning/prefs.h"
+#include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
@@ -238,6 +250,18 @@ const gfx::VectorIcon& VectorIconForItem(const cp::PaletteItem& item) {
           return kBoringShelfIcon;
         case cp::BuiltinActionId::kToggleSplitView:
           return kBoringTwinIcon;
+        case cp::BuiltinActionId::kCloseDuplicateTabs:
+          return kBoringTrashIcon;
+        case cp::BuiltinActionId::kSleepBackgroundTabs:
+          return kBoringClockIcon;
+        case cp::BuiltinActionId::kMuteOtherTabs:
+          return kBoringSlidersIcon;
+        case cp::BuiltinActionId::kReopenClosedTab:
+          return kBoringTabIcon;
+        case cp::BuiltinActionId::kOpenCrashDiagnostics:
+          return kBoringToolsIcon;
+        case cp::BuiltinActionId::kOpenGraphicsDiagnostics:
+          return kBoringProtectionIcon;
         case cp::BuiltinActionId::kNone:
           return kBoringToolsIcon;
       }
@@ -313,6 +337,124 @@ void CollectBookmarksFromNode(const bookmarks::BookmarkNode* node,
     }
     CollectBookmarksFromNode(child.get(), next_folder, model, added_count);
   }
+}
+
+std::vector<cp::TabCleanupEntry> SnapshotTabStripEntries(TabStripModel* strip) {
+  std::vector<cp::TabCleanupEntry> entries;
+  if (!strip || strip->count() <= 0) {
+    return entries;
+  }
+
+  const int count = strip->count();
+  const int active_index = strip->active_index();
+  entries.reserve(static_cast<size_t>(count));
+
+  scoped_refptr<MediaStreamCaptureIndicator> capture_indicator;
+  if (MediaCaptureDevicesDispatcher* dispatcher =
+          MediaCaptureDevicesDispatcher::GetInstance()) {
+    capture_indicator = dispatcher->GetMediaStreamCaptureIndicator();
+  }
+  const bool pm_available =
+      performance_manager::PerformanceManager::IsAvailable();
+
+  for (int i = 0; i < count; ++i) {
+    content::WebContents* wc = strip->GetWebContentsAt(i);
+    if (!wc || wc->IsBeingDestroyed()) {
+      continue;
+    }
+    const GURL& url = wc->GetLastCommittedURL().is_valid()
+                          ? wc->GetLastCommittedURL()
+                          : wc->GetVisibleURL();
+
+    cp::TabCleanupEntry entry;
+    entry.index = i;
+    entry.url = url.spec();
+    entry.origin_host = url.is_valid() ? url.GetHost() : std::string();
+    entry.is_active = (i == active_index);
+    entry.is_pinned = strip->IsTabPinned(i);
+    entry.is_audible = wc->IsCurrentlyAudible();
+    entry.is_muted = wc->IsAudioMuted();
+    entry.is_discarded = wc->WasDiscarded();
+    entry.is_internal_url = !url.is_valid() || !url.SchemeIsHTTPOrHTTPS();
+    entry.has_unsaved_form_or_beforeunload =
+        wc->NeedToFireBeforeUnloadOrUnloadEvents();
+    entry.has_active_media_capture =
+        wc->IsBeingCaptured() || wc->HasPictureInPictureVideo() ||
+        wc->HasPictureInPictureDocument();
+
+    if (capture_indicator &&
+        (capture_indicator->IsCapturingUserMedia(wc) ||
+         capture_indicator->IsCapturingVideo(wc) ||
+         capture_indicator->IsCapturingAudio(wc) ||
+         capture_indicator->IsBeingMirrored(wc) ||
+         capture_indicator->IsCapturingTab(wc) ||
+         capture_indicator->IsCapturingWindow(wc) ||
+         capture_indicator->IsCapturingDisplay(wc))) {
+      entry.has_active_media_capture = true;
+    }
+
+    if (pm_available) {
+      if (base::WeakPtr<performance_manager::PageNode> page =
+              performance_manager::PerformanceManager::
+                  GetPrimaryPageNodeForWebContents(wc)) {
+        if (page->HadFormInteraction() || page->HadUserEdits()) {
+          entry.has_unsaved_form_or_beforeunload = true;
+        }
+        if (const auto* live =
+                performance_manager::PageLiveStateDecorator::Data::FromPageNode(
+                    page.get())) {
+          if (live->IsDiscarded()) {
+            entry.is_discarded = true;
+          }
+          if (live->IsCapturingVideo() || live->IsCapturingAudio() ||
+              live->IsBeingMirrored() || live->IsCapturingWindow() ||
+              live->IsCapturingDisplay()) {
+            entry.has_active_media_capture = true;
+          }
+        }
+      }
+    }
+
+    entries.push_back(std::move(entry));
+  }
+  return entries;
+}
+
+std::vector<std::string> CollectNeverSleepSites(Profile* profile) {
+  std::vector<std::string> sites;
+  if (!profile) {
+    return sites;
+  }
+  const PrefService* prefs = profile->GetPrefs();
+  if (!prefs) {
+    return sites;
+  }
+  auto append_list = [&](const char* pref_name) {
+    if (!prefs->FindPreference(pref_name)) {
+      return;
+    }
+    for (const base::Value& entry : prefs->GetList(pref_name)) {
+      if (const std::string* s = entry.GetIfString(); s && !s->empty()) {
+        sites.push_back(*s);
+      }
+    }
+  };
+  append_list(boring::prefs::kBoringNeverSleepSites);
+  append_list(
+      performance_manager::user_tuning::prefs::kTabDiscardingExceptions);
+  append_list(
+      performance_manager::user_tuning::prefs::kManagedTabDiscardingExceptions);
+  if (prefs->FindPreference(performance_manager::user_tuning::prefs::
+                                kTabDiscardingExceptionsWithTime)) {
+    for (const auto [site, _] :
+         prefs->GetDict(performance_manager::user_tuning::prefs::
+                            kTabDiscardingExceptionsWithTime)) {
+      if (!site.empty()) {
+        sites.push_back(site);
+      }
+    }
+  }
+  return sites;
 }
 
 // One ranked result row inside BoringCommandPalettePopup.
@@ -1089,7 +1231,7 @@ void BoringCommandPalettePopup::ActivateResultAt(size_t index) {
 
 void BoringCommandPalettePopup::DispatchFallbackAction(
     const cp::PaletteItem& item) {
-  if (!browser_) {
+  if (!browser_ || browser_->IsDeleteScheduled()) {
     return;
   }
   base::WeakPtr<BoringCommandPalettePopup> self = weak_factory_.GetWeakPtr();
@@ -1219,6 +1361,121 @@ void BoringCommandPalettePopup::DispatchFallbackAction(
             chrome::ExecuteCommand(browser_.get(), IDC_NEW_SPLIT_TAB);
           }
           return;
+        case cp::BuiltinActionId::kCloseDuplicateTabs:
+          if (TabStripModel* strip = browser_->GetTabStripModel();
+              strip && strip->count() > 1) {
+            const std::vector<cp::TabCleanupEntry> snapshot =
+                SnapshotTabStripEntries(strip);
+            const std::vector<int> to_close =
+                cp::PlanCloseDuplicateTabs(snapshot);
+            for (int idx : to_close) {
+              if (!self || !self->browser_ ||
+                  self->browser_->IsDeleteScheduled()) {
+                break;
+              }
+              TabStripModel* live_strip = self->browser_->GetTabStripModel();
+              if (!live_strip || idx < 0 || idx >= live_strip->count() ||
+                  live_strip->count() <= 1) {
+                continue;
+              }
+              live_strip->CloseWebContentsAt(
+                  idx, TabCloseTypes::CLOSE_USER_GESTURE |
+                           TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+            }
+          }
+          return;
+        case cp::BuiltinActionId::kSleepBackgroundTabs:
+          if (TabStripModel* strip = browser_->GetTabStripModel();
+              strip && strip->count() > 1 &&
+              performance_manager::PerformanceManager::IsAvailable()) {
+            const std::vector<cp::TabCleanupEntry> snapshot =
+                SnapshotTabStripEntries(strip);
+            const std::vector<std::string> never_sleep =
+                CollectNeverSleepSites(browser_->GetProfile());
+            const std::vector<int> to_sleep =
+                cp::PlanSleepBackgroundTabs(snapshot, never_sleep);
+            std::vector<base::WeakPtr<content::WebContents>> targets;
+            targets.reserve(to_sleep.size());
+            for (int idx : to_sleep) {
+              if (idx < 0 || idx >= strip->count()) {
+                continue;
+              }
+              if (content::WebContents* wc = strip->GetWebContentsAt(idx);
+                  wc && !wc->IsBeingDestroyed()) {
+                targets.push_back(wc->GetWeakPtr());
+              }
+            }
+            performance_manager::mechanism::PageDiscarder discarder;
+            for (const base::WeakPtr<content::WebContents>& wc : targets) {
+              if (!self || !self->browser_ ||
+                  self->browser_->IsDeleteScheduled()) {
+                break;
+              }
+              if (!wc || wc->IsBeingDestroyed()) {
+                continue;
+              }
+              base::WeakPtr<performance_manager::PageNode> page_node =
+                  performance_manager::PerformanceManager::
+                      GetPrimaryPageNodeForWebContents(wc.get());
+              if (!page_node) {
+                continue;
+              }
+              if (const auto* live =
+                      performance_manager::PageLiveStateDecorator::Data::
+                          FromPageNode(page_node.get());
+                  live && (!live->IsAutoDiscardable() || live->IsDiscarded())) {
+                continue;
+              }
+              discarder.DiscardPageNode(
+                  page_node.get(),
+                  ::mojom::LifecycleUnitDiscardReason::EXTERNAL);
+            }
+          }
+          return;
+        case cp::BuiltinActionId::kMuteOtherTabs:
+          if (TabStripModel* strip = browser_->GetTabStripModel();
+              strip && strip->count() > 0) {
+            const std::vector<cp::TabCleanupEntry> snapshot =
+                SnapshotTabStripEntries(strip);
+            const std::vector<int> to_mute = cp::PlanMuteOtherTabs(snapshot);
+            for (int idx : to_mute) {
+              if (!self || !self->browser_ ||
+                  self->browser_->IsDeleteScheduled()) {
+                break;
+              }
+              TabStripModel* live_strip = self->browser_->GetTabStripModel();
+              if (!live_strip || idx < 0 || idx >= live_strip->count()) {
+                continue;
+              }
+              if (content::WebContents* wc = live_strip->GetWebContentsAt(idx);
+                  wc && !wc->IsBeingDestroyed()) {
+                wc->SetAudioMuted(true);
+              }
+            }
+          }
+          return;
+        case cp::BuiltinActionId::kReopenClosedTab:
+          if (Profile* profile = browser_->GetProfile();
+              profile && !profile->IsOffTheRecord() &&
+              !profile->IsGuestSession()) {
+            chrome::ExecuteCommand(browser_.get(), IDC_RESTORE_TAB);
+          }
+          return;
+        case cp::BuiltinActionId::kOpenCrashDiagnostics: {
+          NavigateParams params(browser_.get(), GURL("chrome://boring-crashes"),
+                                ui::PAGE_TRANSITION_AUTO_BOOKMARK);
+          params.disposition = WindowOpenDisposition::kNewForegroundTab;
+          Navigate(&params);
+          return;
+        }
+        case cp::BuiltinActionId::kOpenGraphicsDiagnostics: {
+          NavigateParams params(browser_.get(),
+                                GURL("chrome://boring-protection#graphics"),
+                                ui::PAGE_TRANSITION_AUTO_BOOKMARK);
+          params.disposition = WindowOpenDisposition::kNewForegroundTab;
+          Navigate(&params);
+          return;
+        }
         case cp::BuiltinActionId::kNone:
           return;
       }
