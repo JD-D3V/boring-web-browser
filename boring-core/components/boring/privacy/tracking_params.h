@@ -17,13 +17,15 @@ namespace boring {
 // left exactly as it was. See tracking_params.cc, MPL-2.0.
 std::optional<GURL> StripTrackingParams(const GURL& url);
 
-// Aggressively strips click-IDs and campaign/share tracking parameters
-// (utm_*, mtm_*, pk_*, hsa_*, mc_cid, mc_eid, si, igsh, igshid, ref_src,
-// ref_url, spm, ved, ei, fbclid, gclid, dclid, msclkid, twclid, yclid,
-// ttclid, wickedid, oly_anon_id, oly_enc_id, vero_id, mkt_tok, _hsenc,
-// _hsmi, s_cid, and related click trackers) from HTTP(S) URLs when copying
-// a link. Preserves functional query parameters and #fragments; returns
-// non-HTTP(S) and exempt URLs unchanged.
+// Strips click-IDs and campaign/share tracking parameters (utm_*, mtm_*,
+// pk_*, hsa_*, mc_cid, mc_eid, fbclid, gclid, dclid, msclkid, twclid, yclid,
+// ttclid, wickedid, oly_anon_id, oly_enc_id, vero_id, _hsenc, _hsmi, s_cid,
+// plus domain-scoped trackers such as si on YouTube/Spotify, ei/ved on Google,
+// igsh/igshid on Instagram, ref_src/ref_url on X/Twitter, and conditional
+// email tokens like ck_subscriber_id/mkt_tok outside /unsubscribe paths) from
+// HTTP(S) URLs when copying a link. Matches query keys ASCII case-insensitively
+// (including empty-value tracking params), preserves functional query
+// parameters and #fragments, and returns non-HTTP(S) and exempt URLs unchanged.
 std::string StripTrackingParamsForCopy(std::string_view url);
 
 // Same registrable domain, the test for "this site linking to itself".

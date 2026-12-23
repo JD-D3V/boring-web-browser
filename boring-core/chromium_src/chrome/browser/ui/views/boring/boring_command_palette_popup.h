@@ -17,6 +17,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/cancelable_task_tracker.h"
+#include "base/timer/timer.h"
 #include "components/boring/command_palette/command_palette_model.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/controls/textfield/textfield_controller.h"
@@ -140,10 +141,14 @@ class BoringCommandPalettePopup : public views::TextfieldController {
 
  private:
   void PopulateModelFromBrowser();
-  void ApplyModelSearchResults(std::string_view raw_query);
+  void ApplyModelSearchResults(std::string_view raw_query,
+                               bool preserve_selection = false);
   void UpdateResults(std::string_view raw_query);
   void MaybeStartHistoryQuery(std::string_view raw_query,
                               const boring::command_palette::ParsedQuery& parsed);
+  void ExecuteHistoryQuery(uint64_t generation,
+                           std::string raw_query,
+                           std::string parsed_query);
   void OnHistoryQueryComplete(uint64_t generation,
                               std::string raw_query,
                               history::QueryResults results);
@@ -174,6 +179,7 @@ class BoringCommandPalettePopup : public views::TextfieldController {
 
   // Live async history search state (regular profiles only; strictly skipped
   // in off-the-record/guest profiles and cancelled on every query edit/close).
+  base::OneShotTimer history_debounce_timer_;
   base::CancelableTaskTracker history_task_tracker_;
   std::map<std::string, GURL> history_urls_by_id_;
   uint64_t history_query_generation_ = 0;

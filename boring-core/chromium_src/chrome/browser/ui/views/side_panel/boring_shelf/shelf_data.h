@@ -107,14 +107,16 @@ std::u16string FormatDownloadRiskLabel(
 
 // Runs bounded offline download safety inspection strictly OFF the UI thread
 // (MayBlock ThreadPool): checks file presence, reads Windows :Zone.Identifier
-// MotW status (read-only), computes streaming SHA-256 (<= 256 MiB), and runs
-// static ZIP/LNK/ISO/PE inspection.
+// MotW status (read-only), reuses DownloadItem::GetHash() when file size and
+// modification time match or computes streaming SHA-256 (<= 256 MiB) via
+// BoringSSL SHA-NI, and runs static ZIP/LNK/ISO/PE/MSI inspection.
 DownloadSafetySnapshot InspectDownloadFileOffThread(
     std::string guid,
     base::FilePath file_path,
     std::string chromium_raw_hash,
     int64_t total_bytes,
-    bool is_network_download);
+    bool is_network_download,
+    base::Time download_end_time = base::Time());
 
 // Deletes a downloaded regular file strictly OFF the UI thread (MayBlock
 // ThreadPool). Returns true if deleted or already absent; never deletes

@@ -209,6 +209,18 @@ constexpr int kPageJumpStep = 5;
 constexpr size_t kMaxIndexedBookmarks = 512;
 constexpr int kMaxHistoryResults = 20;
 constexpr int kHistorySearchDays = 90;
+constexpr base::TimeDelta kHistoryQueryDebounce = base::Milliseconds(80);
+constexpr size_t kMinHistoryQueryLength = 2;
+
+bool IsPaletteEligibleWindow(const BrowserWindowInterface* candidate) {
+  if (!candidate || candidate->IsDeleteScheduled()) {
+    return false;
+  }
+  const auto window_type = candidate->GetType();
+  return window_type != BrowserWindowInterface::TYPE_DEVTOOLS &&
+         window_type != BrowserWindowInterface::TYPE_POPUP &&
+         window_type != BrowserWindowInterface::TYPE_APP_POPUP;
+}
 
 uint64_t ReadTabMemoryBytes(tabs::TabInterface* tab) {
   if (!tab) {
@@ -1361,7 +1373,7 @@ void BoringCommandPalettePopup::PopulateModelFromBrowser() {
       size_t next_window_index = 2;
       collection->ForEach([&](BrowserWindowInterface* candidate) {
         if (!candidate || candidate == browser_.get() ||
-            candidate->IsDeleteScheduled()) {
+            !IsPaletteEligibleWindow(candidate)) {
           return true;
         }
         if (!ProfilesMatchForPalette(profile, candidate->GetProfile())) {
@@ -1409,27 +1421,30 @@ void BoringCommandPalettePopup::PopulateModelFromBrowser() {
     }
   }
 
-  // 4. Cookie Containers: load live custom & default containers from
-  //    ContainerService (falling back to defaults only if service is null).
-  if (boring::containers::ContainerService* container_service =
-          boring::containers::ContainerService::GetForBrowserContext(profile)) {
-    for (const boring::containers::Container& container :
-         container_service->model().containers()) {
-      cp::ContainerInput input;
-      input.container_id = container.id;
-      input.name = container.name;
-      input.is_default = container.is_default;
-      input.last_used_ms = container.updated_at_ms;
-      model_.AddContainer(input);
-    }
-  } else {
-    for (const boring::containers::ContainerPreset& preset :
-         boring::containers::DefaultContainerPresets()) {
-      cp::ContainerInput input;
-      input.container_id = preset.id;
-      input.name = preset.name;
-      input.is_default = preset.is_default;
-      model_.AddContainer(input);
+  // 4. Cookie Containers (regular profiles only: hide custom containers in
+  //    OTR/Guest so private sessions never leak regular-profile container
+  //    names or offer no-op container actions).
+  if (!profile->IsOffTheRecord() && !profile->IsGuestSession()) {
+    if (auto* container_service =
+            boring::containers::ContainerService::GetForBrowserContext(profile)) {
+      for (const boring::containers::Container& container :
+           container_service->model().containers()) {
+        cp::ContainerInput input;
+        input.container_id = container.id;
+        input.name = container.name;
+        input.is_default = container.is_default;
+        input.last_used_ms = container.updated_at_ms;
+        model_.AddContainer(input);
+      }
+    } else {
+      for (const boring::containers::ContainerPreset& preset :
+           boring::containers::DefaultContainerPresets()) {
+        cp::ContainerInput input;
+        input.container_id = preset.id;
+        input.name = preset.name;
+        input.is_default = preset.is_default;
+        model_.AddContainer(input);
+      }
     }
   }
 
@@ -1448,7 +1463,13 @@ void BoringCommandPalettePopup::PopulateModelFromBrowser() {
 }
 
 void BoringCommandPalettePopup::ApplyModelSearchResults(
-    std::string_view raw_query) {
+    std::string_view raw_query,
+    bool preserve_selection) {
+  std::string previous_selected_id;
+  if (preserve_selection && selected_index_ < current_results_.size()) {
+    previous_selected_id = current_results_[selected_index_].item.id;
+  }
+
   cp::SearchOptions options;
   options.max_results = cp::kDefaultResultLimit;
   options.now_ms = NowEpochMs();
@@ -1457,6 +1478,14 @@ void BoringCommandPalettePopup::ApplyModelSearchResults(
   last_parsed_query_ = std::move(response.parsed_query);
   current_results_ = std::move(response.results);
   selected_index_ = 0;
+  if (preserve_selection && !previous_selected_id.empty()) {
+    for (size_t i = 0; i < current_results_.size(); ++i) {
+      if (current_results_[i].item.id == previous_selected_id) {
+        selected_index_ = i;
+        break;
+      }
+    }
+  }
 
   if (scope_pill_container_ && scope_pill_label_) {
     const bool scoped = last_parsed_query_.scope != cp::FilterScope::kAll;
@@ -1480,7 +1509,14 @@ void BoringCommandPalettePopup::ApplyModelSearchResults(
 }
 
 void BoringCommandPalettePopup::UpdateResults(std::string_view raw_query) {
-  ApplyModelSearchResults(raw_query);
+  const cp::ParsedQuery parsed = cp::ParseQuery(raw_query);
+  if ((parsed.scope != cp::FilterScope::kAll ||
+       parsed.query.size() < kMinHistoryQueryLength) &&
+      !history_urls_by_id_.empty()) {
+    history_urls_by_id_.clear();
+    model_.ClearHistoryEntries();
+  }
+  ApplyModelSearchResults(raw_query, /*preserve_selection=*/false);
   MaybeStartHistoryQuery(raw_query, last_parsed_query_);
 }
 
@@ -1494,17 +1530,34 @@ void BoringCommandPalettePopup::MaybeStartHistoryQuery(
     return;
   }
 
-  if (parsed.scope != cp::FilterScope::kAll || parsed.query.empty()) {
-    if (!history_urls_by_id_.empty()) {
-      history_urls_by_id_.clear();
-      model_.ClearHistoryEntries();
-      ApplyModelSearchResults(raw_query);
-    }
+  if (parsed.scope != cp::FilterScope::kAll ||
+      parsed.query.size() < kMinHistoryQueryLength) {
     return;
   }
 
   // Strictly skip History queries for Incognito / Off-The-Record / Guest
   // profiles so private sessions never query or expose browsing history.
+  Profile* profile = browser_->GetProfile();
+  if (!profile || profile->IsOffTheRecord() || profile->IsGuestSession()) {
+    return;
+  }
+
+  const uint64_t generation = history_query_generation_;
+  history_debounce_timer_.Start(
+      FROM_HERE, kHistoryQueryDebounce,
+      base::BindOnce(&BoringCommandPalettePopup::ExecuteHistoryQuery,
+                     weak_factory_.GetWeakPtr(), generation,
+                     std::string(raw_query), parsed.query));
+}
+
+void BoringCommandPalettePopup::ExecuteHistoryQuery(uint64_t generation,
+                                                    std::string raw_query,
+                                                    std::string parsed_query) {
+  if (close_pending_ || generation != history_query_generation_ || !browser_ ||
+      browser_->IsDeleteScheduled()) {
+    return;
+  }
+
   Profile* profile = browser_->GetProfile();
   if (!profile || profile->IsOffTheRecord() || profile->IsGuestSession()) {
     return;
@@ -1522,12 +1575,11 @@ void BoringCommandPalettePopup::MaybeStartHistoryQuery(
   options.duplicate_policy = history::QueryOptions::REMOVE_ALL_DUPLICATES;
   options.SetRecentDayRange(kHistorySearchDays);
 
-  const uint64_t generation = history_query_generation_;
   history_service->QueryHistory(
-      base::UTF8ToUTF16(parsed.query), options,
+      base::UTF8ToUTF16(parsed_query), options,
       base::BindOnce(&BoringCommandPalettePopup::OnHistoryQueryComplete,
                      weak_factory_.GetWeakPtr(), generation,
-                     std::string(raw_query)),
+                     std::move(raw_query)),
       &history_task_tracker_);
 }
 
@@ -1569,11 +1621,12 @@ void BoringCommandPalettePopup::OnHistoryQueryComplete(
     }
   }
 
-  ApplyModelSearchResults(raw_query);
+  ApplyModelSearchResults(raw_query, /*preserve_selection=*/true);
 }
 
 void BoringCommandPalettePopup::CancelPendingHistoryQueries() {
   ++history_query_generation_;
+  history_debounce_timer_.Stop();
   history_task_tracker_.TryCancelAll();
 }
 
@@ -1720,7 +1773,7 @@ void BoringCommandPalettePopup::DispatchFallbackAction(
                 GlobalBrowserCollection::GetInstance()) {
           collection->ForEach([&](BrowserWindowInterface* candidate) {
             if (!candidate || candidate == browser_.get() ||
-                candidate->IsDeleteScheduled()) {
+                !IsPaletteEligibleWindow(candidate)) {
               return true;
             }
             if (!ProfilesMatchForPalette(profile, candidate->GetProfile())) {
@@ -2025,7 +2078,7 @@ void BoringCommandPalettePopup::DispatchFallbackAction(
     case cp::ItemKind::kContainerOpen:
       if (Profile* profile = browser_->GetProfile();
           profile && !profile->IsOffTheRecord() && !profile->IsGuestSession()) {
-        GURL target_url("chrome://boring-newtab");
+        GURL target_url;
         if (TabStripModel* strip = browser_->GetTabStripModel()) {
           if (content::WebContents* active_wc = strip->GetActiveWebContents()) {
             const GURL& current = active_wc->GetLastCommittedURL();
@@ -2033,6 +2086,11 @@ void BoringCommandPalettePopup::DispatchFallbackAction(
               target_url = current;
             }
           }
+        }
+        // Restrict container launches strictly to HTTP(S) pages so internal
+        // chrome:// WebUI never runs inside a non-default StoragePartition.
+        if (!target_url.is_valid() || !target_url.SchemeIsHTTPOrHTTPS()) {
+          return;
         }
         const content::StoragePartitionConfig config =
             boring::containers::CreateContainerPartitionConfig(profile,
@@ -2051,17 +2109,23 @@ void BoringCommandPalettePopup::DispatchFallbackAction(
             content::SiteInstance::CreateForFixedStoragePartition(
                 profile, target_url, config);
         if (site_instance) {
+          content::WebContents::CreateParams create_params(
+              profile, std::move(site_instance));
+          create_params.opener_suppressed = true;
           std::unique_ptr<content::WebContents> new_contents =
-              content::WebContents::Create(content::WebContents::CreateParams(
-                  profile, std::move(site_instance)));
+              content::WebContents::Create(create_params);
           if (new_contents) {
-            content::NavigationController::LoadURLParams load_params(
-                target_url);
-            load_params.transition_type = ui::PAGE_TRANSITION_LINK;
-            new_contents->GetController().LoadURLWithParams(load_params);
             NavigateParams nav_params(browser_.get(), std::move(new_contents));
             nav_params.disposition = WindowOpenDisposition::kNewForegroundTab;
             Navigate(&nav_params);
+            if (content::WebContents* inserted =
+                    nav_params.navigated_or_inserted_contents) {
+              content::NavigationController::LoadURLParams load_params(
+                  target_url);
+              load_params.transition_type = ui::PAGE_TRANSITION_LINK;
+              load_params.has_user_gesture = true;
+              inserted->GetController().LoadURLWithParams(load_params);
+            }
           }
         }
       }

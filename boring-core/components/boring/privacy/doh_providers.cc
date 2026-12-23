@@ -309,49 +309,39 @@ bool ParseStrictIpv6(std::string_view text, std::array<uint16_t, 8>* out) {
 }
 
 bool IsNonPublicIpv6(const std::array<uint16_t, 8>& g) {
-  const bool first_six_zero = g[0] == 0 && g[1] == 0 && g[2] == 0 &&
-                              g[3] == 0 && g[4] == 0 && g[5] == 0;
-  // :: (unspecified) and ::1 (loopback)
-  if (first_six_zero && g[6] == 0 && (g[7] == 0 || g[7] == 1)) {
+  // Strict Global Unicast 2000::/3 allowlist. Automatically blocks ::, ::1,
+  // IPv4-compatible (::127.0.0.1, ::169.254.169.254), IPv4-mapped
+  // (::ffff:0:0/96), SIIT (::ffff:0:0:0/96), NAT64 (64:ff9b::/96),
+  // Discard (100::/64), ULA (fc00::/7), link-local (fe80::/10),
+  // site-local (fec0::/10), multicast (ff00::/8), and all reserved ranges.
+  if ((g[0] & 0xe000u) != 0x2000u) {
     return true;
   }
-  // ::ffff:0:0/96 (IPv4-mapped IPv6)
-  if (g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 &&
-      g[5] == 0xffffu) {
-    const std::array<uint8_t, 4> mapped = {
-        static_cast<uint8_t>(g[6] >> 8),
-        static_cast<uint8_t>(g[6] & 0xffu),
-        static_cast<uint8_t>(g[7] >> 8),
-        static_cast<uint8_t>(g[7] & 0xffu),
-    };
-    return IsNonPublicIpv4(mapped);
-  }
-  // 64:ff9b::/96 (NAT64 well-known prefix embedding IPv4)
-  if (g[0] == 0x0064u && g[1] == 0xff9bu && g[2] == 0 && g[3] == 0 &&
-      g[4] == 0 && g[5] == 0) {
-    const std::array<uint8_t, 4> mapped = {
-        static_cast<uint8_t>(g[6] >> 8),
-        static_cast<uint8_t>(g[6] & 0xffu),
-        static_cast<uint8_t>(g[7] >> 8),
-        static_cast<uint8_t>(g[7] & 0xffu),
-    };
-    return IsNonPublicIpv4(mapped);
-  }
-  // fc00::/7 (Unique Local Address)
-  if ((g[0] & 0xfe00u) == 0xfc00u) {
-    return true;
-  }
-  // fe80::/10 (Link-local) and fec0::/10 (Site-local deprecated)
-  if ((g[0] & 0xffc0u) == 0xfe80u || (g[0] & 0xffc0u) == 0xfec0u) {
-    return true;
-  }
-  // ff00::/8 (Multicast)
-  if ((g[0] & 0xff00u) == 0xff00u) {
-    return true;
-  }
-  // 2001:db8::/32 (Documentation)
+  // 2001:db8::/32 (Documentation, RFC 3849)
   if (g[0] == 0x2001u && g[1] == 0x0db8u) {
     return true;
+  }
+  // 2001::/32 (Teredo tunneling, RFC 4380)
+  if (g[0] == 0x2001u && g[1] == 0x0000u) {
+    return true;
+  }
+  // 2001:2::/48 (Benchmarking, RFC 5180)
+  if (g[0] == 0x2001u && g[1] == 0x0002u && g[2] == 0x0000u) {
+    return true;
+  }
+  // 2001:10::/28 (ORCHID, RFC 4843)
+  if (g[0] == 0x2001u && (g[1] & 0xfff0u) == 0x0010u) {
+    return true;
+  }
+  // 2002::/16 (6to4, RFC 3056): allow only when embedded IPv4 is public.
+  if (g[0] == 0x2002u) {
+    const std::array<uint8_t, 4> embedded = {
+        static_cast<uint8_t>(g[1] >> 8),
+        static_cast<uint8_t>(g[1] & 0xffu),
+        static_cast<uint8_t>(g[2] >> 8),
+        static_cast<uint8_t>(g[2] & 0xffu),
+    };
+    return IsNonPublicIpv4(embedded);
   }
   return false;
 }

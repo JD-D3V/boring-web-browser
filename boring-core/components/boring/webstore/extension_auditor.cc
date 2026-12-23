@@ -249,6 +249,15 @@ ExtensionAuditReport AuditInstalledExtension(const ExtensionAuditInput& input) {
                  "Installed externally from a third-party update address.");
       break;
     case ExtensionInstallSource::kInternal:
+      if (!input.from_webstore) {
+        score += 25;
+        AddFinding(&report.findings,
+                   ExtensionAuditReasonCode::kOffWebstoreInstall,
+                   ExtensionRiskLevel::kCaution,
+                   "Installed outside the web store; updates and signing are "
+                   "not verified by the store.");
+      }
+      break;
     case ExtensionInstallSource::kExternalPolicy:
     case ExtensionInstallSource::kExternalPolicyDownload:
     case ExtensionInstallSource::kComponent:
@@ -256,39 +265,54 @@ ExtensionAuditReport AuditInstalledExtension(const ExtensionAuditInput& input) {
       break;
   }
 
-  // 2. Collect bounded, normalized active API and host permissions.
+  // 2. Scan all host patterns (up to hard DoS cap 4096) for broad host access
+  //    BEFORE truncating display/escalation sets at 512, preventing 512 benign
+  //    lexicographically earlier entries from hiding https://*/* or <all_urls>.
   std::set<std::string> active_apis;
   std::set<std::string> active_hosts;
+  std::vector<std::string> overflow_broad_hosts;
+  constexpr size_t kMaxOverflowBroadHosts = 16;
 
-  const size_t api_limit = std::min(input.active_api_permissions.size(),
-                                    kMaxAuditedPermissionsPerExtension);
-  for (size_t i = 0; i < api_limit; ++i) {
+  auto record_host = [&](std::string_view token) {
+    const std::string normalized = NormalizeHostToken(token);
+    const bool is_broad = IsBroadExtensionHostPattern(normalized);
+    if (is_broad) {
+      report.has_broad_host_access = true;
+    }
+    if (active_hosts.size() < kMaxAuditedPermissionsPerExtension) {
+      active_hosts.insert(normalized);
+    } else if (is_broad &&
+               overflow_broad_hosts.size() < kMaxOverflowBroadHosts &&
+               !active_hosts.contains(normalized) &&
+               std::find(overflow_broad_hosts.begin(),
+                         overflow_broad_hosts.end(),
+                         normalized) == overflow_broad_hosts.end()) {
+      overflow_broad_hosts.push_back(normalized);
+    }
+  };
+
+  const size_t api_scan_limit = std::min(input.active_api_permissions.size(),
+                                         kMaxScannedHostPatternsPerExtension);
+  for (size_t i = 0; i < api_scan_limit; ++i) {
     const std::string_view token = TrimAscii(input.active_api_permissions[i]);
     if (token.empty()) {
       continue;
     }
     if (IsHostPatternToken(token)) {
-      active_hosts.insert(NormalizeHostToken(token));
-    } else {
+      record_host(token);
+    } else if (active_apis.size() < kMaxAuditedPermissionsPerExtension) {
       active_apis.emplace(token);
     }
   }
 
-  const size_t host_limit = std::min(input.active_host_permissions.size(),
-                                     kMaxAuditedPermissionsPerExtension);
-  for (size_t i = 0; i < host_limit; ++i) {
+  const size_t host_scan_limit = std::min(input.active_host_permissions.size(),
+                                          kMaxScannedHostPatternsPerExtension);
+  for (size_t i = 0; i < host_scan_limit; ++i) {
     const std::string_view token = TrimAscii(input.active_host_permissions[i]);
     if (token.empty()) {
       continue;
     }
-    active_hosts.insert(NormalizeHostToken(token));
-  }
-
-  for (const std::string& host : active_hosts) {
-    if (IsBroadExtensionHostPattern(host)) {
-      report.has_broad_host_access = true;
-      break;
-    }
+    record_host(token);
   }
 
   // 3. Check inherently high-risk standalone capabilities.
@@ -424,6 +448,9 @@ ExtensionAuditReport AuditInstalledExtension(const ExtensionAuditInput& input) {
                                             active_apis.end());
     esc_req.new_manifest.host_permissions.assign(active_hosts.begin(),
                                                  active_hosts.end());
+    for (const std::string& broad_host : overflow_broad_hosts) {
+      esc_req.new_manifest.host_permissions.push_back(broad_host);
+    }
 
     report.escalation_report = AnalyzePermissionEscalation(esc_req);
     if (report.escalation_report.has_high_risk_escalation) {
@@ -626,6 +653,8 @@ const char* ExtensionAuditReasonCodeToString(ExtensionAuditReasonCode code) {
       return "disabled_for_permission_increase";
     case ExtensionAuditReasonCode::kDisabledUnverifiedOrCorrupted:
       return "disabled_unverified_or_corrupted";
+    case ExtensionAuditReasonCode::kOffWebstoreInstall:
+      return "off_webstore_install";
   }
   return "unknown";
 }

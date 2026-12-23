@@ -450,9 +450,18 @@ void BoringProtectionButton::StartBlockElementForWebContents(
       boring::AdblockService::IsDisabled()) {
     return;
   }
+  content::BrowserContext* context = contents->GetBrowserContext();
+  if (!context || context->IsOffTheRecord()) {
+    return;
+  }
   const GURL url = contents->GetLastCommittedURL();
   if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
     return;
+  }
+  if (Profile* profile = Profile::FromBrowserContext(context)) {
+    if (boring::IsBlockingOffForSite(profile->GetPrefs(), url)) {
+      return;
+    }
   }
   boring::StartElementPicker(contents);
 }
@@ -574,12 +583,20 @@ bool BoringProtectionButton::IsForgetOnCloseHere() const {
   if (key.empty() || !prefs) {
     return false;
   }
+  const bool global_enabled =
+      prefs->FindPreference(boring::prefs::kBoringEphemeralGlobal) &&
+      prefs->GetBoolean(boring::prefs::kBoringEphemeralGlobal);
+  const bool global_managed =
+      prefs->FindPreference(boring::prefs::kBoringEphemeralGlobal) &&
+      prefs->IsManagedPreference(boring::prefs::kBoringEphemeralGlobal);
+  if (global_managed && global_enabled) {
+    return true;
+  }
   if (prefs->FindPreference(boring::prefs::kBoringEphemeralKeepSites) &&
       prefs->GetList(boring::prefs::kBoringEphemeralKeepSites).contains(key)) {
     return false;
   }
-  if (prefs->FindPreference(boring::prefs::kBoringEphemeralGlobal) &&
-      prefs->GetBoolean(boring::prefs::kBoringEphemeralGlobal)) {
+  if (global_enabled) {
     return true;
   }
   return prefs->FindPreference(boring::prefs::kBoringEphemeralSites) &&
@@ -771,13 +788,23 @@ void BoringProtectionButton::ShowPanel() {
     AddBlockedSummary(contents.get(), boring::BlockedCounts::Get(panel_url_));
   }
 
+  const bool is_otr = profile->IsOffTheRecord();
+
   // The level belongs to the profile, not the site. The engine picks it
   // up from the next page load.
+  const bool blocking_level_managed =
+      prefs->IsManagedPreference(boring::prefs::kBoringBlockingLevel);
   aggressive_ = AddToggleRow(
       contents.get(), u"Aggressive blocking",
       prefs->GetInteger(boring::prefs::kBoringBlockingLevel) == 1,
       base::BindRepeating(&BoringProtectionButton::OnAggressiveToggled,
                           base::Unretained(this)));
+  if (blocking_level_managed || is_otr) {
+    aggressive_->SetEnabled(false);
+    aggressive_->SetTooltipText(blocking_level_managed
+                                    ? u"Managed by your organization's policy."
+                                    : u"Unavailable in private windows.");
+  }
   never_sleep_ = nullptr;
   if (!boring::performance::GetNeverSleepKey(panel_url_).empty()) {
     never_sleep_ = AddToggleRow(
@@ -785,6 +812,10 @@ void BoringProtectionButton::ShowPanel() {
         boring::performance::IsNeverSleep(profile, panel_url_),
         base::BindRepeating(&BoringProtectionButton::OnNeverSleepToggled,
                             base::Unretained(this)));
+    if (is_otr) {
+      never_sleep_->SetEnabled(false);
+      never_sleep_->SetTooltipText(u"Unavailable in private windows.");
+    }
   }
 
   // boring: Brave-grade per-site Shields granularity (Block JS, Fingerprint
@@ -800,7 +831,6 @@ void BoringProtectionButton::ShowPanel() {
   }
 
   fingerprint_shield_ = nullptr;
-  const bool is_otr = profile->IsOffTheRecord();
   const std::string fp_site = boring::NormalizePrivacyAllowlistHost(
       panel_site_, /*allow_ip_literals=*/false);
   if (!fp_site.empty()) {
@@ -827,21 +857,32 @@ void BoringProtectionButton::ShowPanel() {
 
   forget_on_close_ = nullptr;
   if (!EphemeralSiteKey().empty()) {
+    const bool ephemeral_global_managed =
+        prefs->FindPreference(boring::prefs::kBoringEphemeralGlobal) &&
+        prefs->IsManagedPreference(boring::prefs::kBoringEphemeralGlobal);
+    const bool ephemeral_global_on =
+        prefs->FindPreference(boring::prefs::kBoringEphemeralGlobal) &&
+        prefs->GetBoolean(boring::prefs::kBoringEphemeralGlobal);
     forget_on_close_ = AddToggleRow(
         contents.get(), u"Forget site data when closed",
         IsForgetOnCloseHere(),
         base::BindRepeating(&BoringProtectionButton::OnForgetOnCloseToggled,
                             base::Unretained(this)));
+    if (ephemeral_global_managed && ephemeral_global_on) {
+      forget_on_close_->SetEnabled(false);
+      forget_on_close_->SetTooltipText(
+          u"Managed by your organization's policy.");
+    }
   }
 
   contents->AddChildView(std::make_unique<views::Separator>())
       ->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(4, 0)));
-  AddActionRow(
-      contents.get(),
-      base::BindRepeating(&BoringProtectionButton::OnToggleSite,
-                          base::Unretained(this)),
-      off ? u"Turn blocking back on" : u"Turn off blocking for this site");
   if (!is_otr) {
+    AddActionRow(
+        contents.get(),
+        base::BindRepeating(&BoringProtectionButton::OnToggleSite,
+                            base::Unretained(this)),
+        off ? u"Turn blocking back on" : u"Turn off blocking for this site");
     const bool has_relax_snapshot = relaxed_sites_.contains(panel_site_);
     if (has_relax_snapshot) {
       AddActionRow(contents.get(),
@@ -857,8 +898,9 @@ void BoringProtectionButton::ShowPanel() {
                    u"Site broken? Relax protections");
     }
   }
-  // Nothing to pick where nothing is being blocked.
-  if (!off && !boring::AdblockService::IsDisabled()) {
+  // Nothing to pick where nothing is being blocked, and never persist custom
+  // rules to regular-profile Preferences from a private window.
+  if (!is_otr && !off && !boring::AdblockService::IsDisabled()) {
     AddActionRow(contents.get(),
                  base::BindRepeating(&BoringProtectionButton::OnBlockElement,
                                      base::Unretained(this)),
@@ -938,17 +980,37 @@ void BoringProtectionButton::OnPanelClosed() {
 }
 
 void BoringProtectionButton::OnAggressiveToggled() {
-  if (aggressive_) {
-    browser_->GetProfile()->GetPrefs()->SetInteger(
-        boring::prefs::kBoringBlockingLevel, aggressive_->GetIsOn() ? 1 : 0);
+  if (!aggressive_) {
+    return;
   }
+  Profile* profile = browser_->GetProfile();
+  PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  if (!profile || profile->IsOffTheRecord() || !prefs ||
+      prefs->IsManagedPreference(boring::prefs::kBoringBlockingLevel)) {
+    if (prefs) {
+      aggressive_->SetIsOn(
+          prefs->GetInteger(boring::prefs::kBoringBlockingLevel) == 1);
+    }
+    return;
+  }
+  prefs->SetInteger(boring::prefs::kBoringBlockingLevel,
+                    aggressive_->GetIsOn() ? 1 : 0);
 }
 
 void BoringProtectionButton::OnNeverSleepToggled() {
-  if (never_sleep_) {
-    boring::performance::SetNeverSleep(browser_->GetProfile(), panel_url_,
-                                       never_sleep_->GetIsOn());
+  if (!never_sleep_) {
+    return;
   }
+  Profile* profile = browser_->GetProfile();
+  if (!profile || profile->IsOffTheRecord()) {
+    if (profile) {
+      never_sleep_->SetIsOn(
+          boring::performance::IsNeverSleep(profile, panel_url_));
+    }
+    return;
+  }
+  boring::performance::SetNeverSleep(profile, panel_url_,
+                                     never_sleep_->GetIsOn());
 }
 
 void BoringProtectionButton::OnBlockJavaScriptToggled() {
@@ -965,8 +1027,13 @@ void BoringProtectionButton::OnBlockJavaScriptToggled() {
     block_js_->SetIsOn(IsJavaScriptBlockedHere());
     return;
   }
-  const ContentSetting next =
-      block_js_->GetIsOn() ? CONTENT_SETTING_BLOCK : CONTENT_SETTING_DEFAULT;
+  ContentSetting next = CONTENT_SETTING_BLOCK;
+  if (!block_js_->GetIsOn()) {
+    const ContentSetting global_default =
+        map->GetDefaultContentSetting(ContentSettingsType::JAVASCRIPT);
+    next = (global_default == CONTENT_SETTING_BLOCK) ? CONTENT_SETTING_ALLOW
+                                                     : CONTENT_SETTING_DEFAULT;
+  }
   map->SetContentSettingDefaultScope(panel_url_, panel_url_,
                                      ContentSettingsType::JAVASCRIPT, next);
   ReloadPanelSite();
@@ -988,6 +1055,7 @@ void BoringProtectionButton::OnFingerprintShieldToggled() {
   }
   const bool shield_on = fingerprint_shield_->GetIsOn();
   if (shield_on) {
+    relaxed_sites_.erase(panel_site_);
     if (panel_url_.is_valid()) {
       boring::RemovePrivacyAllowlistHost(
           prefs, boring::prefs::kBoringFingerprintAllowlist,
@@ -1022,9 +1090,18 @@ void BoringProtectionButton::OnForgetOnCloseToggled() {
   const bool global_enabled =
       prefs->FindPreference(boring::prefs::kBoringEphemeralGlobal) &&
       prefs->GetBoolean(boring::prefs::kBoringEphemeralGlobal);
+  const bool global_managed =
+      prefs->FindPreference(boring::prefs::kBoringEphemeralGlobal) &&
+      prefs->IsManagedPreference(boring::prefs::kBoringEphemeralGlobal);
+
+  if (global_managed && global_enabled) {
+    forget_on_close_->SetIsOn(true);
+    return;
+  }
 
   if (forget) {
-    if (prefs->FindPreference(boring::prefs::kBoringEphemeralKeepSites) &&
+    if (!global_managed &&
+        prefs->FindPreference(boring::prefs::kBoringEphemeralKeepSites) &&
         prefs->GetList(boring::prefs::kBoringEphemeralKeepSites)
             .contains(key)) {
       ScopedListPrefUpdate keep_update(
@@ -1046,7 +1123,7 @@ void BoringProtectionButton::OnForgetOnCloseToggled() {
                                         boring::prefs::kBoringEphemeralSites);
       sites_update->EraseValue(base::Value(key));
     }
-    if (global_enabled &&
+    if (global_enabled && !global_managed &&
         prefs->FindPreference(boring::prefs::kBoringEphemeralKeepSites)) {
       const base::ListValue& keep =
           prefs->GetList(boring::prefs::kBoringEphemeralKeepSites);
@@ -1064,10 +1141,21 @@ void BoringProtectionButton::OnToggleSite() {
     return;
   }
   Profile* profile = browser_->GetProfile();
+  if (!profile || profile->IsOffTheRecord()) {
+    ClosePanel();
+    return;
+  }
   PrefService* prefs = profile->GetPrefs();
+  if (!prefs) {
+    return;
+  }
   const bool off =
       prefs->GetList(boring::prefs::kBlockingOffSites).contains(panel_site_);
-  boring::SetBlockingOffForSite(prefs, panel_site_, !off);
+  if (off) {
+    relaxed_sites_.erase(panel_site_);
+  }
+  boring::SetBlockingOffForSite(prefs, panel_site_, !off,
+                                profile->IsOffTheRecord());
   // Bring the copy the renderer checks read up to date now, rather than
   // at the reload's first request.
   boring::BlockingOffSites::ForContext(profile);
@@ -1154,7 +1242,11 @@ void BoringProtectionButton::OnRestoreSite() {
 }
 
 void BoringProtectionButton::OnBlockElement() {
+  Profile* profile = browser_->GetProfile();
   ClosePanel();
+  if (!profile || profile->IsOffTheRecord()) {
+    return;
+  }
   if (web_contents() && CurrentSite() == panel_site_) {
     StartBlockElementForWebContents(web_contents());
   }

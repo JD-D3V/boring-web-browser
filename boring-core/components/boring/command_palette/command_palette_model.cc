@@ -832,6 +832,63 @@ std::string FormatCountSuffix(size_t count) {
   return out;
 }
 
+// Extracts bounded, credential-free ASCII path tokens from an HTTP(S) URL so
+// SQLite History path matches remain searchable in CommandPaletteModel::Search()
+// without ever leaking userinfo, query parameters, or fragments.
+std::string ExtractSafePathTokens(std::string_view raw_url) {
+  const std::string_view s = TrimAscii(raw_url);
+  size_t after_scheme = 0;
+  if (s.size() >= 8 && ToLowerAscii(s.substr(0, 8)) == "https://") {
+    after_scheme = 8;
+  } else if (s.size() >= 7 && ToLowerAscii(s.substr(0, 7)) == "http://") {
+    after_scheme = 7;
+  } else {
+    return {};
+  }
+  const size_t path_start = s.find('/', after_scheme);
+  if (path_start == std::string_view::npos) {
+    return {};
+  }
+  const size_t query_or_hash = s.find_first_of("?#", after_scheme);
+  if (query_or_hash != std::string_view::npos && query_or_hash <= path_start) {
+    return {};
+  }
+  const std::string_view path =
+      (query_or_hash == std::string_view::npos)
+          ? s.substr(path_start)
+          : s.substr(path_start, query_or_hash - path_start);
+
+  constexpr size_t kMaxPathKeywordChars = 120;
+  std::string out;
+  out.reserve(std::min(path.size(), kMaxPathKeywordChars));
+  bool prev_space = true;
+  for (size_t i = 0; i < path.size() && out.size() < kMaxPathKeywordChars;
+       ++i) {
+    const unsigned char uc = static_cast<unsigned char>(path[i]);
+    if (uc == '%' && i + 2 < path.size()) {
+      i += 2;
+      if (!prev_space && !out.empty()) {
+        out.push_back(' ');
+        prev_space = true;
+      }
+      continue;
+    }
+    const char c = static_cast<char>(uc);
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9')) {
+      out.push_back(ToLowerAsciiChar(c));
+      prev_space = false;
+    } else if (!prev_space && !out.empty()) {
+      out.push_back(' ');
+      prev_space = true;
+    }
+  }
+  while (!out.empty() && out.back() == ' ') {
+    out.pop_back();
+  }
+  return out;
+}
+
 }  // namespace
 
 std::span<const BuiltinActionSpec> BuiltinActionCatalog() {
@@ -1600,7 +1657,10 @@ bool CommandPaletteModel::AddHistoryEntry(const HistoryEntry& entry) {
       item.visit_count >= 2
           ? (safe_host + " - " + std::to_string(item.visit_count) + " visits")
           : safe_host;
-  item.keywords = "history recent visited";
+  const std::string path_tokens = ExtractSafePathTokens(entry.url);
+  item.keywords = path_tokens.empty()
+                      ? "history recent visited"
+                      : ("history recent visited " + path_tokens);
   item.last_used_ms = std::max<int64_t>(0, entry.last_visit_ms);
   return AddItem(std::move(item));
 }

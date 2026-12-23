@@ -146,6 +146,109 @@ struct SavedRow {
   ShelfItem item;
 };
 
+// Shared visibility/activation predicate so BuildSaved(), ActivateDownload(),
+// and RequestDownloadInspection() agree strictly on transient, insecure,
+// temporary, dangerous, and externally removed downloads.
+bool IsDisplayableCompletedDownload(const download::DownloadItem* item) {
+  return item && item->GetState() == download::DownloadItem::COMPLETE &&
+         !item->IsTemporary() && !item->IsTransient() && !item->IsDangerous() &&
+         !item->IsInsecure() && !item->GetFileExternallyRemoved() &&
+         !item->GetTargetFilePath().empty();
+}
+
+// Self-owning quarantine helper observing DownloadManager so item->Remove()
+// and off-thread fallback file deletion complete cleanly even if the user
+// closes the Shelf mid-DeleteFile(), while tearing down safely if the profile
+// DownloadManager goes down first.
+class DetachedDownloadQuarantine : public content::DownloadManager::Observer {
+ public:
+  static void Start(content::DownloadManager* manager,
+                    const std::string& guid,
+                    base::FilePath target_path,
+                    base::OnceClosure on_done) {
+    if (!manager || guid.empty()) {
+      return;
+    }
+    auto* op = new DetachedDownloadQuarantine(
+        manager, guid, std::move(target_path), std::move(on_done));
+    op->Run();
+  }
+
+  DetachedDownloadQuarantine(const DetachedDownloadQuarantine&) = delete;
+  DetachedDownloadQuarantine& operator=(const DetachedDownloadQuarantine&) =
+      delete;
+
+  void ManagerGoingDown(content::DownloadManager* /*manager*/) override {
+    manager_observation_.Reset();
+    manager_ = nullptr;
+    weak_factory_.InvalidateWeakPtrs();
+    delete this;
+  }
+
+ private:
+  DetachedDownloadQuarantine(content::DownloadManager* manager,
+                             std::string guid,
+                             base::FilePath target_path,
+                             base::OnceClosure on_done)
+      : manager_(manager),
+        guid_(std::move(guid)),
+        target_path_(std::move(target_path)),
+        on_done_(std::move(on_done)) {
+    manager_observation_.Observe(manager_.get());
+  }
+
+  ~DetachedDownloadQuarantine() override = default;
+
+  void Run() {
+    download::DownloadItem* item =
+        manager_ ? manager_->GetDownloadByGuid(guid_) : nullptr;
+    if (!item) {
+      Finish();
+      return;
+    }
+    item->DeleteFile(
+        base::BindOnce(&DetachedDownloadQuarantine::OnDeleteFileDone,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void OnDeleteFileDone(bool deleted) {
+    if (!deleted && !target_path_.empty()) {
+      base::ThreadPool::PostTaskAndReplyWithResult(
+          FROM_HERE,
+          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+           base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+          base::BindOnce(&DeleteDownloadFileOffThread, std::move(target_path_)),
+          base::BindOnce(&DetachedDownloadQuarantine::OnFallbackDeleted,
+                         weak_factory_.GetWeakPtr()));
+      return;
+    }
+    Finish();
+  }
+
+  void OnFallbackDeleted(bool /*deleted*/) { Finish(); }
+
+  void Finish() {
+    if (manager_) {
+      if (download::DownloadItem* item = manager_->GetDownloadByGuid(guid_)) {
+        item->Remove();
+      }
+    }
+    if (on_done_) {
+      std::move(on_done_).Run();
+    }
+    delete this;
+  }
+
+  raw_ptr<content::DownloadManager> manager_;
+  base::ScopedObservation<content::DownloadManager,
+                          content::DownloadManager::Observer>
+      manager_observation_{this};
+  std::string guid_;
+  base::FilePath target_path_;
+  base::OnceClosure on_done_;
+  base::WeakPtrFactory<DetachedDownloadQuarantine> weak_factory_{this};
+};
+
 // The Shelf's edge on the side next to the page: a 1 px line, as drawn, in
 // whole pixels: one at 125% and 150%, as the line under the toolbar has. Not a
 // border with only one side: at 125% that one also colours a strip along the
@@ -217,6 +320,18 @@ BoringShelfView::BoringShelfView(BrowserWindowInterface* browser)
     }
     if (content::DownloadManager* manager = profile->GetDownloadManager()) {
       downloads_.Observe(manager);
+      // Observe pre-existing in-progress and completed downloads so items that
+      // began before the Shelf opened still trigger a refresh on completion.
+      std::vector<raw_ptr<download::DownloadItem, VectorExperimental>> existing;
+      manager->GetAllDownloads(&existing);
+      for (download::DownloadItem* item : existing) {
+        if (item &&
+            (item->GetState() == download::DownloadItem::IN_PROGRESS ||
+             item->GetState() == download::DownloadItem::COMPLETE) &&
+            !download_items_.IsObservingSource(item)) {
+          download_items_.AddObservation(item);
+        }
+      }
     }
   }
 
@@ -688,9 +803,16 @@ std::unique_ptr<views::View> BoringShelfView::BuildSaved() {
     std::vector<raw_ptr<download::DownloadItem, VectorExperimental>> all;
     manager->GetAllDownloads(&all);
     for (download::DownloadItem* download : all) {
-      if (download->GetState() != download::DownloadItem::COMPLETE ||
-          download->IsTemporary() || download->IsDangerous() ||
-          download->GetFileExternallyRemoved()) {
+      if (!download) {
+        continue;
+      }
+      if (download->GetState() == download::DownloadItem::IN_PROGRESS) {
+        if (!download_items_.IsObservingSource(download)) {
+          download_items_.AddObservation(download);
+        }
+        continue;
+      }
+      if (!IsDisplayableCompletedDownload(download)) {
         continue;
       }
       if (!download_items_.IsObservingSource(download)) {
@@ -813,10 +935,7 @@ void BoringShelfView::ActivateDownload(const std::string& guid) {
   // The row was built earlier: check again at the press that the download
   // is still there, finished, and not marked dangerous, insecure or removed
   // since. Otherwise the press does nothing.
-  if (!item || item->GetState() != download::DownloadItem::COMPLETE ||
-      item->IsTemporary() || item->IsTransient() || item->IsDangerous() ||
-      item->IsInsecure() || item->GetFileExternallyRemoved() ||
-      item->GetTargetFilePath().empty()) {
+  if (!IsDisplayableCompletedDownload(item)) {
     return;
   }
   item->OpenDownload();
@@ -934,8 +1053,7 @@ void BoringShelfView::RequestDownloadInspection(const std::string& guid) {
     return;
   }
   download::DownloadItem* item = manager->GetDownloadByGuid(guid);
-  if (!item || item->GetState() != download::DownloadItem::COMPLETE ||
-      item->IsTemporary()) {
+  if (!IsDisplayableCompletedDownload(item)) {
     return;
   }
 
@@ -944,8 +1062,11 @@ void BoringShelfView::RequestDownloadInspection(const std::string& guid) {
     file_path = item->GetFullPath();
   }
   const std::string raw_hash = item->GetHash();
-  const int64_t total_bytes = item->GetTotalBytes();
+  const int64_t total_bytes = item->GetReceivedBytes() > 0
+                                  ? item->GetReceivedBytes()
+                                  : item->GetTotalBytes();
   const bool is_network_download = !item->GetURL().SchemeIsFile();
+  const base::Time end_time = item->GetEndTime();
   const uint64_t generation = download_inspection_generation_;
 
   download_inspections_in_flight_.insert(guid);
@@ -954,7 +1075,7 @@ void BoringShelfView::RequestDownloadInspection(const std::string& guid) {
       {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
        base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
       base::BindOnce(&InspectDownloadFileOffThread, guid, std::move(file_path),
-                     raw_hash, total_bytes, is_network_download),
+                     raw_hash, total_bytes, is_network_download, end_time),
       base::BindOnce(&BoringShelfView::OnDownloadInspectionComplete,
                      weak_factory_.GetWeakPtr(), generation));
 }
@@ -1029,9 +1150,10 @@ void BoringShelfView::QuarantineDownload(const std::string& guid) {
   }
 
   if (item->GetState() == download::DownloadItem::COMPLETE) {
-    item->DeleteFile(base::BindOnce(&BoringShelfView::OnQuarantineFileDeleted,
-                                    weak_factory_.GetWeakPtr(), guid,
-                                    std::move(target_path)));
+    DetachedDownloadQuarantine::Start(
+        manager, guid, std::move(target_path),
+        base::BindOnce(&BoringShelfView::OnQuarantineCompleted,
+                       weak_factory_.GetWeakPtr(), guid));
     return;
   }
 
@@ -1039,27 +1161,7 @@ void BoringShelfView::QuarantineDownload(const std::string& guid) {
   FinalizeQuarantineRemoval(guid);
 }
 
-void BoringShelfView::OnQuarantineFileDeleted(const std::string& guid,
-                                              base::FilePath target_path,
-                                              bool deleted) {
-  if (!browser_ || !IsRegular()) {
-    return;
-  }
-  if (!deleted && !target_path.empty()) {
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE,
-        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
-         base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
-        base::BindOnce(&DeleteDownloadFileOffThread, std::move(target_path)),
-        base::BindOnce(&BoringShelfView::OnQuarantineFallbackDeleted,
-                       weak_factory_.GetWeakPtr(), guid));
-    return;
-  }
-  FinalizeQuarantineRemoval(guid);
-}
-
-void BoringShelfView::OnQuarantineFallbackDeleted(const std::string& guid,
-                                                  bool /*deleted*/) {
+void BoringShelfView::OnQuarantineCompleted(const std::string& guid) {
   if (!browser_ || !IsRegular()) {
     return;
   }

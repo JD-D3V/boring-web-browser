@@ -233,8 +233,11 @@ bool IsBlockingOffForSite(const PrefService* prefs, const GURL& top_frame_url) {
 
 void SetBlockingOffForSite(PrefService* prefs,
                            const std::string& site,
-                           bool off) {
-  if (!prefs || site.empty()) {
+                           bool off,
+                           bool is_off_the_record) {
+  if (!prefs || is_off_the_record || prefs->ReadOnly() || site.empty() ||
+      !prefs->FindPreference(prefs::kBlockingOffSites) ||
+      prefs->IsManagedPreference(prefs::kBlockingOffSites)) {
     return;
   }
   if (prefs->GetList(prefs::kBlockingOffSites).contains(site) == off) {

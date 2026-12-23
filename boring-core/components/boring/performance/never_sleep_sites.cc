@@ -43,6 +43,9 @@ bool IsNeverSleep(content::BrowserContext* context, const GURL& url) {
 void SetNeverSleep(content::BrowserContext* context,
                    const GURL& url,
                    bool never_sleep) {
+  if (!context || context->IsOffTheRecord()) {
+    return;
+  }
   PrefService* prefs = PrefsFor(context);
   const std::string key = GetNeverSleepKey(url);
   if (!prefs || key.empty()) {

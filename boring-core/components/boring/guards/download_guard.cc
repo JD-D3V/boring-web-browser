@@ -3,6 +3,7 @@
 #include "components/boring/guards/download_guard.h"
 
 #include <cstdint>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -63,6 +64,36 @@ std::string PathToUtf8ForExtensionCheck(const std::filesystem::path& path) {
   const std::u8string u8 = path.filename().u8string();
   return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
+
+#if defined(BORING_DOWNLOAD_GUARD_HAS_BINARY_INSPECTOR)
+// Peeks the first 4 bytes of a regular file >= 64 bytes strictly off the UI
+// thread to detect disguised Windows PE ("MZ") or ShellLink (0x0000004C)
+// binaries saved under benign extensions such as .pdf, .jpg, or .docx.
+bool PeekFileHasDisguisedExecutableMagic(
+    const std::filesystem::path& file_path) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(file_path, ec) || ec) {
+    return false;
+  }
+  const uint64_t file_size = std::filesystem::file_size(file_path, ec);
+  if (ec || file_size < 64u) {
+    return false;
+  }
+  std::ifstream in(file_path, std::ios::binary);
+  if (!in.is_open()) {
+    return false;
+  }
+  unsigned char magic[4] = {0, 0, 0, 0};
+  in.read(reinterpret_cast<char*>(magic), sizeof(magic));
+  if (in.gcount() < 4) {
+    return false;
+  }
+  const bool is_mz = (magic[0] == 'M' && magic[1] == 'Z');
+  const bool is_lnk = (magic[0] == 0x4Cu && magic[1] == 0x00u &&
+                       magic[2] == 0x00u && magic[3] == 0x00u);
+  return is_mz || is_lnk;
+}
+#endif  // defined(BORING_DOWNLOAD_GUARD_HAS_BINARY_INSPECTOR)
 
 #if !defined(BORING_DOWNLOAD_GUARD_STANDALONE)
 
@@ -254,8 +285,13 @@ class CompletedDownloadObserver : public base::SupportsUserData::Data,
     const bool inspect_archive =
         guards_enabled && IsInspectableZipArchivePath(path_utf8);
 #if defined(BORING_DOWNLOAD_GUARD_HAS_BINARY_INSPECTOR)
+    const int64_t received_bytes = download->GetReceivedBytes();
+    const int64_t total_bytes = download->GetTotalBytes();
     const bool inspect_binary =
-        guards_enabled && downloads::IsInspectableBinaryPath(path_utf8);
+        guards_enabled &&
+        (downloads::IsInspectableBinaryPath(path_utf8) ||
+         (!inspect_archive && (received_bytes >= 64 || total_bytes >= 64 ||
+                               (received_bytes == 0 && total_bytes == 0))));
 #else
     const bool inspect_binary = false;
 #endif
@@ -451,7 +487,8 @@ CompletedDownloadSafetyReport InspectAndSanitizeCompletedDownload(
   }
 #if defined(BORING_DOWNLOAD_GUARD_HAS_BINARY_INSPECTOR)
   else if (inspect_archive &&
-           downloads::IsInspectableBinaryPath(filename_utf8)) {
+           (downloads::IsInspectableBinaryPath(filename_utf8) ||
+            PeekFileHasDisguisedExecutableMagic(file_path))) {
     const downloads::BinaryInspectionReport binary_report =
         downloads::InspectBinaryFile(file_path, /*compute_sha256=*/false);
     if (binary_report.risk_level == downloads::BinaryRiskLevel::kDangerous ||

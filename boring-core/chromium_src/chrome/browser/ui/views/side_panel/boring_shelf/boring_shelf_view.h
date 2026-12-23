@@ -142,10 +142,7 @@ class BoringShelfView : public views::ScrollView,
                                     DownloadSafetySnapshot snapshot);
   void CopyDownloadSha256(const std::string& guid);
   void QuarantineDownload(const std::string& guid);
-  void OnQuarantineFileDeleted(const std::string& guid,
-                               base::FilePath target_path,
-                               bool deleted);
-  void OnQuarantineFallbackDeleted(const std::string& guid, bool deleted);
+  void OnQuarantineCompleted(const std::string& guid);
   void FinalizeQuarantineRemoval(const std::string& guid);
 
   // The Shelf lists the regular profile's history of things; a private or

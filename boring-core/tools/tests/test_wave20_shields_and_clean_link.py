@@ -567,19 +567,34 @@ int main() {
   using boring::StripTrackingParams;
   using boring::StripTrackingParamsForCopy;
 
-  // 1. Aggressive stripping of campaign/share + click-ID params while keeping
-  //    functional params and #fragment intact.
+  // 1. Campaign/share + click-ID params stripped while keeping functional
+  //    params, non-matching domain-scoped params, and #fragment intact.
   CHECK_EQ(
       StripTrackingParamsForCopy(
           "https://example.com/watch?v=dQw4w9WgXcQ&utm_source=newsletter"
           "&utm_medium=email&utm_campaign=launch&utm_term=abc&utm_content=hero"
-          "&si=share123&fbclid=fb1&gclid=gc1&dclid=dc1&msclkid=ms1"
+          "&fbclid=fb1&gclid=gc1&dclid=dc1&msclkid=ms1"
           "&twclid=tw1&yclid=yc1&ttclid=tt1&wickedid=wk1&oly_anon_id=oa1"
           "&oly_enc_id=oe1&vero_id=vr1&mkt_tok=mk1&_hsenc=he1&_hsmi=hm1"
-          "&s_cid=sc1&mc_cid=mc1&mc_eid=me1&igsh=ig1&igshid=ig2"
-          "&ref_src=twsrc&ref_url=https%3A%2F%2Fx.com&spm=a2c65&ved=2ahU"
-          "&ei=xyz&t=120s#chapter-2"),
+          "&s_cid=sc1&mc_cid=mc1&mc_eid=me1&spm=a2c65"
+          "&t=120s#chapter-2"),
       std::string("https://example.com/watch?v=dQw4w9WgXcQ&t=120s#chapter-2"));
+  CHECK_EQ(
+      StripTrackingParamsForCopy(
+          "https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=share123&t=120s"),
+      std::string("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=120s"));
+  CHECK_EQ(
+      StripTrackingParamsForCopy(
+          "https://www.google.com/search?q=boring&ved=2ahU&ei=xyz"),
+      std::string("https://www.google.com/search?q=boring"));
+  CHECK_EQ(
+      StripTrackingParamsForCopy(
+          "https://www.instagram.com/p/abc/?igsh=ig1&igshid=ig2"),
+      std::string("https://www.instagram.com/p/abc/"));
+  CHECK_EQ(
+      StripTrackingParamsForCopy(
+          "https://x.com/user/status/1?ref_src=twsrc&ref_url=https%3A%2F%2Fx.com"),
+      std::string("https://x.com/user/status/1"));
 
   // 2. Case-insensitive tracking param matching (UTM_*, FbClid, hsCtaTracking).
   CHECK_EQ(
@@ -659,9 +674,9 @@ int main() {
       std::cerr << "FAIL: nav StripTrackingParams stripped non-youtube si\n";
       return 1;
     }
-    // Copy-clean aggressively strips si on general HTTP(S) share links too.
+    // Domain-scoped si is preserved on unrelated domains in copy-clean too.
     CHECK_EQ(StripTrackingParamsForCopy("https://example.com/item?si=123"),
-             std::string("https://example.com/item"));
+             std::string("https://example.com/item?si=123"));
 
     const GURL unsub("https://mail.example.com/unsubscribe?mkt_tok=keepme");
     if (StripTrackingParams(unsub).has_value()) {

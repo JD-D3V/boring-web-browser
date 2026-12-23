@@ -12,9 +12,11 @@
 
 namespace boring::webstore {
 
-// Hard cap on processed permissions/hosts per extension to keep UI-thread
-// auditing bounded even on pathological manifests.
+// Hard cap on processed display/escalation lists per extension, plus a higher
+// bounded scan cap for broad host-pattern detection so lexicographical padding
+// (e.g. 512 benign http:// entries before https://*/*) cannot evade scoring.
 inline constexpr size_t kMaxAuditedPermissionsPerExtension = 512;
+inline constexpr size_t kMaxScannedHostPatternsPerExtension = 4096;
 inline constexpr size_t kMaxAuditReasonsReturned = 6;
 
 enum class ExtensionInstallSource {
@@ -56,6 +58,7 @@ enum class ExtensionAuditReasonCode {
   kPermissionEscalationDetected,
   kDisabledForPermissionIncrease,
   kDisabledUnverifiedOrCorrupted,
+  kOffWebstoreInstall,
 };
 
 struct ExtensionAuditFinding {

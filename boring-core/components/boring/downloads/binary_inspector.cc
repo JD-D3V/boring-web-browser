@@ -66,6 +66,11 @@ constexpr uint16_t kPe32Magic = 0x010Bu;
 constexpr uint16_t kPe32PlusMagic = 0x020Bu;
 constexpr size_t kPeSecurityDirIndex = 4u;
 
+// OLE Compound File Binary Format (CFBF) magic used by Windows Installer (.msi).
+constexpr std::array<uint8_t, 8> kCfbfMagic = {
+    0xD0u, 0xCFu, 0x11u, 0xE0u, 0xA1u, 0xB1u, 0x1Au, 0xE1u,
+};
+
 // Extensions checked by download_guard.cc for binary/disc/shortcut inspection.
 constexpr std::string_view kInspectableBinaryExtensions[] = {
     "lnk", "iso", "img", "exe", "msi", "dll", "scr",
@@ -472,29 +477,49 @@ bool ContainsRemoteUrlScheme(std::string_view lower_text) {
          lower_text.find("ftp://") != std::string_view::npos;
 }
 
-// Detects UNC network paths (\\server\share) while ignoring Windows extended
-// local device prefixes (\\?\C:\...) and \\.\...
+// Detects UNC network paths (\\server\share as well as Windows extended/device
+// UNC prefixes \\?\UNC\server\share and \\.\UNC\server\share) while ignoring
+// local device paths such as \\?\C:\... and \\.\PhysicalDrive0.
 bool ContainsUncPath(std::string_view text) {
   for (size_t i = 0; i + 4u < text.size(); ++i) {
     if (text[i] == '\\' && text[i + 1u] == '\\') {
+      size_t host_start = i + 2u;
       const char next = text[i + 2u];
-      if (next == '\\' || next == '?' || next == '.' || next == ' ' ||
-          next == '"') {
+      if (next == '?' || next == '.') {
+        if (i + 7u < text.size() && text[i + 3u] == '\\' &&
+            AsciiLower(text[i + 4u]) == 'u' &&
+            AsciiLower(text[i + 5u]) == 'n' &&
+            AsciiLower(text[i + 6u]) == 'c' && text[i + 7u] == '\\') {
+          host_start = i + 8u;
+        } else {
+          continue;
+        }
+      } else if (next == '\\' || next == ' ' || next == '"') {
+        continue;
+      }
+      if (host_start >= text.size() || text[host_start] == '\\' ||
+          text[host_start] == ' ' || text[host_start] == '"' ||
+          text[host_start] == '\'') {
         continue;
       }
       // Require a host token followed by a backslash and share character.
-      size_t j = i + 2u;
+      size_t j = host_start;
       while (j < text.size() && text[j] != '\\' && text[j] != ' ' &&
              text[j] != '"' && text[j] != '\'') {
         ++j;
       }
-      if (j > i + 2u && j + 1u < text.size() && text[j] == '\\' &&
+      if (j > host_start && j + 1u < text.size() && text[j] == '\\' &&
           text[j + 1u] != ' ' && text[j + 1u] != '"' && text[j + 1u] != '\\') {
         return true;
       }
     }
   }
   return false;
+}
+
+bool HasCfbfMagic(std::span<const uint8_t> bytes) {
+  return bytes.size() >= kCfbfMagic.size() &&
+         std::equal(kCfbfMagic.begin(), kCfbfMagic.end(), bytes.data());
 }
 
 bool HasExcessiveWhitespacePadding(std::string_view text) {
@@ -1021,6 +1046,8 @@ std::string_view BinaryFileKindToString(BinaryFileKind kind) {
       return "iso9660";
     case BinaryFileKind::kPeBinary:
       return "pe_binary";
+    case BinaryFileKind::kMsiInstaller:
+      return "msi_installer";
   }
   return "unknown";
 }
@@ -1357,18 +1384,37 @@ BinaryInspectionReport InspectShellLinkBytes(std::span<const uint8_t> bytes) {
                             ").");
   }
 
+  const bool working_dir_unc = ContainsUncPath(working_dir);
   if (!network_path.empty() || ContainsUncPath(raw_target) ||
-      ContainsUncPath(raw_args) || ContainsUncPath(icon_location)) {
+      ContainsUncPath(raw_args) || working_dir_unc ||
+      ContainsUncPath(icon_location)) {
     RaiseRisk(&report, BinaryRiskLevel::kDangerous);
     AddFinding(&report,
-               "Shortcut references a remote network share (UNC path).");
+               working_dir_unc && network_path.empty() &&
+                       !ContainsUncPath(raw_target) &&
+                       !ContainsUncPath(raw_args) &&
+                       !ContainsUncPath(icon_location)
+                   ? "Shortcut working directory references a remote network "
+                     "share (UNC path)."
+                   : "Shortcut references a remote network share (UNC path).");
   }
 
-  const bool has_remote_url = ContainsRemoteUrlScheme(lower_all);
-  if (has_remote_url) {
+  const std::string lower_icon = LowerAscii(icon_location);
+  const std::string lower_working_dir = LowerAscii(working_dir);
+  const bool has_icon_remote_url = ContainsRemoteUrlScheme(lower_icon);
+  const bool has_cmd_remote_url =
+      ContainsRemoteUrlScheme(lower_all) ||
+      ContainsRemoteUrlScheme(lower_working_dir);
+  if (has_cmd_remote_url || has_icon_remote_url) {
     RaiseRisk(&report, BinaryRiskLevel::kDangerous);
-    AddFinding(&report,
-               "Shortcut command line references a remote network URL.");
+    if (has_cmd_remote_url) {
+      AddFinding(&report,
+                 "Shortcut command line references a remote network URL.");
+    }
+    if (has_icon_remote_url) {
+      AddFinding(&report,
+                 "Shortcut icon location references a remote network URL.");
+    }
   }
 
   const bool has_encoded_or_download =
@@ -1535,6 +1581,47 @@ BinaryInspectionReport InspectPeBytes(std::span<const uint8_t> bytes,
   return InspectPeCore(bytes, filename_hint, effective_size, {}, false);
 }
 
+BinaryInspectionReport InspectMsiBytes(std::span<const uint8_t> bytes,
+                                       std::string_view filename_hint) {
+  BinaryInspectionReport report;
+  report.kind = BinaryFileKind::kMsiInstaller;
+
+  const bool valid_cfbf = HasCfbfMagic(bytes);
+  if (valid_cfbf) {
+    RaiseRisk(&report, BinaryRiskLevel::kCaution);
+    AddFinding(&report,
+               "Windows Installer package (.msi, OLE compound file) can run "
+               "setup scripts and install programs.");
+  } else {
+    RaiseRisk(&report, BinaryRiskLevel::kCaution);
+    AddFinding(&report,
+               "Windows Installer (.msi) file is missing a valid OLE compound "
+               "file header.");
+  }
+
+  if (!filename_hint.empty() && HasDoubleExtensionDisguise(filename_hint)) {
+    report.extension_mismatch = true;
+    RaiseRisk(&report, BinaryRiskLevel::kDangerous);
+    AddFinding(
+        &report,
+        "Double-extension installer disguise detected in file name.");
+  }
+
+  if (report.risk_level == BinaryRiskLevel::kDangerous) {
+    report.summary =
+        "This Windows Installer package uses a misleading double-extension "
+        "file name.";
+  } else if (valid_cfbf) {
+    report.summary =
+        "Windows Installer package (.msi) can install software and run setup "
+        "actions; only open if you trust the source.";
+  } else {
+    report.summary = "Windows Installer (.msi) header is incomplete or "
+                     "malformed.";
+  }
+  return report;
+}
+
 BinaryInspectionReport InspectBinaryBytes(std::span<const uint8_t> bytes,
                                           std::string_view filename_hint) {
   if (HasPeMagic(bytes)) {
@@ -1557,6 +1644,9 @@ BinaryInspectionReport InspectBinaryBytes(std::span<const uint8_t> bytes,
   }
   if (ext == "iso" || ext == "img") {
     return InspectIso9660Bytes(bytes);
+  }
+  if (ext == "msi") {
+    return InspectMsiBytes(bytes, filename_hint);
   }
   if (ext == "exe" || ext == "dll" || ext == "scr") {
     return InspectPeBytes(bytes, filename_hint, bytes.size());
@@ -1669,6 +1759,8 @@ BinaryInspectionReport InspectBinaryFile(const std::filesystem::path& path,
     } else {
       report = InspectShellLinkBytes(head);
     }
+  } else if (ext == "msi") {
+    report = InspectMsiBytes(head, filename_utf8);
   } else if (ext == "iso" || ext == "img" ||
              file_size >= kIsoPrimaryDescriptorOffset + kIsoSectorSize) {
     // Bounded seek to sector 16..31 without loading the disc image into RAM.

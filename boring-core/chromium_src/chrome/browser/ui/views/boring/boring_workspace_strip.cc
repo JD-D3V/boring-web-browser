@@ -258,6 +258,11 @@ std::u16string BuildPillTooltip(
     tip += u" - ";
     tip += base::UTF8ToUTF16(ram_badge);
   }
+  if (effective.heavy_tab_count > 0) {
+    tip += u" (";
+    tip += base::NumberToString16(effective.heavy_tab_count);
+    tip += u" heavy)";
+  }
   return tip;
 }
 
@@ -1076,6 +1081,17 @@ void BoringWorkspaceStrip::DetachChildReferences() {
 
 void BoringWorkspaceStrip::Rebuild() {
   rebuild_pending_ = false;
+  std::string focused_workspace_id;
+  const bool add_button_focused = add_button_ && add_button_->HasFocus();
+  for (BoringWorkspacePillButton* pill : pill_buttons_) {
+    if (pill && pill->HasFocus()) {
+      focused_workspace_id = pill->workspace_id();
+      break;
+    }
+  }
+  if (menu_ && menu_->IsRunning()) {
+    menu_->Cancel();
+  }
   DetachChildReferences();
   RemoveAllChildViews();
 
@@ -1130,6 +1146,14 @@ void BoringWorkspaceStrip::Rebuild() {
 
   DisableSubpixelText(this);
   SetVisible(true);
+  if (!focused_workspace_id.empty()) {
+    if (BoringWorkspacePillButton* pill =
+            FindPillForWorkspace(focused_workspace_id)) {
+      pill->RequestFocus();
+    }
+  } else if (add_button_focused && add_button_ && add_button_->GetEnabled()) {
+    add_button_->RequestFocus();
+  }
   PreferredSizeChanged();
 }
 
@@ -1231,20 +1255,52 @@ boring::performance::WorkspaceMemorySummary
 BoringWorkspaceStrip::ComputeMemorySummaryForWorkspace(
     const std::string& workspace_id,
     size_t fallback_tab_count) const {
-  const std::map<std::string, boring::performance::WorkspaceMemorySummary>
-      all = ComputeWorkspaceMemorySummaries();
   boring::performance::WorkspaceMemorySummary result;
-  if (auto it = all.find(workspace_id); it != all.end()) {
-    result = it->second;
+  if (!controller_ || workspace_id.empty()) {
+    result.tab_count = fallback_tab_count;
+    return result;
   }
-  if (controller_) {
-    if (const boring::workspaces::Workspace* ws =
-            controller_->model().FindWorkspace(workspace_id)) {
-      result.tab_count = ws->tab_ids.size();
-      return result;
+  const boring::workspaces::Workspace* ws =
+      controller_->model().FindWorkspace(workspace_id);
+  if (!ws) {
+    result.tab_count = fallback_tab_count;
+    return result;
+  }
+  if (ws->tab_ids.empty()) {
+    result.tab_count = 0;
+    return result;
+  }
+
+  const std::set<boring::workspaces::TabId> target_tabs(ws->tab_ids.begin(),
+                                                        ws->tab_ids.end());
+  std::set<boring::workspaces::TabId> seen_ids;
+  auto collect_from = [&](TabStripModel* model) {
+    if (!model || seen_ids.size() >= target_tabs.size()) {
+      return;
+    }
+    for (int i = 0;
+         i < model->count() && seen_ids.size() < target_tabs.size(); ++i) {
+      tabs::TabInterface* tab = model->GetTabAtIndex(i);
+      const boring::workspaces::TabId tid = TabIdFromInterface(tab);
+      if (tid == boring::workspaces::kInvalidTabId ||
+          !target_tabs.contains(tid) || !seen_ids.insert(tid).second) {
+        continue;
+      }
+      result.AddTabMemory(ReadTabMemoryBytes(tab));
+    }
+  };
+  collect_from(tab_strip_model_);
+  if (seen_ids.size() < target_tabs.size()) {
+    for (const auto& [window, strip] : Strips()) {
+      if (strip && strip != this && strip->controller_ == controller_) {
+        collect_from(strip->tab_strip_model_);
+        if (seen_ids.size() >= target_tabs.size()) {
+          break;
+        }
+      }
     }
   }
-  result.tab_count = fallback_tab_count;
+  result.tab_count = ws->tab_ids.size();
   return result;
 }
 

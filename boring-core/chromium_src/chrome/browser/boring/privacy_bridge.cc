@@ -48,10 +48,12 @@ PrivacyState GetPrivacyState(content::BrowserContext* context) {
   // the only server, and no policy or parental control in the way.
   SecureDnsConfig config = SystemNetworkContextManager::
       GetStubResolverConfigReader()->GetSecureDnsConfiguration(false);
+  const bool os_or_env_managed =
+      config.management_mode() != SecureDnsConfig::ManagementMode::kNoOverride;
+  state.dns_managed = state.dns_managed || os_or_env_managed;
   const auto& servers = config.doh_servers().servers();
   state.dns_filters_threats =
-      config.mode() == net::SecureDnsMode::kSecure &&
-      config.management_mode() == SecureDnsConfig::ManagementMode::kNoOverride &&
+      config.mode() == net::SecureDnsMode::kSecure && !os_or_env_managed &&
       !state.dns_managed && servers.size() == 1 &&
       base::StartsWith(servers[0].server_template(),
                        "https://dns.quad9.net/") &&
@@ -74,6 +76,13 @@ void SetSecureDnsEnabled(bool enabled) {
   if (!local_state ||
       local_state->IsManagedPreference(prefs::kDnsOverHttpsMode)) {
     return;
+  }
+  if (StubResolverConfigReader* reader =
+          SystemNetworkContextManager::GetStubResolverConfigReader()) {
+    if (reader->GetSecureDnsConfiguration(false).management_mode() !=
+        SecureDnsConfig::ManagementMode::kNoOverride) {
+      return;
+    }
   }
   if (enabled &&
       local_state->GetString(prefs::kDnsOverHttpsTemplates).empty() &&
@@ -99,8 +108,16 @@ SetDohProviderResult SetSecureDnsProvider(content::BrowserContext* context,
     result.error = "Secure DNS settings are unavailable.";
     return result;
   }
+  bool os_managed = false;
+  if (StubResolverConfigReader* reader =
+          SystemNetworkContextManager::GetStubResolverConfigReader()) {
+    os_managed =
+        reader->GetSecureDnsConfiguration(false).management_mode() !=
+        SecureDnsConfig::ManagementMode::kNoOverride;
+  }
   if (local_state->IsManagedPreference(prefs::kDnsOverHttpsMode) ||
-      local_state->IsManagedPreference(prefs::kDnsOverHttpsTemplates)) {
+      local_state->IsManagedPreference(prefs::kDnsOverHttpsTemplates) ||
+      os_managed) {
     result.error = "Secure DNS is managed by your organization's policy.";
     return result;
   }

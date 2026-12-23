@@ -3,12 +3,14 @@
 #include "chrome/browser/ui/views/side_panel/boring_shelf/shelf_data.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <utility>
 #include <vector>
 
+#include "base/files/file.h"
 #include "base/files/file_util.h"
 #include "base/i18n/case_conversion.h"
 #include "base/i18n/time_formatting.h"
@@ -26,6 +28,7 @@
 #include "components/boring/newtab/newtab_ui.h"
 #include "components/prefs/pref_service.h"
 #include "components/url_formatter/elide_url.h"
+#include "third_party/boringssl/src/include/openssl/sha.h"
 #include "third_party/icu/source/common/unicode/unistr.h"
 #include "third_party/icu/source/common/unicode/utf16.h"
 #include "third_party/icu/source/i18n/unicode/datefmt.h"
@@ -100,6 +103,47 @@ bool IsZipFamilyPath(std::string_view name) {
   return EndsWithIgnoreCaseAscii(name, ".zip") ||
          EndsWithIgnoreCaseAscii(name, ".zipx") ||
          EndsWithIgnoreCaseAscii(name, ".jar");
+}
+
+// Hardware-accelerated (SHA-NI via BoringSSL) streaming SHA-256 over a regular
+// file bounded to `max_bytes`. Returns empty on error or oversize file.
+std::string ComputeFileSha256BoringSsl(const std::filesystem::path& path,
+                                       uint64_t max_bytes) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in.is_open()) {
+    return {};
+  }
+  SHA256_CTX ctx;
+  if (SHA256_Init(&ctx) != 1) {
+    return {};
+  }
+  std::vector<uint8_t> chunk(65536u);
+  uint64_t total_read = 0u;
+  while (in.good()) {
+    in.read(reinterpret_cast<char*>(chunk.data()),
+            static_cast<std::streamsize>(chunk.size()));
+    const std::streamsize got = in.gcount();
+    if (got <= 0) {
+      break;
+    }
+    const uint64_t got_u64 = static_cast<uint64_t>(got);
+    if (got_u64 > max_bytes - total_read) {
+      return {};
+    }
+    if (SHA256_Update(&ctx, chunk.data(), static_cast<size_t>(got)) != 1) {
+      return {};
+    }
+    total_read += got_u64;
+  }
+  if (in.bad()) {
+    return {};
+  }
+  std::array<uint8_t, SHA256_DIGEST_LENGTH> digest{};
+  if (SHA256_Final(digest.data(), &ctx) != 1) {
+    return {};
+  }
+  return EncodeRawSha256Hex(std::string_view(
+      reinterpret_cast<const char*>(digest.data()), digest.size()));
 }
 
 }  // namespace
@@ -289,7 +333,8 @@ DownloadSafetySnapshot InspectDownloadFileOffThread(
     base::FilePath file_path,
     std::string chromium_raw_hash,
     int64_t total_bytes,
-    bool is_network_download) {
+    bool is_network_download,
+    base::Time download_end_time) {
   DownloadSafetySnapshot snapshot;
   snapshot.guid = std::move(guid);
   snapshot.file_path = std::move(file_path);
@@ -316,9 +361,24 @@ DownloadSafetySnapshot InspectDownloadFileOffThread(
 
   const uint64_t disk_size = std::filesystem::file_size(std_path, ec);
   if (!ec) {
-    if (disk_size <= boring::downloads::kMaxSha256FileBytes) {
-      snapshot.sha256_hex = boring::downloads::ComputeFileSha256Hex(
+    base::File::Info file_info;
+    const bool size_and_mtime_match =
+        chromium_raw_hash.size() == 32u && total_bytes >= 0 &&
+        disk_size == static_cast<uint64_t>(total_bytes) &&
+        !download_end_time.is_null() &&
+        base::GetFileInfo(snapshot.file_path, &file_info) &&
+        file_info.size == total_bytes &&
+        (file_info.last_modified - download_end_time).magnitude() <=
+            base::Seconds(5);
+    if (size_and_mtime_match) {
+      snapshot.sha256_hex = EncodeRawSha256Hex(chromium_raw_hash);
+    } else if (disk_size <= boring::downloads::kMaxSha256FileBytes) {
+      snapshot.sha256_hex = ComputeFileSha256BoringSsl(
           std_path, boring::downloads::kMaxSha256FileBytes);
+      if (snapshot.sha256_hex.empty()) {
+        snapshot.sha256_hex = boring::downloads::ComputeFileSha256Hex(
+            std_path, boring::downloads::kMaxSha256FileBytes);
+      }
     } else {
       snapshot.sha256_skipped_too_large = true;
     }

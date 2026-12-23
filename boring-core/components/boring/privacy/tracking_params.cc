@@ -29,7 +29,8 @@ namespace {
 // Parameters that exist only to follow a person from one site to the
 // next: click identifiers, email campaign identifiers and the like.
 // Campaign labels such as utm_source are left alone, as Brave does:
-// they name a campaign, not a person.
+// they name a campaign, not a person. Kept lowercase and strictly sorted
+// for ASCII case-insensitive lookup.
 constexpr auto kTrackers =
     base::MakeFixedFlatSet<std::string_view>(base::sorted_unique,
                                              {
@@ -57,7 +58,7 @@ constexpr auto kTrackers =
                                                  "gclid",
                                                  "guce_referrer",
                                                  "guce_referrer_sig",
-                                                 "hsCtaTracking",
+                                                 "hsctatracking",
                                                  "irclickid",
                                                  "mc_eid",
                                                  "ml_subscriber",
@@ -101,8 +102,8 @@ constexpr auto kTrackers =
                                                  "ysclid",
                                              });
 
-// Removed only when the address does not contain the text given, so an
-// unsubscribe link that needs its identifier keeps it.
+// Removed only when the address does not contain the text given (ASCII
+// case-insensitive), so an unsubscribe link that needs its identifier keeps it.
 constexpr auto kConditionalTrackers =
     base::MakeFixedFlatMap<std::string_view, std::string_view>({
         {"ck_subscriber_id", "/unsubscribe"},
@@ -111,37 +112,129 @@ constexpr auto kConditionalTrackers =
         {"mkt_tok", "nsubscribe"},
     });
 
-// mkt_tok also has to survive on email web views.
-constexpr std::string_view kMktTokAlsoKeptOn = "emailWebview";
+// mkt_tok also has to survive on email web views (matched case-insensitively).
+constexpr std::string_view kMktTokAlsoKeptOn = "emailwebview";
 
 struct Scoped {
   std::string_view param;
-  std::string_view domains[2];
+  std::string_view domains[3];
 };
 
-// Removed only on these sites and their subdomains.
+// Removed only on these sites and their subdomains (unified across navigation
+// and explicit "Copy clean link").
 constexpr Scoped kScopedTrackers[] = {
-    {"igsh", {"instagram.com", ""}},
-    {"igshid", {"instagram.com", ""}},
-    {"ref_src", {"twitter.com", "x.com"}},
-    {"ref_url", {"twitter.com", "x.com"}},
-    {"si", {"youtube.com", "youtu.be"}},
+    {"igsh", {"instagram.com", "", ""}},
+    {"igshid", {"instagram.com", "", ""}},
+    {"ref_src", {"twitter.com", "x.com", ""}},
+    {"ref_url", {"twitter.com", "x.com", ""}},
+    {"si", {"youtube.com", "youtu.be", "spotify.com"}},
 };
 
-// Addresses never changed. Exact host match.
+// Addresses never changed. Exact host match (lowercase).
 constexpr auto kExemptHosts =
     base::MakeFixedFlatSet<std::string_view>(base::sorted_unique,
                                              {
                                                  "urldefense.com",
                                              });
 
-bool IsScopedTracker(std::string_view key, const GURL& url) {
+char AsciiLowerChar(char c) {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+std::string ToLowerAsciiStr(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  for (char c : text) {
+    out.push_back(AsciiLowerChar(c));
+  }
+  return out;
+}
+
+bool ContainsIgnoreCaseAscii(std::string_view haystack,
+                             std::string_view needle_lower) {
+  if (needle_lower.empty() || haystack.size() < needle_lower.size()) {
+    return false;
+  }
+  const size_t limit = haystack.size() - needle_lower.size();
+  for (size_t i = 0; i <= limit; ++i) {
+    bool match = true;
+    for (size_t j = 0; j < needle_lower.size(); ++j) {
+      if (AsciiLowerChar(haystack[i + j]) != needle_lower[j]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool DomainMatchesHost(std::string_view host_lower, std::string_view domain) {
+  if (domain.empty() || host_lower.size() < domain.size()) {
+    return false;
+  }
+  if (host_lower == domain) {
+    return true;
+  }
+  return host_lower[host_lower.size() - domain.size() - 1] == '.' &&
+         host_lower.compare(host_lower.size() - domain.size(), domain.size(),
+                            domain) == 0;
+}
+
+bool IsGoogleDomain(std::string_view host_lower) {
+  // Match google.<tld>, *.google.<tld>, and google.<ccSLD>.<ccTLD> without
+  // matching lookalikes like notgoogle.com or google.com.evil.org.
+  constexpr std::string_view kGooglePrefix = "google.";
+  size_t suffix_pos = std::string_view::npos;
+  if (host_lower.starts_with(kGooglePrefix)) {
+    suffix_pos = kGooglePrefix.size();
+  } else {
+    const size_t dot_google = host_lower.rfind(".google.");
+    if (dot_google != std::string_view::npos) {
+      suffix_pos = dot_google + 8;
+    }
+  }
+  if (suffix_pos == std::string_view::npos || suffix_pos >= host_lower.size()) {
+    return false;
+  }
+  const std::string_view suffix = host_lower.substr(suffix_pos);
+  const size_t dot = suffix.find('.');
+  if (dot == std::string_view::npos) {
+    if (suffix.size() < 2 || suffix.size() > 12) {
+      return false;
+    }
+    for (char c : suffix) {
+      if (c < 'a' || c > 'z') {
+        return false;
+      }
+    }
+    return true;
+  }
+  // Allow standard two-label ccSLDs like co.uk, com.au, com.br, co.jp, co.in.
+  if (suffix.find('.', dot + 1) != std::string_view::npos) {
+    return false;
+  }
+  const std::string_view sld = suffix.substr(0, dot);
+  const std::string_view tld = suffix.substr(dot + 1);
+  if ((sld != "co" && sld != "com") || tld.size() != 2) {
+    return false;
+  }
+  return (tld[0] >= 'a' && tld[0] <= 'z') && (tld[1] >= 'a' && tld[1] <= 'z');
+}
+
+bool IsScopedTracker(std::string_view lower_key, std::string_view host_lower) {
+  if ((lower_key == "ei" || lower_key == "ved") &&
+      IsGoogleDomain(host_lower)) {
+    return true;
+  }
   for (const Scoped& scoped : kScopedTrackers) {
-    if (scoped.param != key) {
+    if (scoped.param != lower_key) {
       continue;
     }
     for (std::string_view domain : scoped.domains) {
-      if (!domain.empty() && url.DomainIs(domain)) {
+      if (!domain.empty() && DomainMatchesHost(host_lower, domain)) {
         return true;
       }
     }
@@ -149,26 +242,39 @@ bool IsScopedTracker(std::string_view key, const GURL& url) {
   return false;
 }
 
-bool IsTracker(std::string_view key, const GURL& url) {
-  if (kTrackers.contains(key) || IsScopedTracker(key, url)) {
-    return true;
-  }
-  const auto conditional = kConditionalTrackers.find(key);
+bool IsConditionalTracker(std::string_view lower_key,
+                          std::string_view url_before_hash) {
+  const auto conditional = kConditionalTrackers.find(lower_key);
   if (conditional == kConditionalTrackers.end()) {
     return false;
   }
-  const std::string& spec = url.spec();
-  if (spec.find(conditional->second) != std::string::npos) {
+  if (ContainsIgnoreCaseAscii(url_before_hash, conditional->second)) {
     return false;
   }
-  return !(key == "mkt_tok" &&
-           spec.find(kMktTokAlsoKeptOn) != std::string::npos);
+  return !(lower_key == "mkt_tok" &&
+           ContainsIgnoreCaseAscii(url_before_hash, kMktTokAlsoKeptOn));
 }
 
-// Lowercase exact-match tracking parameters stripped on explicit "Copy clean
-// link" actions (includes click-IDs, email/share identifiers, and campaign
-// noise; functional parameters such as v, q, id, page, sort, and t are never
-// listed here). Kept strictly sorted and unique for constexpr verification and
+bool IsTracker(std::string_view raw_key,
+               std::string_view host_lower,
+               std::string_view url_before_hash) {
+  if (raw_key.empty() || raw_key.size() > 64) {
+    return false;
+  }
+  const std::string lower_key = ToLowerAsciiStr(raw_key);
+  if (kTrackers.contains(lower_key) ||
+      IsScopedTracker(lower_key, host_lower)) {
+    return true;
+  }
+  return IsConditionalTracker(lower_key, url_before_hash);
+}
+
+// Lowercase exact-match unconditional tracking parameters stripped on explicit
+// "Copy clean link" actions (includes click-IDs and campaign noise;
+// domain-scoped params such as si/ei/ved/igsh/igshid/ref_src/ref_url and
+// conditional email tokens such as ck_subscriber_id/mkt_tok are evaluated via
+// the unified helpers above so non-matching domains and /unsubscribe paths are
+// preserved). Kept strictly sorted and unique for constexpr verification and
 // binary search without exit-time destructors.
 constexpr auto kCopyTrackers = std::to_array<std::string_view>({
     "__hsfp",
@@ -189,10 +295,8 @@ constexpr auto kCopyTrackers = std::to_array<std::string_view>({
     "bbeml",
     "bsft_clkid",
     "bsft_uid",
-    "ck_subscriber_id",
     "dclid",
     "ef_id",
-    "ei",
     "epik",
     "et_rid",
     "fb_action_ids",
@@ -207,13 +311,10 @@ constexpr auto kCopyTrackers = std::to_array<std::string_view>({
     "guce_referrer_sig",
     "hsctatracking",
     "icid",
-    "igsh",
-    "igshid",
     "irclickid",
     "li_fat_id",
     "mc_cid",
     "mc_eid",
-    "mkt_tok",
     "ml_subscriber",
     "ml_subscriber_hash",
     "msclkid",
@@ -230,8 +331,6 @@ constexpr auto kCopyTrackers = std::to_array<std::string_view>({
     "oly_enc_id",
     "rb_clickid",
     "rdt_cid",
-    "ref_src",
-    "ref_url",
     "s_cid",
     "s_kwcid",
     "sc_customer",
@@ -239,7 +338,6 @@ constexpr auto kCopyTrackers = std::to_array<std::string_view>({
     "sc_uid",
     "sfmc_activityid",
     "sfmc_id",
-    "si",
     "sms_click",
     "sms_source",
     "sms_uph",
@@ -250,7 +348,6 @@ constexpr auto kCopyTrackers = std::to_array<std::string_view>({
     "ttclid",
     "twclid",
     "unicorn_click_id",
-    "ved",
     "vero_conv",
     "vero_id",
     "vgo_ee",
@@ -280,14 +377,6 @@ constexpr std::array<std::string_view, 4> kCopyTrackerPrefixes = {
     "utm_",
 };
 
-constexpr std::array<std::string_view, 1> kCopyExemptHosts = {
-    "urldefense.com",
-};
-
-char AsciiLowerChar(char c) {
-  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-}
-
 bool AsciiStartsWithIgnoreCase(std::string_view text, std::string_view prefix) {
   if (text.size() < prefix.size()) {
     return false;
@@ -300,21 +389,25 @@ bool AsciiStartsWithIgnoreCase(std::string_view text, std::string_view prefix) {
   return true;
 }
 
-bool IsCopyCleanTrackerKey(std::string_view key) {
+bool IsCopyCleanTrackerKey(std::string_view key,
+                           std::string_view host_lower,
+                           std::string_view url_before_hash) {
   if (key.empty() || key.size() > 64) {
     return false;
   }
-  std::string lower;
-  lower.reserve(key.size());
-  for (char c : key) {
-    lower.push_back(AsciiLowerChar(c));
-  }
+  const std::string lower = ToLowerAsciiStr(key);
   for (std::string_view prefix : kCopyTrackerPrefixes) {
     if (lower.starts_with(prefix) && lower.size() > prefix.size()) {
       return true;
     }
   }
-  return std::ranges::binary_search(kCopyTrackers, std::string_view(lower));
+  if (std::ranges::binary_search(kCopyTrackers, std::string_view(lower))) {
+    return true;
+  }
+  if (IsScopedTracker(lower, host_lower)) {
+    return true;
+  }
+  return IsConditionalTracker(lower, url_before_hash);
 }
 
 std::string ExtractLowerHostForHttpUrl(std::string_view url) {
@@ -354,11 +447,7 @@ std::string ExtractLowerHostForHttpUrl(std::string_view url) {
   if (host.empty()) {
     return {};
   }
-  std::string lower;
-  lower.reserve(host.size());
-  for (char c : host) {
-    lower.push_back(AsciiLowerChar(c));
-  }
+  std::string lower = ToLowerAsciiStr(host);
   if (!lower.empty() && lower.back() == '.') {
     lower.pop_back();
   }
@@ -368,21 +457,35 @@ std::string ExtractLowerHostForHttpUrl(std::string_view url) {
 }  // namespace
 
 std::optional<GURL> StripTrackingParams(const GURL& url) {
-  if (!url.SchemeIsHTTPOrHTTPS() || !url.has_query() ||
-      kExemptHosts.contains(url.host())) {
+  if (!url.SchemeIsHTTPOrHTTPS() || !url.has_query()) {
     return std::nullopt;
   }
+  std::string host_lower = ToLowerAsciiStr(url.host());
+  if (!host_lower.empty() && host_lower.back() == '.') {
+    host_lower.pop_back();
+  }
+  if (host_lower.empty() || kExemptHosts.contains(host_lower)) {
+    return std::nullopt;
+  }
+  const std::string& spec = url.spec();
+  const size_t hash_pos = spec.find('#');
+  const std::string_view url_before_hash =
+      (hash_pos == std::string::npos)
+          ? std::string_view(spec)
+          : std::string_view(spec).substr(0, hash_pos);
+
   // Split on ampersands and rejoin what is left untouched, rather than
   // parsing and re-encoding, so nothing else about the address changes.
   std::vector<std::string_view> kept;
   bool removed = false;
   for (std::string_view pair : base::SplitStringPiece(
            url.query(), "&", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL)) {
-    const std::vector<std::string_view> pieces = base::SplitStringPiece(
-        pair, "=", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
-    if (pieces.size() >= 2 && IsTracker(pieces[0], url)) {
+    const size_t eq = pair.find('=');
+    const std::string_view key =
+        (eq == std::string_view::npos) ? pair : pair.substr(0, eq);
+    if (!key.empty() && IsTracker(key, host_lower, url_before_hash)) {
       removed = true;
-    } else {
+    } else if (!pair.empty()) {
       kept.push_back(pair);
     }
   }
@@ -401,8 +504,7 @@ std::optional<GURL> StripTrackingParams(const GURL& url) {
 
 std::string StripTrackingParamsForCopy(std::string_view url) {
   const std::string host = ExtractLowerHostForHttpUrl(url);
-  if (host.empty() ||
-      std::ranges::binary_search(kCopyExemptHosts, std::string_view(host))) {
+  if (host.empty() || kExemptHosts.contains(host)) {
     return std::string(url);
   }
 
@@ -435,7 +537,7 @@ std::string StripTrackingParamsForCopy(std::string_view url) {
     const size_t eq = pair.find('=');
     const std::string_view key =
         (eq == std::string_view::npos) ? pair : pair.substr(0, eq);
-    if (!key.empty() && IsCopyCleanTrackerKey(key)) {
+    if (!key.empty() && IsCopyCleanTrackerKey(key, host, before_hash)) {
       removed = true;
     } else if (!pair.empty()) {
       kept.push_back(pair);

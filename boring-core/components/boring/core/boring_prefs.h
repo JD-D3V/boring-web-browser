@@ -365,10 +365,12 @@ std::string GetBlockingSite(const GURL& url);
 bool IsBlockingOffForSite(const PrefService* prefs, const GURL& top_frame_url);
 
 // Adds `site` (a key from GetBlockingSite()) to the list, or takes it
-// off. Does nothing for an empty site.
+// off. Does nothing for an empty site, off-the-record callers, read-only pref
+// stores, or managed preferences.
 void SetBlockingOffForSite(PrefService* prefs,
                            const std::string& site,
-                           bool off);
+                           bool off,
+                           bool is_off_the_record = false);
 
 }  // namespace boring
 

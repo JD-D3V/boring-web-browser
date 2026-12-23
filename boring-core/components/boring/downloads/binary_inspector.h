@@ -47,6 +47,7 @@ enum class BinaryFileKind {
   kShellLink,
   kIso9660,
   kPeBinary,
+  kMsiInstaller,
 };
 
 enum class BinaryRiskLevel {
@@ -136,6 +137,12 @@ BinaryInspectionReport InspectIso9660Bytes(std::span<const uint8_t> bytes);
 BinaryInspectionReport InspectPeBytes(std::span<const uint8_t> bytes,
                                       std::string_view filename_hint = {},
                                       uint64_t total_file_size_override = 0);
+
+// Static Windows Installer (.msi) OLE Compound File Binary Format (CFBF)
+// inspector with double-extension disguise detection and installer Caution
+// baseline.
+BinaryInspectionReport InspectMsiBytes(std::span<const uint8_t> bytes,
+                                       std::string_view filename_hint = {});
 
 // Auto-detects ShellLink, ISO-9660, or PE from magic bytes / `filename_hint`
 // and runs the corresponding static analyzer on an in-memory span.

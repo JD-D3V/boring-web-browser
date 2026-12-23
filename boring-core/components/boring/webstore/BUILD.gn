@@ -50,7 +50,7 @@ source_set("extension_auditor") {
     "extension_auditor.cc",
     "extension_auditor.h",
   ]
-  deps = [ ":webstore_integrity" ]
+  public_deps = [ ":webstore_integrity" ]
 }
 
 # out\boring\chromium-web-store\..., the layout the packaging patch
