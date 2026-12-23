@@ -101,8 +101,12 @@ class SimpleStringComboboxModel : public ui::ComboboxModel {
 
 base::FilePath ResolveSpellcheckTargetDir() {
   base::FilePath user_data_dir;
-  base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir);
-  return user_data_dir;
+  if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir) ||
+      user_data_dir.empty()) {
+    return base::FilePath();
+  }
+  return boring::translate::SpellcheckPackInstaller::ResolveSpellcheckTargetDir(
+      user_data_dir);
 }
 
 std::string DescribeSpellcheckError(boring::translate::StoreError err) {

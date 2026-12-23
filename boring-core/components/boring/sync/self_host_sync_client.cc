@@ -2,9 +2,12 @@
 
 #include "components/boring/sync/self_host_sync_client.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -15,11 +18,30 @@
 #include "base/containers/span.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
+#include "base/location.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/scoped_blocking_call.h"
 #include "base/time/time.h"
+#include "base/uuid.h"
+#include "base/values.h"
 #include "build/build_config.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_window/public/browser_collection.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/browser/bookmark_node.h"
+#include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/boring/core/boring_prefs.h"
+#include "components/boring/folder_copy/folder_copy_settings.h"
 #include "components/boring/folder_copy/folder_sync_crypto.h"
 #include "components/boring/folder_copy/folder_sync_merge.h"
 #include "components/boring/folder_copy/folder_sync_service.h"
@@ -27,6 +49,8 @@
 #include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/browser/web_contents.h"
+#include "crypto/hash.h"
 #include "net/base/load_flags.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_response_headers.h"
@@ -52,6 +76,13 @@ namespace {
 
 constexpr base::TimeDelta kSelfHostSyncTimeout = base::Seconds(20);
 constexpr char kOctetStreamContentType[] = "application/octet-stream";
+constexpr int kBirthdaySchemaVersion = 1;
+constexpr size_t kMaxStoreBirthdayLength = 256;
+constexpr size_t kMaxCustomRulesPrefBytes = 32 * 1024;
+constexpr size_t kMaxFolderDepth = 16;
+
+constexpr char kPolicyBlockedMessage[] =
+    "Self-hosted sync is disabled by your organization's policy.";
 
 void CleanseString(std::string* s) {
   if (!s) {
@@ -73,6 +104,122 @@ void CleanseBytes(std::vector<uint8_t>* buf) {
   }
   buf->clear();
   buf->shrink_to_fit();
+}
+
+bool HasControlChars(std::string_view s) {
+  for (unsigned char c : s) {
+    if (c < 0x20 || c == 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool IsValidStoreBirthday(std::string_view birthday) {
+  return !birthday.empty() && birthday.size() <= kMaxStoreBirthdayLength &&
+         !HasControlChars(birthday);
+}
+
+std::string TrimRuleLine(std::string_view line) {
+  return std::string(base::TrimWhitespaceASCII(line, base::TRIM_ALL));
+}
+
+std::string StableRuleId(std::string_view normalized_rule) {
+  const std::array<uint8_t, crypto::hash::kSha256Size> digest =
+      crypto::hash::Sha256(normalized_rule);
+  const std::string hex = base::HexEncodeLower(digest);
+  return "rule-" + hex.substr(0, 16);
+}
+
+std::string FolderPathForParent(const bookmarks::BookmarkNode* parent) {
+  if (!parent) {
+    return "other";
+  }
+  std::vector<std::string> segments;
+  const bookmarks::BookmarkNode* cur = parent;
+  std::string root_tag = "other";
+  size_t guard = 0;
+  while (cur && guard++ < kMaxFolderDepth + 4) {
+    if (cur->type() == bookmarks::BookmarkNode::BOOKMARK_BAR) {
+      root_tag = "bar";
+      break;
+    }
+    if (cur->type() == bookmarks::BookmarkNode::OTHER_NODE) {
+      root_tag = "other";
+      break;
+    }
+    if (cur->type() == bookmarks::BookmarkNode::MOBILE) {
+      root_tag = "mobile";
+      break;
+    }
+    if (cur->is_root()) {
+      break;
+    }
+    std::string title = base::UTF16ToUTF8(cur->GetTitle());
+    std::replace(title.begin(), title.end(), '/', '-');
+    if (!title.empty()) {
+      segments.push_back(std::move(title));
+    }
+    cur = cur->parent();
+  }
+  std::reverse(segments.begin(), segments.end());
+  std::string path = root_tag;
+  for (const std::string& seg : segments) {
+    path.push_back('/');
+    path.append(seg);
+  }
+  return path;
+}
+
+const bookmarks::BookmarkNode* ResolveOrCreateFolderPath(
+    bookmarks::BookmarkModel* model,
+    std::string_view folder_path) {
+  const bookmarks::BookmarkNode* root = model->other_node();
+  size_t pos = 0;
+  auto next_segment = [&]() -> std::string_view {
+    while (pos < folder_path.size() && folder_path[pos] == '/') {
+      ++pos;
+    }
+    const size_t start = pos;
+    while (pos < folder_path.size() && folder_path[pos] != '/') {
+      ++pos;
+    }
+    return folder_path.substr(start, pos - start);
+  };
+
+  const std::string_view first = next_segment();
+  if (first == "bar" && model->bookmark_bar_node()) {
+    root = model->bookmark_bar_node();
+  } else if (first == "mobile" && model->mobile_node()) {
+    root = model->mobile_node();
+  } else if (first == "other" && model->other_node()) {
+    root = model->other_node();
+  } else {
+    pos = 0;
+  }
+
+  const bookmarks::BookmarkNode* cur = root;
+  size_t depth = 0;
+  while (cur && pos < folder_path.size() && depth < kMaxFolderDepth) {
+    const std::string_view seg = next_segment();
+    if (seg.empty()) {
+      continue;
+    }
+    const std::u16string seg16 = base::UTF8ToUTF16(seg);
+    const bookmarks::BookmarkNode* found = nullptr;
+    for (const auto& child : cur->children()) {
+      if (child->is_folder() && child->GetTitle() == seg16) {
+        found = child.get();
+        break;
+      }
+    }
+    if (!found) {
+      found = model->AddFolder(cur, cur->children().size(), seg16);
+    }
+    cur = found;
+    ++depth;
+  }
+  return cur;
 }
 
 #if BUILDFLAG(IS_WIN)
@@ -168,7 +315,7 @@ net::NetworkTrafficAnnotationTag SelfHostSyncAnnotation() {
         cookies_allowed: NO
         setting:
           "Off by default. Requires explicit server configuration and user "
-          "click in Settings; disabled in private windows."
+          "click in Settings; disabled in private windows and under GPO deny."
         policy_exception_justification:
           "Strictly opt-in on explicit user click; zero unsolicited requests."
       })");
@@ -187,6 +334,13 @@ std::unique_ptr<network::ResourceRequest> BuildBaseRequest(
   return request;
 }
 
+bool IsContextBlockedByPolicy(content::BrowserContext* context) {
+  if (!context || !user_prefs::UserPrefs::IsInitialized(context)) {
+    return false;
+  }
+  return IsSelfHostSyncPolicyBlocked(user_prefs::UserPrefs::Get(context));
+}
+
 void RecordLastStatusPref(content::BrowserContext* context,
                           std::string_view message) {
   if (!context || context->IsOffTheRecord() ||
@@ -200,7 +354,35 @@ void RecordLastStatusPref(content::BrowserContext* context,
   }
 }
 
+void PersistStoreBirthdayAsync(content::BrowserContext* context,
+                               std::string birthday) {
+  if (!context || context->IsOffTheRecord() || context->GetPath().empty()) {
+    return;
+  }
+  const base::FilePath profile_dir = context->GetPath();
+  if (birthday.empty()) {
+    base::ThreadPool::PostTask(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+        base::BindOnce(
+            [](base::FilePath dir) { ClearStoreBirthday(dir); }, profile_dir));
+  } else {
+    base::ThreadPool::PostTask(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+        base::BindOnce(
+            [](base::FilePath dir, std::string value) {
+              SaveStoreBirthday(dir, value);
+            },
+            profile_dir, std::move(birthday)));
+  }
+}
+
 }  // namespace
+
+bool IsSelfHostSyncPolicyBlocked(const PrefService* prefs) {
+  return prefs &&
+         prefs->IsManagedPreference(prefs::kBoringSelfHostSyncEnabled) &&
+         !prefs->GetBoolean(prefs::kBoringSelfHostSyncEnabled);
+}
 
 ScopedSyncSecret::ScopedSyncSecret(std::string_view value) : value_(value) {}
 
@@ -232,6 +414,87 @@ base::FilePath GetBearerTokenFilePath(const base::FilePath& profile_dir) {
     return base::FilePath();
   }
   return profile_dir.Append(kSelfHostSyncTokenFileName);
+}
+
+base::FilePath GetStoreBirthdayFilePath(const base::FilePath& profile_dir) {
+  if (profile_dir.empty()) {
+    return base::FilePath();
+  }
+  return profile_dir.Append(kSelfHostSyncBirthdayFileName);
+}
+
+std::string LoadStoreBirthday(const base::FilePath& profile_dir) {
+  base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
+                                                base::BlockingType::MAY_BLOCK);
+  if (profile_dir.empty()) {
+    return std::string();
+  }
+  const base::FilePath path = GetStoreBirthdayFilePath(profile_dir);
+  std::string raw;
+  if (!base::ReadFileToStringWithMaxSize(path, &raw,
+                                         kMaxStoreBirthdayFileBytes) ||
+      raw.empty()) {
+    return std::string();
+  }
+  std::optional<base::Value> parsed =
+      base::JSONReader::Read(raw, base::JSON_PARSE_RFC);
+  if (!parsed || !parsed->is_dict()) {
+    return std::string();
+  }
+  const std::string* birthday = parsed->GetDict().FindString("store_birthday");
+  if (!birthday || !IsValidStoreBirthday(*birthday)) {
+    return std::string();
+  }
+  return *birthday;
+}
+
+bool SaveStoreBirthday(const base::FilePath& profile_dir,
+                       std::string_view store_birthday) {
+  base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
+                                                base::BlockingType::MAY_BLOCK);
+  if (profile_dir.empty()) {
+    return false;
+  }
+  if (store_birthday.empty()) {
+    return ClearStoreBirthday(profile_dir);
+  }
+  if (!IsValidStoreBirthday(store_birthday)) {
+    return false;
+  }
+  base::DictValue root;
+  root.Set("schema_version", kBirthdaySchemaVersion);
+  root.Set("store_birthday", std::string(store_birthday));
+  std::optional<std::string> encoded = base::WriteJson(root);
+  if (!encoded.has_value() || encoded->size() > kMaxStoreBirthdayFileBytes) {
+    return false;
+  }
+  if (!base::CreateDirectory(profile_dir)) {
+    return false;
+  }
+  const base::FilePath path = GetStoreBirthdayFilePath(profile_dir);
+  const base::FilePath tmp_path = path.AddExtensionASCII(".tmp");
+  if (!base::WriteFile(tmp_path, *encoded)) {
+    base::DeleteFile(tmp_path);
+    return false;
+  }
+  if (!base::ReplaceFile(tmp_path, path, nullptr)) {
+    base::DeleteFile(tmp_path);
+    return false;
+  }
+  return true;
+}
+
+bool ClearStoreBirthday(const base::FilePath& profile_dir) {
+  base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
+                                                base::BlockingType::MAY_BLOCK);
+  if (profile_dir.empty()) {
+    return false;
+  }
+  const base::FilePath path = GetStoreBirthdayFilePath(profile_dir);
+  if (!base::PathExists(path)) {
+    return true;
+  }
+  return base::DeleteFile(path);
 }
 
 bool SaveBearerTokenDpapi(const base::FilePath& profile_dir,
@@ -315,7 +578,8 @@ bool ClearBearerTokenDpapi(const base::FilePath& profile_dir) {
   }
   // Overwrite small token file before deleting.
   std::optional<int64_t> size = base::GetFileSize(token_path);
-  if (size && *size > 0 && *size <= static_cast<int64_t>(kMaxDpapiTokenFileBytes)) {
+  if (size && *size > 0 &&
+      *size <= static_cast<int64_t>(kMaxDpapiTokenFileBytes)) {
     std::vector<uint8_t> zeros(static_cast<size_t>(*size), 0u);
     base::WriteFile(token_path, zeros);
   }
@@ -347,6 +611,377 @@ void SelfHostSyncClient::Cancel() {
   in_flight_ = false;
 }
 
+// static
+SelfHostSyncClient::LiveBrowserSnapshot
+SelfHostSyncClient::CaptureLiveBrowserSnapshot(
+    content::BrowserContext* context) {
+  LiveBrowserSnapshot snap;
+  if (!context || context->IsOffTheRecord()) {
+    return snap;
+  }
+  Profile* profile = Profile::FromBrowserContext(context);
+  if (!profile || profile->IsOffTheRecord()) {
+    return snap;
+  }
+
+  // Ensure FolderSyncService is initialized on the profile so its shared
+  // local CRDT state and device identity stay coherent even when BYO folder
+  // sync was never configured.
+  folder_copy::FolderSyncService::Start(profile);
+
+  bookmarks::BookmarkModel* bookmark_model =
+      BookmarkModelFactory::GetForBrowserContext(profile);
+  if (bookmark_model && bookmark_model->loaded()) {
+    snap.bookmarks_loaded = true;
+    auto collect_tree = [&](auto&& self,
+                            const bookmarks::BookmarkNode* folder) -> void {
+      if (!folder) {
+        return;
+      }
+      int64_t pos = 0;
+      for (const auto& child : folder->children()) {
+        if (child->is_url()) {
+          if (child->url().is_valid() && child->url().SchemeIsHTTPOrHTTPS()) {
+            LiveBookmarkRecord rec;
+            rec.id = child->uuid().AsLowercaseString();
+            rec.url = child->url().spec();
+            rec.title = base::UTF16ToUTF8(child->GetTitle());
+            rec.folder_path = FolderPathForParent(folder);
+            rec.position = pos;
+            snap.bookmarks.push_back(std::move(rec));
+          }
+          ++pos;
+        } else if (child->is_folder()) {
+          self(self, child.get());
+        }
+      }
+    };
+    collect_tree(collect_tree, bookmark_model->bookmark_bar_node());
+    collect_tree(collect_tree, bookmark_model->other_node());
+    collect_tree(collect_tree, bookmark_model->mobile_node());
+  }
+
+  if (user_prefs::UserPrefs::IsInitialized(context)) {
+    PrefService* prefs = user_prefs::UserPrefs::Get(context);
+    if (prefs) {
+      for (const std::string& name : folder_copy::SettingNames()) {
+        if (name == prefs::kBoringCustomRules) {
+          const std::string& text = prefs->GetString(name);
+          size_t start = 0;
+          while (start <= text.size()) {
+            size_t end = text.find('\n', start);
+            if (end == std::string::npos) {
+              end = text.size();
+            }
+            std::string line = TrimRuleLine(
+                std::string_view(text).substr(start, end - start));
+            if (!line.empty() && line.size() <= 4096) {
+              const std::string rid = StableRuleId(line);
+              snap.custom_rules[rid] = std::move(line);
+            }
+            if (end == text.size()) {
+              break;
+            }
+            start = end + 1;
+          }
+          continue;
+        }
+        if (folder_copy::IsBlockedSensitiveSettingKey(name)) {
+          continue;
+        }
+        const base::Value* val = prefs->GetUserPrefValue(name);
+        if (val) {
+          std::optional<std::string> json = base::WriteJson(*val);
+          if (json) {
+            snap.settings_json[name] = std::move(*json);
+          }
+        }
+      }
+    }
+  }
+
+  // Capture non-OTR HTTP(S) open tabs belonging strictly to this regular
+  // profile, sanitized through FolderSyncMerge's open-tab privacy filter.
+  if (ProfileBrowserCollection* browsers =
+          ProfileBrowserCollection::GetForProfile(profile)) {
+    std::vector<folder_copy::SyncOpenTab> raw_tabs;
+    browsers->ForEach(
+        [&](BrowserWindowInterface* browser) {
+          if (!browser || browser->IsDeleteScheduled() ||
+              browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
+            return true;
+          }
+          Profile* browser_profile = browser->GetProfile();
+          if (!browser_profile || browser_profile != profile ||
+              browser_profile->IsOffTheRecord()) {
+            return true;
+          }
+          TabStripModel* strip = browser->GetTabStripModel();
+          if (!strip) {
+            return true;
+          }
+          const int tab_count = strip->count();
+          for (int i = 0; i < tab_count; ++i) {
+            content::WebContents* wc = strip->GetWebContentsAt(i);
+            if (!wc) {
+              continue;
+            }
+            content::BrowserContext* wc_ctx = wc->GetBrowserContext();
+            if (!wc_ctx || wc_ctx->IsOffTheRecord()) {
+              continue;
+            }
+            const GURL& url = wc->GetLastCommittedURL();
+            if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+              continue;
+            }
+            folder_copy::SyncOpenTab tab;
+            tab.url = url.spec();
+            tab.title = base::UTF16ToUTF8(wc->GetTitle());
+            tab.pinned = strip->IsTabPinned(i);
+            tab.off_the_record = false;
+            raw_tabs.push_back(std::move(tab));
+          }
+          return true;
+        },
+        BrowserCollection::Order::kCreation);
+    snap.open_tabs = folder_copy::SanitizeSyncOpenTabs(raw_tabs);
+    snap.has_open_tabs = true;
+  }
+
+  return snap;
+}
+
+// static
+void SelfHostSyncClient::ApplyMergedDocumentToProfile(
+    content::BrowserContext* context,
+    const folder_copy::SyncSnapshot& merged) {
+  if (!context || context->IsOffTheRecord()) {
+    return;
+  }
+  Profile* profile = Profile::FromBrowserContext(context);
+  if (!profile || profile->IsOffTheRecord()) {
+    return;
+  }
+
+  bookmarks::BookmarkModel* bookmark_model =
+      BookmarkModelFactory::GetForBrowserContext(profile);
+  if (bookmark_model && bookmark_model->loaded()) {
+    bookmark_model->BeginExtensiveChanges();
+    for (const auto& [id, b] : merged.bookmarks) {
+      const base::Uuid uuid = base::Uuid::ParseCaseInsensitive(b.id);
+      const bookmarks::BookmarkNode* existing =
+          uuid.is_valid()
+              ? bookmark_model->GetNodeByUuid(
+                    uuid, bookmarks::BookmarkModel::NodeTypeForUuidLookup::
+                              kLocalOrSyncableNodes)
+              : nullptr;
+
+      if (b.deleted) {
+        if (existing && !bookmark_model->is_permanent_node(existing)) {
+          bookmark_model->Remove(
+              existing, bookmarks::metrics::BookmarkEditSource::kOther,
+              FROM_HERE);
+        }
+        continue;
+      }
+
+      const GURL url(b.url);
+      if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+        continue;
+      }
+      const bookmarks::BookmarkNode* target_folder =
+          ResolveOrCreateFolderPath(bookmark_model, b.folder_path);
+      if (!target_folder) {
+        continue;
+      }
+      const std::u16string title16 = base::UTF8ToUTF16(b.title);
+      if (existing && existing->is_url() &&
+          !bookmark_model->is_permanent_node(existing)) {
+        if (existing->GetTitle() != title16) {
+          bookmark_model->SetTitle(
+              existing, title16,
+              bookmarks::metrics::BookmarkEditSource::kOther);
+        }
+        if (existing->url() != url) {
+          bookmark_model->SetURL(
+              existing, url, bookmarks::metrics::BookmarkEditSource::kOther);
+        }
+        if (existing->parent() != target_folder) {
+          const size_t idx =
+              b.position >= 0
+                  ? std::min<size_t>(static_cast<size_t>(b.position),
+                                     target_folder->children().size())
+                  : target_folder->children().size();
+          bookmark_model->Move(existing, target_folder, idx);
+        }
+      } else if (!existing) {
+        const size_t idx =
+            b.position >= 0
+                ? std::min<size_t>(static_cast<size_t>(b.position),
+                                   target_folder->children().size())
+                : target_folder->children().size();
+        bookmark_model->AddURL(
+            target_folder, idx, title16, url, nullptr, std::nullopt,
+            uuid.is_valid() ? std::optional<base::Uuid>(uuid) : std::nullopt,
+            /*added_by_user=*/false);
+      }
+    }
+    bookmark_model->EndExtensiveChanges();
+  }
+
+  if (user_prefs::UserPrefs::IsInitialized(context)) {
+    PrefService* prefs = user_prefs::UserPrefs::Get(context);
+    if (prefs) {
+      const std::vector<std::string> allowed_vec = folder_copy::SettingNames();
+      const std::set<std::string> allowed(allowed_vec.begin(),
+                                          allowed_vec.end());
+
+      base::DictValue settings_dict;
+      for (const auto& [key, s] : merged.settings) {
+        if (key == prefs::kBoringCustomRules ||
+            allowed.find(key) == allowed.end() ||
+            folder_copy::IsBlockedSensitiveSettingKey(key)) {
+          continue;
+        }
+        if (s.deleted) {
+          const PrefService::Preference* pref = prefs->FindPreference(key);
+          if (pref && pref->IsUserModifiable() &&
+              prefs->GetUserPrefValue(key)) {
+            prefs->ClearPref(key);
+          }
+          continue;
+        }
+        std::optional<base::Value> parsed =
+            base::JSONReader::Read(s.value_json, base::JSON_PARSE_RFC);
+        if (parsed) {
+          settings_dict.Set(key, std::move(*parsed));
+        }
+      }
+
+      if (!settings_dict.empty()) {
+        base::DictValue envelope;
+        envelope.Set("version", 1);
+        envelope.Set("settings", std::move(settings_dict));
+        std::optional<std::string> encoded = base::WriteJson(envelope);
+        if (encoded) {
+          std::optional<base::DictValue> validated =
+              folder_copy::ParseSettingsFile(*encoded);
+          if (validated) {
+            folder_copy::ApplySettings(prefs, *validated);
+          }
+        }
+      }
+
+      // Reassemble live custom adblock rules deterministically.
+      std::vector<std::string> live_rules;
+      for (const auto& [rid, r] : merged.custom_rules) {
+        if (!r.deleted && !r.rule_text.empty() &&
+            !HasControlChars(r.rule_text)) {
+          live_rules.push_back(r.rule_text);
+        }
+      }
+      std::sort(live_rules.begin(), live_rules.end());
+      std::string joined;
+      for (const std::string& line : live_rules) {
+        if (!joined.empty() &&
+            joined.size() + 1 + line.size() > kMaxCustomRulesPrefBytes) {
+          break;
+        }
+        if (!joined.empty()) {
+          joined.push_back('\n');
+        }
+        joined.append(line);
+      }
+      const PrefService::Preference* rules_pref =
+          prefs->FindPreference(prefs::kBoringCustomRules);
+      if (rules_pref && rules_pref->IsUserModifiable() &&
+          prefs->GetString(prefs::kBoringCustomRules) != joined) {
+        prefs->SetString(prefs::kBoringCustomRules, joined);
+      }
+    }
+  }
+}
+
+// static
+void SelfHostSyncClient::ReconcileLiveSnapshotIntoEngine(
+    const LiveBrowserSnapshot& local,
+    folder_copy::FolderSyncEngine* engine) {
+  const folder_copy::SyncDocument& cur = engine->local_document();
+
+  if (local.bookmarks_loaded) {
+    std::set<std::string> live_ids;
+    for (const auto& rec : local.bookmarks) {
+      live_ids.insert(rec.id);
+      auto it = cur.bookmarks.find(rec.id);
+      const bool needs_upsert =
+          it == cur.bookmarks.end() || it->second.deleted ||
+          it->second.url != rec.url || it->second.title != rec.title ||
+          it->second.folder_path != rec.folder_path ||
+          it->second.position != rec.position;
+      if (needs_upsert) {
+        engine->UpsertBookmark(rec.id, rec.url, rec.title, rec.folder_path,
+                               rec.position);
+      }
+    }
+    std::vector<std::string> removed_ids;
+    for (const auto& [id, item] : cur.bookmarks) {
+      if (!item.deleted && live_ids.find(id) == live_ids.end()) {
+        removed_ids.push_back(id);
+      }
+    }
+    for (const std::string& id : removed_ids) {
+      engine->DeleteBookmark(id);
+    }
+  }
+
+  for (const auto& [key, json_val] : local.settings_json) {
+    auto it = cur.settings.find(key);
+    const bool needs_upsert = it == cur.settings.end() || it->second.deleted ||
+                              it->second.value_json != json_val;
+    if (needs_upsert) {
+      engine->UpsertSetting(key, json_val);
+    }
+  }
+  {
+    std::vector<std::string> removed_keys;
+    for (const auto& [key, item] : cur.settings) {
+      if (!item.deleted &&
+          local.settings_json.find(key) == local.settings_json.end()) {
+        removed_keys.push_back(key);
+      }
+    }
+    for (const std::string& key : removed_keys) {
+      engine->DeleteSetting(key);
+    }
+  }
+
+  for (const auto& [rid, text] : local.custom_rules) {
+    auto it = cur.custom_rules.find(rid);
+    const bool needs_upsert = it == cur.custom_rules.end() ||
+                              it->second.deleted ||
+                              it->second.rule_text != text;
+    if (needs_upsert) {
+      engine->UpsertCustomRule(rid, text);
+    }
+  }
+  {
+    std::vector<std::string> removed_rules;
+    for (const auto& [rid, item] : cur.custom_rules) {
+      if (!item.deleted &&
+          local.custom_rules.find(rid) == local.custom_rules.end()) {
+        removed_rules.push_back(rid);
+      }
+    }
+    for (const std::string& rid : removed_rules) {
+      engine->DeleteCustomRule(rid);
+    }
+  }
+
+  if (local.has_open_tabs && !local.open_tabs.empty()) {
+    engine->SetLocalOpenTabs(local.open_tabs);
+  }
+}
+
 void SelfHostSyncClient::TestConnection(content::BrowserContext* context,
                                         std::string_view endpoint_url,
                                         bool explicit_user_click,
@@ -363,6 +998,12 @@ void SelfHostSyncClient::TestConnection(content::BrowserContext* context,
   if (!context || context->IsOffTheRecord()) {
     SelfHostSyncResult res;
     res.message = "Self-hosted sync is not available in private windows.";
+    std::move(callback).Run(std::move(res));
+    return;
+  }
+  if (IsContextBlockedByPolicy(context)) {
+    SelfHostSyncResult res;
+    res.message = kPolicyBlockedMessage;
     std::move(callback).Run(std::move(res));
     return;
   }
@@ -403,8 +1044,8 @@ void SelfHostSyncClient::TestConnection(content::BrowserContext* context,
   in_flight_ = true;
   active_context_ = context;
   auto request = BuildBaseRequest(healthz_url, "GET");
-  active_loader_ =
-      network::SimpleURLLoader::Create(std::move(request), SelfHostSyncAnnotation());
+  active_loader_ = network::SimpleURLLoader::Create(std::move(request),
+                                                    SelfHostSyncAnnotation());
   active_loader_->SetTimeoutDuration(kSelfHostSyncTimeout);
   active_loader_->SetAllowHttpErrorResults(true);
   active_loader_->DownloadToString(
@@ -445,8 +1086,7 @@ void SelfHostSyncClient::OnHealthzResponse(
 // static
 SelfHostSyncClient::PreparedPush SelfHostSyncClient::PreparePushOnWorker(
     const base::FilePath& profile_dir,
-    const base::FilePath& folder_sync_dir,
-    std::string custom_rules,
+    LiveBrowserSnapshot live_snapshot,
     std::string store_birthday,
     ScopedSyncSecret passphrase,
     int64_t now_ms) {
@@ -454,75 +1094,48 @@ SelfHostSyncClient::PreparedPush SelfHostSyncClient::PreparePushOnWorker(
                                                 base::BlockingType::MAY_BLOCK);
   PreparedPush out;
   if (!LoadBearerTokenDpapi(profile_dir, &out.token)) {
+    passphrase.Scrub();
     out.error = "Save a bearer token (16+ characters) before pushing a vault.";
     return out;
   }
 
-  // Build local SyncSnapshot from profile-local FolderSyncEngine state (if
-  // present) or current non-secret custom rules, then encrypt with BSYNC01.
+  if (store_birthday.empty()) {
+    store_birthday = LoadStoreBirthday(profile_dir);
+  }
+  out.resolved_birthday = store_birthday;
+
+  // Reconcile the live profile snapshot (bookmarks, settings, custom rules,
+  // open tabs) into FolderSyncEngine's profile-local CRDT document so pushing
+  // works cleanly even when BYO folder sync was never configured.
+  const std::string local_state_path =
+      profile_dir.AppendASCII(folder_copy::kSyncLocalStateFileName)
+          .AsUTF8Unsafe();
   folder_copy::FolderSyncEngine engine;
-  const base::FilePath local_state_path =
-      profile_dir.AppendASCII(folder_copy::kSyncLocalStateFileName);
-  engine.LoadLocalState(local_state_path.AsUTF8Unsafe());
-  if (!custom_rules.empty() && engine.local_document().custom_rules.empty()) {
-    engine.UpsertCustomRule("custom_rules", custom_rules);
-  }
+  engine.SetLocalStatePath(local_state_path);
+  engine.LoadLocalState(local_state_path);
+  ReconcileLiveSnapshotIntoEngine(live_snapshot, &engine);
+  engine.SaveLocalState(local_state_path);
+
   const folder_copy::SyncDocument& doc = engine.local_document();
-  out.bookmarks_count = doc.bookmarks.size();
-  out.settings_count = doc.settings.size();
-  out.rules_count = doc.custom_rules.size();
+  out.bookmarks_count = folder_copy::CountLiveBookmarks(doc);
+  out.settings_count = folder_copy::CountLiveSettings(doc);
+  out.rules_count = folder_copy::CountLiveCustomRules(doc);
 
-  // If a local BYO-folder vault already exists and decrypts cleanly with the
-  // same passphrase, prefer its fresh encrypted envelope; otherwise encrypt
-  // the current local SyncDocument directly using BSYNC01.
-  std::vector<uint8_t> envelope;
-  if (!folder_sync_dir.empty()) {
-    const base::FilePath existing_vault =
-        folder_sync_dir.AppendASCII(folder_copy::kSyncVaultFileName);
-    std::vector<uint8_t> disk_bytes;
-    if (folder_copy::ReadFileBoundedUtf8(existing_vault.AsUTF8Unsafe(),
-                                         kMaxSelfHostRequestBytes,
-                                         &disk_bytes) &&
-        folder_copy::ParseEnvelopeHeader(disk_bytes).has_value()) {
-      folder_copy::DecryptResult verify = folder_copy::DecryptSnapshot(
-          disk_bytes, passphrase.value(), folder_copy::kSyncVaultContextAad);
-      if (verify.ok()) {
-        const folder_copy::ParseResult parsed =
-            folder_copy::ParseSnapshot(verify.plaintext);
-        if (parsed.ok()) {
-          out.bookmarks_count =
-              folder_copy::CountLiveBookmarks(parsed.snapshot);
-          out.settings_count = folder_copy::CountLiveSettings(parsed.snapshot);
-          out.rules_count = folder_copy::CountLiveCustomRules(parsed.snapshot);
-        }
-        CleanseString(&verify.plaintext);
-        envelope = std::move(disk_bytes);
-      } else {
-        CleanseString(&verify.plaintext);
-        out.error =
-            "Passphrase does not match your existing local encrypted vault.";
-        out.token.Scrub();
-        return out;
-      }
-    }
+  ScopedSyncSecret snapshot_json(folder_copy::SerializeSnapshot(doc));
+  folder_copy::EncryptResult enc = folder_copy::EncryptSnapshot(
+      snapshot_json.value(), passphrase.value(), {},
+      folder_copy::kSyncVaultContextAad);
+  snapshot_json.Scrub();
+  passphrase.Scrub();
+  if (!enc.ok() || !folder_copy::ParseEnvelopeHeader(enc.envelope).has_value()) {
+    out.error = "Could not encrypt the vault with BSYNC01.";
+    out.token.Scrub();
+    return out;
   }
+  std::vector<uint8_t> envelope = std::move(enc.envelope);
 
-  if (envelope.empty()) {
-    ScopedSyncSecret snapshot_json(folder_copy::SerializeSnapshot(doc));
-    folder_copy::EncryptResult enc = folder_copy::EncryptSnapshot(
-        snapshot_json.value(), passphrase.value(), {},
-        folder_copy::kSyncVaultContextAad);
-    snapshot_json.Scrub();
-    if (!enc.ok() || !folder_copy::ParseEnvelopeHeader(enc.envelope).has_value()) {
-      out.error = "Could not encrypt the vault with BSYNC01.";
-      out.token.Scrub();
-      return out;
-    }
-    envelope = std::move(enc.envelope);
-  }
-
-  const std::string vault_b64 = base::Base64Encode(base::span<const uint8_t>(
-      envelope.data(), envelope.size()));
+  const std::string vault_b64 = base::Base64Encode(
+      base::span<const uint8_t>(envelope.data(), envelope.size()));
   std::vector<uint8_t> wire =
       EncodeVaultCommitRequest(vault_b64, store_birthday, now_ms);
   if (wire.empty() || wire.size() > kMaxSelfHostRequestBytes) {
@@ -565,6 +1178,13 @@ void SelfHostSyncClient::PushEncryptedVault(content::BrowserContext* context,
     std::move(callback).Run(std::move(res));
     return;
   }
+  if (IsContextBlockedByPolicy(context)) {
+    passphrase.Scrub();
+    SelfHostSyncResult res;
+    res.message = kPolicyBlockedMessage;
+    std::move(callback).Run(std::move(res));
+    return;
+  }
   if (in_flight_) {
     passphrase.Scrub();
     SelfHostSyncResult res;
@@ -591,30 +1211,16 @@ void SelfHostSyncClient::PushEncryptedVault(content::BrowserContext* context,
     return;
   }
 
-  base::FilePath folder_sync_dir;
-  std::string custom_rules;
-  if (user_prefs::UserPrefs::IsInitialized(context)) {
-    PrefService* prefs = user_prefs::UserPrefs::Get(context);
-    if (prefs) {
-      if (prefs->FindPreference(prefs::kBoringFolderSyncDir)) {
-        folder_sync_dir = prefs->GetFilePath(prefs::kBoringFolderSyncDir);
-      }
-      if (prefs->FindPreference(prefs::kBoringCustomRules)) {
-        custom_rules = prefs->GetString(prefs::kBoringCustomRules);
-      }
-    }
-  }
+  LiveBrowserSnapshot live_snapshot = CaptureLiveBrowserSnapshot(context);
 
   in_flight_ = true;
   active_context_ = context;
-  const int64_t now_ms =
-      base::Time::Now().InMillisecondsSinceUnixEpoch();
+  const int64_t now_ms = base::Time::Now().InMillisecondsSinceUnixEpoch();
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
       base::BindOnce(&SelfHostSyncClient::PreparePushOnWorker,
-                     context->GetPath(), folder_sync_dir,
-                     std::move(custom_rules), store_birthday_,
-                     std::move(passphrase), now_ms),
+                     context->GetPath(), std::move(live_snapshot),
+                     store_birthday_, std::move(passphrase), now_ms),
       base::BindOnce(&SelfHostSyncClient::OnPushPrepared,
                      weak_factory_.GetWeakPtr(), url_check.command_url,
                      std::move(callback)));
@@ -624,6 +1230,9 @@ void SelfHostSyncClient::OnPushPrepared(std::string command_url,
                                         ActionCallback callback,
                                         PreparedPush prepared) {
   content::BrowserContext* context = active_context_;
+  if (!prepared.resolved_birthday.empty()) {
+    store_birthday_ = prepared.resolved_birthday;
+  }
   if (!prepared.ok) {
     prepared.token.Scrub();
     active_context_ = nullptr;
@@ -658,8 +1267,8 @@ void SelfHostSyncClient::OnPushPrepared(std::string command_url,
 
   std::string body(reinterpret_cast<const char*>(prepared.request_wire.data()),
                    prepared.request_wire.size());
-  active_loader_ =
-      network::SimpleURLLoader::Create(std::move(request), SelfHostSyncAnnotation());
+  active_loader_ = network::SimpleURLLoader::Create(std::move(request),
+                                                    SelfHostSyncAnnotation());
   active_loader_->SetTimeoutDuration(kSelfHostSyncTimeout);
   active_loader_->SetAllowHttpErrorResults(true);
   active_loader_->AttachStringForUpload(std::move(body),
@@ -706,11 +1315,14 @@ void SelfHostSyncClient::OnPushResponse(
             response_body->size()));
     if (parsed.birthday_mismatch) {
       store_birthday_.clear();
+      PersistStoreBirthdayAsync(context, std::string());
       res.message =
           "Sync chain was reset on the server. Click Push again to re-seed.";
     } else if (parsed.ok && parsed.commit_success) {
-      if (!parsed.store_birthday.empty()) {
+      if (!parsed.store_birthday.empty() &&
+          parsed.store_birthday != store_birthday_) {
         store_birthday_ = parsed.store_birthday;
+        PersistStoreBirthdayAsync(context, store_birthday_);
       }
       res.ok = true;
       res.remote_version = parsed.committed_version;
@@ -718,7 +1330,10 @@ void SelfHostSyncClient::OnPushResponse(
       res.settings_count = settings_count;
       res.rules_count = rules_count;
       res.message = "Pushed encrypted vault (version " +
-                    std::to_string(parsed.committed_version) + ").";
+                    std::to_string(parsed.committed_version) + ", " +
+                    std::to_string(bookmarks_count) + " bookmarks, " +
+                    std::to_string(settings_count) + " settings, " +
+                    std::to_string(rules_count) + " rules).";
     } else {
       res.message = parsed.error_message.empty()
                         ? "Server rejected the encrypted vault commit."
@@ -740,6 +1355,10 @@ SelfHostSyncClient::PreparedPull SelfHostSyncClient::PreparePullOnWorker(
     out.error = "Save a bearer token (16+ characters) before pulling a vault.";
     return out;
   }
+  if (store_birthday.empty()) {
+    store_birthday = LoadStoreBirthday(profile_dir);
+  }
+  out.resolved_birthday = store_birthday;
   out.request_wire = EncodeVaultGetUpdatesRequest(store_birthday);
   out.ok = !out.request_wire.empty();
   if (!out.ok) {
@@ -769,6 +1388,13 @@ void SelfHostSyncClient::PullEncryptedVault(content::BrowserContext* context,
     passphrase.Scrub();
     SelfHostSyncResult res;
     res.message = "Self-hosted sync is not available in private windows.";
+    std::move(callback).Run(std::move(res));
+    return;
+  }
+  if (IsContextBlockedByPolicy(context)) {
+    passphrase.Scrub();
+    SelfHostSyncResult res;
+    res.message = kPolicyBlockedMessage;
     std::move(callback).Run(std::move(res));
     return;
   }
@@ -814,6 +1440,9 @@ void SelfHostSyncClient::OnPullPrepared(std::string command_url,
                                         ActionCallback callback,
                                         PreparedPull prepared) {
   content::BrowserContext* context = active_context_;
+  if (!prepared.resolved_birthday.empty()) {
+    store_birthday_ = prepared.resolved_birthday;
+  }
   if (!prepared.ok) {
     prepared.token.Scrub();
     passphrase.Scrub();
@@ -850,8 +1479,8 @@ void SelfHostSyncClient::OnPullPrepared(std::string command_url,
 
   std::string body(reinterpret_cast<const char*>(prepared.request_wire.data()),
                    prepared.request_wire.size());
-  active_loader_ =
-      network::SimpleURLLoader::Create(std::move(request), SelfHostSyncAnnotation());
+  active_loader_ = network::SimpleURLLoader::Create(std::move(request),
+                                                    SelfHostSyncAnnotation());
   active_loader_->SetTimeoutDuration(kSelfHostSyncTimeout);
   active_loader_->SetAllowHttpErrorResults(true);
   active_loader_->AttachStringForUpload(std::move(body),
@@ -899,6 +1528,7 @@ void SelfHostSyncClient::OnPullResponse(
           response_body->size()));
   if (parsed.birthday_mismatch) {
     store_birthday_.clear();
+    PersistStoreBirthdayAsync(context, std::string());
     passphrase.Scrub();
     active_context_ = nullptr;
     in_flight_ = false;
@@ -921,10 +1551,15 @@ void SelfHostSyncClient::OnPullResponse(
     return;
   }
 
+  const bool birthday_changed = !parsed.store_birthday.empty() &&
+                                parsed.store_birthday != store_birthday_;
   if (!parsed.store_birthday.empty()) {
     store_birthday_ = parsed.store_birthday;
   }
   if (!parsed.has_vault) {
+    if (birthday_changed) {
+      PersistStoreBirthdayAsync(context, store_birthday_);
+    }
     passphrase.Scrub();
     active_context_ = nullptr;
     in_flight_ = false;
@@ -937,10 +1572,12 @@ void SelfHostSyncClient::OnPullResponse(
     return;
   }
 
+  LiveBrowserSnapshot live_snapshot = CaptureLiveBrowserSnapshot(context);
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(&SelfHostSyncClient::VerifyAndStorePullOnWorker,
-                     context->GetPath(), parsed.vault_blob_base64,
+      base::BindOnce(&SelfHostSyncClient::VerifyAndMergePullOnWorker,
+                     context->GetPath(), std::move(live_snapshot),
+                     parsed.vault_blob_base64, store_birthday_,
                      std::move(passphrase)),
       base::BindOnce(&SelfHostSyncClient::OnPullVerified,
                      weak_factory_.GetWeakPtr(), parsed.vault_version,
@@ -949,9 +1586,11 @@ void SelfHostSyncClient::OnPullResponse(
 
 // static
 SelfHostSyncClient::VerifiedPullOutcome
-SelfHostSyncClient::VerifyAndStorePullOnWorker(
+SelfHostSyncClient::VerifyAndMergePullOnWorker(
     const base::FilePath& profile_dir,
+    LiveBrowserSnapshot live_snapshot,
     std::string vault_b64,
+    std::string store_birthday,
     ScopedSyncSecret passphrase) {
   base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
                                                 base::BlockingType::MAY_BLOCK);
@@ -960,6 +1599,7 @@ SelfHostSyncClient::VerifyAndStorePullOnWorker(
       base::Base64Decode(vault_b64);
   if (!vault_bytes || vault_bytes->empty() ||
       !folder_copy::ParseEnvelopeHeader(*vault_bytes).has_value()) {
+    passphrase.Scrub();
     out.message =
         "Remote payload is not a valid BSYNC01 encrypted vault envelope.";
     return out;
@@ -985,6 +1625,30 @@ SelfHostSyncClient::VerifyAndStorePullOnWorker(
     return out;
   }
 
+  // Reconcile current live profile state into FolderSyncEngine and execute a
+  // real 3-way LWW CRDT merge (with accidental-wipe protection) before
+  // persisting boring-sync-state.json and applying merged data to the profile.
+  const std::string local_state_path =
+      profile_dir.AppendASCII(folder_copy::kSyncLocalStateFileName)
+          .AsUTF8Unsafe();
+  folder_copy::FolderSyncEngine engine;
+  engine.SetLocalStatePath(local_state_path);
+  engine.LoadLocalState(local_state_path);
+  ReconcileLiveSnapshotIntoEngine(live_snapshot, &engine);
+  const folder_copy::SyncDocument pre_merge_local = engine.local_document();
+
+  folder_copy::MergeOptions merge_options;
+  merge_options.enable_wipe_guard = true;
+  merge_options.force_allow_wipe = false;
+  folder_copy::MergeResult merged = folder_copy::MergeSnapshots(
+      pre_merge_local, remote_doc.snapshot, merge_options);
+  if (merged.status == folder_copy::MergeStatus::kBlockedAccidentalWipe) {
+    out.message =
+        "Blocked pull because the remote vault would remove most of your "
+        "local data.";
+    return out;
+  }
+
   const base::FilePath local_vault_path =
       profile_dir.Append(kSelfHostSyncVaultFileName);
   if (!folder_copy::WriteEncryptedFileAtomically(local_vault_path,
@@ -993,11 +1657,24 @@ SelfHostSyncClient::VerifyAndStorePullOnWorker(
     return out;
   }
 
+  engine.SetLocalDocument(merged.merged);
+  if (!engine.SaveLocalState(local_state_path)) {
+    out.message = "Merged remote vault but could not persist local sync state.";
+    return out;
+  }
+  if (!store_birthday.empty()) {
+    SaveStoreBirthday(profile_dir, store_birthday);
+  }
+
   out.ok = true;
-  out.bookmarks_count = folder_copy::CountLiveBookmarks(remote_doc.snapshot);
-  out.settings_count = folder_copy::CountLiveSettings(remote_doc.snapshot);
-  out.rules_count = folder_copy::CountLiveCustomRules(remote_doc.snapshot);
-  out.message = "Pulled and verified encrypted vault (" +
+  out.remote_changed_local = !(merged.merged == pre_merge_local);
+  out.bookmarks_count = folder_copy::CountLiveBookmarks(merged.merged);
+  out.settings_count = folder_copy::CountLiveSettings(merged.merged);
+  out.rules_count = folder_copy::CountLiveCustomRules(merged.merged);
+  out.conflicts_resolved = merged.stats.conflicts_resolved;
+  out.tombstones_applied = merged.stats.tombstones_applied;
+  out.merged_document = std::move(merged.merged);
+  out.message = "Pulled and merged encrypted vault (" +
                 std::to_string(out.bookmarks_count) + " bookmarks, " +
                 std::to_string(out.settings_count) + " settings, " +
                 std::to_string(out.rules_count) + " rules).";
@@ -1012,12 +1689,20 @@ void SelfHostSyncClient::OnPullVerified(int64_t remote_version,
   in_flight_ = false;
   SelfHostSyncResult res;
   res.ok = outcome.ok;
+  res.applied_remote_changes = outcome.ok && outcome.remote_changed_local;
   res.http_status = 200;
   res.remote_version = remote_version;
   res.bookmarks_count = outcome.bookmarks_count;
   res.settings_count = outcome.settings_count;
   res.rules_count = outcome.rules_count;
+  res.conflicts_resolved = outcome.conflicts_resolved;
+  res.tombstones_applied = outcome.tombstones_applied;
   res.message = std::move(outcome.message);
+
+  if (outcome.ok && context && !context->IsOffTheRecord()) {
+    ApplyMergedDocumentToProfile(context, outcome.merged_document);
+  }
+
   FinishAndRecordStatus(context, std::move(res), std::move(callback));
 }
 

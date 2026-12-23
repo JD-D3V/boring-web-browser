@@ -21,14 +21,21 @@ class PrefService;
 
 namespace boring::translate {
 
+// Subdirectory under chrome::DIR_USER_DATA where opt-in downloaded Hunspell
+// .bdic packs are stored on Windows (matching SpellcheckHunspellDictionary's
+// lookup order before falling back to shipped <DIR_MODULE>/Dictionaries).
+inline constexpr base::FilePath::CharType kSpellcheckDictionariesSubdir[] =
+    FILE_PATH_LITERAL("Dictionaries");
+
 // Installs and removes opt-in multi-language Hunspell .bdic dictionary packs.
 //
 // Reuses PackDownloader's ECDSA P-256 signed packs.json pipeline, verifies
 // BDic binary magic + header bounds + MD5 integrity (via hunspell::BDict) and
-// SHA-256 checksum, writes atomically into the target user-data directory
-// (chrome::DIR_USER_DATA on Windows, where Chromium 159's
-// SpellcheckHunspellDictionary::OpenDictionaryFile automatically loads it),
-// and updates spellcheck::prefs::kSpellCheckDictionaries (triggering
+// SHA-256 checksum, writes atomically into the user-writable Dictionaries
+// directory (<chrome::DIR_USER_DATA>/Dictionaries on Windows, where
+// SpellcheckHunspellDictionary::OpenDictionaryFile checks first before falling
+// back to shipped <chrome::DIR_APP_DICTIONARIES>), and updates
+// spellcheck::prefs::kSpellCheckDictionaries (triggering
 // SpellcheckService::OnSpellCheckDictionariesChanged()).
 class SpellcheckPackInstaller {
  public:
@@ -40,6 +47,12 @@ class SpellcheckPackInstaller {
 
   SpellcheckPackInstaller(const SpellcheckPackInstaller&) = delete;
   SpellcheckPackInstaller& operator=(const SpellcheckPackInstaller&) = delete;
+
+  // Resolves the user-writable Hunspell dictionary directory under
+  // |user_data_dir|: <user_data_dir>/Dictionaries (or empty if |user_data_dir|
+  // is empty).
+  static base::FilePath ResolveSpellcheckTargetDir(
+      const base::FilePath& user_data_dir);
 
   // Pure validation helpers (zero network calls).
   static bool IsSafeBdicFileName(std::string_view file_name);

@@ -5,16 +5,21 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "components/boring/folder_copy/folder_sync_merge.h"
 #include "components/boring/sync/self_host_sync_config.h"
+
+class PrefService;
 
 namespace content {
 class BrowserContext;
@@ -24,15 +29,23 @@ namespace network {
 class SimpleURLLoader;
 }
 
+namespace boring::folder_copy {
+class FolderSyncEngine;
+}
+
 namespace boring::sync {
 
-// Profile-local filenames for DPAPI-encrypted bearer token and local encrypted
-// vault copy. Never stored in plaintext prefs or exposed to WebUI JS.
+// Profile-local filenames for DPAPI-encrypted bearer token, persisted server
+// store_birthday, and local encrypted vault copy. Never stored in plaintext
+// prefs or exposed to WebUI JS.
 inline constexpr base::FilePath::CharType kSelfHostSyncTokenFileName[] =
     FILE_PATH_LITERAL("boring-sync-token.bin");
+inline constexpr base::FilePath::CharType kSelfHostSyncBirthdayFileName[] =
+    FILE_PATH_LITERAL("boring-sync-birthday.json");
 inline constexpr base::FilePath::CharType kSelfHostSyncVaultFileName[] =
     FILE_PATH_LITERAL("boring-self-host-vault.bin");
 inline constexpr size_t kMaxDpapiTokenFileBytes = 64 * 1024;
+inline constexpr size_t kMaxStoreBirthdayFileBytes = 4 * 1024;
 
 // RAII wrapper for temporary bearer token, passphrase, and decrypted snapshot
 // strings. Overwrites memory with OPENSSL_cleanse before releasing storage.
@@ -59,16 +72,40 @@ class ScopedSyncSecret {
 // Never contains bearer tokens, passphrases, or decrypted vault contents.
 struct SelfHostSyncResult {
   bool ok = false;
+  bool applied_remote_changes = false;
   int http_status = 0;
   int64_t remote_version = 0;
   size_t bookmarks_count = 0;
   size_t settings_count = 0;
   size_t rules_count = 0;
+  size_t conflicts_resolved = 0;
+  size_t tombstones_applied = 0;
   std::string message;
 };
 
+// Returns true when enterprise GPO policy (BoringSelfHostSyncAllowed = 0)
+// explicitly locks boring.sync.self_host_enabled to false.
+bool IsSelfHostSyncPolicyBlocked(const PrefService* prefs);
+
 // Returns the profile-local path for the DPAPI-encrypted bearer token blob.
 base::FilePath GetBearerTokenFilePath(const base::FilePath& profile_dir);
+
+// Returns the profile-local path for the persisted server store_birthday JSON.
+base::FilePath GetStoreBirthdayFilePath(const base::FilePath& profile_dir);
+
+// Loads persisted server store_birthday from
+// <profile_dir>/boring-sync-birthday.json. Returns empty string if missing or
+// invalid. Blocking: call off UI.
+std::string LoadStoreBirthday(const base::FilePath& profile_dir);
+
+// Atomically persists |store_birthday| to
+// <profile_dir>/boring-sync-birthday.json. Passing empty string clears the
+// file. Blocking: call off UI.
+bool SaveStoreBirthday(const base::FilePath& profile_dir,
+                       std::string_view store_birthday);
+
+// Removes <profile_dir>/boring-sync-birthday.json if present. Blocking.
+bool ClearStoreBirthday(const base::FilePath& profile_dir);
 
 // Encrypts |token| with Windows DPAPI (CryptProtectData) and atomically writes
 // <profile_dir>/boring-sync-token.bin. Refuses invalid tokens and refuses
@@ -95,14 +132,17 @@ bool HasBearerTokenDpapi(const base::FilePath& profile_dir);
 //
 // Security and privacy invariants:
 //   - Refuses off-the-record (private) BrowserContexts unconditionally.
+//   - Refuses all actions when enterprise GPO disables self-hosted sync.
 //   - Zero unsolicited or background network requests: every request requires
 //     explicit_user_click=true.
 //   - Uses CredentialsMode::kOmit, LOAD_DISABLE_CACHE, NO_REFERRER, and
 //     RedirectMode::kError.
 //   - Bearer tokens are loaded strictly from Windows DPAPI storage and scrubbed
 //     with OPENSSL_cleanse immediately after constructing request headers.
-//   - Vault payloads are end-to-end encrypted with folder_copy::EncryptSnapshot
-//     (BSYNC01) before upload and authenticated/decrypted locally on pull.
+//   - Vault payloads capture live profile bookmarks, allowlisted settings,
+//     custom adblock rules, and non-OTR open tabs, encrypt with BSYNC01 before
+//     upload, and merge pulled vaults through FolderSyncService's 3-way LWW
+//     CRDT merge engine before applying back into the live profile.
 class SelfHostSyncClient {
  public:
   using ActionCallback = base::OnceCallback<void(SelfHostSyncResult)>;
@@ -121,9 +161,10 @@ class SelfHostSyncClient {
                       bool explicit_user_click,
                       ActionCallback callback);
 
-  // Explicit-click encrypted vault push: encrypts local SyncSnapshot with
-  // BSYNC01 (folder_sync_crypto) and sends POST <endpoint>/v1/command/ with
-  // Authorization: Bearer <token>.
+  // Explicit-click encrypted vault push: captures live profile bookmarks,
+  // allowlisted settings, custom rules, and open tabs into SyncSnapshot,
+  // persists local CRDT state, encrypts with BSYNC01 (folder_sync_crypto), and
+  // sends POST <endpoint>/v1/command/ with Authorization: Bearer <token>.
   void PushEncryptedVault(content::BrowserContext* context,
                           std::string_view endpoint_url,
                           ScopedSyncSecret passphrase,
@@ -132,8 +173,9 @@ class SelfHostSyncClient {
 
   // Explicit-click encrypted vault pull: sends POST <endpoint>/v1/command/
   // (GET_UPDATES) with Authorization: Bearer <token>, verifies BSYNC01 header
-  // and AEAD authentication tag, and saves the verified encrypted vault copy
-  // locally.
+  // and AEAD authentication tag, runs 3-way LWW CRDT merge (MergeSnapshots),
+  // persists boring-sync-state.json, and applies merged bookmarks, settings,
+  // and custom rules into the live profile.
   void PullEncryptedVault(content::BrowserContext* context,
                           std::string_view endpoint_url,
                           ScopedSyncSecret passphrase,
@@ -144,9 +186,27 @@ class SelfHostSyncClient {
   void Cancel();
 
  private:
+  struct LiveBookmarkRecord {
+    std::string id;
+    std::string url;
+    std::string title;
+    std::string folder_path;
+    int64_t position = 0;
+  };
+
+  struct LiveBrowserSnapshot {
+    bool bookmarks_loaded = false;
+    bool has_open_tabs = false;
+    std::vector<LiveBookmarkRecord> bookmarks;
+    std::map<std::string, std::string> settings_json;
+    std::map<std::string, std::string> custom_rules;
+    std::vector<folder_copy::SyncOpenTab> open_tabs;
+  };
+
   struct PreparedPush {
     bool ok = false;
     std::string error;
+    std::string resolved_birthday;
     ScopedSyncSecret token;
     std::vector<uint8_t> request_wire;
     std::vector<uint8_t> encrypted_vault;
@@ -158,21 +218,36 @@ class SelfHostSyncClient {
   struct PreparedPull {
     bool ok = false;
     std::string error;
+    std::string resolved_birthday;
     ScopedSyncSecret token;
     std::vector<uint8_t> request_wire;
   };
 
   struct VerifiedPullOutcome {
     bool ok = false;
+    bool remote_changed_local = false;
     std::string message;
+    folder_copy::SyncSnapshot merged_document;
     size_t bookmarks_count = 0;
     size_t settings_count = 0;
     size_t rules_count = 0;
+    size_t conflicts_resolved = 0;
+    size_t tombstones_applied = 0;
   };
 
+  static LiveBrowserSnapshot CaptureLiveBrowserSnapshot(
+      content::BrowserContext* context);
+
+  static void ReconcileLiveSnapshotIntoEngine(
+      const LiveBrowserSnapshot& local,
+      folder_copy::FolderSyncEngine* engine);
+
+  static void ApplyMergedDocumentToProfile(
+      content::BrowserContext* context,
+      const folder_copy::SyncSnapshot& merged);
+
   static PreparedPush PreparePushOnWorker(const base::FilePath& profile_dir,
-                                          const base::FilePath& folder_sync_dir,
-                                          std::string custom_rules,
+                                          LiveBrowserSnapshot live_snapshot,
                                           std::string store_birthday,
                                           ScopedSyncSecret passphrase,
                                           int64_t now_ms);
@@ -180,9 +255,11 @@ class SelfHostSyncClient {
   static PreparedPull PreparePullOnWorker(const base::FilePath& profile_dir,
                                           std::string store_birthday);
 
-  static VerifiedPullOutcome VerifyAndStorePullOnWorker(
+  static VerifiedPullOutcome VerifyAndMergePullOnWorker(
       const base::FilePath& profile_dir,
+      LiveBrowserSnapshot live_snapshot,
       std::string vault_b64,
+      std::string store_birthday,
       ScopedSyncSecret passphrase);
 
   void OnHealthzResponse(ActionCallback callback,

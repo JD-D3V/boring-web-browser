@@ -45,6 +45,15 @@ void SpellcheckPackInstaller::CancelPending() {
 }
 
 // static
+base::FilePath SpellcheckPackInstaller::ResolveSpellcheckTargetDir(
+    const base::FilePath& user_data_dir) {
+  if (user_data_dir.empty()) {
+    return base::FilePath();
+  }
+  return user_data_dir.Append(kSpellcheckDictionariesSubdir);
+}
+
+// static
 bool SpellcheckPackInstaller::IsSafeBdicFileName(std::string_view file_name) {
   if (file_name.size() < 7 || file_name.size() > 64 ||
       !file_name.ends_with(".bdic")) {

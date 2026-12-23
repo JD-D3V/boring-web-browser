@@ -434,6 +434,7 @@ base::DictValue BuildSelfHostSyncStatusDict(content::BrowserContext* context,
   base::DictValue out;
   if (!context || context->IsOffTheRecord()) {
     out.Set("available", false);
+    out.Set("managedDisabled", false);
     out.Set("enabled", false);
     out.Set("url", std::string());
     out.Set("hasToken", false);
@@ -457,15 +458,23 @@ base::DictValue BuildSelfHostSyncStatusDict(content::BrowserContext* context,
       last_status = prefs->GetString(prefs::kBoringSelfHostSyncLastStatus);
     }
   }
+  const bool policy_blocked =
+      prefs &&
+      prefs->IsManagedPreference(prefs::kBoringSelfHostSyncEnabled) &&
+      !prefs->GetBoolean(prefs::kBoringSelfHostSyncEnabled);
   const sync::EndpointValidationResult url_check =
       sync::ValidateSelfHostSyncUrl(url);
   out.Set("available", true);
-  out.Set("enabled", enabled && url_check.valid && has_token);
+  out.Set("managedDisabled", policy_blocked);
+  out.Set("enabled", !policy_blocked && enabled && url_check.valid && has_token);
   out.Set("url", url);
   out.Set("hasToken", has_token);
   out.Set("isLoopback", url_check.valid && url_check.is_loopback);
   out.Set("busy", busy);
-  out.Set("lastStatus", last_status);
+  out.Set("lastStatus",
+          policy_blocked
+              ? "Self-hosted sync is disabled by your organization's policy."
+              : last_status);
   return out;
 }
 
@@ -1357,6 +1366,11 @@ void SiteRulesHandler::HandleSelfHostSyncSaveConfig(
     reply_error("Self-hosted sync is not available in private windows.");
     return;
   }
+  if (prefs->IsManagedPreference(prefs::kBoringSelfHostSyncEnabled) &&
+      !prefs->GetBoolean(prefs::kBoringSelfHostSyncEnabled)) {
+    reply_error("Self-hosted sync is disabled by your organization's policy.");
+    return;
+  }
 
   const sync::EndpointValidationResult url_check =
       sync::ValidateSelfHostSyncUrl(args[1].GetString());
@@ -1418,6 +1432,12 @@ void SiteRulesHandler::OnSelfHostConfigSaved(std::string callback_id,
   if (!save_error.empty()) {
     reply.Set("ok", false);
     reply.Set("error", save_error);
+  } else if (prefs &&
+             prefs->IsManagedPreference(prefs::kBoringSelfHostSyncEnabled) &&
+             !prefs->GetBoolean(prefs::kBoringSelfHostSyncEnabled)) {
+    reply.Set("ok", false);
+    reply.Set("error",
+              "Self-hosted sync is disabled by your organization's policy.");
   } else {
     self_host_has_token_ = saved_token;
     if (prefs) {
@@ -1506,6 +1526,16 @@ void SiteRulesHandler::HandleSelfHostSyncTestConnection(
   AllowJavascript();
   content::BrowserContext* context =
       web_ui()->GetWebContents()->GetBrowserContext();
+  PrefService* prefs = GetPrefs();
+  if (prefs &&
+      prefs->IsManagedPreference(prefs::kBoringSelfHostSyncEnabled) &&
+      !prefs->GetBoolean(prefs::kBoringSelfHostSyncEnabled)) {
+    sync::SelfHostSyncResult err;
+    err.message =
+        "Self-hosted sync is disabled by your organization's policy.";
+    OnSelfHostSyncActionDone(args[0].GetString(), std::move(err));
+    return;
+  }
   GetSelfHostSyncClient()->TestConnection(
       context, args[1].GetString(), /*explicit_user_click=*/true,
       base::BindOnce(&SiteRulesHandler::OnSelfHostSyncActionDone,
@@ -1523,6 +1553,16 @@ void SiteRulesHandler::HandleSelfHostSyncPushVault(
   content::BrowserContext* context =
       web_ui()->GetWebContents()->GetBrowserContext();
   PrefService* prefs = GetPrefs();
+  if (prefs &&
+      prefs->IsManagedPreference(prefs::kBoringSelfHostSyncEnabled) &&
+      !prefs->GetBoolean(prefs::kBoringSelfHostSyncEnabled)) {
+    CleanseSecretBuffer(&secret);
+    sync::SelfHostSyncResult err;
+    err.message =
+        "Self-hosted sync is disabled by your organization's policy.";
+    OnSelfHostSyncActionDone(args[0].GetString(), std::move(err));
+    return;
+  }
   if (!context || context->IsOffTheRecord() || !prefs || secret.empty() ||
       secret.size() > folder_copy::kMaxPassphraseBytes) {
     CleanseSecretBuffer(&secret);
@@ -1555,6 +1595,16 @@ void SiteRulesHandler::HandleSelfHostSyncPullVault(
   content::BrowserContext* context =
       web_ui()->GetWebContents()->GetBrowserContext();
   PrefService* prefs = GetPrefs();
+  if (prefs &&
+      prefs->IsManagedPreference(prefs::kBoringSelfHostSyncEnabled) &&
+      !prefs->GetBoolean(prefs::kBoringSelfHostSyncEnabled)) {
+    CleanseSecretBuffer(&secret);
+    sync::SelfHostSyncResult err;
+    err.message =
+        "Self-hosted sync is disabled by your organization's policy.";
+    OnSelfHostSyncActionDone(args[0].GetString(), std::move(err));
+    return;
+  }
   if (!context || context->IsOffTheRecord() || !prefs || secret.empty() ||
       secret.size() > folder_copy::kMaxPassphraseBytes) {
     CleanseSecretBuffer(&secret);
@@ -1579,11 +1629,15 @@ void SiteRulesHandler::HandleSelfHostSyncPullVault(
 void SiteRulesHandler::OnSelfHostSyncActionDone(
     std::string callback_id,
     sync::SelfHostSyncResult result) {
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  if (result.ok && result.applied_remote_changes && context &&
+      !context->IsOffTheRecord()) {
+    ApplyCustomRules(context);
+  }
   if (!IsJavascriptAllowed()) {
     return;
   }
-  content::BrowserContext* context =
-      web_ui()->GetWebContents()->GetBrowserContext();
   base::DictValue reply;
   reply.Set("ok", result.ok);
   reply.Set("httpStatus", result.http_status);

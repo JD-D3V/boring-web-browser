@@ -12,3 +12,42 @@
          return false;
        }
  #endif
+--- a/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
++++ b/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
+@@ -297,15 +297,29 @@ SpellcheckHunspellDictionary::OpenDictionaryFile(base::TaskRunner* task_runner,
+   DictionaryFile dictionary(task_runner);
+ 
+ #if BUILDFLAG(IS_WIN)
+-  // Check if the dictionary exists in the fallback location. If so, use it
+-  // rather than downloading anew.
++  // boring: check user-writable <DIR_USER_DATA>\Dictionaries\<file> first for
++  // opt-in installed .bdic packs, falling back to <DIR_APP_DICTIONARIES>
++  // (<DIR_MODULE>\Dictionaries where shipped en-US-10-2.bdic lives) and
++  // Chromium's legacy <DIR_USER_DATA>\<file> fallback.
+   base::FilePath user_dir;
+-  base::PathService::Get(chrome::DIR_USER_DATA, &user_dir);
+-  base::FilePath fallback = user_dir.Append(path.BaseName());
+-  if (!base::PathExists(path) && base::PathExists(fallback))
+-    dictionary.path = fallback;
+-  else
++  if (base::PathService::Get(chrome::DIR_USER_DATA, &user_dir) &&
++      !user_dir.empty()) {
++    const base::FilePath user_dict =
++        user_dir.Append(FILE_PATH_LITERAL("Dictionaries"))
++            .Append(path.BaseName());
++    const base::FilePath fallback = user_dir.Append(path.BaseName());
++    if (base::PathExists(user_dict)) {
++      dictionary.path = user_dict;
++    } else if (base::PathExists(path)) {
++      dictionary.path = path;
++    } else if (base::PathExists(fallback)) {
++      dictionary.path = fallback;
++    } else {
++      dictionary.path = path;
++    }
++  } else {
+     dictionary.path = path;
++  }
+ #else
+   dictionary.path = path;
+ #endif  // BUILDFLAG(IS_WIN)

@@ -11,15 +11,20 @@
 #include <utility>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/location.h"
+#include "base/no_destructor.h"
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
+#include "base/threading/scoped_blocking_call.h"
 #include "base/values.h"
 #include "components/boring/translate/pack_catalog_data.h"
 #include "components/boring/translate/translate_scripts.h"
@@ -42,6 +47,17 @@ constexpr int32_t kTranslateIsolatedWorldId =
     content::ISOLATED_WORLD_ID_CONTENT_END + 1;
 
 constexpr size_t kLanguageSampleMaxChars = 4096;
+constexpr int kTranslatePrefsSchemaVersion = 1;
+constexpr size_t kMaxTranslatePrefsFileBytes = 256 * 1024;
+constexpr size_t kMaxNeverTranslateLanguages = 64;
+constexpr size_t kMaxNeverTranslateSites = 512;
+
+// Tiny (< 50 bytes) pre-check executed in the isolated world before compiling
+// full dom_translator.js so pages already matching UI language or listed in
+// never_translate_languages pay near-zero V8/DOM cost.
+constexpr char16_t kHtmlLangFastPathScript[] =
+    u"document.documentElement?.lang||''";
+static_assert(std::char_traits<char16_t>::length(kHtmlLangFastPathScript) < 50);
 
 // Ensures dom_translator.js is installed in the translate isolated world and
 // creates a single per-document translator instance so original text nodes are
@@ -58,25 +74,29 @@ std::string BuildEnsureDomTranslatorPrefix() {
   });
 }
 
-std::string BuildLanguageSampleScript() {
-  return base::StrCat({
-      "(function() {\n",
-      BuildEnsureDomTranslatorPrefix(),
-      "return globalThis.__boringTranslateInstance.extractLanguageSample(",
-      std::to_string(kLanguageSampleMaxChars),
-      ");\n})()",
-  });
+const std::u16string& GetLanguageSampleScript() {
+  static const base::NoDestructor<std::u16string> script(
+      base::UTF8ToUTF16(base::StrCat({
+          "(function() {\n",
+          BuildEnsureDomTranslatorPrefix(),
+          "return globalThis.__boringTranslateInstance.extractLanguageSample(",
+          std::to_string(kLanguageSampleMaxChars),
+          ");\n})()",
+      })));
+  return *script;
 }
 
-std::string BuildDomExtractScript() {
-  return base::StrCat({
-      "(function() {\n",
-      BuildEnsureDomTranslatorPrefix(),
-      "if (!globalThis.__boringBergamotBridge) {\n",
-      boring::kTranslateBergamotBridgeScript,
-      "\n}\n"
-      "return globalThis.__boringTranslateInstance.extract();\n})()",
-  });
+const std::u16string& GetDomExtractScript() {
+  static const base::NoDestructor<std::u16string> script(
+      base::UTF8ToUTF16(base::StrCat({
+          "(function() {\n",
+          BuildEnsureDomTranslatorPrefix(),
+          "if (!globalThis.__boringBergamotBridge) {\n",
+          boring::kTranslateBergamotBridgeScript,
+          "\n}\n"
+          "return globalThis.__boringTranslateInstance.extract();\n})()",
+      })));
+  return *script;
 }
 
 std::string BuildDomApplyScript(const base::DictValue& translations_map,
@@ -107,28 +127,59 @@ std::string BuildDomApplyScript(const base::DictValue& translations_map,
   });
 }
 
-std::string BuildDomRevertScript() {
-  return "(function() {\n"
-         "  if (globalThis.__boringTranslateBridgeInstance && "
-         "typeof globalThis.__boringTranslateBridgeInstance.cancel === "
-         "'function') {\n"
-         "    globalThis.__boringTranslateBridgeInstance.cancel('revert');\n"
-         "  }\n"
-         "  if (!globalThis.__boringTranslateInstance) {\n"
-         "    return { state: 'original', revertedCount: 0 };\n"
-         "  }\n"
-         "  return globalThis.__boringTranslateInstance.revert();\n"
-         "})()";
+const std::u16string& GetDomRevertScript() {
+  static const base::NoDestructor<std::u16string> script(
+      u"(function() {\n"
+      u"  if (globalThis.__boringTranslateBridgeInstance && "
+      u"typeof globalThis.__boringTranslateBridgeInstance.cancel === "
+      u"'function') {\n"
+      u"    globalThis.__boringTranslateBridgeInstance.cancel('revert');\n"
+      u"  }\n"
+      u"  if (!globalThis.__boringTranslateInstance) {\n"
+      u"    return { state: 'original', revertedCount: 0 };\n"
+      u"  }\n"
+      u"  return globalThis.__boringTranslateInstance.revert();\n"
+      u"})()");
+  return *script;
 }
 
-std::string BuildCancelInWorldScript() {
-  return "(function() {\n"
-         "  if (globalThis.__boringTranslateBridgeInstance && "
-         "typeof globalThis.__boringTranslateBridgeInstance.onNavigation === "
-         "'function') {\n"
-         "    globalThis.__boringTranslateBridgeInstance.onNavigation();\n"
-         "  }\n"
-         "})()";
+const std::u16string& GetCancelInWorldScript() {
+  static const base::NoDestructor<std::u16string> script(
+      u"(function() {\n"
+      u"  if (globalThis.__boringTranslateBridgeInstance && "
+      u"typeof globalThis.__boringTranslateBridgeInstance.onNavigation === "
+      u"'function') {\n"
+      u"    globalThis.__boringTranslateBridgeInstance.onNavigation();\n"
+      u"  }\n"
+      u"})()");
+  return *script;
+}
+
+TranslateNeverPrefs NormalizeTranslatePrefs(const TranslateNeverPrefs& raw) {
+  std::set<std::string> langs;
+  for (const std::string& lang : raw.never_translate_languages) {
+    if (langs.size() >= kMaxNeverTranslateLanguages) {
+      break;
+    }
+    const std::string norm = NormalizeLanguageCode(lang);
+    if (!norm.empty()) {
+      langs.insert(norm);
+    }
+  }
+  std::set<std::string> sites;
+  for (const std::string& site : raw.never_translate_sites) {
+    if (sites.size() >= kMaxNeverTranslateSites) {
+      break;
+    }
+    const std::string norm = NormalizeSiteHost(site);
+    if (!norm.empty()) {
+      sites.insert(norm);
+    }
+  }
+  TranslateNeverPrefs out;
+  out.never_translate_languages.assign(langs.begin(), langs.end());
+  out.never_translate_sites.assign(sites.begin(), sites.end());
+  return out;
 }
 
 std::unique_ptr<ModelStore> LoadModelStoreOnBackgroundThread(
@@ -217,6 +268,91 @@ std::vector<DomBatch> ParseDomBatches(const base::DictValue& dict) {
 
 }  // namespace
 
+base::FilePath GetTranslatePrefsFilePath(const base::FilePath& profile_dir) {
+  if (profile_dir.empty()) {
+    return base::FilePath();
+  }
+  return profile_dir.Append(kTranslatePrefsFileName);
+}
+
+TranslateNeverPrefs LoadTranslatePrefsFromFile(const base::FilePath& path) {
+  base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
+                                                base::BlockingType::MAY_BLOCK);
+  TranslateNeverPrefs out;
+  if (path.empty()) {
+    return out;
+  }
+  std::string raw;
+  if (!base::ReadFileToStringWithMaxSize(path, &raw,
+                                         kMaxTranslatePrefsFileBytes) ||
+      raw.empty()) {
+    return out;
+  }
+  std::optional<base::Value> parsed =
+      base::JSONReader::Read(raw, base::JSON_PARSE_RFC);
+  if (!parsed || !parsed->is_dict()) {
+    return out;
+  }
+  const base::DictValue& dict = parsed->GetDict();
+  if (const base::ListValue* langs =
+          dict.FindList("never_translate_languages")) {
+    for (const base::Value& entry : *langs) {
+      if (entry.is_string()) {
+        out.never_translate_languages.push_back(entry.GetString());
+      }
+    }
+  }
+  if (const base::ListValue* sites = dict.FindList("never_translate_sites")) {
+    for (const base::Value& entry : *sites) {
+      if (entry.is_string()) {
+        out.never_translate_sites.push_back(entry.GetString());
+      }
+    }
+  }
+  return NormalizeTranslatePrefs(out);
+}
+
+bool SaveTranslatePrefsToFile(const base::FilePath& path,
+                              const TranslateNeverPrefs& prefs) {
+  base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
+                                                base::BlockingType::MAY_BLOCK);
+  if (path.empty()) {
+    return false;
+  }
+  const TranslateNeverPrefs normalized = NormalizeTranslatePrefs(prefs);
+  base::DictValue root;
+  root.Set("schema_version", kTranslatePrefsSchemaVersion);
+  base::ListValue langs;
+  for (const std::string& lang : normalized.never_translate_languages) {
+    langs.Append(lang);
+  }
+  root.Set("never_translate_languages", std::move(langs));
+  base::ListValue sites;
+  for (const std::string& site : normalized.never_translate_sites) {
+    sites.Append(site);
+  }
+  root.Set("never_translate_sites", std::move(sites));
+
+  std::optional<std::string> encoded = base::WriteJson(root);
+  if (!encoded.has_value() || encoded->size() > kMaxTranslatePrefsFileBytes) {
+    return false;
+  }
+  const base::FilePath parent = path.DirName();
+  if (!parent.empty() && !base::CreateDirectory(parent)) {
+    return false;
+  }
+  const base::FilePath tmp_path = path.AddExtensionASCII(".tmp");
+  if (!base::WriteFile(tmp_path, *encoded)) {
+    base::DeleteFile(tmp_path);
+    return false;
+  }
+  if (!base::ReplaceFile(tmp_path, path, nullptr)) {
+    base::DeleteFile(tmp_path);
+    return false;
+  }
+  return true;
+}
+
 WEB_CONTENTS_USER_DATA_KEY_IMPL(TranslateTabHelper);
 
 // static
@@ -224,26 +360,24 @@ int32_t TranslateTabHelper::IsolatedWorldId() {
   return kTranslateIsolatedWorldId;
 }
 
+// static
+const ModelRegistry& TranslateTabHelper::SharedModelRegistry() {
+  static const base::NoDestructor<ModelRegistry> registry([] {
+    ModelRegistry reg;
+    reg.LoadCatalogJson(kDefaultPackCatalogJson);
+    return reg;
+  }());
+  return *registry;
+}
+
 TranslateTabHelper::TranslateTabHelper(content::WebContents* web_contents)
     : content::WebContentsObserver(web_contents),
       content::WebContentsUserData<TranslateTabHelper>(*web_contents) {
-  // Populate offline language-pair catalog from baked-in static snapshot so
-  // detection and translation offers work immediately with zero network calls.
-  registry_.LoadCatalogJson(kDefaultPackCatalogJson);
-
-  content::BrowserContext* context = web_contents->GetBrowserContext();
-  if (context && !context->IsOffTheRecord()) {
-    const base::FilePath profile_path = context->GetPath();
-    if (!profile_path.empty()) {
-      const std::string store_root =
-          GetModelStoreDir(profile_path).AsUTF8Unsafe();
-      base::ThreadPool::PostTaskAndReplyWithResult(
-          FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
-          base::BindOnce(&LoadModelStoreOnBackgroundThread, store_root),
-          base::BindOnce(&TranslateTabHelper::OnOwnedModelStoreLoaded,
-                         lifetime_weak_factory_.GetWeakPtr()));
-    }
-  }
+  // Zero per-tab JSON parsing and zero per-tab disk I/O in the constructor:
+  // SharedModelRegistry() is initialized once process-wide, and
+  // TranslateRuntimeBinder attaches the single profile-scoped ModelStore.
+  // A lazy per-tab ModelStore fallback runs only if no external store or
+  // runtime binder is attached when a foreign-language page is detected.
 }
 
 TranslateTabHelper::~TranslateTabHelper() {
@@ -268,6 +402,10 @@ TranslateBarLabels TranslateTabHelper::GetBarLabels() const {
 
 void TranslateTabHelper::SetExternalModelStore(ModelStore* store) {
   external_model_store_ = store;
+  if (external_model_store_) {
+    owned_model_store_.reset();
+    RefreshOfferForActiveStore();
+  }
 }
 
 ModelStore* TranslateTabHelper::ActiveModelStore() {
@@ -294,31 +432,91 @@ void TranslateTabHelper::SetRuntimeTranslateCallback(
   runtime_translate_callback_ = std::move(callback);
 }
 
+void TranslateTabHelper::SetNeverTranslateChangedCallback(
+    NeverTranslateChangedCallback callback) {
+  never_translate_changed_callback_ = std::move(callback);
+}
+
 bool TranslateTabHelper::HasRuntimeCallbacks() const {
   return !download_callback_.is_null() && !runtime_translate_callback_.is_null();
 }
 
+void TranslateTabHelper::ApplyNeverTranslatePrefs(
+    const TranslateNeverPrefs& prefs) {
+  const TranslateBarPhase prev_phase = bar_state_.phase();
+  bar_state_.SetNeverTranslateLanguages(prefs.never_translate_languages);
+  bar_state_.SetNeverTranslateSites(prefs.never_translate_sites);
+  const bool suppressed_active =
+      prev_phase != TranslateBarPhase::kHidden &&
+      bar_state_.phase() == TranslateBarPhase::kHidden;
+  if (suppressed_active) {
+    ++translation_job_id_;
+    pending_downloads_.clear();
+    CancelInWorldBridge();
+    NotifyStateChanged();
+  }
+}
+
 std::vector<std::string> TranslateTabHelper::GetSupportedTargetLanguages()
     const {
-  std::set<std::string> langs;
-  for (const ModelManifest& manifest : registry_.ListManifests()) {
-    if (!manifest.to_lang.empty()) {
-      langs.insert(manifest.to_lang);
+  static const base::NoDestructor<std::vector<std::string>> cached_langs([] {
+    std::set<std::string> langs;
+    for (const ModelManifest& manifest :
+         SharedModelRegistry().ListManifests()) {
+      if (!manifest.to_lang.empty()) {
+        langs.insert(manifest.to_lang);
+      }
+      if (!manifest.from_lang.empty()) {
+        langs.insert(manifest.from_lang);
+      }
     }
-    if (!manifest.from_lang.empty()) {
-      langs.insert(manifest.from_lang);
-    }
-  }
-  return std::vector<std::string>(langs.begin(), langs.end());
+    return std::vector<std::string>(langs.begin(), langs.end());
+  }());
+  return *cached_langs;
 }
 
 base::WeakPtr<TranslateTabHelper> TranslateTabHelper::GetWeakPtr() {
   return lifetime_weak_factory_.GetWeakPtr();
 }
 
+void TranslateTabHelper::EnsureModelStoreLoadedLazily() {
+  // Prefer the profile-shared ModelStore attached by TranslateRuntimeBinder.
+  // Only fall back to a per-tab disk load when running without a binder.
+  if (external_model_store_ || owned_model_store_ ||
+      owned_store_load_started_ || HasRuntimeCallbacks()) {
+    return;
+  }
+  content::WebContents* contents = web_contents();
+  content::BrowserContext* context =
+      contents ? contents->GetBrowserContext() : nullptr;
+  if (!context) {
+    return;
+  }
+  const base::FilePath profile_path = context->GetPath();
+  if (profile_path.empty()) {
+    return;
+  }
+  owned_store_load_started_ = true;
+  const std::string store_root =
+      GetModelStoreDir(profile_path).AsUTF8Unsafe();
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+      base::BindOnce(&LoadModelStoreOnBackgroundThread, store_root),
+      base::BindOnce(&TranslateTabHelper::OnOwnedModelStoreLoaded,
+                     lifetime_weak_factory_.GetWeakPtr()));
+}
+
 void TranslateTabHelper::OnOwnedModelStoreLoaded(
     std::unique_ptr<ModelStore> loaded_store) {
+  if (external_model_store_) {
+    // Profile-shared store arrived while lazy load was in flight; drop copy.
+    return;
+  }
   owned_model_store_ = std::move(loaded_store);
+  RefreshOfferForActiveStore();
+}
+
+void TranslateTabHelper::RefreshOfferForActiveStore() {
   if (bar_state_.phase() == TranslateBarPhase::kOfferTranslate &&
       active_plan_.ok() && !last_detection_.language.empty()) {
     const std::string target_lang = bar_state_.Snapshot().target_lang;
@@ -358,6 +556,16 @@ void TranslateTabHelper::NotifyTabHelperDestroyed() {
   observers_.Notify(&Observer::OnTranslateTabHelperDestroyed);
 }
 
+void TranslateTabHelper::NotifyNeverTranslateChanged() {
+  if (!never_translate_changed_callback_) {
+    return;
+  }
+  TranslateNeverPrefs snapshot;
+  snapshot.never_translate_languages = bar_state_.never_translate_langs();
+  snapshot.never_translate_sites = bar_state_.never_translate_sites();
+  never_translate_changed_callback_.Run(snapshot);
+}
+
 void TranslateTabHelper::CancelInWorldBridge() {
   content::WebContents* contents = web_contents();
   if (!contents) {
@@ -368,7 +576,7 @@ void TranslateTabHelper::CancelInWorldBridge() {
     return;
   }
   frame->ExecuteJavaScriptInIsolatedWorld(
-      base::UTF8ToUTF16(BuildCancelInWorldScript()), base::NullCallback(),
+      GetCancelInWorldScript(), base::NullCallback(),
       kTranslateIsolatedWorldId);
 }
 
@@ -401,13 +609,59 @@ void TranslateTabHelper::DocumentOnLoadCompletedInPrimaryMainFrame() {
     return;
   }
 
+  // Skip JS injection completely on sites the user marked "Never translate".
+  if (bar_state_.IsSiteNeverTranslated(url.spec())) {
+    return;
+  }
+
+  // Run tiny (< 50 byte) <html lang> pre-check in the isolated world before
+  // injecting full dom_translator.js. Zero network activity.
+  frame->ExecuteJavaScriptInIsolatedWorld(
+      kHtmlLangFastPathScript,
+      base::BindOnce(&TranslateTabHelper::OnHtmlLangPreCheck,
+                     document_weak_factory_.GetWeakPtr(), document_generation_,
+                     url),
+      kTranslateIsolatedWorldId);
+}
+
+void TranslateTabHelper::OnHtmlLangPreCheck(uint64_t document_generation,
+                                            GURL page_url,
+                                            base::Value result) {
+  if (document_generation != document_generation_) {
+    return;
+  }
+  if (bar_state_.IsSiteNeverTranslated(page_url.spec())) {
+    return;
+  }
+
+  const std::string* raw_lang = result.GetIfString();
+  const std::string norm_lang =
+      raw_lang ? NormalizeLanguageCode(*raw_lang) : std::string();
+  if (!norm_lang.empty() &&
+      (norm_lang == bar_state_.ui_lang() ||
+       bar_state_.IsLanguageNeverTranslated(norm_lang))) {
+    // Fast-path exit: page declares the UI language or a never-translate
+    // language, so skip compiling dom_translator.js and walking the DOM.
+    return;
+  }
+
+  content::WebContents* contents = web_contents();
+  if (!contents) {
+    return;
+  }
+  content::RenderFrameHost* frame = contents->GetPrimaryMainFrame();
+  if (!frame || !frame->IsRenderFrameLive() || frame->IsErrorDocument() ||
+      !page_url.SchemeIsHTTPOrHTTPS()) {
+    return;
+  }
+
   // Strictly offline local sampling in the isolated world: never downloads
   // models or sends any text over the network.
   frame->ExecuteJavaScriptInIsolatedWorld(
-      base::UTF8ToUTF16(BuildLanguageSampleScript()),
+      GetLanguageSampleScript(),
       base::BindOnce(&TranslateTabHelper::OnLanguageSampleExtracted,
-                     document_weak_factory_.GetWeakPtr(), document_generation_,
-                     url),
+                     document_weak_factory_.GetWeakPtr(), document_generation,
+                     std::move(page_url)),
       kTranslateIsolatedWorldId);
 }
 
@@ -441,7 +695,10 @@ void TranslateTabHelper::OnLanguageSampleExtracted(uint64_t document_generation,
                                       : std::string_view());
   const std::string target_lang = bar_state_.ui_lang();
   const TranslationPlan plan =
-      registry_.PlanTranslation(detected.language, target_lang);
+      SharedModelRegistry().PlanTranslation(detected.language, target_lang);
+  if (plan.ok()) {
+    EnsureModelStoreLoadedLazily();
+  }
   const std::vector<std::string> missing = ComputeMissingPairs(plan);
 
   last_detection_ = detected;
@@ -474,7 +731,7 @@ bool TranslateTabHelper::RequestTranslate(DownloadTrigger trigger,
 
     for (const DownloadRequest& req : decision.download_requests) {
       std::optional<ModelManifest> manifest =
-          registry_.FindPairById(req.pair_id);
+          SharedModelRegistry().FindPairById(req.pair_id);
       if (!manifest.has_value()) {
         pending_downloads_.clear();
         bar_state_.OnModelDownloadFailed(
@@ -595,7 +852,7 @@ void TranslateTabHelper::StartDomExtraction(uint64_t document_generation,
   }
 
   frame->ExecuteJavaScriptInIsolatedWorld(
-      base::UTF8ToUTF16(BuildDomExtractScript()),
+      GetDomExtractScript(),
       base::BindOnce(&TranslateTabHelper::OnDomExtracted,
                      document_weak_factory_.GetWeakPtr(), document_generation,
                      job_id),
@@ -731,7 +988,8 @@ void TranslateTabHelper::ChangeTargetLanguage(std::string_view target_lang) {
     return;
   }
   active_plan_ =
-      registry_.PlanTranslation(last_detection_.language, norm_target);
+      SharedModelRegistry().PlanTranslation(last_detection_.language,
+                                            norm_target);
   const std::vector<std::string> missing = ComputeMissingPairs(active_plan_);
   bar_state_.SetTargetLanguage(norm_target, active_plan_, missing);
   NotifyStateChanged();
@@ -746,7 +1004,7 @@ void TranslateTabHelper::RevertToOriginal() {
     content::RenderFrameHost* frame = contents->GetPrimaryMainFrame();
     if (frame && frame->IsRenderFrameLive() && !frame->IsErrorDocument()) {
       frame->ExecuteJavaScriptInIsolatedWorld(
-          base::UTF8ToUTF16(BuildDomRevertScript()), base::NullCallback(),
+          GetDomRevertScript(), base::NullCallback(),
           kTranslateIsolatedWorldId);
     }
   }
@@ -776,6 +1034,7 @@ bool TranslateTabHelper::SetNeverTranslateLanguage(std::string_view lang,
       pending_downloads_.clear();
       CancelInWorldBridge();
     }
+    NotifyNeverTranslateChanged();
     NotifyStateChanged();
   }
   return ok;
@@ -795,6 +1054,7 @@ bool TranslateTabHelper::SetNeverTranslateSite(std::string_view site_or_url,
       pending_downloads_.clear();
       CancelInWorldBridge();
     }
+    NotifyNeverTranslateChanged();
     NotifyStateChanged();
   }
   return ok;

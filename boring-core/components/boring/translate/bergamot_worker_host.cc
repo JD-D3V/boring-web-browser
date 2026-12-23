@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -52,6 +53,21 @@ std::unique_ptr<ModelStore> LoadSharedModelStore(ModelStoreConfig cfg) {
   auto store = std::make_unique<ModelStore>(std::move(cfg));
   store->LoadIndexFromDisk();
   return store;
+}
+
+TranslateNeverPrefs MergeTranslatePrefs(const TranslateNeverPrefs& a,
+                                        const TranslateNeverPrefs& b) {
+  std::set<std::string> langs(a.never_translate_languages.begin(),
+                              a.never_translate_languages.end());
+  langs.insert(b.never_translate_languages.begin(),
+               b.never_translate_languages.end());
+  std::set<std::string> sites(a.never_translate_sites.begin(),
+                              a.never_translate_sites.end());
+  sites.insert(b.never_translate_sites.begin(), b.never_translate_sites.end());
+  TranslateNeverPrefs merged;
+  merged.never_translate_languages.assign(langs.begin(), langs.end());
+  merged.never_translate_sites.assign(sites.begin(), sites.end());
+  return merged;
 }
 
 TranslateBarError MapBridgeErrorCode(std::string_view code) {
@@ -165,13 +181,14 @@ BergamotWorkerHost::BergamotWorkerHost() = default;
 
 BergamotWorkerHost::~BergamotWorkerHost() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  CancelActiveJob();
+  CancelAllJobs();
 }
 
 // static
 LoadedRuntimeBundle BergamotWorkerHost::LoadVerifiedBundleFromDisk(
     const ModelStoreConfig& store_config,
-    const TranslationPlan& plan) {
+    const TranslationPlan& plan,
+    bool read_only) {
   LoadedRuntimeBundle out;
   if (store_config.store_root_utf8.empty() || !plan.ok() || plan.hops.empty()) {
     out.error = StoreError::kInvalidConfig;
@@ -273,7 +290,9 @@ LoadedRuntimeBundle BergamotWorkerHost::LoadVerifiedBundleFromDisk(
       out.error = StoreError::kMissingFile;
       return out;
     }
-    store.TouchModel(hop.pair_id, now_sec);
+    if (!read_only) {
+      store.TouchModel(hop.pair_id, now_sec);
+    }
     out.hops.push_back(std::move(assets));
   }
 
@@ -288,52 +307,85 @@ void BergamotWorkerHost::TranslateBatches(
     const std::vector<DomBatch>& batches,
     uint64_t document_generation,
     ProgressCallback progress_cb,
-    TranslateDoneCallback done_cb) {
+    TranslateDoneCallback done_cb,
+    bool read_only) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-
-  CancelActiveJob();
 
   if (!web_contents || !plan.ok() || batches.empty()) {
     std::move(done_cb).Run(std::nullopt, TranslateBarError::kTranslationFailed);
     return;
   }
 
-  const uint64_t seq = ++next_request_seq_;
+  // Cancel only any prior in-flight job on the same tab so concurrent tabs
+  // translate independently without interfering with each other.
+  CancelJobsForWebContents(web_contents.get());
+
+  const std::string job_id = "job_" + std::to_string(++next_request_seq_);
   ActiveJob job;
-  job.request_seq = seq;
+  job.job_id = job_id;
   job.document_generation = document_generation;
   job.web_contents = std::move(web_contents);
   job.plan = plan;
   job.batches = batches;
+  job.poll_timer = std::make_unique<base::OneShotTimer>();
   job.progress_cb = std::move(progress_cb);
   job.done_cb = std::move(done_cb);
-  active_job_ = std::move(job);
+  active_jobs_.emplace(job_id, std::move(job));
 
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
       base::BindOnce(&BergamotWorkerHost::LoadVerifiedBundleFromDisk,
-                     store_config, plan),
+                     store_config, plan, read_only),
       base::BindOnce(&BergamotWorkerHost::OnBundleLoaded,
-                     weak_factory_.GetWeakPtr(), seq));
+                     weak_factory_.GetWeakPtr(), job_id));
 }
 
-void BergamotWorkerHost::CancelActiveJob() {
+void BergamotWorkerHost::CancelJob(const std::string& job_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  poll_timer_.Stop();
-  if (active_job_.has_value()) {
-    ActiveJob canceled = std::move(*active_job_);
-    active_job_.reset();
-    if (canceled.done_cb) {
-      std::move(canceled.done_cb)
+  FinishJob(job_id, std::nullopt, TranslateBarError::kTranslationFailed);
+}
+
+void BergamotWorkerHost::CancelJobsForWebContents(
+    const content::WebContents* web_contents) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!web_contents) {
+    return;
+  }
+  std::vector<std::string> matching_ids;
+  for (const auto& [id, job] : active_jobs_) {
+    if (job.web_contents.get() == web_contents) {
+      matching_ids.push_back(id);
+    }
+  }
+  for (const std::string& id : matching_ids) {
+    FinishJob(id, std::nullopt, TranslateBarError::kTranslationFailed);
+  }
+}
+
+void BergamotWorkerHost::CancelAllJobs() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  std::map<std::string, ActiveJob> canceled = std::move(active_jobs_);
+  active_jobs_.clear();
+  for (auto& [id, job] : canceled) {
+    if (job.poll_timer) {
+      job.poll_timer->Stop();
+    }
+    if (job.done_cb) {
+      std::move(job.done_cb)
           .Run(std::nullopt, TranslateBarError::kTranslationFailed);
     }
   }
 }
 
-void BergamotWorkerHost::OnBundleLoaded(uint64_t request_seq,
+void BergamotWorkerHost::CancelActiveJob() {
+  CancelAllJobs();
+}
+
+void BergamotWorkerHost::OnBundleLoaded(std::string job_id,
                                         LoadedRuntimeBundle bundle) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!active_job_.has_value() || active_job_->request_seq != request_seq) {
+  auto it = active_jobs_.find(job_id);
+  if (it == active_jobs_.end()) {
     return;
   }
   if (!bundle.ok()) {
@@ -343,108 +395,119 @@ void BergamotWorkerHost::OnBundleLoaded(uint64_t request_seq,
          bundle.error == StoreError::kPathTraversal)
             ? TranslateBarError::kModelVerificationFailed
             : TranslateBarError::kRuntimeUnavailable;
-    FinishActiveJob(std::nullopt, err);
+    FinishJob(job_id, std::nullopt, err);
     return;
   }
-  content::WebContents* contents = active_job_->web_contents.get();
+  content::WebContents* contents = it->second.web_contents.get();
   if (!contents) {
-    FinishActiveJob(std::nullopt, TranslateBarError::kTranslationFailed);
+    FinishJob(job_id, std::nullopt, TranslateBarError::kTranslationFailed);
     return;
   }
   content::RenderFrameHost* frame = contents->GetPrimaryMainFrame();
   if (!frame || !frame->IsRenderFrameLive() || frame->IsErrorDocument()) {
-    FinishActiveJob(std::nullopt, TranslateBarError::kTranslationFailed);
+    FinishJob(job_id, std::nullopt, TranslateBarError::kTranslationFailed);
     return;
   }
 
   const std::string script = BuildStartLocalHostJobScript(
-      bundle, active_job_->plan, active_job_->batches);
+      bundle, it->second.plan, it->second.batches);
   if (script.empty()) {
-    FinishActiveJob(std::nullopt, TranslateBarError::kTranslationFailed);
+    FinishJob(job_id, std::nullopt, TranslateBarError::kTranslationFailed);
     return;
   }
 
   frame->ExecuteJavaScriptInIsolatedWorld(
       base::UTF8ToUTF16(script),
       base::BindOnce(&BergamotWorkerHost::OnHostJobStarted,
-                     weak_factory_.GetWeakPtr(), request_seq),
+                     weak_factory_.GetWeakPtr(), job_id),
       TranslateTabHelper::IsolatedWorldId());
 }
 
-void BergamotWorkerHost::OnHostJobStarted(uint64_t request_seq,
+void BergamotWorkerHost::OnHostJobStarted(std::string job_id,
                                           base::Value result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!active_job_.has_value() || active_job_->request_seq != request_seq) {
+  auto it = active_jobs_.find(job_id);
+  if (it == active_jobs_.end()) {
     return;
   }
   const base::DictValue* dict = result.GetIfDict();
-  const std::string* job_id = dict ? dict->FindString("jobId") : nullptr;
-  if (!job_id || job_id->empty()) {
-    FinishActiveJob(std::nullopt, TranslateBarError::kRuntimeUnavailable);
+  const std::string* host_job_id = dict ? dict->FindString("jobId") : nullptr;
+  if (!host_job_id || host_job_id->empty()) {
+    FinishJob(job_id, std::nullopt, TranslateBarError::kRuntimeUnavailable);
     return;
   }
-  active_job_->host_job_id = *job_id;
-  active_job_->poll_ticks = 0;
-  SchedulePoll(request_seq);
+  it->second.host_job_id = *host_job_id;
+  it->second.poll_ticks = 0;
+  SchedulePoll(job_id);
 }
 
-void BergamotWorkerHost::SchedulePoll(uint64_t request_seq) {
+void BergamotWorkerHost::SchedulePoll(const std::string& job_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  poll_timer_.Start(FROM_HERE, kHostJobPollInterval,
-                    base::BindOnce(&BergamotWorkerHost::PollHostJob,
-                                   weak_factory_.GetWeakPtr(), request_seq));
+  auto it = active_jobs_.find(job_id);
+  if (it == active_jobs_.end()) {
+    return;
+  }
+  if (!it->second.poll_timer) {
+    it->second.poll_timer = std::make_unique<base::OneShotTimer>();
+  }
+  it->second.poll_timer->Start(
+      FROM_HERE, kHostJobPollInterval,
+      base::BindOnce(&BergamotWorkerHost::PollHostJob,
+                     weak_factory_.GetWeakPtr(), job_id));
 }
 
-void BergamotWorkerHost::PollHostJob(uint64_t request_seq) {
+void BergamotWorkerHost::PollHostJob(std::string job_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!active_job_.has_value() || active_job_->request_seq != request_seq) {
+  auto it = active_jobs_.find(job_id);
+  if (it == active_jobs_.end()) {
     return;
   }
-  if (++active_job_->poll_ticks > kMaxHostJobPollTicks) {
-    FinishActiveJob(std::nullopt, TranslateBarError::kTranslationTimedOut);
+  if (++it->second.poll_ticks > kMaxHostJobPollTicks) {
+    FinishJob(job_id, std::nullopt, TranslateBarError::kTranslationTimedOut);
     return;
   }
-  content::WebContents* contents = active_job_->web_contents.get();
+  content::WebContents* contents = it->second.web_contents.get();
   if (!contents) {
-    FinishActiveJob(std::nullopt, TranslateBarError::kTranslationFailed);
+    FinishJob(job_id, std::nullopt, TranslateBarError::kTranslationFailed);
     return;
   }
   content::RenderFrameHost* frame = contents->GetPrimaryMainFrame();
   if (!frame || !frame->IsRenderFrameLive() || frame->IsErrorDocument()) {
-    FinishActiveJob(std::nullopt, TranslateBarError::kTranslationFailed);
+    FinishJob(job_id, std::nullopt, TranslateBarError::kTranslationFailed);
     return;
   }
 
   const std::string script =
-      BuildPollLocalHostJobScript(active_job_->host_job_id);
+      BuildPollLocalHostJobScript(it->second.host_job_id);
   if (script.empty()) {
-    FinishActiveJob(std::nullopt, TranslateBarError::kTranslationFailed);
+    FinishJob(job_id, std::nullopt, TranslateBarError::kTranslationFailed);
     return;
   }
 
   frame->ExecuteJavaScriptInIsolatedWorld(
       base::UTF8ToUTF16(script),
       base::BindOnce(&BergamotWorkerHost::OnHostJobPolled,
-                     weak_factory_.GetWeakPtr(), request_seq),
+                     weak_factory_.GetWeakPtr(), job_id),
       TranslateTabHelper::IsolatedWorldId());
 }
 
-void BergamotWorkerHost::OnHostJobPolled(uint64_t request_seq,
+void BergamotWorkerHost::OnHostJobPolled(std::string job_id,
                                          base::Value result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!active_job_.has_value() || active_job_->request_seq != request_seq) {
+  auto it = active_jobs_.find(job_id);
+  if (it == active_jobs_.end()) {
     return;
   }
   const base::DictValue* dict = result.GetIfDict();
   const std::string* status = dict ? dict->FindString("status") : nullptr;
   if (!status) {
-    FinishActiveJob(std::nullopt, TranslateBarError::kTranslationFailed);
+    FinishJob(job_id, std::nullopt, TranslateBarError::kTranslationFailed);
     return;
   }
 
   if (*status == "running") {
     if (const base::DictValue* prog = dict->FindDict("progress");
-        prog && active_job_->progress_cb) {
+        prog && it->second.progress_cb) {
       const size_t done = static_cast<size_t>(
           std::max(0, prog->FindInt("completedChunks").value_or(0)));
       const size_t total = static_cast<size_t>(
@@ -453,9 +516,12 @@ void BergamotWorkerHost::OnHostJobPolled(uint64_t request_seq,
           std::max(0, prog->FindInt("hopIndex").value_or(0)));
       const size_t total_hops = static_cast<size_t>(
           std::max(1, prog->FindInt("totalHops").value_or(1)));
-      active_job_->progress_cb.Run(done, total, hop_idx, total_hops);
+      ProgressCallback cb = it->second.progress_cb;
+      cb.Run(done, total, hop_idx, total_hops);
     }
-    SchedulePoll(request_seq);
+    if (active_jobs_.contains(job_id)) {
+      SchedulePoll(job_id);
+    }
     return;
   }
 
@@ -463,10 +529,9 @@ void BergamotWorkerHost::OnHostJobPolled(uint64_t request_seq,
   if (!res_dict || !res_dict->FindBool("ok").value_or(false)) {
     const std::string* err_code =
         res_dict ? res_dict->FindString("errorCode") : nullptr;
-    FinishActiveJob(
-        std::nullopt,
-        err_code ? MapBridgeErrorCode(*err_code)
-                 : TranslateBarError::kTranslationFailed);
+    FinishJob(job_id, std::nullopt,
+              err_code ? MapBridgeErrorCode(*err_code)
+                       : TranslateBarError::kTranslationFailed);
     return;
   }
 
@@ -485,19 +550,23 @@ void BergamotWorkerHost::OnHostJobPolled(uint64_t request_seq,
       }
     }
   }
-  FinishActiveJob(std::move(segments), TranslateBarError::kNone);
+  FinishJob(job_id, std::move(segments), TranslateBarError::kNone);
 }
 
-void BergamotWorkerHost::FinishActiveJob(
+void BergamotWorkerHost::FinishJob(
+    const std::string& job_id,
     std::optional<std::vector<TranslatedSegment>> segments,
     TranslateBarError error) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  poll_timer_.Stop();
-  if (!active_job_.has_value()) {
+  auto it = active_jobs_.find(job_id);
+  if (it == active_jobs_.end()) {
     return;
   }
-  ActiveJob finished = std::move(*active_job_);
-  active_job_.reset();
+  ActiveJob finished = std::move(it->second);
+  active_jobs_.erase(it);
+  if (finished.poll_timer) {
+    finished.poll_timer->Stop();
+  }
   if (finished.done_cb) {
     std::move(finished.done_cb).Run(std::move(segments), error);
   }
@@ -541,20 +610,17 @@ void TranslateRuntimeBinder::BindToTabHelper(
     return;
   }
 
-  // Ensure the tab helper's ModelRegistry is populated offline with zero
-  // network requests.
-  if (tab_helper->model_registry().size() == 0) {
-    for (const ModelManifest& manifest : binder->offline_catalog_.models) {
-      tab_helper->model_registry().RegisterManifest(manifest);
-    }
-  }
-
   binder->TrackBoundHelper(tab_helper);
+  tab_helper->ApplyNeverTranslatePrefs(binder->never_translate_prefs_);
 
   base::WeakPtr<TranslateTabHelper> weak_helper = tab_helper->GetWeakPtr();
   base::WeakPtr<content::WebContents> weak_contents =
       tab_helper->web_contents() ? tab_helper->web_contents()->GetWeakPtr()
                                  : nullptr;
+
+  tab_helper->SetNeverTranslateChangedCallback(base::BindRepeating(
+      &TranslateRuntimeBinder::HandleNeverTranslateChanged,
+      binder->weak_factory_.GetWeakPtr(), weak_helper));
 
   tab_helper->SetModelDownloadCallback(base::BindRepeating(
       &TranslateRuntimeBinder::HandleExplicitModelDownload,
@@ -576,13 +642,27 @@ TranslateRuntimeBinder::TranslateRuntimeBinder(
       spellcheck_installer_(
           std::make_unique<SpellcheckPackInstaller>(pack_downloader_.get())),
       worker_host_(std::make_unique<BergamotWorkerHost>()) {
-  if (!is_off_the_record_ && !profile_path.empty()) {
+  // Populate store_root_utf8 and translate_prefs_path_ for both regular AND
+  // off-the-record profiles (OffTheRecordProfileImpl::GetPath() points to the
+  // original profile directory). OTR profiles open both strictly read-only:
+  // zero TouchModel writes, zero downloads, and zero prefs writes to disk.
+  if (!profile_path.empty()) {
     store_config_.store_root_utf8 =
         GetModelStoreDir(profile_path).AsUTF8Unsafe();
+    translate_prefs_path_ = GetTranslatePrefsFilePath(profile_path);
+    if (!is_off_the_record_) {
+      prefs_io_task_runner_ = base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::TaskPriority::BEST_EFFORT});
+    }
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
         base::BindOnce(&LoadSharedModelStore, store_config_),
         base::BindOnce(&TranslateRuntimeBinder::OnModelStoreLoaded,
+                       weak_factory_.GetWeakPtr()));
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+        base::BindOnce(&LoadTranslatePrefsFromFile, translate_prefs_path_),
+        base::BindOnce(&TranslateRuntimeBinder::OnTranslatePrefsLoaded,
                        weak_factory_.GetWeakPtr()));
   }
 }
@@ -597,7 +677,7 @@ TranslateRuntimeBinder::~TranslateRuntimeBinder() {
     spellcheck_installer_->CancelPending();
   }
   if (worker_host_) {
-    worker_host_->CancelActiveJob();
+    worker_host_->CancelAllJobs();
   }
   if (pack_downloader_) {
     pack_downloader_->CancelAll();
@@ -612,7 +692,7 @@ TranslateRuntimeBinder::~TranslateRuntimeBinder() {
 
 void TranslateRuntimeBinder::TrackBoundHelper(TranslateTabHelper* tab_helper) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (is_off_the_record_ || !tab_helper) {
+  if (!tab_helper) {
     return;
   }
   std::erase_if(bound_helpers_,
@@ -658,6 +738,61 @@ void TranslateRuntimeBinder::OnModelStoreLoaded(
     return;
   }
   SwapModelStore(std::move(loaded_store));
+}
+
+void TranslateRuntimeBinder::OnTranslatePrefsLoaded(
+    TranslateNeverPrefs loaded_prefs) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (never_translate_dirty_) {
+    never_translate_prefs_ =
+        MergeTranslatePrefs(loaded_prefs, never_translate_prefs_);
+    if (!is_off_the_record_ && prefs_io_task_runner_ &&
+        !translate_prefs_path_.empty()) {
+      prefs_io_task_runner_->PostTask(
+          FROM_HERE, base::BindOnce(
+                         [](base::FilePath path, TranslateNeverPrefs prefs) {
+                           SaveTranslatePrefsToFile(path, prefs);
+                         },
+                         translate_prefs_path_, never_translate_prefs_));
+    }
+  } else {
+    never_translate_prefs_ = std::move(loaded_prefs);
+  }
+  PropagateNeverTranslatePrefs();
+}
+
+void TranslateRuntimeBinder::HandleNeverTranslateChanged(
+    base::WeakPtr<TranslateTabHelper> source_helper,
+    const TranslateNeverPrefs& updated_prefs) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  never_translate_prefs_ = updated_prefs;
+  never_translate_dirty_ = true;
+  PropagateNeverTranslatePrefs(source_helper.get());
+
+  // Never persist never-translate edits from an Off-the-Record session.
+  if (!is_off_the_record_ && prefs_io_task_runner_ &&
+      !translate_prefs_path_.empty()) {
+    prefs_io_task_runner_->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::FilePath path, TranslateNeverPrefs prefs) {
+                         SaveTranslatePrefsToFile(path, prefs);
+                       },
+                       translate_prefs_path_, never_translate_prefs_));
+  }
+}
+
+void TranslateRuntimeBinder::PropagateNeverTranslatePrefs(
+    const TranslateTabHelper* skip_helper) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  std::erase_if(bound_helpers_,
+                [](const base::WeakPtr<TranslateTabHelper>& helper) {
+                  return !helper;
+                });
+  for (const base::WeakPtr<TranslateTabHelper>& helper : bound_helpers_) {
+    if (helper && helper.get() != skip_helper) {
+      helper->ApplyNeverTranslatePrefs(never_translate_prefs_);
+    }
+  }
 }
 
 void TranslateRuntimeBinder::OnModelPackDownloadFinished(
@@ -748,7 +883,8 @@ void TranslateRuntimeBinder::HandleRuntimeTranslate(
 
   worker_host_->TranslateBatches(std::move(web_contents), cfg, plan, batches,
                                  document_generation, std::move(progress_cb),
-                                 std::move(done));
+                                 std::move(done),
+                                 /*read_only=*/is_off_the_record_);
 }
 
 }  // namespace boring::translate

@@ -3,7 +3,9 @@
 #ifndef COMPONENTS_BORING_TRANSLATE_BERGAMOT_WORKER_HOST_H_
 #define COMPONENTS_BORING_TRANSLATE_BERGAMOT_WORKER_HOST_H_
 
+#include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,6 +19,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
 #include "base/supports_user_data.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
 #include "components/boring/translate/model_registry.h"
 #include "components/boring/translate/model_store.h"
@@ -56,7 +59,8 @@ struct LoadedRuntimeBundle {
   bool ok() const { return error == StoreError::kOk; }
 };
 
-// Local on-device Bergamot WASM runtime bridge.
+// Local on-device Bergamot WASM runtime bridge supporting concurrent multi-tab
+// translation jobs keyed by job_id.
 //
 // Security and privacy invariants:
 //  - Loads verified WASM runtime + language-pair binaries strictly from local
@@ -64,6 +68,7 @@ struct LoadedRuntimeBundle {
 //    base::ThreadPool ({base::MayBlock()}).
 //  - Re-verifies installed model integrity before passing bytes to the
 //    isolated world.
+//  - Skips TouchModel() disk writes when |read_only| is true (OTR sessions).
 //  - Executes bergamot_bridge.js inside TranslateTabHelper::IsolatedWorldId()
 //    with a zero-network worker sandbox (`connect-src 'none'`). Never executes
 //    in the page main world and makes zero network requests.
@@ -90,21 +95,30 @@ class BergamotWorkerHost {
   BergamotWorkerHost& operator=(const BergamotWorkerHost&) = delete;
 
   // Reads and verifies local Bergamot WASM runtime + hop model files on a
-  // MayBlock sequence. Exposed as a static helper for deterministic testing.
+  // MayBlock sequence. When |read_only| is true (OTR), skips TouchModel()
+  // index writes. Exposed as a static helper for deterministic testing.
   static LoadedRuntimeBundle LoadVerifiedBundleFromDisk(
       const ModelStoreConfig& store_config,
-      const TranslationPlan& plan);
+      const TranslationPlan& plan,
+      bool read_only = false);
 
   // Translates |batches| for |web_contents| using locally installed verified
   // Bergamot WASM + model binaries inside the tab's translate isolated world.
+  // Multiple tabs may run concurrently without cancelling one another; only a
+  // prior in-flight job on the same |web_contents| is replaced.
   void TranslateBatches(base::WeakPtr<content::WebContents> web_contents,
                         const ModelStoreConfig& store_config,
                         const TranslationPlan& plan,
                         const std::vector<DomBatch>& batches,
                         uint64_t document_generation,
                         ProgressCallback progress_cb,
-                        TranslateDoneCallback done_cb);
+                        TranslateDoneCallback done_cb,
+                        bool read_only = false);
 
+  size_t ActiveJobCount() const { return active_jobs_.size(); }
+  void CancelJob(const std::string& job_id);
+  void CancelJobsForWebContents(const content::WebContents* web_contents);
+  void CancelAllJobs();
   void CancelActiveJob();
 
  private:
@@ -114,37 +128,43 @@ class BergamotWorkerHost {
     ActiveJob(ActiveJob&&);
     ActiveJob& operator=(ActiveJob&&);
 
-    uint64_t request_seq = 0;
+    std::string job_id;
     uint64_t document_generation = 0;
     base::WeakPtr<content::WebContents> web_contents;
     TranslationPlan plan;
     std::vector<DomBatch> batches;
     std::string host_job_id;
     int poll_ticks = 0;
+    std::unique_ptr<base::OneShotTimer> poll_timer;
     ProgressCallback progress_cb;
     TranslateDoneCallback done_cb;
   };
 
-  void OnBundleLoaded(uint64_t request_seq, LoadedRuntimeBundle bundle);
-  void OnHostJobStarted(uint64_t request_seq, base::Value result);
-  void SchedulePoll(uint64_t request_seq);
-  void PollHostJob(uint64_t request_seq);
-  void OnHostJobPolled(uint64_t request_seq, base::Value result);
-  void FinishActiveJob(std::optional<std::vector<TranslatedSegment>> segments,
-                       TranslateBarError error);
+  void OnBundleLoaded(std::string job_id, LoadedRuntimeBundle bundle);
+  void OnHostJobStarted(std::string job_id, base::Value result);
+  void SchedulePoll(const std::string& job_id);
+  void PollHostJob(std::string job_id);
+  void OnHostJobPolled(std::string job_id, base::Value result);
+  void FinishJob(const std::string& job_id,
+                 std::optional<std::vector<TranslatedSegment>> segments,
+                 TranslateBarError error);
 
   uint64_t next_request_seq_ = 0;
-  std::optional<ActiveJob> active_job_;
-  base::OneShotTimer poll_timer_;
+  std::map<std::string, ActiveJob> active_jobs_;
 
   SEQUENCE_CHECKER(sequence_checker_);
   base::WeakPtrFactory<BergamotWorkerHost> weak_factory_{this};
 };
 
-// Profile-scoped binder attaching the offline pack catalog, opt-in
-// PackDownloader, local BergamotWorkerHost, and SpellcheckPackInstaller onto
-// every tab's TranslateTabHelper without adding network dependencies to
+// Profile-scoped binder attaching the shared ModelStore, persisted
+// never-translate preferences, opt-in PackDownloader, local
+// BergamotWorkerHost, and SpellcheckPackInstaller onto every tab's
+// TranslateTabHelper without adding network dependencies to
 // translate_tab_helper.{h,cc}.
+//
+// In off-the-record profiles, loads the original profile's installed
+// ModelStore and never-translate lists strictly read-only (zero disk writes
+// and zero model downloads).
 class TranslateRuntimeBinder : public base::SupportsUserData::Data {
  public:
   ~TranslateRuntimeBinder() override;
@@ -158,9 +178,10 @@ class TranslateRuntimeBinder : public base::SupportsUserData::Data {
       content::BrowserContext* context,
       scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory);
 
-  // Wires offline catalog, profile-shared ModelStore, explicit-click
-  // ModelDownloadCallback, and local BergamotWorkerHost RuntimeTranslateCallback
-  // onto |tab_helper|. Safe to call repeatedly (including on tab discard).
+  // Wires profile-shared ModelStore, persisted never-translate prefs,
+  // explicit-click ModelDownloadCallback, and local BergamotWorkerHost
+  // RuntimeTranslateCallback onto |tab_helper|. Safe to call repeatedly
+  // (including on tab discard).
   static void BindToTabHelper(
       TranslateTabHelper* tab_helper,
       content::BrowserContext* context,
@@ -172,6 +193,9 @@ class TranslateRuntimeBinder : public base::SupportsUserData::Data {
     return spellcheck_installer_.get();
   }
   const PackCatalog& offline_catalog() const { return offline_catalog_; }
+  const TranslateNeverPrefs& never_translate_prefs() const {
+    return never_translate_prefs_;
+  }
   bool is_off_the_record() const { return is_off_the_record_; }
 
  private:
@@ -183,6 +207,12 @@ class TranslateRuntimeBinder : public base::SupportsUserData::Data {
   void TrackBoundHelper(TranslateTabHelper* tab_helper);
   void SwapModelStore(std::unique_ptr<ModelStore> new_store);
   void OnModelStoreLoaded(std::unique_ptr<ModelStore> loaded_store);
+  void OnTranslatePrefsLoaded(TranslateNeverPrefs loaded_prefs);
+  void HandleNeverTranslateChanged(
+      base::WeakPtr<TranslateTabHelper> source_helper,
+      const TranslateNeverPrefs& updated_prefs);
+  void PropagateNeverTranslatePrefs(
+      const TranslateTabHelper* skip_helper = nullptr);
   void OnModelPackDownloadFinished(
       base::OnceCallback<void(StoreError)> done,
       StoreError error,
@@ -203,6 +233,10 @@ class TranslateRuntimeBinder : public base::SupportsUserData::Data {
 
   const bool is_off_the_record_;
   ModelStoreConfig store_config_;
+  base::FilePath translate_prefs_path_;
+  TranslateNeverPrefs never_translate_prefs_;
+  bool never_translate_dirty_ = false;
+  scoped_refptr<base::SequencedTaskRunner> prefs_io_task_runner_;
   PackCatalog offline_catalog_;
   std::unique_ptr<ModelStore> model_store_;
   std::unique_ptr<PackDownloader> pack_downloader_;

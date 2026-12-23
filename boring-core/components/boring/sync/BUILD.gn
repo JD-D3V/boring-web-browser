@@ -10,21 +10,32 @@ source_set("sync_config") {
 }
 
 # Opt-in self-hosted sync server client storing bearer tokens via Windows DPAPI
-# (CryptProtectData) and bridging BSYNC01 encrypted vaults over /v1/command/.
-# Zero unsolicited requests; disabled in private windows.
+# (CryptProtectData), persisting store_birthday atomically, capturing live
+# profile snapshots (bookmarks, settings, rules, open tabs), and merging pulled
+# BSYNC01 encrypted vaults through FolderSyncService's 3-way LWW CRDT engine.
+# Zero unsolicited requests; disabled in private windows and under GPO deny.
 static_library("sync") {
   sources = [
     "self_host_sync_client.cc",
     "self_host_sync_client.h",
   ]
-  public_deps = [ ":sync_config" ]
+  public_deps = [
+    ":sync_config",
+    "//components/boring/folder_copy",
+  ]
   deps = [
     "//base",
+    "//chrome/browser/bookmarks",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//components/bookmarks/browser",
+    "//components/bookmarks/common",
     "//components/boring/core",
-    "//components/boring/folder_copy",
     "//components/prefs",
     "//components/user_prefs",
     "//content/public/browser",
+    "//crypto",
     "//net",
     "//net/traffic_annotation",
     "//services/network/public/cpp",

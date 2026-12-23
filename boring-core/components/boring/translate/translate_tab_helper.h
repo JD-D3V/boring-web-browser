@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -32,6 +33,32 @@ class NavigationHandle;
 }
 
 namespace boring::translate {
+
+// Profile-local JSON file persisting user "Never translate" languages and
+// sites across tabs and restarts (read-only in off-the-record profiles).
+inline constexpr base::FilePath::CharType kTranslatePrefsFileName[] =
+    FILE_PATH_LITERAL("boring_translate_prefs.json");
+
+// Persisted never-translate preference lists for a browser profile.
+struct TranslateNeverPrefs {
+  std::vector<std::string> never_translate_languages;
+  std::vector<std::string> never_translate_sites;
+
+  bool operator==(const TranslateNeverPrefs& other) const = default;
+};
+
+// Resolves <profile_dir>/boring_translate_prefs.json (or empty if unavailable).
+base::FilePath GetTranslatePrefsFilePath(const base::FilePath& profile_dir);
+
+// Reads and normalizes persisted never-translate preferences from |path|.
+// Blocking: call on a base::MayBlock() sequence. Returns empty lists on error
+// or missing file.
+TranslateNeverPrefs LoadTranslatePrefsFromFile(const base::FilePath& path);
+
+// Atomically writes normalized |prefs| to |path| via a sibling temp file and
+// base::ReplaceFile(). Blocking: call on a base::MayBlock() sequence.
+bool SaveTranslatePrefsToFile(const base::FilePath& path,
+                              const TranslateNeverPrefs& prefs);
 
 // One visible DOM text node extracted in the isolated translate world.
 struct DomTextItem {
@@ -57,10 +84,14 @@ struct TranslatedSegment {
 };
 
 // Coordinates private on-device page translation for a single browser tab:
-//  - Samples <html lang> and visible page text locally in an isolated world
-//    on primary main-frame load completion using dom_translator.js.
+//  - Runs a tiny (< 50 byte) <html lang> fast-path check (and skips
+//    never_translate_sites completely) before loading full dom_translator.js
+//    in the isolated world on primary main-frame load completion.
 //  - Runs offline language detection (language_detector) and computes
 //    TranslateBarState without making any automatic network request.
+//  - Shares one process-wide offline ModelRegistry and attaches the
+//    profile-shared ModelStore via TranslateRuntimeBinder (lazy disk fallback
+//    only if no external store is attached).
 //  - Enforces DownloadTrigger::kExplicitUserRequest + user_gesture_confirmed
 //    before invoking any model download handler.
 //  - Dispatches dom_translator.js extract, apply, and lossless revert calls
@@ -91,6 +122,11 @@ class TranslateTabHelper
       base::OnceCallback<void(std::optional<std::vector<TranslatedSegment>>,
                               TranslateBarError)> done)>;
 
+  // Profile-level persistence hook fired whenever the user toggles a
+  // "Never translate language" or "Never translate site" entry.
+  using NeverTranslateChangedCallback =
+      base::RepeatingCallback<void(const TranslateNeverPrefs& prefs)>;
+
   ~TranslateTabHelper() override;
 
   TranslateTabHelper(const TranslateTabHelper&) = delete;
@@ -100,6 +136,10 @@ class TranslateTabHelper
   // (ISOLATED_WORLD_ID_TRANSLATE = content::ISOLATED_WORLD_ID_CONTENT_END + 1).
   static int32_t IsolatedWorldId();
 
+  // Returns the single process-wide offline ModelRegistry initialized once
+  // from kDefaultPackCatalogJson (zero per-tab JSON parsing or RAM duplication).
+  static const ModelRegistry& SharedModelRegistry();
+
   void AddObserver(Observer* observer);
   void RemoveObserver(Observer* observer);
 
@@ -107,8 +147,7 @@ class TranslateTabHelper
   TranslateBarSnapshot GetBarSnapshot() const;
   TranslateBarLabels GetBarLabels() const;
 
-  ModelRegistry& model_registry() { return registry_; }
-  const ModelRegistry& model_registry() const { return registry_; }
+  const ModelRegistry& model_registry() const { return SharedModelRegistry(); }
 
   // Optionally attaches a profile-shared ModelStore (must outlive this tab
   // helper or be cleared with nullptr before destruction).
@@ -119,7 +158,12 @@ class TranslateTabHelper
   void SetUiLanguage(std::string_view ui_lang);
   void SetModelDownloadCallback(ModelDownloadCallback callback);
   void SetRuntimeTranslateCallback(RuntimeTranslateCallback callback);
+  void SetNeverTranslateChangedCallback(NeverTranslateChangedCallback callback);
   bool HasRuntimeCallbacks() const;
+
+  // Applies profile-persisted never-translate languages and sites onto this
+  // tab without triggering a write-back loop.
+  void ApplyNeverTranslatePrefs(const TranslateNeverPrefs& prefs);
 
   // Returns sorted unique target language codes supported by the offline
   // ModelRegistry (e.g. "de", "en", "es", "fr", ...).
@@ -168,13 +212,19 @@ class TranslateTabHelper
 
   explicit TranslateTabHelper(content::WebContents* web_contents);
 
+  void EnsureModelStoreLoadedLazily();
   void OnOwnedModelStoreLoaded(std::unique_ptr<ModelStore> loaded_store);
+  void RefreshOfferForActiveStore();
   std::vector<std::string> ComputeMissingPairs(
       const TranslationPlan& plan) const;
   void NotifyStateChanged();
   void NotifyTabHelperDestroyed();
+  void NotifyNeverTranslateChanged();
   void CancelInWorldBridge();
 
+  void OnHtmlLangPreCheck(uint64_t document_generation,
+                          GURL page_url,
+                          base::Value result);
   void OnLanguageSampleExtracted(uint64_t document_generation,
                                  GURL page_url,
                                  base::Value result);
@@ -202,12 +252,13 @@ class TranslateTabHelper
                     base::Value result);
 
   TranslateBarState bar_state_;
-  ModelRegistry registry_;
   std::unique_ptr<ModelStore> owned_model_store_;
   raw_ptr<ModelStore> external_model_store_ = nullptr;
+  bool owned_store_load_started_ = false;
 
   ModelDownloadCallback download_callback_;
   RuntimeTranslateCallback runtime_translate_callback_;
+  NeverTranslateChangedCallback never_translate_changed_callback_;
 
   uint64_t document_generation_ = 0;
   uint64_t translation_job_id_ = 0;
