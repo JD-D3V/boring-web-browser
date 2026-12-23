@@ -87,6 +87,11 @@ enum class BuiltinActionId {
   kReopenClosedTab,
   kOpenCrashDiagnostics,
   kOpenGraphicsDiagnostics,
+  kAutoGroupTabsBySite,
+  kSplitSwapPanes,
+  kSplitToggleLayout,
+  kSplitCycleRatio,
+  kSplitUnsplit,
 };
 
 // Structural quality tier of a fuzzy match (higher is stronger).

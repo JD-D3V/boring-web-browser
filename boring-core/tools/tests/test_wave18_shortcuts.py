@@ -123,7 +123,8 @@ def run_chromium_clang_cl_check(
             elif arg.startswith(("-Igen/", "/Igen/")):
                 chained.append(f"-I{(CHROMIUM_159_FALLBACK_GEN / arg[6:]).as_posix()}")
         cmd = chained
-    cmd.insert(1, f"-I{CORE.resolve().as_posix()}")
+    cmd.insert(1, f"-I{(CORE / 'chromium_src').resolve().as_posix()}")
+    cmd.insert(2, f"-I{CORE.resolve().as_posix()}")
     cmd.append("/WX")
     if strict_warnings:
         cmd.extend(
@@ -194,7 +195,7 @@ int main(int argc, char** argv) {
 
   // 1. Remappable catalog invariants and default map validity.
   const auto actions = GetRemappableShortcutActions();
-  Check(actions.size() == 18, "expected 18 remappable Boring actions");
+  Check(actions.size() == 24, "expected 24 remappable Boring actions");
   std::set<std::string> seen_ids;
   std::set<int> seen_cmds;
   for (const auto& spec : actions) {
@@ -915,7 +916,7 @@ class ShortcutCoreCpp20ProbeTest(unittest.TestCase):
             summary = json.loads(summary_lines[0])
             self.assertEqual(summary["schema_version"], 1)
             self.assertFalse(summary["is_off_the_record"])
-            self.assertEqual(len(summary["actions"]), 18)
+            self.assertEqual(len(summary["actions"]), 24)
             by_id = {a["action_id"]: a for a in summary["actions"]}
             self.assertEqual(by_id["command_palette"]["current_chord"], "Ctrl+Shift+K")
             self.assertTrue(by_id["command_palette"]["customized"])

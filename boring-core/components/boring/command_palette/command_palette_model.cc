@@ -46,7 +46,7 @@ constexpr uint64_t kMiB = 1024ULL * 1024ULL;
 constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
 constexpr uint64_t kHeavyTabBadgeBytes = 400ULL * kMiB;
 
-constexpr std::array<BuiltinActionSpec, 17> kBuiltinActions = {{
+constexpr std::array<BuiltinActionSpec, 22> kBuiltinActions = {{
     {
         BuiltinActionId::kCaptureScreenshotRegion,
         "action:capture_screenshot_region",
@@ -182,6 +182,46 @@ constexpr std::array<BuiltinActionSpec, 17> kBuiltinActions = {{
         "Quick action",
         "graphics gpu webgl hardware acceleration swiftshader diagnostics",
         "",
+    },
+    {
+        BuiltinActionId::kAutoGroupTabsBySite,
+        "action:auto_group_tabs_by_site",
+        "Auto-group tabs by site",
+        "Quick action",
+        "auto group tabs domain site organize cluster tidy",
+        "Alt+Shift+G",
+    },
+    {
+        BuiltinActionId::kSplitSwapPanes,
+        "action:split_swap_panes",
+        "Swap split panes",
+        "Quick action",
+        "split view swap reverse flip left right panes tabs",
+        "Alt+Shift+X",
+    },
+    {
+        BuiltinActionId::kSplitToggleLayout,
+        "action:split_toggle_layout",
+        "Toggle split layout (side-by-side / stacked)",
+        "Quick action",
+        "split view layout orientation side by side stacked horizontal vertical",
+        "Alt+Shift+L",
+    },
+    {
+        BuiltinActionId::kSplitCycleRatio,
+        "action:split_cycle_ratio",
+        "Cycle split pane ratio",
+        "Quick action",
+        "split view resize ratio width balance 50 65 35 panes",
+        "Alt+Shift+E",
+    },
+    {
+        BuiltinActionId::kSplitUnsplit,
+        "action:split_unsplit",
+        "Unsplit active tabs",
+        "Quick action",
+        "split view unsplit close separate exit dual pane tabs",
+        "Alt+Shift+U",
     },
 }};
 
@@ -898,6 +938,16 @@ std::string_view BuiltinActionIdToString(BuiltinActionId action_id) {
       return "open_crash_diagnostics";
     case BuiltinActionId::kOpenGraphicsDiagnostics:
       return "open_graphics_diagnostics";
+    case BuiltinActionId::kAutoGroupTabsBySite:
+      return "auto_group_tabs_by_site";
+    case BuiltinActionId::kSplitSwapPanes:
+      return "split_swap_panes";
+    case BuiltinActionId::kSplitToggleLayout:
+      return "split_toggle_layout";
+    case BuiltinActionId::kSplitCycleRatio:
+      return "split_cycle_ratio";
+    case BuiltinActionId::kSplitUnsplit:
+      return "split_unsplit";
   }
   return "none";
 }

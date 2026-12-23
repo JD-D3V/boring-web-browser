@@ -97,11 +97,22 @@ class BoringCommandPalettePopup : public views::TextfieldController {
   void Close();
   bool IsShowing() const;
 
-  // Window-scoped entry points triggered by Ctrl+Shift+P and the App Menu.
+  // Window-scoped entry points triggered by Ctrl+Shift+P, Ctrl+Shift+A, and
+  // the App Menu.
   static void ShowForBrowser(BrowserWindowInterface* browser,
                              std::string_view initial_query = "");
+  static void ShowWithInitialQuery(BrowserWindowInterface* browser,
+                                   const std::u16string& initial_query);
   static void ToggleForBrowser(BrowserWindowInterface* browser,
                                std::string_view initial_query = "");
+
+  // Window-scoped live tab-management actions shared by Command Palette
+  // activations and global keyboard shortcuts.
+  static bool AutoGroupTabsForBrowser(BrowserWindowInterface* browser);
+  static bool SwapSplitPanesForBrowser(BrowserWindowInterface* browser);
+  static bool ToggleSplitLayoutForBrowser(BrowserWindowInterface* browser);
+  static bool CycleSplitRatioForBrowser(BrowserWindowInterface* browser);
+  static bool UnsplitActiveTabForBrowser(BrowserWindowInterface* browser);
 
   // Updates the live search text and re-ranks results immediately.
   void SetQuery(std::string_view query);

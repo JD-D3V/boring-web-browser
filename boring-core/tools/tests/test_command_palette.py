@@ -12,7 +12,7 @@ Verifies:
     '*' bookmarks), bounded query length, bounded result cap, and deterministic
     ordering independent of insertion order.
   - Unified sources: open tabs, earlier tabs, bookmarks, workspaces (Switch to
-    / Move tab to), cookie containers (Open in / Clear cookies), and all 17
+    / Move tab to), cookie containers (Open in / Clear cookies), and all 22
     built-in quick actions.
   - Credentialed URL redaction & safe display host extraction (never exposing
     userinfo@, passwords, query tokens, fragments, or local file paths).
@@ -384,6 +384,11 @@ class CommandPaletteProbeTest(unittest.TestCase):
                 "Reopen closed tab",
                 "Open crash diagnostics",
                 "Open graphics diagnostics",
+                "Auto-group tabs by site",
+                "Swap split panes",
+                "Toggle split layout (side-by-side / stacked)",
+                "Cycle split pane ratio",
+                "Unsplit active tabs",
             }
             self.assertEqual(titles, expected_titles)
             s.add_builtins()
@@ -457,7 +462,7 @@ class CommandPaletteProbeTest(unittest.TestCase):
             self.assertEqual(actions_all["parsed"]["scope"], "actions")
             self.assertEqual(actions_all["parsed"]["prefix_char"], ">")
             self.assertEqual(actions_all["parsed"]["query"], "")
-            self.assertEqual(len(actions_all["results"]), 17)
+            self.assertEqual(len(actions_all["results"]), 22)
             self.assertTrue(
                 all(r["kind"] == "quick_action" for r in actions_all["results"])
             )

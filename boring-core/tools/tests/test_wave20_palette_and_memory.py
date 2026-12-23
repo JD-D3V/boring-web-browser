@@ -403,8 +403,8 @@ int main() {
     cp::CommandPaletteModel model;
     model.AddBuiltInActions();
 
-    if (cp::BuiltinActionCatalog().size() != 17u) {
-      return Fail("expected 17 builtin actions, got " +
+    if (cp::BuiltinActionCatalog().size() != 22u) {
+      return Fail("expected 22 builtin actions, got " +
                   std::to_string(cp::BuiltinActionCatalog().size()));
     }
 
@@ -598,7 +598,7 @@ class Wave20APaletteMemoryProbeTest(unittest.TestCase):
         )
         payload = json.loads(done.stdout.strip())
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["builtin_count"], 17)
+        self.assertEqual(payload["builtin_count"], 22)
         self.assertEqual(payload["status"], "WAVE20A_CPP_OK")
 
 

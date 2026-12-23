@@ -772,15 +772,16 @@ diff --git a/chrome/browser/ui/views/extensions/extensions_menu_view.cc b/chrome
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
-@@ -258,6 +258,7 @@
+@@ -258,6 +258,8 @@
  #include "chrome/grit/generated_resources.h"
  #include "chrome/grit/theme_resources.h"
  #include "components/autofill/core/common/autofill_payments_features.h"
++#include "chrome/browser/ui/views/boring/boring_command_palette_popup.h"
 +#include "components/boring/shortcuts/shortcut_registry.h"
  #include "components/browser_apis/ui_controllers/bookmark_bar/bookmark_bar_ui_controller.h"
  #include "components/collaboration/public/messaging/message.h"
  #include "components/enterprise/buildflags/buildflags.h"
-@@ -960,8 +961,10 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+@@ -960,8 +962,10 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
    toolbar_ = top_container_->AddChildView(
        std::make_unique<ToolbarView>(browser_.get(), this));
  
@@ -792,7 +793,7 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/v
    top_container_separator_->SetProperty(views::kElementIdentifierKey,
                                          kContentsSeparatorTopEdgeElementId);
  
-@@ -1125,6 +1128,10 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+@@ -1125,6 +1129,10 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
  }
  
  BrowserView::~BrowserView() {
@@ -803,14 +804,77 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/v
    // Remove the layout manager to avoid dangling. This needs to be earlier than
    // other cleanups that destroy views referenced in the layout manager.
    SetLayoutManager(nullptr);
-@@ -5853,6 +5860,15 @@ void BrowserView::LoadAccelerators() {
+@@ -5396,6 +5404,36 @@ bool BrowserView::AcceleratorPressed(const ui::Accelerator& accelerator) {
+             SidePanelOpenTrigger::kReadAnythingKeyboardShortcut));
+   }
+ 
++  // boring: Ctrl+Shift+A opens cross-window Tab Search (@ mode) and
++  // Auto-Group / Split View keyboard shortcuts execute live.
++  if (!IsRunningInForcedAppMode()) {
++    static_assert(boring::shortcuts::kCmdTabSearch == IDC_TAB_SEARCH,
++                  "Tab Search command ID must match IDC_TAB_SEARCH");
++    switch (command_id) {
++      case IDC_TAB_SEARCH:
++        BoringCommandPalettePopup::ShowWithInitialQuery(browser_.get(),
++                                                        u"@ ");
++        return true;
++      case boring::shortcuts::kCmdBoringAutoGroupTabs:
++        BoringCommandPalettePopup::AutoGroupTabsForBrowser(browser_.get());
++        return true;
++      case boring::shortcuts::kCmdBoringSplitSwapPanes:
++        BoringCommandPalettePopup::SwapSplitPanesForBrowser(browser_.get());
++        return true;
++      case boring::shortcuts::kCmdBoringSplitToggleLayout:
++        BoringCommandPalettePopup::ToggleSplitLayoutForBrowser(browser_.get());
++        return true;
++      case boring::shortcuts::kCmdBoringSplitCycleRatio:
++        BoringCommandPalettePopup::CycleSplitRatioForBrowser(browser_.get());
++        return true;
++      case boring::shortcuts::kCmdBoringSplitUnsplit:
++        BoringCommandPalettePopup::UnsplitActiveTabForBrowser(browser_.get());
++        return true;
++      default:
++        break;
++    }
++  }
++
+   return chrome::ExecuteCommandWithContext(
+       browser_.get(), command_id, std::move(context), accelerator.time_stamp());
+ }
+@@ -5853,6 +5891,41 @@ void BrowserView::LoadAccelerators() {
          escape_released, ui::AcceleratorManager::kNormalPriority, this);
    }
  #endif
 +
-+  // boring: apply validated Windows-safe user shortcut overrides off
-+  // the UI thread with live reload and automatic teardown cleanup.
++  // boring: register Windows-safe Auto-Group & Split View defaults and
++  // apply validated user shortcut overrides off the UI thread with live
++  // reload and automatic teardown cleanup.
 +  if (!is_app_mode && browser_ && browser_->GetProfile()) {
++    constexpr struct {
++      ui::KeyboardCode keycode;
++      int modifiers;
++      int command_id;
++    } kBoringTabErgonomicsDefaults[] = {
++        {ui::VKEY_G, ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN,
++         boring::shortcuts::kCmdBoringAutoGroupTabs},
++        {ui::VKEY_X, ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN,
++         boring::shortcuts::kCmdBoringSplitSwapPanes},
++        {ui::VKEY_L, ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN,
++         boring::shortcuts::kCmdBoringSplitToggleLayout},
++        {ui::VKEY_E, ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN,
++         boring::shortcuts::kCmdBoringSplitCycleRatio},
++        {ui::VKEY_U, ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN,
++         boring::shortcuts::kCmdBoringSplitUnsplit},
++    };
++    for (const auto& entry : kBoringTabErgonomicsDefaults) {
++      const ui::Accelerator accel(entry.keycode, entry.modifiers);
++      if (accelerator_table_.contains(accel)) {
++        focus_manager->UnregisterAccelerator(accel, this);
++      }
++      accelerator_table_[accel] = entry.command_id;
++      focus_manager->RegisterAccelerator(
++          accel, ui::AcceleratorManager::kNormalPriority, this);
++    }
 +    boring::ApplyBoringAcceleratorOverrides(
 +        browser_->GetProfile()->GetPath(),
 +        browser_->GetProfile()->IsOffTheRecord(), &accelerator_table_,

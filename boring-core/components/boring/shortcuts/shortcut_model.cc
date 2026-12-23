@@ -141,9 +141,10 @@ constexpr std::array<KeyAlias, 4> kMoreKeyAliases = {{
     {"SPACEBAR", "SPACE"},
 }};
 
-constexpr std::array<ShortcutActionSpec, 18> kRemappableActions = {{
+constexpr std::array<ShortcutActionSpec, 24> kRemappableActions = {{
     {"command_palette", kCmdBoringCommandPalette, "Command Palette",
      "Navigation", "Ctrl+Shift+P"},
+    {"tab_search", kCmdTabSearch, "Tab Search", "Navigation", "Ctrl+Shift+A"},
     {"screenshot", kCmdBoringScreenshot, "Take Screenshot", "Tools", ""},
     {"media_hub", kCmdBoringMediaHub, "Media Controls", "Tools", ""},
     {"protection", kCmdBoringProtection, "Protection & Settings", "Privacy",
@@ -154,6 +155,16 @@ constexpr std::array<ShortcutActionSpec, 18> kRemappableActions = {{
      "Alt+Shift+R"},
     {"side_tabs", kCmdToggleVerticalTabs, "Side Tabs", "Navigation", ""},
     {"toggle_shelf", kCmdBoringToggleShelf, "Toggle Shelf", "Navigation", ""},
+    {"auto_group_tabs", kCmdBoringAutoGroupTabs, "Auto-Group Tabs by Site",
+     "Tabs", "Alt+Shift+G"},
+    {"split_swap_panes", kCmdBoringSplitSwapPanes, "Swap Split Panes",
+     "Split View", "Alt+Shift+X"},
+    {"split_toggle_layout", kCmdBoringSplitToggleLayout, "Toggle Split Layout",
+     "Split View", "Alt+Shift+L"},
+    {"split_cycle_ratio", kCmdBoringSplitCycleRatio, "Cycle Split Ratio",
+     "Split View", "Alt+Shift+E"},
+    {"split_unsplit", kCmdBoringSplitUnsplit, "Unsplit Active Tabs",
+     "Split View", "Alt+Shift+U"},
     {"workspace_1", kCmdBoringWorkspace1, "Workspace 1", "Workspaces",
      "Alt+Shift+1"},
     {"workspace_2", kCmdBoringWorkspace2, "Workspace 2", "Workspaces",
@@ -450,10 +461,10 @@ bool IsReservedShortcutChord(const ShortcutChord& chord) {
   }
 
   // Ctrl+Shift built-in Chromium 159 desktop chords.
-  // Note: Ctrl+Shift+P is Boring's own remappable Command Palette default and
-  // stays intentionally allowed.
+  // Note: Ctrl+Shift+P (Command Palette) and Ctrl+Shift+A (Tab Search) are
+  // Boring's own remappable defaults and stay intentionally allowed.
   if (chord.ctrl && !chord.alt && chord.shift) {
-    if (key == "A" || key == "B" || key == "C" || key == "D" || key == "G" ||
+    if (key == "B" || key == "C" || key == "D" || key == "G" ||
         key == "I" || key == "J" || key == "L" || key == "M" || key == "N" ||
         key == "O" || key == "R" || key == "T" || key == "W" ||
         key == "DELETE" || key == "TAB" || key == "PAGEUP" ||
@@ -478,11 +489,12 @@ bool IsReservedShortcutChord(const ShortcutChord& chord) {
   }
 
   // Alt+Shift built-in Chromium 159 desktop chords (excluding Boring's own
-  // remappable defaults Alt+Shift+R for Reader Mode and Alt+Shift+0..9 for
-  // Workspaces).
+  // remappable defaults Alt+Shift+R for Reader Mode, Alt+Shift+X for Swap
+  // Split Panes, Alt+Shift+G/L/E/U for Auto-Group & Split View, and
+  // Alt+Shift+0..9 for Workspaces).
   if (!chord.ctrl && chord.alt && chord.shift) {
     if (key == "A" || key == "B" || key == "C" || key == "N" || key == "P" ||
-        key == "T" || key == "W" || key == "X" || key == "Z") {
+        key == "T" || key == "W" || key == "Z") {
       return true;
     }
   }

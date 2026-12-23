@@ -32,6 +32,7 @@
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/performance_controls/tab_resource_usage_tab_helper.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/views/boring/boring_earlier_tabs_service.h"
@@ -44,6 +45,7 @@
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/bookmarks/browser/bookmark_utils.h"
 #include "components/boring/command_palette/tab_cleanup_planner.h"
+#include "components/boring/command_palette/tab_group_planner.h"
 #include "components/boring/containers/container_model.h"
 #include "components/boring/containers/container_partition_router.h"
 #include "components/boring/containers/container_service.h"
@@ -62,6 +64,10 @@
 #include "components/performance_manager/public/performance_manager.h"
 #include "components/performance_manager/public/user_tuning/prefs.h"
 #include "components/prefs/pref_service.h"
+#include "components/split_tabs/split_tab_visual_data.h"
+#include "components/tab_groups/tab_group_color.h"
+#include "components/tab_groups/tab_group_visual_data.h"
+#include "components/tabs/public/split_tab_data.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
@@ -325,6 +331,13 @@ const gfx::VectorIcon& VectorIconForItem(const cp::PaletteItem& item) {
           return kBoringToolsIcon;
         case cp::BuiltinActionId::kOpenGraphicsDiagnostics:
           return kBoringProtectionIcon;
+        case cp::BuiltinActionId::kAutoGroupTabsBySite:
+          return kBoringFolderIcon;
+        case cp::BuiltinActionId::kSplitSwapPanes:
+        case cp::BuiltinActionId::kSplitToggleLayout:
+        case cp::BuiltinActionId::kSplitCycleRatio:
+        case cp::BuiltinActionId::kSplitUnsplit:
+          return kBoringTwinIcon;
         case cp::BuiltinActionId::kNone:
           return kBoringToolsIcon;
       }
@@ -523,6 +536,32 @@ std::vector<std::string> CollectNeverSleepSites(Profile* profile) {
     }
   }
   return sites;
+}
+
+std::optional<split_tabs::SplitTabId> ResolveActiveSplitId(
+    BrowserWindowInterface* browser,
+    TabStripModel** out_strip) {
+  if (!browser || browser->IsDeleteScheduled()) {
+    return std::nullopt;
+  }
+  TabStripModel* strip = browser->GetTabStripModel();
+  if (!strip || strip->empty()) {
+    return std::nullopt;
+  }
+  const int active_index = strip->active_index();
+  if (active_index == TabStripModel::kNoTab ||
+      !strip->ContainsIndex(active_index)) {
+    return std::nullopt;
+  }
+  const std::optional<split_tabs::SplitTabId> split_id =
+      strip->GetSplitForTab(active_index);
+  if (!split_id.has_value() || !strip->ContainsSplit(*split_id)) {
+    return std::nullopt;
+  }
+  if (out_strip) {
+    *out_strip = strip;
+  }
+  return split_id;
 }
 
 // One ranked result row inside BoringCommandPalettePopup.
@@ -988,6 +1027,13 @@ void BoringCommandPalettePopup::ShowForBrowser(
 }
 
 // static
+void BoringCommandPalettePopup::ShowWithInitialQuery(
+    BrowserWindowInterface* browser,
+    const std::u16string& initial_query) {
+  ShowForBrowser(browser, base::UTF16ToUTF8(initial_query));
+}
+
+// static
 void BoringCommandPalettePopup::ToggleForBrowser(
     BrowserWindowInterface* browser,
     std::string_view initial_query) {
@@ -1002,6 +1048,186 @@ void BoringCommandPalettePopup::ToggleForBrowser(
     return;
   }
   ShowForBrowser(browser, initial_query);
+}
+
+// static
+bool BoringCommandPalettePopup::AutoGroupTabsForBrowser(
+    BrowserWindowInterface* browser) {
+  if (!browser || browser->IsDeleteScheduled()) {
+    return false;
+  }
+  TabStripModel* strip = browser->GetTabStripModel();
+  if (!strip || !strip->SupportsTabGroups() || !strip->group_model() ||
+      strip->count() < 2) {
+    return false;
+  }
+
+  const int count = strip->count();
+  std::vector<cp::TabGroupEntry> snapshot;
+  snapshot.reserve(static_cast<size_t>(count));
+  std::vector<tabs::TabInterface*> tabs_by_index(static_cast<size_t>(count),
+                                                 nullptr);
+
+  for (int i = 0; i < count; ++i) {
+    tabs::TabInterface* tab = strip->GetTabAtIndex(i);
+    content::WebContents* wc = strip->GetWebContentsAt(i);
+    if (!tab || !wc || wc->IsBeingDestroyed()) {
+      continue;
+    }
+    const GURL& url = wc->GetLastCommittedURL().is_valid()
+                          ? wc->GetLastCommittedURL()
+                          : wc->GetVisibleURL();
+
+    cp::TabGroupEntry entry;
+    entry.index = i;
+    entry.url = url.spec();
+    entry.origin_host = url.is_valid() ? url.GetHost() : std::string();
+    entry.is_pinned = strip->IsTabPinned(i);
+    entry.is_grouped = strip->GetTabGroupForTab(i).has_value();
+    entry.is_split = strip->GetSplitForTab(i).has_value();
+    entry.is_internal_url = !url.is_valid() || !url.SchemeIsHTTPOrHTTPS();
+    snapshot.push_back(std::move(entry));
+    tabs_by_index[static_cast<size_t>(i)] = tab;
+  }
+
+  const std::vector<cp::PlannedTabGroup> groups =
+      cp::PlanAutoGroupTabsBySite(snapshot);
+  if (groups.empty()) {
+    return false;
+  }
+
+  bool created_any = false;
+  for (const cp::PlannedTabGroup& planned : groups) {
+    if (!browser || browser->IsDeleteScheduled()) {
+      break;
+    }
+    TabStripModel* live_strip = browser->GetTabStripModel();
+    if (!live_strip || !live_strip->SupportsTabGroups() ||
+        !live_strip->group_model()) {
+      break;
+    }
+
+    // Re-resolve live indices by TabInterface* before each AddToNewGroup call
+    // because previous grouping calls reorder tabs in the strip.
+    std::vector<int> live_indices;
+    live_indices.reserve(planned.tab_indices.size());
+    for (int snap_idx : planned.tab_indices) {
+      if (snap_idx < 0 ||
+          static_cast<size_t>(snap_idx) >= tabs_by_index.size()) {
+        continue;
+      }
+      tabs::TabInterface* tab = tabs_by_index[static_cast<size_t>(snap_idx)];
+      if (!tab) {
+        continue;
+      }
+      const int cur_idx = live_strip->GetIndexOfTab(tab);
+      if (cur_idx == TabStripModel::kNoTab ||
+          !live_strip->ContainsIndex(cur_idx)) {
+        continue;
+      }
+      if (live_strip->IsTabPinned(cur_idx) ||
+          live_strip->GetTabGroupForTab(cur_idx).has_value() ||
+          live_strip->GetSplitForTab(cur_idx).has_value()) {
+        continue;
+      }
+      live_indices.push_back(cur_idx);
+    }
+
+    std::sort(live_indices.begin(), live_indices.end());
+    live_indices.erase(std::unique(live_indices.begin(), live_indices.end()),
+                       live_indices.end());
+    if (live_indices.size() < cp::kMinTabsToAutoGroup) {
+      continue;
+    }
+
+    const tab_groups::TabGroupId group_id =
+        live_strip->AddToNewGroup(live_indices);
+    if (live_strip->group_model() &&
+        live_strip->group_model()->ContainsTabGroup(group_id)) {
+      const uint32_t clamped_color =
+          planned.color_index <
+                  static_cast<uint32_t>(
+                      tab_groups::TabGroupColorId::kNumEntries)
+              ? planned.color_index
+              : static_cast<uint32_t>(tab_groups::TabGroupColorId::kBlue);
+      live_strip->ChangeTabGroupVisuals(
+          group_id,
+          tab_groups::TabGroupVisualData(
+              base::UTF8ToUTF16(planned.title),
+              static_cast<tab_groups::TabGroupColorId>(clamped_color),
+              /*is_collapsed=*/false),
+          /*is_customized=*/true);
+      created_any = true;
+    }
+  }
+  return created_any;
+}
+
+// static
+bool BoringCommandPalettePopup::SwapSplitPanesForBrowser(
+    BrowserWindowInterface* browser) {
+  TabStripModel* strip = nullptr;
+  const std::optional<split_tabs::SplitTabId> split_id =
+      ResolveActiveSplitId(browser, &strip);
+  if (!split_id.has_value() || !strip) {
+    return false;
+  }
+  strip->ReverseTabsInSplit(*split_id);
+  return true;
+}
+
+// static
+bool BoringCommandPalettePopup::ToggleSplitLayoutForBrowser(
+    BrowserWindowInterface* browser) {
+  TabStripModel* strip = nullptr;
+  const std::optional<split_tabs::SplitTabId> split_id =
+      ResolveActiveSplitId(browser, &strip);
+  if (!split_id.has_value() || !strip) {
+    return false;
+  }
+  const split_tabs::SplitTabData* data = strip->GetSplitData(*split_id);
+  if (!data || !data->visual_data()) {
+    return false;
+  }
+  const split_tabs::SplitTabLayout next_layout =
+      data->visual_data()->split_layout() ==
+              split_tabs::SplitTabLayout::kSideBySide
+          ? split_tabs::SplitTabLayout::kStacked
+          : split_tabs::SplitTabLayout::kSideBySide;
+  strip->UpdateSplitLayout(*split_id, next_layout);
+  return true;
+}
+
+// static
+bool BoringCommandPalettePopup::CycleSplitRatioForBrowser(
+    BrowserWindowInterface* browser) {
+  TabStripModel* strip = nullptr;
+  const std::optional<split_tabs::SplitTabId> split_id =
+      ResolveActiveSplitId(browser, &strip);
+  if (!split_id.has_value() || !strip) {
+    return false;
+  }
+  const split_tabs::SplitTabData* data = strip->GetSplitData(*split_id);
+  if (!data || !data->visual_data()) {
+    return false;
+  }
+  const double next_ratio =
+      cp::PlanNextSplitRatio(data->visual_data()->split_ratio());
+  strip->UpdateSplitRatio(*split_id, next_ratio, /*is_intermediate=*/false);
+  return true;
+}
+
+// static
+bool BoringCommandPalettePopup::UnsplitActiveTabForBrowser(
+    BrowserWindowInterface* browser) {
+  TabStripModel* strip = nullptr;
+  const std::optional<split_tabs::SplitTabId> split_id =
+      ResolveActiveSplitId(browser, &strip);
+  if (!split_id.has_value() || !strip) {
+    return false;
+  }
+  strip->RemoveSplit(*split_id);
+  return true;
 }
 
 void BoringCommandPalettePopup::SetQuery(std::string_view query) {
@@ -1730,6 +1956,21 @@ void BoringCommandPalettePopup::DispatchFallbackAction(
           Navigate(&params);
           return;
         }
+        case cp::BuiltinActionId::kAutoGroupTabsBySite:
+          AutoGroupTabsForBrowser(browser_.get());
+          return;
+        case cp::BuiltinActionId::kSplitSwapPanes:
+          SwapSplitPanesForBrowser(browser_.get());
+          return;
+        case cp::BuiltinActionId::kSplitToggleLayout:
+          ToggleSplitLayoutForBrowser(browser_.get());
+          return;
+        case cp::BuiltinActionId::kSplitCycleRatio:
+          CycleSplitRatioForBrowser(browser_.get());
+          return;
+        case cp::BuiltinActionId::kSplitUnsplit:
+          UnsplitActiveTabForBrowser(browser_.get());
+          return;
         case cp::BuiltinActionId::kNone:
           return;
       }

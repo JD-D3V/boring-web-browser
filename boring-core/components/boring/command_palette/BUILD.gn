@@ -11,6 +11,8 @@ source_set("command_palette_core") {
     "command_palette_model.h",
     "tab_cleanup_planner.cc",
     "tab_cleanup_planner.h",
+    "tab_group_planner.cc",
+    "tab_group_planner.h",
   ]
 }
 

@@ -353,7 +353,7 @@ int main(int argc, char** argv) {
       "Ctrl+P",        "Ctrl+S",        "Ctrl+U",        "Ctrl+O",
       "Ctrl+G",        "Ctrl+B",        "Ctrl+E",        "Ctrl+0",
       "Ctrl+1",        "Ctrl+9",        "Ctrl+Minus",    "Ctrl+Equal",
-      "Ctrl+PageUp",   "Ctrl+PageDown", "Ctrl+F6",       "Ctrl+Shift+A",
+      "Ctrl+PageUp",   "Ctrl+PageDown", "Ctrl+F6",
       "Ctrl+Shift+B",  "Ctrl+Shift+C",  "Ctrl+Shift+D",  "Ctrl+Shift+G",
       "Ctrl+Shift+I",  "Ctrl+Shift+J",  "Ctrl+Shift+L",  "Ctrl+Shift+M",
       "Ctrl+Shift+O",  "Ctrl+Shift+R",  "Ctrl+Shift+Delete",
@@ -362,7 +362,7 @@ int main(int argc, char** argv) {
       "Alt+D",         "Alt+E",         "Alt+F",         "Alt+Left",
       "Alt+Right",     "Alt+Home",      "Alt+Shift+A",   "Alt+Shift+B",
       "Alt+Shift+C",   "Alt+Shift+N",   "Alt+Shift+P",   "Alt+Shift+T",
-      "Alt+Shift+W",   "Alt+Shift+X",   "Alt+Shift+Z",   "F3",
+      "Alt+Shift+W",   "Alt+Shift+Z",   "F3",
       "Shift+F3",      "F6",            "Shift+F6",      "F7",
       "F10",           "F11",           "F12",           "Escape",
   };
@@ -383,9 +383,9 @@ int main(int argc, char** argv) {
   Check(!std::filesystem::exists(store.file_path_utf8()),
         "rejected built-in chords must never write boring_shortcuts.json");
 
-  // 2. All 18 Boring action defaults + non-colliding custom chords MUST pass.
+  // 2. All 24 Boring action defaults + non-colliding custom chords MUST pass.
   const auto actions = GetRemappableShortcutActions();
-  Check(actions.size() == 18, "18 remappable actions");
+  Check(actions.size() == 24, "24 remappable actions");
   for (const auto& spec : actions) {
     if (spec.default_chord && spec.default_chord[0] != '\0') {
       const ShortcutChord c = MustParse(spec.default_chord);
@@ -394,10 +394,12 @@ int main(int argc, char** argv) {
     }
   }
   Check(ValidateShortcutMap(ShortcutOverrideMap{}).ok(),
-        "empty override map with all 18 defaults must pass");
+        "empty override map with all 24 defaults must pass");
 
   for (const char* allowed :
-       {"Ctrl+Shift+P", "Alt+Shift+R", "Alt+Shift+0", "Alt+Shift+1",
+       {"Ctrl+Shift+P", "Ctrl+Shift+A", "Alt+Shift+R", "Alt+Shift+G",
+        "Alt+Shift+X", "Alt+Shift+L", "Alt+Shift+E", "Alt+Shift+U",
+        "Alt+Shift+0", "Alt+Shift+1",
         "Alt+Shift+9", "Ctrl+Shift+K", "Ctrl+Shift+Y", "Ctrl+Shift+E",
         "Alt+Shift+S", "Alt+Shift+K", "F8", "F9", "Shift+F8", "Alt+F9",
         "Ctrl+F9", "Alt+K"}) {
