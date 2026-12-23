@@ -792,18 +792,29 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/v
    top_container_separator_->SetProperty(views::kElementIdentifierKey,
                                          kContentsSeparatorTopEdgeElementId);
  
-@@ -5852,6 +5855,14 @@ void BrowserView::LoadAccelerators() {
-     focus_manager->RegisterAccelerator(
+@@ -1125,6 +1128,10 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+ }
+ 
+ BrowserView::~BrowserView() {
++  // boring: unregister live shortcut reload observer before tearing down
++  // accelerator_table_ or child views.
++  boring::UnregisterBoringAcceleratorTarget(this);
++
+   // Remove the layout manager to avoid dangling. This needs to be earlier than
+   // other cleanups that destroy views referenced in the layout manager.
+   SetLayoutManager(nullptr);
+@@ -5853,6 +5860,15 @@ void BrowserView::LoadAccelerators() {
          escape_released, ui::AcceleratorManager::kNormalPriority, this);
    }
  #endif
 +
-+  // boring: apply validated Windows-safe user shortcut overrides.
++  // boring: apply validated Windows-safe user shortcut overrides off
++  // the UI thread with live reload and automatic teardown cleanup.
 +  if (!is_app_mode && browser_ && browser_->GetProfile()) {
 +    boring::ApplyBoringAcceleratorOverrides(
 +        browser_->GetProfile()->GetPath(),
 +        browser_->GetProfile()->IsOffTheRecord(), &accelerator_table_,
-+        focus_manager, this);
++        focus_manager, this, this);
 +  }
  }
  

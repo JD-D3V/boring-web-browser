@@ -1492,7 +1492,7 @@ size_t CommandPaletteModel::AddWorkspace(const WorkspaceInput& workspace) {
     sw.keywords = "workspace switch space " + clean_name;
     if (workspace.display_index < 9) {
       sw.shortcut_hint =
-          "Ctrl+Alt+" + std::to_string(workspace.display_index + 1);
+          "Alt+Shift+" + std::to_string(workspace.display_index + 1);
     }
     sw.last_used_ms = std::max<int64_t>(0, workspace.last_active_ms);
     if (AddItem(std::move(sw))) {

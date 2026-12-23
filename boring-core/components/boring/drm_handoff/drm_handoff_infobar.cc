@@ -16,6 +16,13 @@
 
 #include "base/logging.h"
 #include "base/strings/utf_string_conversions.h"
+#if BUILDFLAG(IS_WIN) && __has_include("base/task/thread_pool.h")
+#include "base/functional/bind.h"
+#include "base/location.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
+#endif
 #if __has_include("chrome/browser/browser_process.h")
 #include "chrome/browser/browser_process.h"  // nogncheck
 #endif
@@ -217,18 +224,32 @@ bool DrmHandoffInfoBarDelegate::Accept() {
   }
 
 #if BUILDFLAG(IS_WIN)
-  const std::wstring wide_uri = base::UTF8ToWide(launch.uri);
-  SHELLEXECUTEINFOW sei = {};
-  sei.cbSize = sizeof(sei);
-  sei.fMask = SEE_MASK_FLAG_NO_UI;
-  sei.lpVerb = L"open";
-  sei.lpFile = wide_uri.c_str();
-  sei.lpParameters = nullptr;
-  sei.lpDirectory = nullptr;
-  sei.nShow = SW_SHOWNORMAL;
-  if (!::ShellExecuteExW(&sei)) {
-    LOG(WARNING) << "boring-drm-handoff: failed to launch Edge URI handler";
+  auto launch_on_sta = +[](std::wstring wide_uri) {
+    SHELLEXECUTEINFOW sei = {};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"open";
+    sei.lpFile = wide_uri.c_str();
+    sei.lpParameters = nullptr;
+    sei.lpDirectory = nullptr;
+    sei.nShow = SW_SHOWNORMAL;
+    if (!::ShellExecuteExW(&sei)) {
+      LOG(WARNING) << "boring-drm-handoff: failed to launch Edge URI handler";
+    }
+  };
+  std::wstring wide_uri = base::UTF8ToWide(launch.uri);
+#if __has_include("base/task/thread_pool.h")
+  if (base::ThreadPoolInstance::Get()) {
+    base::ThreadPool::CreateCOMSTATaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE})
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(launch_on_sta, std::move(wide_uri)));
+  } else {
+    launch_on_sta(std::move(wide_uri));
   }
+#else
+  launch_on_sta(std::move(wide_uri));
+#endif
 #endif
 
   return true;

@@ -10,7 +10,9 @@
 
 #include "base/callback_list.h"
 #include "base/files/file_path.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/values.h"
 #include "content/public/browser/web_ui_message_handler.h"
 
@@ -124,6 +126,12 @@ base::DictValue SaveShortcutOverrideOnWorker(const base::FilePath& profile_path,
                                              std::string chord_text);
 base::DictValue ResetShortcutsOnWorker(const base::FilePath& profile_path,
                                        bool is_off_the_record);
+
+// Returns the process-wide per-profile MayBlock SequencedTaskRunner that
+// serializes all Boring Reader Prefs reads and writes for |profile_path|
+// (eliminating concurrent ThreadPool RMW races on rapid slider/dropdown edits).
+scoped_refptr<base::SequencedTaskRunner> GetReaderAppearanceTaskRunner(
+    const base::FilePath& profile_path);
 
 base::DictValue LoadReaderAppearanceOnWorker(const base::FilePath& profile_path,
                                              bool is_off_the_record);

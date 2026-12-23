@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -14,8 +15,11 @@
 #include "base/files/important_file_writer.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/no_destructor.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
@@ -238,6 +242,35 @@ std::string ExtractDohServerHost(std::string_view templates) {
     }
   }
   return std::string();
+}
+
+bool IsFingerprintAllowlistManaged(const PrefService* prefs) {
+  return prefs &&
+         (prefs->IsManagedPreference(prefs::kFingerprintNoise) ||
+          prefs->IsManagedPreference(prefs::kBoringFingerprintAllowlist));
+}
+
+std::string NormalizeReaderProfileKey(const base::FilePath& profile_path) {
+  std::string key = profile_path.AsUTF8Unsafe();
+  for (char& c : key) {
+    if (c == '\\') {
+      c = '/';
+    }
+  }
+  while (key.size() > 1 && key.back() == '/') {
+    key.pop_back();
+  }
+  return key.empty() ? std::string("__default__") : key;
+}
+
+struct ReaderRunnerRegistry {
+  std::mutex mutex;
+  std::map<std::string, scoped_refptr<base::SequencedTaskRunner>> runners;
+};
+
+ReaderRunnerRegistry& GetReaderRunnerRegistry() {
+  static base::NoDestructor<ReaderRunnerRegistry> registry;
+  return *registry;
 }
 
 base::DictValue BuildAllowlistMutationResponse(
@@ -478,10 +511,14 @@ base::DictValue BuildPrivacyControlsDict(content::BrowserContext* context,
           ? prefs->GetBoolean(prefs::kBoringDohCaptivePortalBanner)
           : true;
 
+  const bool fingerprint_managed = IsFingerprintAllowlistManaged(prefs);
+
   base::DictValue out;
   out.Set("webrtcPolicy", webrtc_policy);
   out.Set("webrtcManaged", webrtc_pref && webrtc_pref->IsManaged());
   out.Set("webrtcCanChange", webrtc_pref && webrtc_pref->IsUserModifiable());
+  out.Set("fingerprintManaged", fingerprint_managed);
+  out.Set("fingerprintCanChange", !fingerprint_managed);
   out.Set("fingerprintAllowlist",
           ReadNormalizedAllowlist(prefs, prefs::kBoringFingerprintAllowlist,
                                   /*allow_ip_literals=*/false));
@@ -882,6 +919,20 @@ base::DictValue ResetShortcutsOnWorker(const base::FilePath& profile_path,
   return reply;
 }
 
+scoped_refptr<base::SequencedTaskRunner> GetReaderAppearanceTaskRunner(
+    const base::FilePath& profile_path) {
+  const std::string key = NormalizeReaderProfileKey(profile_path);
+  ReaderRunnerRegistry& reg = GetReaderRunnerRegistry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  auto& runner = reg.runners[key];
+  if (!runner) {
+    runner = base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::BLOCK_SHUTDOWN});
+  }
+  return runner;
+}
+
 base::DictValue LoadReaderAppearanceOnWorker(const base::FilePath& profile_path,
                                              bool is_off_the_record) {
   const base::FilePath path =
@@ -1132,6 +1183,7 @@ void SiteRulesHandler::OnJavascriptAllowed() {
     privacy_registrar_ = std::make_unique<PrefChangeRegistrar>();
     privacy_registrar_->Init(prefs);
     for (const char* pref : {kWebRtcIpHandlingPolicyPref,
+                             prefs::kFingerprintNoise,
                              prefs::kBoringFingerprintAllowlist,
                              prefs::kBoringLnaAllowlist,
                              prefs::kBoringDohCaptivePortalBanner}) {
@@ -1568,10 +1620,22 @@ void SiteRulesHandler::HandleAddFingerprintAllowlist(
   AllowJavascript();
   content::BrowserContext* context =
       web_ui()->GetWebContents()->GetBrowserContext();
+  PrefService* prefs = GetPrefs();
+  if (IsFingerprintAllowlistManaged(prefs)) {
+    base::DictValue reply;
+    reply.Set("ok", false);
+    reply.Set("host", std::string());
+    reply.Set("error",
+              "Fingerprint protection is managed by your organization's "
+              "policy.");
+    reply.Set("state", BuildPrivacyControlsDict(context, prefs));
+    ResolveJavascriptCallback(args[0], reply);
+    return;
+  }
   ResolveJavascriptCallback(
       args[0],
       BuildAllowlistMutationResponse(
-          context, GetPrefs(), prefs::kBoringFingerprintAllowlist,
+          context, prefs, prefs::kBoringFingerprintAllowlist,
           args[1].GetString(), /*allow_ip_literals=*/false,
           "Enter a valid site name, such as example.com."));
 }
@@ -1584,8 +1648,11 @@ void SiteRulesHandler::HandleRemoveFingerprintAllowlist(
   }
   AllowJavascript();
   PrefService* prefs = GetPrefs();
-  RemovePrivacyAllowlistHost(prefs, prefs::kBoringFingerprintAllowlist,
-                             args[1].GetString(), /*allow_ip_literals=*/false);
+  if (!IsFingerprintAllowlistManaged(prefs)) {
+    RemovePrivacyAllowlistHost(prefs, prefs::kBoringFingerprintAllowlist,
+                               args[1].GetString(),
+                               /*allow_ip_literals=*/false);
+  }
   content::BrowserContext* context =
       web_ui()->GetWebContents()->GetBrowserContext();
   ResolveJavascriptCallback(args[0], BuildPrivacyControlsDict(context, prefs));
@@ -2023,11 +2090,12 @@ void SiteRulesHandler::HandleGetShortcuts(const base::ListValue& args) {
   const base::FilePath profile_path =
       context ? context->GetPath() : base::FilePath();
   const bool is_otr = !context || context->IsOffTheRecord();
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(&LoadShortcutsSummaryOnWorker, profile_path, is_otr),
-      base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
-                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+  GetBoringShortcutsTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&LoadShortcutsSummaryOnWorker, profile_path, is_otr),
+          base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                         weak_factory_.GetWeakPtr(), args[0].GetString()));
 }
 
 // [callback id, action_id, chord]
@@ -2042,12 +2110,24 @@ void SiteRulesHandler::HandleSaveShortcut(const base::ListValue& args) {
   const base::FilePath profile_path =
       context ? context->GetPath() : base::FilePath();
   const bool is_otr = !context || context->IsOffTheRecord();
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(&SaveShortcutOverrideOnWorker, profile_path, is_otr,
-                     args[1].GetString(), args[2].GetString()),
-      base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
-                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+  auto on_saved = +[](base::WeakPtr<SiteRulesHandler> self,
+                      std::string callback_id,
+                      base::FilePath path,
+                      base::DictValue result) {
+    if (result.FindBool("ok").value_or(false) && !path.empty()) {
+      ReloadBoringAcceleratorsForProfile(path);
+    }
+    if (self) {
+      self->OnDictCallbackResult(std::move(callback_id), std::move(result));
+    }
+  };
+  GetBoringShortcutsTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&SaveShortcutOverrideOnWorker, profile_path, is_otr,
+                         args[1].GetString(), args[2].GetString()),
+          base::BindOnce(on_saved, weak_factory_.GetWeakPtr(),
+                         args[0].GetString(), profile_path));
 }
 
 // [callback id]
@@ -2061,11 +2141,23 @@ void SiteRulesHandler::HandleResetShortcuts(const base::ListValue& args) {
   const base::FilePath profile_path =
       context ? context->GetPath() : base::FilePath();
   const bool is_otr = !context || context->IsOffTheRecord();
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(&ResetShortcutsOnWorker, profile_path, is_otr),
-      base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
-                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+  auto on_reset = +[](base::WeakPtr<SiteRulesHandler> self,
+                      std::string callback_id,
+                      base::FilePath path,
+                      base::DictValue result) {
+    if (result.FindBool("ok").value_or(false) && !path.empty()) {
+      ReloadBoringAcceleratorsForProfile(path);
+    }
+    if (self) {
+      self->OnDictCallbackResult(std::move(callback_id), std::move(result));
+    }
+  };
+  GetBoringShortcutsTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&ResetShortcutsOnWorker, profile_path, is_otr),
+          base::BindOnce(on_reset, weak_factory_.GetWeakPtr(),
+                         args[0].GetString(), profile_path));
 }
 
 // [callback id]
@@ -2079,11 +2171,12 @@ void SiteRulesHandler::HandleGetReaderAppearance(const base::ListValue& args) {
   const base::FilePath profile_path =
       context ? context->GetPath() : base::FilePath();
   const bool is_otr = !context || context->IsOffTheRecord();
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(&LoadReaderAppearanceOnWorker, profile_path, is_otr),
-      base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
-                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+  GetReaderAppearanceTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&LoadReaderAppearanceOnWorker, profile_path, is_otr),
+          base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                         weak_factory_.GetWeakPtr(), args[0].GetString()));
 }
 
 // [callback id, updates dict]
@@ -2097,12 +2190,14 @@ void SiteRulesHandler::HandleSaveReaderAppearance(const base::ListValue& args) {
   const base::FilePath profile_path =
       context ? context->GetPath() : base::FilePath();
   const bool is_otr = !context || context->IsOffTheRecord();
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(&SaveReaderAppearanceOnWorker, profile_path, is_otr,
-                     args[1].GetDict().Clone(), /*reset_to_defaults=*/false),
-      base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
-                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+  GetReaderAppearanceTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&SaveReaderAppearanceOnWorker, profile_path, is_otr,
+                         args[1].GetDict().Clone(),
+                         /*reset_to_defaults=*/false),
+          base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                         weak_factory_.GetWeakPtr(), args[0].GetString()));
 }
 
 // [callback id]
@@ -2117,12 +2212,13 @@ void SiteRulesHandler::HandleResetReaderAppearance(
   const base::FilePath profile_path =
       context ? context->GetPath() : base::FilePath();
   const bool is_otr = !context || context->IsOffTheRecord();
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(&SaveReaderAppearanceOnWorker, profile_path, is_otr,
-                     base::DictValue(), /*reset_to_defaults=*/true),
-      base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
-                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+  GetReaderAppearanceTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&SaveReaderAppearanceOnWorker, profile_path, is_otr,
+                         base::DictValue(), /*reset_to_defaults=*/true),
+          base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                         weak_factory_.GetWeakPtr(), args[0].GetString()));
 }
 
 void SiteRulesHandler::OnDictCallbackResult(std::string callback_id,

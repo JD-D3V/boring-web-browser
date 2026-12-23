@@ -408,7 +408,8 @@ bool IsReservedShortcutChord(const ShortcutChord& chord) {
     return false;
   }
 
-  // Always reserved regardless of modifiers.
+  // Always reserved regardless of modifiers (Stop/Close Find, Task Manager,
+  // Start menu, DevTools toggle).
   if (key == "ESCAPE" || key == "F12") {
     return true;
   }
@@ -418,25 +419,70 @@ bool IsReservedShortcutChord(const ShortcutChord& chord) {
     return true;
   }
 
-  // Ctrl-only critical browser and clipboard/editing chords.
+  // Bare function keys owned by Chromium 159 desktop accelerator_table.cc.
+  if (!chord.ctrl && !chord.alt && !chord.shift) {
+    if (key == "F3" || key == "F6" || key == "F7" || key == "F10" ||
+        key == "F11") {
+      return true;
+    }
+  }
+
+  // Shift+function keys owned by Chromium 159 desktop accelerator_table.cc.
+  if (!chord.ctrl && !chord.alt && chord.shift) {
+    if (key == "F3" || key == "F6") {
+      return true;
+    }
+  }
+
+  // Ctrl-only built-in Chromium 159 desktop and standard editing chords.
   if (chord.ctrl && !chord.alt && !chord.shift) {
-    if (key == "W" || key == "T" || key == "N" || key == "Q" || key == "L" ||
-        key == "C" || key == "V" || key == "X" || key == "Z" || key == "A" ||
-        key == "F" || key == "R" || key == "F4" || key == "TAB") {
+    if (key == "A" || key == "B" || key == "C" || key == "D" || key == "E" ||
+        key == "F" || key == "G" || key == "H" || key == "J" || key == "K" ||
+        key == "L" || key == "N" || key == "O" || key == "P" || key == "Q" ||
+        key == "R" || key == "S" || key == "T" || key == "U" || key == "V" ||
+        key == "W" || key == "X" || key == "Z" || key == "0" || key == "1" ||
+        key == "2" || key == "3" || key == "4" || key == "5" || key == "6" ||
+        key == "7" || key == "8" || key == "9" || key == "MINUS" ||
+        key == "EQUAL" || key == "F4" || key == "F6" || key == "TAB" ||
+        key == "PAGEUP" || key == "PAGEDOWN") {
       return true;
     }
   }
 
-  // Ctrl+Shift critical browser window/tab recovery chords.
+  // Ctrl+Shift built-in Chromium 159 desktop chords.
+  // Note: Ctrl+Shift+P is Boring's own remappable Command Palette default and
+  // stays intentionally allowed.
   if (chord.ctrl && !chord.alt && chord.shift) {
-    if (key == "T" || key == "N" || key == "W" || key == "TAB") {
+    if (key == "A" || key == "B" || key == "C" || key == "D" || key == "G" ||
+        key == "I" || key == "J" || key == "L" || key == "M" || key == "N" ||
+        key == "O" || key == "R" || key == "T" || key == "W" ||
+        key == "DELETE" || key == "TAB" || key == "PAGEUP" ||
+        key == "PAGEDOWN" || key == "MINUS" || key == "EQUAL") {
       return true;
     }
   }
 
-  // Windows OS / window-management Alt chords.
+  // Windows OS / window-management Alt chords (with or without Shift).
   if (chord.alt && !chord.ctrl) {
     if (key == "F4" || key == "TAB" || key == "SPACE") {
+      return true;
+    }
+  }
+
+  // Alt-only built-in Chromium 159 desktop navigation and menu chords.
+  if (!chord.ctrl && chord.alt && !chord.shift) {
+    if (key == "D" || key == "E" || key == "F" || key == "LEFT" ||
+        key == "RIGHT" || key == "HOME") {
+      return true;
+    }
+  }
+
+  // Alt+Shift built-in Chromium 159 desktop chords (excluding Boring's own
+  // remappable defaults Alt+Shift+R for Reader Mode and Alt+Shift+0..9 for
+  // Workspaces).
+  if (!chord.ctrl && chord.alt && chord.shift) {
+    if (key == "A" || key == "B" || key == "C" || key == "N" || key == "P" ||
+        key == "T" || key == "W" || key == "X" || key == "Z") {
       return true;
     }
   }

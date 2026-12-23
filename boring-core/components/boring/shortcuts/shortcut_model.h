@@ -130,9 +130,13 @@ std::optional<ShortcutChord> ParseShortcutChord(std::string_view text);
 // Returns an empty string if |chord.key| is empty.
 std::string FormatShortcutChord(const ShortcutChord& chord);
 
-// Returns true when |chord| matches a critical reserved OS or browser shortcut
-// (Ctrl+W/T/N/Q/L/C/V/X/Z/A/F/R, Ctrl+Shift+T/N/W, Alt+F4, F5, F12, Escape,
-// and Windows system window-switching chords).
+// Returns true when |chord| matches a reserved OS or built-in Chromium 159
+// desktop accelerator (aligned with chrome/browser/ui/accelerator_table.cc,
+// including Ctrl+W/T/N/Q/L/C/V/X/Z/A/B/D/E/F/G/H/J/K/O/P/R/S/U/0-9/-/+
+// and Ctrl+Shift+A/B/C/D/G/I/J/L/M/N/O/R/T/W/Delete/Tab/PageUp/PageDown/-/+
+// plus Alt+D/E/F/Left/Right/Home/F4/Tab/Space, Alt+Shift+A/B/C/N/P/T/W/X/Z,
+// F3/F5/F6/F7/F10/F11/F12, and Escape). All 18 Boring Browser remappable
+// action defaults (Ctrl+Shift+P, Alt+Shift+R, Alt+Shift+0..9) stay allowed.
 bool IsReservedShortcutChord(const ShortcutChord& chord);
 
 // Validates a single chord against all Windows safety rules:

@@ -17,6 +17,7 @@
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -50,6 +51,7 @@
 #include "components/boring/protection/password_health_bridge.h"
 #include "components/boring/protection/site_rules_handler.h"
 #include "components/boring/scam/scam_service.h"
+#include "components/boring/shortcuts/shortcut_registry.h"
 #include "components/boring/update/browser_updater.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_change_registrar.h"
@@ -3436,7 +3438,7 @@ function showShortcutSaveResult(reply) {
   if (reply.ok) {
     status.className = 'shortcut-status';
     status.textContent =
-        'Shortcut saved. New windows use the updated binding immediately.';
+        'Shortcut saved and applied immediately to open windows.';
     say('Keyboard shortcut saved.');
   } else {
     status.className = 'shortcut-status warn';
@@ -3710,7 +3712,8 @@ function buildAllowlistBox(box, cfg) {
   box.append(card);
 }
 
-function renderAllowlistEntries(prefix, entries, removeMessage, removeSayFn) {
+function renderAllowlistEntries(prefix, entries, removeMessage, removeSayFn,
+                                readOnly) {
   var list = el(prefix + '-list');
   var count = el(prefix + '-count');
   if (!list || !count) { return; }
@@ -3727,7 +3730,9 @@ function renderAllowlistEntries(prefix, entries, removeMessage, removeSayFn) {
     remove.textContent = 'Remove';
     remove.setAttribute('aria-label', 'Remove ' + host);
     remove.dataset.host = host;
+    remove.disabled = !!readOnly;
     remove.addEventListener('click', function() {
+      if (readOnly) { return; }
       chrome.send(removeMessage, [host]);
       say(removeSayFn(host));
     });
@@ -3770,10 +3775,26 @@ function showPrivacyControls(pc) {
         emptyMsg: 'Enter a valid site name, such as example.com.',
       });
     }
+    var fpManaged = !!pc.fingerprintManaged || pc.fingerprintCanChange === false;
+    var fpInput = el('fp-allowlist-input');
+    var fpAdd = el('fp-allowlist-add');
+    if (fpInput) { fpInput.disabled = fpManaged; }
+    if (fpAdd) { fpAdd.disabled = fpManaged; }
+    var fpStatus = el('fp-allowlist-status');
+    if (fpStatus) {
+      if (fpManaged) {
+        fpStatus.textContent =
+            'Fingerprint protection is managed by your organization.';
+      } else if (fpStatus.textContent ===
+                 'Fingerprint protection is managed by your organization.') {
+        fpStatus.textContent = '';
+      }
+    }
     renderAllowlistEntries(
         'fp-allowlist', pc.fingerprintAllowlist || [],
         'removeFingerprintAllowlist',
-        function(host) { return 'Fingerprint protection restored for ' + host + '.'; });
+        function(host) { return 'Fingerprint protection restored for ' + host + '.'; },
+        fpManaged);
   }
 
   var lnaBox = el('lna-allowlist-box');
@@ -3917,7 +3938,11 @@ function load(s) {
   showFolder(s.folder);
   showFolderSync(s.folderSync);
   el('hide-cookies').checked = s.hideCookies;
-  el('fingerprint').checked = s.fingerprint;
+  var fpToggle = el('fingerprint');
+  if (fpToggle) {
+    fpToggle.checked = s.fingerprint;
+    fpToggle.disabled = !!s.fingerprintManaged;
+  }
   el('strip-params').checked = s.stripParams;
   el('skip-redirects').checked = s.skipRedirects;
   showUpdates(s.update, s.updateAuto, s.version,
@@ -4635,6 +4660,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
       }
     }
     for (const char* pref : {kWebRtcIpHandlingPolicyPref,
+                             prefs::kFingerprintNoise,
                              prefs::kBoringFingerprintAllowlist,
                              prefs::kBoringLnaAllowlist,
                              prefs::kBoringDohCaptivePortalBanner}) {
@@ -4688,10 +4714,12 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     folder_subscription_ = {};
     sync_subscription_ = {};
     updater_subscription_ = {};
+    folder_picker_.reset();
     sync_folder_picker_.reset();
     registrar_.RemoveAll();
     extensions_observation_.Reset();
     permissions_observation_.Reset();
+    weak_factory_.InvalidateWeakPtrs();
   }
 
   void OnColorProviderChanged() override {
@@ -5742,6 +5770,8 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
             prefs && prefs->GetBoolean(prefs::kSkipRedirects));
     out.Set("fingerprint",
             prefs && prefs->GetBoolean(prefs::kFingerprintNoise));
+    out.Set("fingerprintManaged",
+            prefs && prefs->IsManagedPreference(prefs::kFingerprintNoise));
     out.Set("hideCookies",
             prefs && prefs->GetBoolean(prefs::kBoringBlockCookieBanners));
     out.Set("update", UpdateStateName(BrowserUpdater::GetState()));
@@ -5827,7 +5857,8 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
 
   void HandleSetFingerprint(const base::ListValue& args) {
     PrefService* prefs = GetPrefs();
-    if (prefs && !args.empty() && args[0].is_bool()) {
+    if (prefs && !args.empty() && args[0].is_bool() &&
+        !prefs->IsManagedPreference(prefs::kFingerprintNoise)) {
       prefs->SetBoolean(prefs::kFingerprintNoise, args[0].GetBool());
     }
     HandleGet(args);
@@ -6443,6 +6474,20 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleAddFingerprintAllowlist(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs &&
+        (prefs->IsManagedPreference(prefs::kFingerprintNoise) ||
+         prefs->IsManagedPreference(prefs::kBoringFingerprintAllowlist))) {
+      AllowJavascript();
+      web_ui()->CallJavascriptFunctionUnsafe(
+          "showFingerprintAllowlistStatus",
+          base::Value(
+              "Fingerprint protection is managed by your organization's "
+              "policy."),
+          base::Value(false));
+      SendPrivacyControls();
+      return;
+    }
     HandleAddPrivacyAllowlist(args, prefs::kBoringFingerprintAllowlist,
                               /*allow_ip_literals=*/false,
                               "showFingerprintAllowlistStatus",
@@ -6450,8 +6495,15 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   void HandleRemoveFingerprintAllowlist(const base::ListValue& args) {
+    PrefService* prefs = GetPrefs();
+    if (prefs &&
+        (prefs->IsManagedPreference(prefs::kFingerprintNoise) ||
+         prefs->IsManagedPreference(prefs::kBoringFingerprintAllowlist))) {
+      SendPrivacyControls();
+      return;
+    }
     if (args.size() == 1 && args[0].is_string()) {
-      RemovePrivacyAllowlistHost(GetPrefs(), prefs::kBoringFingerprintAllowlist,
+      RemovePrivacyAllowlistHost(prefs, prefs::kBoringFingerprintAllowlist,
                                  args[0].GetString(),
                                  /*allow_ip_literals=*/false);
     }
@@ -6668,11 +6720,12 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     const base::FilePath profile_path =
         context ? context->GetPath() : base::FilePath();
     const bool is_otr = !context || context->IsOffTheRecord();
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-        base::BindOnce(&LoadShortcutsSummaryOnWorker, profile_path, is_otr),
-        base::BindOnce(&ProtectionMessageHandler::OnShortcutsLoaded,
-                       weak_factory_.GetWeakPtr()));
+    GetBoringShortcutsTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&LoadShortcutsSummaryOnWorker, profile_path, is_otr),
+            base::BindOnce(&ProtectionMessageHandler::OnShortcutsLoaded,
+                           weak_factory_.GetWeakPtr()));
   }
 
   void OnShortcutsLoaded(base::DictValue summary) {
@@ -6697,12 +6750,22 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     const base::FilePath profile_path =
         context ? context->GetPath() : base::FilePath();
     const bool is_otr = !context || context->IsOffTheRecord();
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-        base::BindOnce(&SaveShortcutOverrideOnWorker, profile_path, is_otr,
-                       args[0].GetString(), args[1].GetString()),
-        base::BindOnce(&ProtectionMessageHandler::OnShortcutSaved,
-                       weak_factory_.GetWeakPtr()));
+    auto on_saved = +[](base::WeakPtr<ProtectionMessageHandler> self,
+                        base::FilePath path,
+                        base::DictValue reply) {
+      if (reply.FindBool("ok").value_or(false) && !path.empty()) {
+        ReloadBoringAcceleratorsForProfile(path);
+      }
+      if (self) {
+        self->OnShortcutSaved(std::move(reply));
+      }
+    };
+    GetBoringShortcutsTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&SaveShortcutOverrideOnWorker, profile_path, is_otr,
+                           args[0].GetString(), args[1].GetString()),
+            base::BindOnce(on_saved, weak_factory_.GetWeakPtr(), profile_path));
   }
 
   void HandleResetShortcuts(const base::ListValue& args) {
@@ -6712,11 +6775,21 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     const base::FilePath profile_path =
         context ? context->GetPath() : base::FilePath();
     const bool is_otr = !context || context->IsOffTheRecord();
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-        base::BindOnce(&ResetShortcutsOnWorker, profile_path, is_otr),
-        base::BindOnce(&ProtectionMessageHandler::OnShortcutSaved,
-                       weak_factory_.GetWeakPtr()));
+    auto on_reset = +[](base::WeakPtr<ProtectionMessageHandler> self,
+                        base::FilePath path,
+                        base::DictValue reply) {
+      if (reply.FindBool("ok").value_or(false) && !path.empty()) {
+        ReloadBoringAcceleratorsForProfile(path);
+      }
+      if (self) {
+        self->OnShortcutSaved(std::move(reply));
+      }
+    };
+    GetBoringShortcutsTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&ResetShortcutsOnWorker, profile_path, is_otr),
+            base::BindOnce(on_reset, weak_factory_.GetWeakPtr(), profile_path));
   }
 
   void OnShortcutSaved(base::DictValue reply) {
@@ -6731,11 +6804,12 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     const base::FilePath profile_path =
         context ? context->GetPath() : base::FilePath();
     const bool is_otr = !context || context->IsOffTheRecord();
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-        base::BindOnce(&LoadReaderAppearanceOnWorker, profile_path, is_otr),
-        base::BindOnce(&ProtectionMessageHandler::OnReaderAppearanceLoaded,
-                       weak_factory_.GetWeakPtr()));
+    GetReaderAppearanceTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&LoadReaderAppearanceOnWorker, profile_path, is_otr),
+            base::BindOnce(&ProtectionMessageHandler::OnReaderAppearanceLoaded,
+                           weak_factory_.GetWeakPtr()));
   }
 
   void OnReaderAppearanceLoaded(base::DictValue state) {
@@ -6760,12 +6834,14 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     const base::FilePath profile_path =
         context ? context->GetPath() : base::FilePath();
     const bool is_otr = !context || context->IsOffTheRecord();
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-        base::BindOnce(&SaveReaderAppearanceOnWorker, profile_path, is_otr,
-                       args[0].GetDict().Clone(), /*reset_to_defaults=*/false),
-        base::BindOnce(&ProtectionMessageHandler::OnReaderAppearanceSaved,
-                       weak_factory_.GetWeakPtr()));
+    GetReaderAppearanceTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&SaveReaderAppearanceOnWorker, profile_path, is_otr,
+                           args[0].GetDict().Clone(),
+                           /*reset_to_defaults=*/false),
+            base::BindOnce(&ProtectionMessageHandler::OnReaderAppearanceSaved,
+                           weak_factory_.GetWeakPtr()));
   }
 
   void HandleResetReaderAppearance(const base::ListValue& args) {
@@ -6775,12 +6851,13 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     const base::FilePath profile_path =
         context ? context->GetPath() : base::FilePath();
     const bool is_otr = !context || context->IsOffTheRecord();
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-        base::BindOnce(&SaveReaderAppearanceOnWorker, profile_path, is_otr,
-                       base::DictValue(), /*reset_to_defaults=*/true),
-        base::BindOnce(&ProtectionMessageHandler::OnReaderAppearanceSaved,
-                       weak_factory_.GetWeakPtr()));
+    GetReaderAppearanceTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&SaveReaderAppearanceOnWorker, profile_path, is_otr,
+                           base::DictValue(), /*reset_to_defaults=*/true),
+            base::BindOnce(&ProtectionMessageHandler::OnReaderAppearanceSaved,
+                           weak_factory_.GetWeakPtr()));
   }
 
   void OnReaderAppearanceSaved(base::DictValue reply) {

@@ -277,9 +277,13 @@ int main(int argc, char** argv) {
   // 5. Hard Windows safety rules: critical reserved OS/browser chords FORBIDDEN.
   for (const char* reserved : {
            "Ctrl+W", "Ctrl+T", "Ctrl+N", "Ctrl+Q", "Ctrl+L", "Ctrl+C", "Ctrl+V",
-           "Ctrl+X", "Ctrl+Z", "Ctrl+A", "Ctrl+F", "Ctrl+R", "Ctrl+Shift+T",
-           "Ctrl+Shift+N", "Ctrl+Shift+W", "Alt+F4", "F5", "Ctrl+F5",
-           "Shift+F5", "F12", "Shift+F12", "Escape", "Ctrl+Escape",
+           "Ctrl+X", "Ctrl+Z", "Ctrl+A", "Ctrl+B", "Ctrl+D", "Ctrl+E", "Ctrl+F",
+           "Ctrl+G", "Ctrl+H", "Ctrl+J", "Ctrl+K", "Ctrl+O", "Ctrl+P", "Ctrl+R",
+           "Ctrl+S", "Ctrl+U", "Ctrl+Shift+T", "Ctrl+Shift+N", "Ctrl+Shift+W",
+           "Ctrl+Shift+B", "Ctrl+Shift+O", "Ctrl+Shift+I", "Ctrl+Shift+J",
+           "Ctrl+Shift+M", "Ctrl+Shift+Delete", "Alt+D", "Alt+Left",
+           "Alt+Right", "Alt+Home", "Alt+F4", "F3", "F5", "Ctrl+F5", "Shift+F5",
+           "F6", "F11", "F12", "Shift+F12", "Escape", "Ctrl+Escape",
            "Alt+Escape", "Alt+Tab", "Alt+Space", "Ctrl+F4", "Ctrl+Tab",
            "Ctrl+Shift+Tab"}) {
     const auto res = ValidateShortcutBinding(MustParse(reserved));
@@ -288,7 +292,7 @@ int main(int argc, char** argv) {
   }
 
   // 6. Valid Windows-safe chords PASS.
-  for (const char* safe : {"Ctrl+Shift+K", "Alt+Shift+S", "Ctrl+Shift+M",
+  for (const char* safe : {"Ctrl+Shift+K", "Alt+Shift+S", "Ctrl+Shift+Y",
                            "F8", "F9", "Shift+F8", "Alt+F9", "Ctrl+F9",
                            "Ctrl+Shift+Left", "Alt+Shift+Right", "Alt+K"}) {
     const auto res = ValidateShortcutBinding(MustParse(safe));
@@ -724,8 +728,8 @@ int main(int argc, char** argv) {
     //   - remap command_palette from Ctrl+Shift+P -> Ctrl+Shift+K
     //   - bind previously unbound screenshot -> Alt+Shift+S
     //   - swap workspace_1 (Alt+Shift+1) <-> workspace_2 (Alt+Shift+2)
-    //   - bind media_hub -> Ctrl+Shift+O (will collide with Chromium Bookmark
-    //     Manager in accelerator_table and MUST be skipped safely!)
+    //   - bind media_hub -> Ctrl+Shift+E (will collide with synthetic occupied
+    //     entry in accelerator_table and MUST be skipped safely!)
     auto save_res = boring::SaveBoringShortcutOverrides(
         profile, /*is_off_the_record=*/false,
         {
@@ -733,7 +737,7 @@ int main(int argc, char** argv) {
             {"screenshot", "Alt+Shift+S"},
             {"workspace_1", "Alt+Shift+2"},
             {"workspace_2", "Alt+Shift+1"},
-            {"media_hub", "Ctrl+Shift+O"},
+            {"media_hub", "Ctrl+Shift+E"},
         });
     Check(save_res.ok(), "SaveBoringShortcutOverrides succeeds");
 
@@ -748,7 +752,7 @@ int main(int argc, char** argv) {
                                       ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN);
     const ui::Accelerator kDefaultWs2(ui::VKEY_2,
                                       ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN);
-    const ui::Accelerator kBookmarkMgr(ui::VKEY_O,
+    const ui::Accelerator kBookmarkMgr(ui::VKEY_E,
                                        ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN);
     constexpr int kCmdBookmarkManager = 40011;
 
@@ -765,7 +769,7 @@ int main(int argc, char** argv) {
     const size_t applied = boring::ApplyBoringAcceleratorOverrides(
         profile, /*is_off_the_record=*/false, &table, &fm, &target);
     // 4 applied: command_palette, screenshot, workspace_1, workspace_2.
-    // media_hub skipped because Ctrl+Shift+O belongs to kCmdBookmarkManager.
+    // media_hub skipped because Ctrl+Shift+E belongs to kCmdBookmarkManager.
     Check(applied == 4, "expected 4 overrides applied and 1 conflict skipped");
 
     const ui::Accelerator kCustomPalette(
@@ -802,7 +806,7 @@ int main(int argc, char** argv) {
   }
 
   // 3. Chained conflict: workspace_1 -> Alt+Shift+2 while workspace_2 tries to
-  //    take occupied Ctrl+Shift+O. Both must be skipped safely!
+  //    take occupied Ctrl+Shift+E. Both must be skipped safely!
   {
     std::map<ui::Accelerator, int> table;
     views::FocusManager fm;
@@ -811,7 +815,7 @@ int main(int argc, char** argv) {
                                       ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN);
     const ui::Accelerator kDefaultWs2(ui::VKEY_2,
                                       ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN);
-    const ui::Accelerator kOccupied(ui::VKEY_O,
+    const ui::Accelerator kOccupied(ui::VKEY_E,
                                     ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN);
     table[kDefaultWs1] = boring::shortcuts::kCmdBoringWorkspace1;
     table[kDefaultWs2] = boring::shortcuts::kCmdBoringWorkspace2;
@@ -827,7 +831,7 @@ int main(int argc, char** argv) {
     chain["workspace_1"] =
         *boring::shortcuts::ParseShortcutChord("Alt+Shift+2");
     chain["workspace_2"] =
-        *boring::shortcuts::ParseShortcutChord("Ctrl+Shift+O");
+        *boring::shortcuts::ParseShortcutChord("Ctrl+Shift+E");
     const size_t applied = boring::ApplyBoringAcceleratorOverridesFromMap(
         chain, &table, &fm, &target);
     Check(applied == 0, "chained conflict prunes both safely");

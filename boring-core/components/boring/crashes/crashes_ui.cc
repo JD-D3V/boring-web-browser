@@ -26,6 +26,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/system/sys_info.h"
+#include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -258,7 +259,7 @@ constexpr char kScript[] = R"SCRIPT(
                 session.lastCleanShutdownUtc || t('crashes.unknown', 'unknown'));
   }
 
-  function renderDumps(dumps) {
+  function renderDumps(dumps, isOffTheRecord) {
     var list = el('dump-list');
     var empty = el('dump-empty');
     list.textContent = '';
@@ -295,17 +296,18 @@ constexpr char kScript[] = R"SCRIPT(
       info.appendChild(title);
       info.appendChild(detail);
 
-      var delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'danger-btn';
-      delBtn.textContent = t('crashes.delete_dump', 'Delete local dump');
-      delBtn.addEventListener('click', function() {
-        setStatus(t('crashes.status_deleting', 'Deleting local dump...'));
-        chrome.send('deleteCrashDump', [item.id]);
-      });
-
       li.appendChild(info);
-      li.appendChild(delBtn);
+      if (!isOffTheRecord) {
+        var delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'danger-btn';
+        delBtn.textContent = t('crashes.delete_dump', 'Delete local dump');
+        delBtn.addEventListener('click', function() {
+          setStatus(t('crashes.status_deleting', 'Deleting local dump...'));
+          chrome.send('deleteCrashDump', [item.id]);
+        });
+        li.appendChild(delBtn);
+      }
       list.appendChild(li);
     });
   }
@@ -364,7 +366,7 @@ constexpr char kScript[] = R"SCRIPT(
   window.loadCrashes = function(state) {
     if (!state) return;
     renderSession(state.sessionHistory);
-    renderDumps(state.dumps);
+    renderDumps(state.dumps, !!state.isOffTheRecord);
     latestReport = state.bugReport || '';
     el('report-preview').textContent = latestReport;
     if (state.statusMessage) {
@@ -459,6 +461,7 @@ struct LoadedCrashesSnapshot {
   crashes::SessionCrashHistory session_history;
   std::string bug_report;
   std::string status_message;
+  bool is_off_the_record = false;
 };
 
 LoadedCrashesSnapshot LoadCrashesOnWorker(
@@ -469,6 +472,7 @@ LoadedCrashesSnapshot LoadCrashesOnWorker(
     std::string status_message) {
   LoadedCrashesSnapshot out;
   out.status_message = std::move(status_message);
+  out.is_off_the_record = is_off_the_record;
 
   if (!crashpad_dir.empty()) {
     const std::filesystem::path fs_crashpad(crashpad_dir.value());
@@ -604,16 +608,34 @@ class CrashesMessageHandler : public content::WebUIMessageHandler,
     content::BrowserContext* context =
         web_ui()->GetWebContents()->GetBrowserContext();
     const base::FilePath crashpad_dir = ResolveCrashpadDirectory(context);
+#if BUILDFLAG(IS_WIN)
+    base::ThreadPool::CreateCOMSTATaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE})
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&OpenCrashpadFolderOnWorker, crashpad_dir,
+                           CurrentCrashLocale()),
+            base::BindOnce(&CrashesMessageHandler::OnActionStatus,
+                           weak_factory_.GetWeakPtr()));
+#else
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
         base::BindOnce(&OpenCrashpadFolderOnWorker, crashpad_dir,
                        CurrentCrashLocale()),
         base::BindOnce(&CrashesMessageHandler::OnActionStatus,
                        weak_factory_.GetWeakPtr()));
+#endif
   }
 
   void HandleDeleteCrashDump(const base::ListValue& args) {
     AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    if (!context || context->IsOffTheRecord()) {
+      OnActionStatus(
+          "Deleting local crash dumps is disabled in private windows.");
+      return;
+    }
     const i18n::Locale locale = CurrentCrashLocale();
     if (args.empty() || !args[0].is_string()) {
       OnActionStatus(std::string(
@@ -627,8 +649,6 @@ class CrashesMessageHandler : public content::WebUIMessageHandler,
       return;
     }
 
-    content::BrowserContext* context =
-        web_ui()->GetWebContents()->GetBrowserContext();
     const base::FilePath crashpad_dir = ResolveCrashpadDirectory(context);
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
@@ -700,6 +720,7 @@ class CrashesMessageHandler : public content::WebUIMessageHandler,
     session_dict.Set("recentUncleanTimestampsUtc", std::move(unclean_list));
 
     base::DictValue out;
+    out.Set("isOffTheRecord", snapshot.is_off_the_record);
     out.Set("dumps", std::move(dumps_list));
     out.Set("sessionHistory", std::move(session_dict));
     out.Set("bugReport", std::move(snapshot.bug_report));
