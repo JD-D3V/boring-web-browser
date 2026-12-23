@@ -55,6 +55,7 @@ CPP_BENCH_IDS: tuple[str, ...] = (
 
 RUST_BENCH_IDS: tuple[str, ...] = (
     "boring_adblock_check_request",
+    "boring_adblock_check_request_multi_2",
     "boring_adblock_url_cosmetic_resources",
     "boring_adblock_deserialize",
     "boring_scamlist_contains",

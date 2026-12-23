@@ -3,6 +3,7 @@
 #ifndef COMPONENTS_BORING_LISTS_SCRIPTLET_UPDATER_H_
 #define COMPONENTS_BORING_LISTS_SCRIPTLET_UPDATER_H_
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -85,6 +86,11 @@ class ScriptletUpdater {
   void MaybeCheck(const PrefService* prefs,
                   scoped_refptr<network::SharedURLLoaderFactory> factory);
 
+  // Updates the pref/GPO disabled state safely without holding a raw
+  // PrefService* across async startup delays, cancelling any pending delayed
+  // check immediately when disabled.
+  void NotifyPrefChanged(const PrefService* prefs);
+
   // Registers a thread-safe callback invoked whenever a new verified scriptlet
   // bundle is atomically installed on disk (used by AdblockService to hot-swap
   // active engines immediately).
@@ -134,6 +140,8 @@ class ScriptletUpdater {
   static bool ValidateAndSave(Offer offer, std::string body);
   static void RecordOutcome(const Local& local, std::string outcome);
 
+  void RegisterAtExitCleanupOnce();
+  void ResetForShutdown();
   void StartScheduledCheck(
       scoped_refptr<network::SharedURLLoaderFactory> factory);
   void StartCheck(scoped_refptr<network::SharedURLLoaderFactory> factory);
@@ -156,8 +164,13 @@ class ScriptletUpdater {
   bool running_ = false;
   bool check_scheduled_ = false;
   bool startup_deferred_ = false;
+  bool at_exit_registered_ = false;
   bool asked_ = false;
   bool saved_ok_ = false;
+  // Mirrors the latest observed `boring.lists.scriptlet_hot_updates` pref/GPO
+  // value so StartScheduledCheck honors a disable toggled during the 20s
+  // startup delay without storing a raw PrefService*.
+  std::atomic<bool> disabled_by_pref_{false};
   base::TimeTicks last_disk_check_;
   std::string outcome_;
 

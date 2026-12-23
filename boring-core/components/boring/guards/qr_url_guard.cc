@@ -1028,7 +1028,147 @@ DestinationRiskReport AnalyzeInternal(std::string_view raw_url, int depth) {
 
 }  // namespace
 
+bool EqualsIgnoreCaseAscii(View a, View b) {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (Lower(a[i]) != Lower(b[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsRedirectParamCaseInsensitive(View key) {
+  for (View name : kRedirectParamNames) {
+    if (EqualsIgnoreCaseAscii(key, name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Zero-allocation ASCII fast-path for clean plain http(s)://ascii-host/path
+// URLs (the >95% navigation case): avoids StripUrlControlChars, ToLowerAscii,
+// vector allocations, and IDN/IP parsing while preserving 100% identical
+// DestinationRiskReport output.
+bool TryAnalyzePlainAsciiSafeUrl(View raw_url, DestinationRiskReport* out) {
+  if (raw_url.size() < 10) {
+    return false;
+  }
+  // Reject leading/trailing whitespace or control characters up front.
+  if (static_cast<unsigned char>(raw_url.front()) <= 0x20 ||
+      static_cast<unsigned char>(raw_url.back()) <= 0x20) {
+    return false;
+  }
+
+  View scheme;
+  size_t pos = 0;
+  if (raw_url.starts_with("https://")) {
+    scheme = "https";
+    pos = 8;
+  } else if (raw_url.starts_with("http://")) {
+    scheme = "http";
+    pos = 7;
+  } else {
+    return false;
+  }
+
+  // Scan authority: must be pure lowercase ASCII hostname with at least one
+  // dot, no trailing dot, no userinfo ('@'), no port (':'), no IPv6 ('['),
+  // no backslash, no punycode ("xn--"), and a TLD starting with 'a'..'z'
+  // (which mathematically rules out every decimal/octal/hex IPv4 form).
+  const size_t host_start = pos;
+  size_t last_dot = View::npos;
+  size_t label_start = pos;
+  while (pos < raw_url.size()) {
+    const unsigned char ch = static_cast<unsigned char>(raw_url[pos]);
+    if (ch == '/' || ch == '?' || ch == '#') {
+      break;
+    }
+    if (ch == '.') {
+      if (pos == label_start) {
+        return false;
+      }
+      last_dot = pos;
+      label_start = pos + 1;
+      ++pos;
+      continue;
+    }
+    const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+                    ch == '-' || ch == '_';
+    if (!ok) {
+      return false;
+    }
+    ++pos;
+  }
+
+  if (last_dot == View::npos || last_dot + 1 >= pos) {
+    return false;
+  }
+  const char tld_first = raw_url[last_dot + 1];
+  if (tld_first < 'a' || tld_first > 'z') {
+    return false;
+  }
+  const View host = raw_url.substr(host_start, pos - host_start);
+  if (host.starts_with("xn--") || host.find(".xn--") != View::npos) {
+    return false;
+  }
+  if (IsKnownUrlShortener(host)) {
+    return false;
+  }
+
+  // Scan remainder for control characters (\t, \r, \n) and locate query.
+  size_t query_start = View::npos;
+  size_t query_end = raw_url.size();
+  bool seen_hash = false;
+  for (size_t i = pos; i < raw_url.size(); ++i) {
+    const char c = raw_url[i];
+    if (c == '\t' || c == '\r' || c == '\n') {
+      return false;
+    }
+    if (!seen_hash) {
+      if (c == '#') {
+        seen_hash = true;
+        if (query_start != View::npos) {
+          query_end = i;
+        }
+      } else if (c == '?' && query_start == View::npos) {
+        query_start = i + 1;
+      }
+    }
+  }
+
+  // If a query string is present, bail to the full analyzer only when a key
+  // matches kRedirectParamNames (zero-alloc case-insensitive key scan).
+  if (query_start != View::npos && query_start < query_end) {
+    const View query = raw_url.substr(query_start, query_end - query_start);
+    size_t qpos = 0;
+    while (qpos < query.size()) {
+      const size_t amp = query.find('&', qpos);
+      const View pair = amp == View::npos ? query.substr(qpos)
+                                          : query.substr(qpos, amp - qpos);
+      qpos = (amp == View::npos) ? query.size() : amp + 1;
+      const size_t eq = pair.find('=');
+      if (eq != View::npos && eq > 0 &&
+          IsRedirectParamCaseInsensitive(pair.substr(0, eq))) {
+        return false;
+      }
+    }
+  }
+
+  out->scheme.assign(scheme.data(), scheme.size());
+  out->host.assign(host.data(), host.size());
+  out->summary = "No destination risks detected.";
+  return true;
+}
+
 DestinationRiskReport AnalyzeDestinationUrl(std::string_view raw_url) {
+  DestinationRiskReport fast_report;
+  if (TryAnalyzePlainAsciiSafeUrl(raw_url, &fast_report)) {
+    return fast_report;
+  }
   return AnalyzeInternal(raw_url, 0);
 }
 

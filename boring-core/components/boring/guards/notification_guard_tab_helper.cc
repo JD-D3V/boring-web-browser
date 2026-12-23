@@ -21,7 +21,9 @@
 #endif
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
+#if !__has_include("base/timer/timer.h")
 #include "base/task/single_thread_task_runner.h"
+#endif
 #include "base/time/time.h"
 #include "base/values.h"
 #include "components/boring/core/boring_prefs.h"
@@ -31,7 +33,7 @@
 #include "components/boring/scam/takeover/takeover_policy.h"
 #include "components/boring/scam/takeover/takeover_tab_helper.h"
 #if __has_include("components/url_formatter/url_formatter.h")
-#include "components/url_formatter/url_formatter.h"  // nogncheck
+#include "components/url_formatter/url_formatter.h"
 #endif
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_handle.h"
@@ -66,18 +68,51 @@ constexpr int32_t kBoringWorldId = content::ISOLATED_WORLD_ID_CONTENT_END + 3;
 // to 3s to coalesce timer wakeups with PhoneScamTabHelper.
 constexpr base::TimeDelta kTrapSecondLook = base::Seconds(3);
 
-const std::u16string& GetTrapDetectScript() {
+// Caches the notification trap extractor on globalThis.__boringScamBundle so
+// the t+3s second look invokes the already-compiled function instead of
+// recompiling kNotificationTrapDetectScript in V8.
+const std::u16string& GetTrapDetectBootstrapScript() {
 #if __has_include("base/no_destructor.h")
   static const base::NoDestructor<std::u16string> kScript(
-      base::UTF8ToUTF16(base::StrCat(
-          {"(function() {\nvar detector =\n", kNotificationTrapDetectScript,
-           "\nreturn detector.extractTrapText(document, window);\n})()"})));
+      base::UTF8ToUTF16(base::StrCat({
+          "(function() {\n"
+          "var b = globalThis.__boringScamBundle || "
+          "(globalThis.__boringScamBundle = {});\n"
+          "if (!b.trap) { b.trap =\n",
+          kNotificationTrapDetectScript,
+          "\n; }\n"
+          "return b.trap.extractTrapText(document, window);\n})()",
+      })));
   return *kScript;
 #else
   static const std::u16string* const kScript = new std::u16string(
-      base::UTF8ToUTF16(base::StrCat(
-          {"(function() {\nvar detector =\n", kNotificationTrapDetectScript,
-           "\nreturn detector.extractTrapText(document, window);\n})()"})));
+      base::UTF8ToUTF16(base::StrCat({
+          "(function() {\n"
+          "var b = globalThis.__boringScamBundle || "
+          "(globalThis.__boringScamBundle = {});\n"
+          "if (!b.trap) { b.trap =\n",
+          kNotificationTrapDetectScript,
+          "\n; }\n"
+          "return b.trap.extractTrapText(document, window);\n})()",
+      })));
+  return *kScript;
+#endif
+}
+
+const std::u16string& GetTrapDetectInvokeScript() {
+#if __has_include("base/no_destructor.h")
+  static const base::NoDestructor<std::u16string> kScript(
+      u"(function() {\n"
+      u"var b = globalThis.__boringScamBundle;\n"
+      u"return (b && b.trap) ? b.trap.extractTrapText(document, window) : "
+      u"null;\n})()");
+  return *kScript;
+#else
+  static const std::u16string* const kScript = new std::u16string(
+      u"(function() {\n"
+      u"var b = globalThis.__boringScamBundle;\n"
+      u"return (b && b.trap) ? b.trap.extractTrapText(document, window) : "
+      u"null;\n})()");
   return *kScript;
 #endif
 }
@@ -610,6 +645,9 @@ bool NotificationGuardTabHelper::ShouldScanPageForNotificationTrap(
 }
 
 void NotificationGuardTabHelper::DocumentOnLoadCompletedInPrimaryMainFrame() {
+#if __has_include("base/timer/timer.h")
+  second_look_timer_.Stop();
+#endif
   content::WebContents* contents = web_contents();
   if (!contents) {
     return;
@@ -622,12 +660,21 @@ void NotificationGuardTabHelper::DocumentOnLoadCompletedInPrimaryMainFrame() {
   if (warned_for_document_ || detected_trap_.is_trap || IsTabHidden(contents)) {
     return;
   }
+#if __has_include("base/timer/timer.h")
+  second_look_timer_.Start(
+      FROM_HERE, kTrapSecondLook,
+      base::BindOnce(&NotificationGuardTabHelper::ScanPageForNotificationTrap,
+                     weak_factory_.GetWeakPtr(), document_,
+                     /*is_second_look=*/true));
+#else
+  // Standalone mock stub fallback when base/timer/timer.h is absent.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE,
       base::BindOnce(&NotificationGuardTabHelper::ScanPageForNotificationTrap,
                      weak_factory_.GetWeakPtr(), document_,
                      /*is_second_look=*/true),
       kTrapSecondLook);
+#endif
 }
 
 void NotificationGuardTabHelper::ScanPageForNotificationTrap(
@@ -648,8 +695,14 @@ void NotificationGuardTabHelper::ScanPageForNotificationTrap(
       !ShouldScanPageForNotificationTrap(contents, url)) {
     return;
   }
+  const bool use_cached_invoke =
+      is_second_look && trap_bundle_installed_for_document_;
+  const std::u16string& script = use_cached_invoke
+                                     ? GetTrapDetectInvokeScript()
+                                     : GetTrapDetectBootstrapScript();
+  trap_bundle_installed_for_document_ = true;
   frame->ExecuteJavaScriptInIsolatedWorld(
-      GetTrapDetectScript(),
+      script,
       base::BindOnce(&NotificationGuardTabHelper::OnTrapScriptResult,
                      weak_factory_.GetWeakPtr(), document),
       kBoringWorldId);
@@ -754,10 +807,16 @@ void NotificationGuardTabHelper::ShowGuardNoticeIfNeeded(
       contents, std::move(text), GuardInfoBarDelegate::Answered());
   if (active_infobar_) {
     warned_for_document_ = true;
+#if __has_include("base/timer/timer.h")
+    second_look_timer_.Stop();
+#endif
   }
 }
 
 void NotificationGuardTabHelper::ResetForNewDocument() {
+#if __has_include("base/timer/timer.h")
+  second_look_timer_.Stop();
+#endif
   observed_page_text_.clear();
   observed_page_text_.shrink_to_fit();
   detected_trap_ = NotificationTrapResult();
@@ -768,6 +827,7 @@ void NotificationGuardTabHelper::ResetForNewDocument() {
   detected_punycode_spoof_ = false;
   tab_marked_suspicious_ = false;
   warned_for_document_ = false;
+  trap_bundle_installed_for_document_ = false;
   if (active_infobar_) {
     active_infobar_->Close();
     active_infobar_.reset();

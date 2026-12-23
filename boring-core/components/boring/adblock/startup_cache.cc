@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <span>
 #include <string>
@@ -71,6 +73,57 @@ std::string ToLowerAscii(std::string_view text) {
     }
   }
   return out;
+}
+
+// 4-lane 64-bit word FNV-1a checksum used by scam cache format v2 for fast
+// warm-startup payload verification with full bit-flip sensitivity and
+// endian-normalized little-endian word reads.
+uint64_t ComputeFnv1a64Word4Lane(std::span<const uint8_t> data) {
+  uint64_t h0 = kFnvOffsetBasis;
+  uint64_t h1 = kFnvOffsetBasis ^ 0x9E3779B97F4A7C15ULL;
+  uint64_t h2 = kFnvOffsetBasis ^ 0xBF58476D1CE4E5B9ULL;
+  uint64_t h3 = kFnvOffsetBasis ^ 0x94D049BB133111EBULL;
+  const size_t size = data.size();
+  size_t i = 0;
+  for (; i + 32 <= size; i += 32) {
+    uint64_t w0 = 0;
+    uint64_t w1 = 0;
+    uint64_t w2 = 0;
+    uint64_t w3 = 0;
+    if constexpr (std::endian::native == std::endian::little) {
+      std::memcpy(&w0, data.subspan(i, 8).data(), sizeof(w0));
+      std::memcpy(&w1, data.subspan(i + 8, 8).data(), sizeof(w1));
+      std::memcpy(&w2, data.subspan(i + 16, 8).data(), sizeof(w2));
+      std::memcpy(&w3, data.subspan(i + 24, 8).data(), sizeof(w3));
+    } else {
+      w0 = ReadU64LE(data.subspan(i, 8));
+      w1 = ReadU64LE(data.subspan(i + 8, 8));
+      w2 = ReadU64LE(data.subspan(i + 16, 8));
+      w3 = ReadU64LE(data.subspan(i + 24, 8));
+    }
+    h0 = (h0 ^ w0) * kFnvPrime;
+    h1 = (h1 ^ w1) * kFnvPrime;
+    h2 = (h2 ^ w2) * kFnvPrime;
+    h3 = (h3 ^ w3) * kFnvPrime;
+  }
+  uint64_t hash = h0;
+  hash = (hash ^ h1) * kFnvPrime;
+  hash = (hash ^ h2) * kFnvPrime;
+  hash = (hash ^ h3) * kFnvPrime;
+  for (; i < size; ++i) {
+    hash ^= static_cast<uint64_t>(data[i]);
+    hash *= kFnvPrime;
+  }
+  hash = (hash ^ static_cast<uint64_t>(size)) * kFnvPrime;
+  return hash;
+}
+
+uint64_t ComputeScamPayloadChecksum(uint32_t format,
+                                    std::span<const uint8_t> payload) {
+  if (format == kScamCacheFormatVersionV1) {
+    return ComputeFnv1a64(payload);
+  }
+  return ComputeFnv1a64Word4Lane(payload);
 }
 
 }  // namespace
@@ -162,8 +215,32 @@ ParsedEngineCache ParseEngineCacheHeaders(std::string_view data) {
 
 uint64_t ComputeFnv1a64(std::span<const uint8_t> data) {
   uint64_t hash = kFnvOffsetBasis;
-  for (uint8_t byte : data) {
-    hash ^= static_cast<uint64_t>(byte);
+  const size_t size = data.size();
+  size_t i = 0;
+  if constexpr (std::endian::native == std::endian::little) {
+    for (; i + 8 <= size; i += 8) {
+      uint64_t w = 0;
+      std::memcpy(&w, data.subspan(i, 8).data(), sizeof(w));
+      hash ^= (w & 0xFFu);
+      hash *= kFnvPrime;
+      hash ^= ((w >> 8) & 0xFFu);
+      hash *= kFnvPrime;
+      hash ^= ((w >> 16) & 0xFFu);
+      hash *= kFnvPrime;
+      hash ^= ((w >> 24) & 0xFFu);
+      hash *= kFnvPrime;
+      hash ^= ((w >> 32) & 0xFFu);
+      hash *= kFnvPrime;
+      hash ^= ((w >> 40) & 0xFFu);
+      hash *= kFnvPrime;
+      hash ^= ((w >> 48) & 0xFFu);
+      hash *= kFnvPrime;
+      hash ^= (w >> 56);
+      hash *= kFnvPrime;
+    }
+  }
+  for (; i < size; ++i) {
+    hash ^= static_cast<uint64_t>(data[i]);
     hash *= kFnvPrime;
   }
   return hash;
@@ -328,12 +405,26 @@ std::vector<uint8_t> SerializeScamHostIndex(
   const size_t checksum_pos = out.size();
   AppendU64LE(out, 0);
 
-  for (uint32_t offset : index.offsets) {
-    AppendU32LE(out, offset);
+  if constexpr (std::endian::native == std::endian::little) {
+    const size_t offsets_pos = out.size();
+    out.resize(offsets_pos + offsets_bytes + blob_bytes);
+    std::memcpy(std::span<uint8_t>(out).subspan(offsets_pos, offsets_bytes).data(),
+                index.offsets.data(), offsets_bytes);
+    if (blob_bytes > 0) {
+      std::memcpy(std::span<uint8_t>(out)
+                      .subspan(offsets_pos + offsets_bytes, blob_bytes)
+                      .data(),
+                  index.blob.data(), blob_bytes);
+    }
+  } else {
+    for (uint32_t offset : index.offsets) {
+      AppendU32LE(out, offset);
+    }
+    out.insert(out.end(), index.blob.begin(), index.blob.end());
   }
-  out.insert(out.end(), index.blob.begin(), index.blob.end());
 
-  const uint64_t checksum = ComputeFnv1a64(
+  const uint64_t checksum = ComputeScamPayloadChecksum(
+      kScamCacheFormatVersion,
       std::span<const uint8_t>(out).subspan(kScamCacheHeaderBytes));
   for (size_t i = 0; i < 8; ++i) {
     out[checksum_pos + i] = static_cast<uint8_t>((checksum >> (i * 8)) & 0xFFu);
@@ -350,7 +441,8 @@ bool ParseScamCacheHeader(std::span<const uint8_t> data, ScamCacheHeader* out) {
   }
   ScamCacheHeader header;
   header.format = ReadU32LE(data.subspan(4, 4));
-  if (header.format != kScamCacheFormatVersion) {
+  if (header.format != kScamCacheFormatVersion &&
+      header.format != kScamCacheFormatVersionV1) {
     return false;
   }
   header.stat_fingerprint = ReadU64LE(data.subspan(8, 8));
@@ -384,38 +476,70 @@ bool DeserializeScamHostIndex(std::span<const uint8_t> data,
     return false;
   }
   const std::span<const uint8_t> payload = data.subspan(kScamCacheHeaderBytes);
-  if (ComputeFnv1a64(payload) != header.payload_checksum) {
+  if (ComputeScamPayloadChecksum(header.format, payload) !=
+      header.payload_checksum) {
     return false;
   }
 
   ScamHostIndex parsed;
   const size_t num_offsets = static_cast<size_t>(header.host_count) + 1;
   parsed.offsets.resize(num_offsets);
-  for (size_t i = 0; i < num_offsets; ++i) {
-    parsed.offsets[i] = ReadU32LE(payload.subspan(i * 4, 4));
-    if (i == 0 && parsed.offsets[0] != 0) {
-      return false;
-    }
-    if (i > 0 && parsed.offsets[i] < parsed.offsets[i - 1]) {
-      return false;
+  if constexpr (std::endian::native == std::endian::little) {
+    std::memcpy(parsed.offsets.data(), payload.data(),
+                static_cast<size_t>(offsets_bytes));
+  } else {
+    for (size_t i = 0; i < num_offsets; ++i) {
+      parsed.offsets[i] = ReadU32LE(payload.subspan(i * 4, 4));
     }
   }
-  if (parsed.offsets.back() != header.blob_bytes) {
+  if (parsed.offsets[0] != 0 ||
+      parsed.offsets[header.host_count] != header.blob_bytes) {
     return false;
   }
 
+  // Bulk memcpy the host string blob (avoids zero-fill + byte-by-byte transform).
   const std::span<const uint8_t> blob_span =
       payload.subspan(static_cast<size_t>(offsets_bytes), header.blob_bytes);
-  parsed.blob.resize(blob_span.size());
-  std::transform(blob_span.begin(), blob_span.end(), parsed.blob.begin(),
-                 [](uint8_t b) { return static_cast<char>(b); });
+  parsed.blob.assign(reinterpret_cast<const char*>(blob_span.data()),
+                     blob_span.size());
 
-  // Verify strict lexicographical sort order so binary search is always valid
-  // even against a crafted cache file.
+  // Verify offset monotonicity and strict lexicographical sort order in one
+  // linear pass so binary search is always valid even against crafted caches.
+  const std::string_view blob_view(parsed.blob);
+  uint32_t prev_start = 0;
+  uint32_t prev_end = parsed.offsets[1];
+  if (prev_end > header.blob_bytes) {
+    return false;
+  }
   for (size_t i = 1; i < header.host_count; ++i) {
-    if (parsed.host_at(i - 1) >= parsed.host_at(i)) {
+    const uint32_t cur_end = parsed.offsets[i + 1];
+    if (cur_end < prev_end || cur_end > header.blob_bytes) {
       return false;
     }
+    const size_t prev_len = prev_end - prev_start;
+    const size_t cur_len = cur_end - prev_end;
+    if (prev_len > 0 && cur_len > 0) {
+      const unsigned char c0 =
+          static_cast<unsigned char>(blob_view[prev_start]);
+      const unsigned char c1 = static_cast<unsigned char>(blob_view[prev_end]);
+      if (c0 != c1) {
+        if (c0 > c1) {
+          return false;
+        }
+      } else {
+        const size_t min_len = prev_len < cur_len ? prev_len : cur_len;
+        const int cmp =
+            std::memcmp(blob_view.substr(prev_start, min_len).data(),
+                        blob_view.substr(prev_end, min_len).data(), min_len);
+        if (cmp > 0 || (cmp == 0 && prev_len >= cur_len)) {
+          return false;
+        }
+      }
+    } else if (prev_len >= cur_len) {
+      return false;
+    }
+    prev_start = prev_end;
+    prev_end = cur_end;
   }
 
   *out = std::move(parsed);

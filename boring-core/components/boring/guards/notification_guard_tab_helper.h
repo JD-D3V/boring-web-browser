@@ -8,6 +8,9 @@
 #include <string_view>
 
 #include "base/memory/weak_ptr.h"
+#if __has_include("base/timer/timer.h")
+#include "base/timer/timer.h"
+#endif
 #include "base/values.h"
 #include "components/boring/guards/notification_guard.h"
 #include "components/boring/guards/qr_url_guard.h"
@@ -157,8 +160,13 @@ class NotificationGuardTabHelper
   bool detected_punycode_spoof_ = false;
   bool tab_marked_suspicious_ = false;
   bool warned_for_document_ = false;
+  bool trap_bundle_installed_for_document_ = false;
   int prior_dismissals_ = 0;
   std::string last_site_key_;
+
+#if __has_include("base/timer/timer.h")
+  base::OneShotTimer second_look_timer_;
+#endif
 
   base::WeakPtr<GuardInfoBarDelegate> active_infobar_;
   base::WeakPtrFactory<NotificationGuardTabHelper> weak_factory_{this};

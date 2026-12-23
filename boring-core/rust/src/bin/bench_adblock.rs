@@ -14,10 +14,11 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use boring_adblock::{
-    boring_adblock_bytes_free, boring_adblock_check_request, boring_adblock_crate_version,
-    boring_adblock_deserialize, boring_adblock_free, boring_adblock_new, boring_adblock_serialize,
-    boring_adblock_string_free, boring_adblock_url_cosmetic_resources, boring_scamlist_contains,
-    boring_scamlist_free, boring_scamlist_new, EngineHandle, ScamList,
+    boring_adblock_bytes_free, boring_adblock_check_request, boring_adblock_check_request_multi,
+    boring_adblock_crate_version, boring_adblock_deserialize, boring_adblock_free,
+    boring_adblock_new, boring_adblock_serialize, boring_adblock_string_free,
+    boring_adblock_url_cosmetic_resources, boring_scamlist_contains, boring_scamlist_free,
+    boring_scamlist_new, EngineHandle, ScamList,
 };
 
 struct Config {
@@ -135,6 +136,21 @@ fn build_synthetic_filter_list() -> String {
     out
 }
 
+fn build_synthetic_cookie_list() -> String {
+    let mut out = String::with_capacity(32 * 1024);
+    out.push_str("! Synthetic cookie-banner / annoyance list matching default cookies_ engine\n");
+    out.push_str("||consent.cookie-cmp.test^$third-party\n");
+    out.push_str("||cmp.privacy-notice.test/sdk.js$script\n");
+    out.push_str("@@||cdn.news-site.test/assets/hero.webp$image\n");
+    for i in 0..300 {
+        out.push_str(&format!("||cmp-{i:04}.consent-banner.test^$third-party\n"));
+    }
+    for i in 0..80 {
+        out.push_str(&format!("site-{i:04}.example.test##.cookie-modal-{i:04}\n"));
+    }
+    out
+}
+
 fn build_synthetic_scam_list() -> String {
     let mut out = String::with_capacity(256 * 1024);
     out.push_str("# Synthetic CERT Polska / phishing host corpus\n");
@@ -235,6 +251,13 @@ fn run_benchmarks(cfg: &Config) -> Result<serde_json::Value, String> {
     }
     let engine = OwnedEngine(engine_ptr);
 
+    let cookie_rules = build_synthetic_cookie_list();
+    let cookie_ptr = unsafe { boring_adblock_new(cookie_rules.as_ptr(), cookie_rules.len()) };
+    if cookie_ptr.is_null() {
+        return Err("boring_adblock_new (cookies) returned null".to_owned());
+    }
+    let cookie_engine = OwnedEngine(cookie_ptr);
+
     let mut ser_len: usize = 0;
     let ser_ptr = unsafe { boring_adblock_serialize(engine.0, &mut ser_len) };
     if ser_ptr.is_null() || ser_len == 0 {
@@ -313,6 +336,27 @@ fn run_benchmarks(cfg: &Config) -> Result<serde_json::Value, String> {
         }
     });
 
+    // 1b. boring_adblock_check_request_multi_2 (default user: main + cookies in 1 FFI call)
+    let multi_handles: [*const EngineHandle; 2] = [engine.0, cookie_engine.0];
+    let check_request_multi_2_stats = measure(cfg.iters, 16, cfg.warmup, |i| {
+        let (url, source, rtype) = &req_cases[i % req_cases.len()];
+        let mut redirect: *mut c_char = std::ptr::null_mut();
+        let flags = unsafe {
+            boring_adblock_check_request_multi(
+                multi_handles.as_ptr(),
+                multi_handles.len(),
+                url.as_ptr(),
+                source.as_ptr(),
+                rtype.as_ptr(),
+                &mut redirect,
+            )
+        };
+        black_box(flags);
+        if !redirect.is_null() {
+            unsafe { boring_adblock_string_free(redirect) };
+        }
+    });
+
     // 2. boring_adblock_url_cosmetic_resources
     let cosmetic_urls: Vec<CString> = [
         "https://news-site.test/article/42",
@@ -378,6 +422,7 @@ fn run_benchmarks(cfg: &Config) -> Result<serde_json::Value, String> {
         },
         "benchmarks": {
             "boring_adblock_check_request": check_request_stats.to_json(),
+            "boring_adblock_check_request_multi_2": check_request_multi_2_stats.to_json(),
             "boring_adblock_url_cosmetic_resources": cosmetic_stats.to_json(),
             "boring_adblock_deserialize": deserialize_stats.to_json(),
             "boring_scamlist_contains": scam_stats.to_json(),

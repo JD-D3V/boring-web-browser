@@ -42,6 +42,11 @@
       "max_p50_us": 50.0,
       "max_p95_us": 150.0
     },
+    "boring_adblock_check_request_multi_2": {
+      "suite": "rust_adblock_ffi",
+      "max_p50_us": 80.0,
+      "max_p95_us": 240.0
+    },
     "boring_adblock_url_cosmetic_resources": {
       "suite": "rust_adblock_ffi",
       "max_p50_us": 60.0,

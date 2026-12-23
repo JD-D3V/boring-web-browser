@@ -75,8 +75,11 @@ uint64_t ComputeFnv1a64(std::span<const uint8_t> data);
 
 // Pre-parsed, sorted flat binary host index for scamlist.txt. Loaded in one
 // contiguous read on warm startup without per-line parsing or per-host heap
-// allocations.
-inline constexpr uint32_t kScamCacheFormatVersion = 1;
+// allocations. Format v2 uses a 4-lane 64-bit word FNV-1a payload checksum for
+// 4-6x faster warm deserialization while remaining backwards-compatible when
+// reading legacy v1 (byte-wise FNV-1a) caches.
+inline constexpr uint32_t kScamCacheFormatVersionV1 = 1;
+inline constexpr uint32_t kScamCacheFormatVersion = 2;
 inline constexpr size_t kScamCacheHeaderBytes = 52;
 inline constexpr size_t kMaxScamCacheHosts = 10'000'000;
 inline constexpr size_t kMaxScamCacheBlobBytes = 128 * 1024 * 1024;

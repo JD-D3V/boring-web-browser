@@ -230,6 +230,8 @@ struct Loaded {
              &api.adblock_use_resources) &&
         Bind(handle, "boring_adblock_check_request",
              &api.adblock_check_request) &&
+        Bind(handle, "boring_adblock_check_request_multi",
+             &api.adblock_check_request_multi) &&
         Bind(handle, "boring_adblock_url_cosmetic_resources",
              &api.adblock_url_cosmetic_resources) &&
         Bind(handle, "boring_adblock_hidden_class_id_selectors",

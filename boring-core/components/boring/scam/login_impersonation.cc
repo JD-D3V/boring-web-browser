@@ -6,9 +6,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
-#include <map>
-#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -607,10 +606,288 @@ constexpr View kThirdPartyReferencePrefixes[] = {
     "built for",         "made for",          "connected to",
 };
 
-template <size_t N>
-bool Contains(const View (&list)[N], View needle) {
-  return std::find(std::begin(list), std::end(list), needle) != std::end(list);
+constexpr uint64_t Fnv1a64(View s) {
+  uint64_t h = 14695981039346656037ULL;
+  for (char c : s) {
+    h ^= static_cast<uint64_t>(static_cast<unsigned char>(c));
+    h *= 1099511628211ULL;
+  }
+  return h;
 }
+
+template <size_t Capacity>
+struct ViewHashSet {
+  static_assert((Capacity & (Capacity - 1)) == 0);
+  std::array<View, Capacity> slots{};
+
+  void Insert(View key) {
+    if (key.empty()) {
+      return;
+    }
+    size_t idx = static_cast<size_t>(Fnv1a64(key)) & (Capacity - 1);
+    while (!slots[idx].empty()) {
+      if (slots[idx] == key) {
+        return;
+      }
+      idx = (idx + 1) & (Capacity - 1);
+    }
+    slots[idx] = key;
+  }
+
+  bool Contains(View key) const {
+    if (key.empty()) {
+      return false;
+    }
+    size_t idx = static_cast<size_t>(Fnv1a64(key)) & (Capacity - 1);
+    while (!slots[idx].empty()) {
+      if (slots[idx] == key) {
+        return true;
+      }
+      idx = (idx + 1) & (Capacity - 1);
+    }
+    return false;
+  }
+};
+
+template <size_t Capacity, typename Value>
+struct ViewHashMap {
+  static_assert((Capacity & (Capacity - 1)) == 0);
+  struct Slot {
+    View key;
+    Value value{};
+  };
+  std::array<Slot, Capacity> slots{};
+
+  void Insert(View key, Value value) {
+    if (key.empty()) {
+      return;
+    }
+    size_t idx = static_cast<size_t>(Fnv1a64(key)) & (Capacity - 1);
+    while (!slots[idx].key.empty()) {
+      if (slots[idx].key == key) {
+        return;
+      }
+      idx = (idx + 1) & (Capacity - 1);
+    }
+    slots[idx].key = key;
+    slots[idx].value = value;
+  }
+
+  void InsertMax(View key, Value value) {
+    if (key.empty()) {
+      return;
+    }
+    size_t idx = static_cast<size_t>(Fnv1a64(key)) & (Capacity - 1);
+    while (!slots[idx].key.empty()) {
+      if (slots[idx].key == key) {
+        if (value > slots[idx].value) {
+          slots[idx].value = value;
+        }
+        return;
+      }
+      idx = (idx + 1) & (Capacity - 1);
+    }
+    slots[idx].key = key;
+    slots[idx].value = value;
+  }
+
+  const Value* Find(View key) const {
+    if (key.empty()) {
+      return nullptr;
+    }
+    size_t idx = static_cast<size_t>(Fnv1a64(key)) & (Capacity - 1);
+    while (!slots[idx].key.empty()) {
+      if (slots[idx].key == key) {
+        return &slots[idx].value;
+      }
+      idx = (idx + 1) & (Capacity - 1);
+    }
+    return nullptr;
+  }
+};
+
+struct IndexedBrand {
+  const BrandEntry* entry = nullptr;
+  View tld_first;
+  bool is_everyday = false;
+  bool is_payment_net = false;
+};
+
+struct ParsedThirdPartyPrefix {
+  View w1;
+  View w2;
+  View w3;
+  uint8_t word_count = 0;
+};
+
+struct IndexRange {
+  uint16_t start = 0;
+  uint16_t count = 0;
+};
+
+// Pre-indexed lookup tables built once via an immortal heap-allocated
+// singleton (zero exit-time destructors and zero //base dependency so
+// login_impersonation stays pure C++20 for standalone tests and benchmarks).
+struct BrandLookupIndex {
+  ViewHashMap<1024, IndexedBrand> brands;
+  ViewHashMap<512, const AliasEntry*> aliases;
+  ViewHashMap<256, uint8_t> alias_first_word_max_len;
+  ViewHashSet<256> boilerplate;
+  ViewHashSet<64> everyday_brands;
+  ViewHashSet<64> payment_brands;
+  ViewHashSet<256> generic_lure_tokens;
+  ViewHashMap<256, View> display_names;
+
+  std::array<ParsedThirdPartyPrefix, std::size(kThirdPartyReferencePrefixes)>
+      third_party_prefixes{};
+  ViewHashMap<128, IndexRange> third_party_by_first_word;
+
+  std::array<PairMapping, std::size(kBrandSiblingDomains)>
+      siblings_by_brand{};
+  ViewHashMap<512, IndexRange> sibling_range_by_brand;
+
+  BrandLookupIndex() {
+    for (View v : kEverydayWordBrands) {
+      everyday_brands.Insert(v);
+    }
+    for (View v : kPaymentNetworkBrands) {
+      payment_brands.Insert(v);
+    }
+    for (View v : kAuthAndPaymentBoilerplate) {
+      boilerplate.Insert(v);
+    }
+    for (View v : kGenericLureTokens) {
+      generic_lure_tokens.Insert(v);
+    }
+    for (const PairMapping& row : kDisplayNames) {
+      display_names.Insert(row.key, row.value);
+    }
+
+    for (const BrandEntry& entry : kBrands) {
+      IndexedBrand info;
+      info.entry = &entry;
+      info.is_everyday = everyday_brands.Contains(entry.name);
+      info.is_payment_net = payment_brands.Contains(entry.name);
+      const size_t dot = entry.domain.find('.');
+      if (dot != View::npos) {
+        const size_t next_dot = entry.domain.find('.', dot + 1);
+        info.tld_first =
+            next_dot == View::npos
+                ? entry.domain.substr(dot + 1)
+                : entry.domain.substr(dot + 1, next_dot - dot - 1);
+      }
+      brands.Insert(entry.name, info);
+    }
+
+    for (const AliasEntry& alias : kBrandAliases) {
+      aliases.Insert(alias.phrase, &alias);
+      const size_t sp = alias.phrase.find(' ');
+      const View first_word =
+          sp == View::npos ? alias.phrase : alias.phrase.substr(0, sp);
+      uint8_t words = 1;
+      for (char c : alias.phrase) {
+        if (c == ' ') {
+          ++words;
+        }
+      }
+      alias_first_word_max_len.InsertMax(first_word, words);
+    }
+
+    // Group third-party reference prefixes by first word for O(1) rejection.
+    size_t tp_idx = 0;
+    for (View prefix : kThirdPartyReferencePrefixes) {
+      ParsedThirdPartyPrefix parsed;
+      const size_t sp1 = prefix.find(' ');
+      if (sp1 == View::npos) {
+        parsed.w1 = prefix;
+        parsed.word_count = 1;
+      } else {
+        parsed.w1 = prefix.substr(0, sp1);
+        const size_t sp2 = prefix.find(' ', sp1 + 1);
+        if (sp2 == View::npos) {
+          parsed.w2 = prefix.substr(sp1 + 1);
+          parsed.word_count = 2;
+        } else {
+          parsed.w2 = prefix.substr(sp1 + 1, sp2 - sp1 - 1);
+          parsed.w3 = prefix.substr(sp2 + 1);
+          parsed.word_count = 3;
+        }
+      }
+      third_party_prefixes[tp_idx++] = parsed;
+    }
+    std::stable_sort(
+        third_party_prefixes.begin(), third_party_prefixes.end(),
+        [](const ParsedThirdPartyPrefix& a, const ParsedThirdPartyPrefix& b) {
+          return a.w1 < b.w1;
+        });
+    for (size_t i = 0; i < third_party_prefixes.size();) {
+      const View key = third_party_prefixes[i].w1;
+      size_t j = i + 1;
+      while (j < third_party_prefixes.size() &&
+             third_party_prefixes[j].w1 == key) {
+        ++j;
+      }
+      third_party_by_first_word.Insert(
+          key,
+          IndexRange{static_cast<uint16_t>(i), static_cast<uint16_t>(j - i)});
+      i = j;
+    }
+
+    // Group sibling domains by brand key so official/proxy domain checks scan
+    // only the candidate brand's own siblings instead of all 160+ entries.
+    std::copy(std::begin(kBrandSiblingDomains), std::end(kBrandSiblingDomains),
+              siblings_by_brand.begin());
+    std::stable_sort(siblings_by_brand.begin(), siblings_by_brand.end(),
+                     [](const PairMapping& a, const PairMapping& b) {
+                       return a.value < b.value;
+                     });
+    for (size_t i = 0; i < siblings_by_brand.size();) {
+      const View brand = siblings_by_brand[i].value;
+      size_t j = i + 1;
+      while (j < siblings_by_brand.size() &&
+             siblings_by_brand[j].value == brand) {
+        ++j;
+      }
+      sibling_range_by_brand.Insert(
+          brand,
+          IndexRange{static_cast<uint16_t>(i), static_cast<uint16_t>(j - i)});
+      i = j;
+    }
+  }
+};
+
+const BrandLookupIndex& GetBrandLookupIndex() {
+  static const BrandLookupIndex* const kIndex = new BrandLookupIndex();
+  return *kIndex;
+}
+
+// Stack-backed token buffer (kMaxFieldBytes = 512 -> at most 256 tokens).
+// Eliminates per-token std::string and std::vector heap allocations on every
+// call to DetectLoginImpersonation().
+struct TokenizedField {
+  struct Span {
+    uint16_t offset = 0;
+    uint16_t len = 0;
+  };
+  static constexpr size_t kMaxTokens = kMaxFieldBytes / 2 + 1;
+
+  std::array<char, kMaxFieldBytes> buf{};
+  size_t buf_len = 0;
+  std::array<Span, kMaxTokens> spans{};
+  size_t count = 0;
+
+  void Clear() {
+    buf_len = 0;
+    count = 0;
+  }
+
+  bool empty() const { return count == 0; }
+  size_t size() const { return count; }
+
+  View at(size_t i) const {
+    return View(buf.data(), buf_len).substr(spans[i].offset, spans[i].len);
+  }
+};
 
 char LowerAscii(char c) {
   return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
@@ -806,20 +1083,34 @@ char FoldLatinDiacritic(uint32_t cp) {
   return 0;
 }
 
-// Tokenizes UTF-8 text into lowercase ASCII alphanumeric words, folding Latin
-// diacritics and ignoring zero-width characters.
-std::vector<std::string> Tokenize(View raw) {
+// Tokenizes UTF-8 text into lowercase ASCII alphanumeric words in a fixed
+// stack buffer, folding Latin diacritics and ignoring zero-width characters.
+void TokenizeInto(View raw, TokenizedField* out) {
+  out->Clear();
   if (raw.size() > kMaxFieldBytes) {
     raw = raw.substr(0, kMaxFieldBytes);
   }
-  std::vector<std::string> tokens;
-  std::string cur;
+  size_t token_start = 0;
+  bool in_token = false;
 
   auto flush = [&]() {
-    if (!cur.empty()) {
-      tokens.push_back(std::move(cur));
-      cur.clear();
+    if (in_token && out->count < TokenizedField::kMaxTokens) {
+      out->spans[out->count++] = TokenizedField::Span{
+          static_cast<uint16_t>(token_start),
+          static_cast<uint16_t>(out->buf_len - token_start)};
+      in_token = false;
     }
+  };
+
+  auto push_char = [&](char ch) {
+    if (out->buf_len >= kMaxFieldBytes) {
+      return;
+    }
+    if (!in_token) {
+      token_start = out->buf_len;
+      in_token = true;
+    }
+    out->buf[out->buf_len++] = ch;
   };
 
   for (size_t i = 0; i < raw.size();) {
@@ -827,7 +1118,7 @@ std::vector<std::string> Tokenize(View raw) {
     if (b0 < 0x80) {
       const char c = static_cast<char>(b0);
       if (IsAsciiAlpha(c) || IsAsciiDigit(c)) {
-        cur.push_back(LowerAscii(c));
+        push_char(LowerAscii(c));
       } else {
         flush();
       }
@@ -846,7 +1137,7 @@ std::vector<std::string> Tokenize(View raw) {
         }
         const char folded = FoldLatinDiacritic(cp);
         if (folded != 0) {
-          cur.push_back(folded);
+          push_char(folded);
         } else {
           flush();
         }
@@ -875,83 +1166,73 @@ std::vector<std::string> Tokenize(View raw) {
     ++i;
   }
   flush();
-  return tokens;
-}
-
-std::string JoinWithSpace(const std::vector<std::string>& tokens,
-                          size_t from,
-                          size_t count) {
-  std::string out;
-  for (size_t i = 0; i < count; ++i) {
-    if (i > 0) {
-      out.push_back(' ');
-    }
-    out.append(tokens[from + i]);
-  }
-  return out;
 }
 
 // Removes third-party integration/OAuth/checkout clauses ("sign in with
-// google", "powered by stripe", "pay with paypal") from `tokens` so they never
-// masquerade as first-party brand claims.
-std::vector<std::string> ScrubThirdPartyClauses(
-    const std::vector<std::string>& tokens) {
-  if (tokens.empty()) {
-    return {};
+// google", "powered by stripe", "pay with paypal") from `tokens` in-place
+// using direct token-slice comparisons (zero heap allocations).
+void ScrubThirdPartyClausesInPlace(TokenizedField* tokens,
+                                   const BrandLookupIndex& index) {
+  if (tokens->empty()) {
+    return;
   }
-  std::vector<bool> skip(tokens.size(), false);
-  for (size_t i = 0; i < tokens.size(); ++i) {
-    for (View prefix : kThirdPartyReferencePrefixes) {
-      // Count words in prefix (2 or 3 words).
-      const size_t sp1 = prefix.find(' ');
-      const size_t sp2 =
-          sp1 == View::npos ? View::npos : prefix.find(' ', sp1 + 1);
-      const size_t word_count =
-          sp1 == View::npos ? 1 : (sp2 == View::npos ? 2 : 3);
-      if (i + word_count > tokens.size()) {
+  std::array<uint8_t, TokenizedField::kMaxTokens> skip{};
+  bool any_skipped = false;
+  const size_t n = tokens->size();
+  for (size_t i = 0; i < n; ++i) {
+    const IndexRange* range =
+        index.third_party_by_first_word.Find(tokens->at(i));
+    if (!range) {
+      continue;
+    }
+    for (size_t r = 0; r < range->count; ++r) {
+      const ParsedThirdPartyPrefix& prefix =
+          index.third_party_prefixes[range->start + r];
+      if (i + prefix.word_count > n) {
         continue;
       }
-      if (JoinWithSpace(tokens, i, word_count) == prefix) {
-        // Skip the prefix plus up to 3 following brand/object tokens.
-        const size_t end = std::min(tokens.size(), i + word_count + 3);
-        for (size_t k = i; k < end; ++k) {
-          skip[k] = true;
-        }
-        break;
+      if (prefix.word_count >= 2 && tokens->at(i + 1) != prefix.w2) {
+        continue;
       }
+      if (prefix.word_count == 3 && tokens->at(i + 2) != prefix.w3) {
+        continue;
+      }
+      // Skip the prefix plus up to 3 following brand/object tokens.
+      const size_t end = std::min(n, i + prefix.word_count + 3);
+      for (size_t k = i; k < end; ++k) {
+        skip[k] = 1;
+      }
+      any_skipped = true;
+      break;
     }
   }
-  std::vector<std::string> cleaned;
-  cleaned.reserve(tokens.size());
-  for (size_t i = 0; i < tokens.size(); ++i) {
+  if (!any_skipped) {
+    return;
+  }
+  size_t out_count = 0;
+  for (size_t i = 0; i < n; ++i) {
     if (!skip[i]) {
-      cleaned.push_back(tokens[i]);
+      tokens->spans[out_count++] = tokens->spans[i];
     }
   }
-  return cleaned;
-}
-
-const BrandEntry* FindBrandByKey(View key) {
-  for (const BrandEntry& entry : kBrands) {
-    if (entry.name == key) {
-      return &entry;
-    }
-  }
-  return nullptr;
+  tokens->count = out_count;
 }
 
 bool IsOfficialDomainForBrand(View host,
                               View registrable_domain,
-                              const BrandEntry& brand) {
+                              const BrandEntry& brand,
+                              const BrandLookupIndex& index) {
   if (HostIsOrSubdomainOf(host, brand.domain) ||
       HostIsOrSubdomainOf(registrable_domain, brand.domain)) {
     return true;
   }
-  for (const PairMapping& sibling : kBrandSiblingDomains) {
-    if (sibling.value == brand.name &&
-        (HostIsOrSubdomainOf(host, sibling.key) ||
-         HostIsOrSubdomainOf(registrable_domain, sibling.key))) {
-      return true;
+  if (const IndexRange* range = index.sibling_range_by_brand.Find(brand.name)) {
+    for (size_t r = 0; r < range->count; ++r) {
+      const PairMapping& sibling = index.siblings_by_brand[range->start + r];
+      if (HostIsOrSubdomainOf(host, sibling.key) ||
+          HostIsOrSubdomainOf(registrable_domain, sibling.key)) {
+        return true;
+      }
     }
   }
   return false;
@@ -959,14 +1240,17 @@ bool IsOfficialDomainForBrand(View host,
 
 bool IsProxyShowingBrand(View host,
                          View registrable_domain,
-                         const BrandEntry& brand) {
+                         const BrandEntry& brand,
+                         const BrandLookupIndex& index) {
   if (ShowsSite(host, registrable_domain, brand.domain)) {
     return true;
   }
-  for (const PairMapping& sibling : kBrandSiblingDomains) {
-    if (sibling.value == brand.name &&
-        ShowsSite(host, registrable_domain, sibling.key)) {
-      return true;
+  if (const IndexRange* range = index.sibling_range_by_brand.Find(brand.name)) {
+    for (size_t r = 0; r < range->count; ++r) {
+      const PairMapping& sibling = index.siblings_by_brand[range->start + r];
+      if (ShowsSite(host, registrable_domain, sibling.key)) {
+        return true;
+      }
     }
   }
   return false;
@@ -974,13 +1258,43 @@ bool IsProxyShowingBrand(View host,
 
 struct FieldBrandHit {
   View brand_key;
+  const IndexedBrand* info = nullptr;
   bool qualified = false;   // Matched explicit multi-word / domain alias.
   bool standalone = false;  // Entire field is brand + auth/payment boilerplate.
 };
 
-bool AllRemainingAreBoilerplate(const std::vector<std::string>& tokens,
+struct FieldBrandHits {
+  // Callers discard surfaces with >= 2 distinct brands (multi-brand badge
+  // strips / comparisons), so tracking up to 2 distinct hits is lossless.
+  std::array<FieldBrandHit, 2> items{};
+  size_t count = 0;
+  bool overflowed = false;
+
+  void Record(View key,
+              const IndexedBrand* info,
+              bool qualified,
+              bool standalone) {
+    for (size_t i = 0; i < count; ++i) {
+      if (items[i].brand_key == key) {
+        items[i].qualified = items[i].qualified || qualified;
+        items[i].standalone = items[i].standalone || standalone;
+        return;
+      }
+    }
+    if (count < items.size()) {
+      items[count++] = FieldBrandHit{key, info, qualified, standalone};
+    } else {
+      overflowed = true;
+    }
+  }
+
+  size_t size() const { return overflowed ? items.size() + 1 : count; }
+};
+
+bool AllRemainingAreBoilerplate(const TokenizedField& tokens,
                                 size_t match_start,
-                                size_t match_len) {
+                                size_t match_len,
+                                const BrandLookupIndex& index) {
   if (tokens.size() > match_len + 6) {
     return false;
   }
@@ -988,72 +1302,82 @@ bool AllRemainingAreBoilerplate(const std::vector<std::string>& tokens,
     if (i >= match_start && i < match_start + match_len) {
       continue;
     }
-    if (!Contains(kAuthAndPaymentBoilerplate, tokens[i])) {
+    if (!index.boilerplate.Contains(tokens.at(i))) {
       return false;
     }
   }
   return true;
 }
 
-// Extracts candidate brand claims from one scrubbed token list.
-std::vector<FieldBrandHit> MatchBrandsInTokens(
-    const std::vector<std::string>& tokens) {
-  std::vector<FieldBrandHit> hits;
+// Extracts candidate brand claims from one scrubbed token list using
+// pre-indexed hash tables and a single caller-owned stack scratch buffer.
+FieldBrandHits MatchBrandsInTokens(const TokenizedField& tokens,
+                                   const BrandLookupIndex& index,
+                                   std::array<char, kMaxFieldBytes>* scratch) {
+  FieldBrandHits hits;
   if (tokens.empty()) {
     return hits;
   }
-
-  auto record = [&](View key, bool qualified, bool standalone) {
-    for (FieldBrandHit& existing : hits) {
-      if (existing.brand_key == key) {
-        existing.qualified = existing.qualified || qualified;
-        existing.standalone = existing.standalone || standalone;
-        return;
-      }
-    }
-    hits.push_back(FieldBrandHit{key, qualified, standalone});
-  };
+  const size_t n = tokens.size();
 
   // 1. Explicit multi-word & qualified brand aliases (up to 4 words).
-  for (size_t i = 0; i < tokens.size(); ++i) {
-    for (size_t len = 1; len <= 4 && i + len <= tokens.size(); ++len) {
-      const std::string phrase = JoinWithSpace(tokens, i, len);
-      for (const AliasEntry& alias : kBrandAliases) {
-        if (phrase == alias.phrase) {
-          const bool standalone = AllRemainingAreBoilerplate(tokens, i, len);
-          record(alias.brand_key, alias.strong_qualifier, standalone);
-        }
+  for (size_t i = 0; i < n; ++i) {
+    const View first = tokens.at(i);
+    const uint8_t* max_words = index.alias_first_word_max_len.Find(first);
+    if (!max_words) {
+      continue;
+    }
+    const size_t limit = std::min<size_t>(*max_words, n - i);
+    size_t pos = 0;
+    for (size_t len = 1; len <= limit; ++len) {
+      const View tok = tokens.at(i + len - 1);
+      const size_t needed = (len > 1 ? 1 : 0) + tok.size();
+      if (pos + needed > scratch->size()) {
+        break;
+      }
+      if (len > 1) {
+        (*scratch)[pos++] = ' ';
+      }
+      std::memcpy(scratch->data() + pos, tok.data(), tok.size());
+      pos += tok.size();
+      const View phrase(scratch->data(), pos);
+      if (const AliasEntry* const* alias_ptr = index.aliases.Find(phrase)) {
+        const AliasEntry* alias = *alias_ptr;
+        const bool standalone =
+            AllRemainingAreBoilerplate(tokens, i, len, index);
+        hits.Record(alias->brand_key, index.brands.Find(alias->brand_key),
+                    alias->strong_qualifier, standalone);
       }
     }
   }
 
-  // 2. Direct single-token and 2..3-token joined brand matches against all 242
+  // 2. Direct single-token and 2..3-token joined brand matches against all
   //    entries in lookalike_brands.inc (e.g. "wells" + "fargo" -> "wellsfargo",
   //    "bank" + "of" + "america" -> "bankofamerica").
-  for (size_t i = 0; i < tokens.size(); ++i) {
-    std::string joined;
-    for (size_t len = 1; len <= 3 && i + len <= tokens.size(); ++len) {
-      joined.append(tokens[i + len - 1]);
-      if (joined.size() < 4) {
+  for (size_t i = 0; i < n; ++i) {
+    size_t pos = 0;
+    const size_t max_len = std::min<size_t>(3, n - i);
+    for (size_t len = 1; len <= max_len; ++len) {
+      const View tok = tokens.at(i + len - 1);
+      if (pos + tok.size() > scratch->size()) {
+        break;
+      }
+      std::memcpy(scratch->data() + pos, tok.data(), tok.size());
+      pos += tok.size();
+      if (pos < 4) {
         continue;
       }
-      if (const BrandEntry* brand = FindBrandByKey(joined)) {
+      const View joined(scratch->data(), pos);
+      if (const IndexedBrand* info = index.brands.Find(joined)) {
         const bool is_multi_word = len >= 2;
-        const bool standalone = AllRemainingAreBoilerplate(tokens, i, len);
+        const bool standalone =
+            AllRemainingAreBoilerplate(tokens, i, len, index);
         // Check if followed by the brand's TLD token (e.g. "booking" "com").
-        bool has_domain_suffix = false;
-        if (i + len < tokens.size()) {
-          const size_t dot = brand->domain.find('.');
-          if (dot != View::npos) {
-            const View tld_first =
-                brand->domain.substr(dot + 1,
-                                     brand->domain.find('.', dot + 1) - dot - 1);
-            if (tokens[i + len] == tld_first) {
-              has_domain_suffix = true;
-            }
-          }
-        }
-        record(brand->name, is_multi_word || has_domain_suffix, standalone);
+        const bool has_domain_suffix =
+            i + len < n && !info->tld_first.empty() &&
+            tokens.at(i + len) == info->tld_first;
+        hits.Record(info->entry->name, info, is_multi_word || has_domain_suffix,
+                    standalone);
       }
     }
   }
@@ -1062,33 +1386,43 @@ std::vector<FieldBrandHit> MatchBrandsInTokens(
 }
 
 // Extracts the site's own distinctive label from `registrable_domain` (empty if
-// generic phishing words or free hosting).
-std::string DistinctiveOwnDomainLabel(View registrable_domain) {
+// generic phishing words or free hosting) into `scratch`.
+View DistinctiveOwnDomainLabel(View registrable_domain,
+                               const BrandLookupIndex& index,
+                               std::array<char, kMaxFieldBytes>* out_buf) {
   const size_t dot = registrable_domain.find('.');
   const View first_label =
       dot == View::npos ? registrable_domain : registrable_domain.substr(0, dot);
-  std::vector<std::string> parts = Tokenize(first_label);
+  TokenizedField parts;
+  TokenizeInto(first_label, &parts);
   if (parts.empty()) {
     return {};
   }
   bool any_non_generic = false;
-  std::string joined;
-  for (const std::string& p : parts) {
-    joined.append(p);
-    if (p.size() >= 4 && !Contains(kGenericLureTokens, p)) {
+  size_t pos = 0;
+  for (size_t i = 0; i < parts.size(); ++i) {
+    const View p = parts.at(i);
+    if (pos + p.size() <= out_buf->size()) {
+      std::memcpy(out_buf->data() + pos, p.data(), p.size());
+      pos += p.size();
+    }
+    if (p.size() >= 4 && !index.generic_lure_tokens.Contains(p)) {
       any_non_generic = true;
     }
   }
+  const View joined(out_buf->data(), pos);
   if (!any_non_generic || joined.size() < 4 ||
-      Contains(kGenericLureTokens, joined)) {
+      index.generic_lure_tokens.Contains(joined)) {
     return {};
   }
   return joined;
 }
 
 bool HostHasPhishingLureWord(View host) {
-  const std::vector<std::string> parts = Tokenize(host);
-  for (const std::string& p : parts) {
+  TokenizedField parts;
+  TokenizeInto(host, &parts);
+  for (size_t i = 0; i < parts.size(); ++i) {
+    const View p = parts.at(i);
     if (p == "login" || p == "signin" || p == "verify" || p == "verification" ||
         p == "secure" || p == "security" || p == "account" || p == "update" ||
         p == "confirm" || p == "billing" || p == "parcel" || p == "delivery" ||
@@ -1100,17 +1434,29 @@ bool HostHasPhishingLureWord(View host) {
   return false;
 }
 
-bool OwnBrandAppearsInTokens(const std::vector<std::string>& tokens,
-                             View own_label) {
+bool OwnBrandAppearsInTokens(const TokenizedField& tokens,
+                             View own_label,
+                             std::array<char, kMaxFieldBytes>* scratch) {
   if (own_label.size() < 4 || tokens.empty()) {
     return false;
   }
-  for (size_t i = 0; i < tokens.size(); ++i) {
-    std::string joined;
-    for (size_t len = 1; len <= 3 && i + len <= tokens.size(); ++len) {
-      joined.append(tokens[i + len - 1]);
-      if (joined == own_label) {
+  const size_t n = tokens.size();
+  for (size_t i = 0; i < n; ++i) {
+    size_t pos = 0;
+    const size_t max_len = std::min<size_t>(3, n - i);
+    for (size_t len = 1; len <= max_len; ++len) {
+      const View tok = tokens.at(i + len - 1);
+      if (pos + tok.size() > scratch->size()) {
+        break;
+      }
+      std::memcpy(scratch->data() + pos, tok.data(), tok.size());
+      pos += tok.size();
+      if (pos == own_label.size() &&
+          View(scratch->data(), pos) == own_label) {
         return true;
+      }
+      if (pos >= own_label.size()) {
+        break;
       }
     }
   }
@@ -1133,6 +1479,8 @@ std::string SanitizeDisplayHost(View site) {
 }
 
 struct BrandScore {
+  View brand_key;
+  const IndexedBrand* info = nullptr;
   int score = 0;
   int primary_hits = 0;
   int total_surfaces = 0;
@@ -1143,10 +1491,8 @@ struct BrandScore {
 }  // namespace
 
 std::string DisplayNameForBrandKey(View brand_key) {
-  for (const PairMapping& row : kDisplayNames) {
-    if (row.key == brand_key) {
-      return std::string(row.value);
-    }
+  if (const View* pretty = GetBrandLookupIndex().display_names.Find(brand_key)) {
+    return std::string(*pretty);
   }
   if (brand_key.empty()) {
     return {};
@@ -1183,39 +1529,67 @@ LoginImpersonationVerdict DetectLoginImpersonation(
     return verdict;
   }
 
-  const std::vector<std::string> title_tokens =
-      ScrubThirdPartyClauses(Tokenize(signals.title));
-  const std::vector<std::string> og_tokens =
-      ScrubThirdPartyClauses(Tokenize(signals.og_site_name));
-  const std::vector<std::string> heading_tokens =
-      ScrubThirdPartyClauses(Tokenize(signals.primary_heading));
-  const std::vector<std::string> form_tokens =
-      ScrubThirdPartyClauses(Tokenize(signals.form_heading));
-  const std::vector<std::string> submit_tokens =
-      ScrubThirdPartyClauses(Tokenize(signals.submit_text));
+  const BrandLookupIndex& index = GetBrandLookupIndex();
+  std::array<char, kMaxFieldBytes> scratch{};
+  std::array<char, kMaxFieldBytes> own_label_buf{};
 
-  const std::string own_label =
-      IsFreeHostingOrRawIp(host) ? std::string()
-                                 : DistinctiveOwnDomainLabel(reg_domain);
-  const bool own_brand_in_primary =
-      !own_label.empty() &&
-      (OwnBrandAppearsInTokens(title_tokens, own_label) ||
-       OwnBrandAppearsInTokens(og_tokens, own_label) ||
-       OwnBrandAppearsInTokens(heading_tokens, own_label));
+  const bool is_free_or_ip = IsFreeHostingOrRawIp(host);
+  const View own_label =
+      is_free_or_ip
+          ? View()
+          : DistinctiveOwnDomainLabel(reg_domain, index, &own_label_buf);
 
-  std::map<View, BrandScore> scores;
+  // At most 6 surfaces (title, og, heading, form, submit, single logo) can
+  // each contribute at most 1 distinct brand, so 8 stack slots always suffice.
+  std::array<BrandScore, 8> scores{};
+  size_t score_count = 0;
 
-  auto score_surface = [&](const std::vector<std::string>& tokens,
+  auto find_or_add_score = [&](View key, const IndexedBrand* info) -> BrandScore* {
+    for (size_t i = 0; i < score_count; ++i) {
+      if (scores[i].brand_key == key) {
+        return &scores[i];
+      }
+    }
+    if (score_count < scores.size()) {
+      scores[score_count] = BrandScore{};
+      scores[score_count].brand_key = key;
+      scores[score_count].info = info;
+      return &scores[score_count++];
+    }
+    return nullptr;
+  };
+
+  TokenizedField tokens;
+  bool own_brand_in_primary = false;
+
+  auto score_surface = [&](View raw_text,
                            int base_weight,
-                           bool is_primary_surface) {
-    const std::vector<FieldBrandHit> hits = MatchBrandsInTokens(tokens);
+                           bool is_primary_surface,
+                           bool check_own_brand) {
+    if (raw_text.empty()) {
+      return;
+    }
+    TokenizeInto(raw_text, &tokens);
+    ScrubThirdPartyClausesInPlace(&tokens, index);
+    if (tokens.empty()) {
+      return;
+    }
+    if (check_own_brand && !own_brand_in_primary && !own_label.empty()) {
+      if (OwnBrandAppearsInTokens(tokens, own_label, &scratch)) {
+        own_brand_in_primary = true;
+      }
+    }
+    const FieldBrandHits hits = MatchBrandsInTokens(tokens, index, &scratch);
     // If a single surface mentions 2+ unrelated brands (e.g. a comparison or
     // multi-provider page), ignore it for impersonation scoring.
     if (hits.size() >= 2) {
       return;
     }
-    for (const FieldBrandHit& hit : hits) {
-      const bool everyday = Contains(kEverydayWordBrands, hit.brand_key);
+    for (size_t i = 0; i < hits.count; ++i) {
+      const FieldBrandHit& hit = hits.items[i];
+      const bool everyday = hit.info
+                                ? hit.info->is_everyday
+                                : index.everyday_brands.Contains(hit.brand_key);
       // Everyday words need either explicit qualification ("chase bank",
       // "booking.com") or a standalone identity ("Chase Sign In") to count
       // with full weight.
@@ -1226,78 +1600,116 @@ LoginImpersonationVerdict DetectLoginImpersonation(
       if (everyday && !hit.qualified && hit.standalone) {
         weight = std::min(weight, 2);
       }
-      BrandScore& st = scores[hit.brand_key];
-      st.score += weight;
-      ++st.total_surfaces;
-      if (is_primary_surface) {
-        ++st.primary_hits;
-        if (hit.standalone) {
-          st.has_standalone_primary = true;
+      if (BrandScore* st = find_or_add_score(hit.brand_key, hit.info)) {
+        st->score += weight;
+        ++st->total_surfaces;
+        if (is_primary_surface) {
+          ++st->primary_hits;
+          if (hit.standalone) {
+            st->has_standalone_primary = true;
+          }
         }
-      }
-      if (hit.qualified) {
-        st.has_qualified_hit = true;
+        if (hit.qualified) {
+          st->has_qualified_hit = true;
+        }
       }
     }
   };
 
-  score_surface(title_tokens, 3, /*is_primary_surface=*/true);
-  score_surface(og_tokens, 3, /*is_primary_surface=*/true);
-  score_surface(heading_tokens, 3, /*is_primary_surface=*/true);
-  score_surface(form_tokens, 3, /*is_primary_surface=*/true);
-  score_surface(submit_tokens, 2, /*is_primary_surface=*/false);
+  score_surface(signals.title, 3, /*is_primary_surface=*/true,
+                /*check_own_brand=*/true);
+  score_surface(signals.og_site_name, 3, /*is_primary_surface=*/true,
+                /*check_own_brand=*/true);
+  score_surface(signals.primary_heading, 3, /*is_primary_surface=*/true,
+                /*check_own_brand=*/true);
+  score_surface(signals.form_heading, 3, /*is_primary_surface=*/true,
+                /*check_own_brand=*/false);
+  score_surface(signals.submit_text, 2, /*is_primary_surface=*/false,
+                /*check_own_brand=*/false);
 
   // Score logo <img alt> entries only when they point to a single consistent
   // brand (multi-brand badge strips like Visa + Mastercard + PayPal are normal
   // merchant checkouts and never count).
-  std::set<View> logo_brands;
-  std::map<View, bool> logo_qualified;
-  const size_t logo_limit = std::min(signals.logo_alts.size(), kMaxLogoAlts);
-  for (size_t i = 0; i < logo_limit; ++i) {
-    const std::vector<std::string> logo_tokens =
-        ScrubThirdPartyClauses(Tokenize(signals.logo_alts[i]));
-    for (const FieldBrandHit& hit : MatchBrandsInTokens(logo_tokens)) {
-      logo_brands.insert(hit.brand_key);
-      logo_qualified[hit.brand_key] =
-          logo_qualified[hit.brand_key] || hit.qualified || hit.standalone;
+  if (signals.distinct_payment_brand_badges < 2 && !signals.logo_alts.empty()) {
+    View only_logo;
+    const IndexedBrand* only_logo_info = nullptr;
+    bool multiple_logos = false;
+    bool only_logo_qualified = false;
+    const size_t logo_limit = std::min(signals.logo_alts.size(), kMaxLogoAlts);
+    for (size_t i = 0; i < logo_limit && !multiple_logos; ++i) {
+      if (signals.logo_alts[i].empty()) {
+        continue;
+      }
+      TokenizeInto(signals.logo_alts[i], &tokens);
+      ScrubThirdPartyClausesInPlace(&tokens, index);
+      if (tokens.empty()) {
+        continue;
+      }
+      const FieldBrandHits hits = MatchBrandsInTokens(tokens, index, &scratch);
+      for (size_t h = 0; h < hits.count; ++h) {
+        const FieldBrandHit& hit = hits.items[h];
+        if (only_logo.empty()) {
+          only_logo = hit.brand_key;
+          only_logo_info = hit.info;
+          only_logo_qualified = hit.qualified || hit.standalone;
+        } else if (only_logo == hit.brand_key) {
+          only_logo_qualified =
+              only_logo_qualified || hit.qualified || hit.standalone;
+        } else {
+          multiple_logos = true;
+          break;
+        }
+      }
+      if (hits.overflowed) {
+        multiple_logos = true;
+      }
     }
-  }
-  if (logo_brands.size() == 1 && signals.distinct_payment_brand_badges < 2) {
-    const View only_logo = *logo_brands.begin();
-    const bool everyday = Contains(kEverydayWordBrands, only_logo);
-    const bool payment_net = Contains(kPaymentNetworkBrands, only_logo);
-    if ((!everyday || logo_qualified[only_logo]) &&
-        !(payment_net && signals.has_payment_field &&
-          !signals.has_password_field)) {
-      BrandScore& st = scores[only_logo];
-      st.score += 2;
-      ++st.total_surfaces;
-      if (logo_qualified[only_logo]) {
-        st.has_qualified_hit = true;
+    if (!only_logo.empty() && !multiple_logos) {
+      const bool everyday = only_logo_info
+                                ? only_logo_info->is_everyday
+                                : index.everyday_brands.Contains(only_logo);
+      const bool payment_net = only_logo_info
+                                   ? only_logo_info->is_payment_net
+                                   : index.payment_brands.Contains(only_logo);
+      if ((!everyday || only_logo_qualified) &&
+          !(payment_net && signals.has_payment_field &&
+            !signals.has_password_field)) {
+        if (BrandScore* st = find_or_add_score(only_logo, only_logo_info)) {
+          st->score += 2;
+          ++st->total_surfaces;
+          if (only_logo_qualified) {
+            st->has_qualified_hit = true;
+          }
+        }
       }
     }
   }
 
-  if (scores.empty()) {
+  if (score_count == 0) {
     return verdict;
   }
 
   const bool risky_host_context =
-      IsFreeHostingOrRawIp(host) || HostHasPhishingLureWord(host);
+      is_free_or_ip || HostHasPhishingLureWord(host);
   const bool asks_both =
       signals.has_password_field && signals.has_payment_field;
 
-  // Pick the highest-scoring non-exempt impersonated brand.
+  // Pick the highest-scoring non-exempt impersonated brand (breaking exact
+  // score ties lexicographically by brand_key, matching std::map order).
   View best_key;
   int best_score = -1;
   const BrandEntry* best_brand = nullptr;
-  for (const auto& [brand_key, st] : scores) {
-    const BrandEntry* brand = FindBrandByKey(brand_key);
-    if (!brand) {
+  for (size_t i = 0; i < score_count; ++i) {
+    const BrandScore& st = scores[i];
+    const View brand_key = st.brand_key;
+    const IndexedBrand* info =
+        st.info ? st.info : index.brands.Find(brand_key);
+    if (!info || !info->entry) {
       continue;
     }
-    if (IsOfficialDomainForBrand(host, reg_domain, *brand) ||
-        IsProxyShowingBrand(host, reg_domain, *brand)) {
+    const BrandEntry* brand = info->entry;
+    if (IsOfficialDomainForBrand(host, reg_domain, *brand, index) ||
+        IsProxyShowingBrand(host, reg_domain, *brand, index)) {
       continue;
     }
 
@@ -1312,8 +1724,7 @@ LoginImpersonationVerdict DetectLoginImpersonation(
     // payment badges are merchant checkouts unless explicitly claiming to be
     // the payment brand itself (e.g. "Verified by Visa", "PayPal Checkout" as
     // standalone primary identity).
-    const bool is_payment_net = Contains(kPaymentNetworkBrands, brand_key);
-    if (is_payment_net && signals.has_payment_field &&
+    if (info->is_payment_net && signals.has_payment_field &&
         !signals.has_password_field) {
       if (signals.distinct_payment_brand_badges >= 2 &&
           !st.has_standalone_primary && !st.has_qualified_hit) {
@@ -1332,9 +1743,8 @@ LoginImpersonationVerdict DetectLoginImpersonation(
       effective += 1;
     }
 
-    const bool everyday = Contains(kEverydayWordBrands, brand_key);
     bool meets_threshold = false;
-    if (everyday) {
+    if (info->is_everyday) {
       // Everyday-word brands require either an explicit multi-word brand
       // qualifier ("chase bank", "office 365", "verified by visa") on a
       // primary surface, OR multi-surface standalone corroboration.
@@ -1351,7 +1761,9 @@ LoginImpersonationVerdict DetectLoginImpersonation(
           (st.total_surfaces >= 2 && effective >= 4);
     }
 
-    if (meets_threshold && effective > best_score) {
+    if (meets_threshold &&
+        (effective > best_score ||
+         (effective == best_score && brand_key < best_key))) {
       best_score = effective;
       best_key = brand_key;
       best_brand = brand;

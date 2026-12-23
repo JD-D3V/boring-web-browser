@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::{CStr, CString};
+use std::hash::{BuildHasher, Hasher};
 use std::os::raw::{c_char, c_int};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, RwLock};
@@ -536,6 +537,104 @@ pub unsafe extern "C" fn boring_adblock_check_request(
     flags
 }
 
+/// Maximum number of engines accepted by `boring_adblock_check_request_multi`.
+pub const BORING_ADBLOCK_MAX_MULTI_ENGINES: usize = 8;
+
+/// Checks a request across up to 8 engines in a single FFI crossing, parsing
+/// `Request::new` once and applying multi-list uBO semantics: an exception in
+/// any engine cancels a block from another, and an `$important` match stops
+/// checking remaining engines immediately.
+///
+/// Null entries inside `engines` are safely skipped. Returns a bitmask of
+/// `BORING_ADBLOCK_*` flags, or 0 on invalid arguments, empty/null handles,
+/// `engine_count > BORING_ADBLOCK_MAX_MULTI_ENGINES`, or panic.
+///
+/// # Safety
+/// `engines` must be null or point to `engine_count` pointers that are each
+/// null or a valid unfreed engine from `boring_adblock_new*`. `url`,
+/// `source_url`, and `request_type` must be null or valid NUL-terminated C
+/// strings. `redirect_out` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn boring_adblock_check_request_multi(
+    engines: *const *const EngineHandle,
+    engine_count: usize,
+    url: *const c_char,
+    source_url: *const c_char,
+    request_type: *const c_char,
+    redirect_out: *mut *mut c_char,
+) -> c_int {
+    if !redirect_out.is_null() {
+        unsafe { *redirect_out = std::ptr::null_mut() };
+    }
+    if engines.is_null() || engine_count == 0 || engine_count > BORING_ADBLOCK_MAX_MULTI_ENGINES {
+        return 0;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let raw_ptrs = unsafe { std::slice::from_raw_parts(engines, engine_count) };
+        let mut active: [Option<&EngineHandle>; BORING_ADBLOCK_MAX_MULTI_ENGINES] =
+            [None; BORING_ADBLOCK_MAX_MULTI_ENGINES];
+        let mut active_count = 0usize;
+        for &ptr in raw_ptrs {
+            if let Some(engine) = engine_ref(ptr) {
+                active[active_count] = Some(engine);
+                active_count += 1;
+            }
+        }
+        if active_count == 0 {
+            return None;
+        }
+        let url = cstr(url)?;
+        let source = cstr(source_url).unwrap_or("");
+        let rtype = cstr(request_type).unwrap_or("other");
+        let request = Request::new(url, source, rtype, "GET").ok()?;
+        let force_check_exceptions = active_count > 1;
+        let mut matched = false;
+        let mut exception = false;
+        let mut important = false;
+        let mut redirect: Option<String> = None;
+
+        for engine in active[..active_count].iter().flatten() {
+            let Ok(guard) = engine.0.read() else {
+                continue;
+            };
+            let checked =
+                guard.check_network_request_subset(&request, matched, force_check_exceptions);
+            if redirect.is_none() {
+                if let Some(r) = checked.redirect {
+                    redirect = Some(r);
+                }
+            }
+            matched |= checked.filter.is_some();
+            exception |= checked.exception.is_some();
+            if checked.important {
+                important = true;
+                break;
+            }
+        }
+
+        let mut flags = 0;
+        if matched {
+            flags |= BORING_ADBLOCK_MATCHED;
+        }
+        if exception {
+            flags |= BORING_ADBLOCK_EXCEPTION;
+        }
+        if important {
+            flags |= BORING_ADBLOCK_IMPORTANT;
+        }
+        Some((flags, redirect))
+    }));
+    let Ok(Some((flags, redirect))) = result else {
+        return 0;
+    };
+    if !redirect_out.is_null() {
+        if let Some(r) = redirect {
+            unsafe { *redirect_out = to_c_string(r) };
+        }
+    }
+    flags
+}
+
 // ---- Cosmetic filters ----
 
 /// The cosmetic filters for a page, as JSON:
@@ -634,7 +733,69 @@ pub unsafe extern "C" fn boring_adblock_free(handle: *mut EngineHandle) {
 
 // ---- Scam and phishing blocklist ----
 
-pub struct ScamList(std::collections::HashSet<String>);
+// Fast zero-dependency FxHash-style 64-bit hasher for read-only ScamList host
+// lookups. ScamList is built once from our signed/shipped blocklist and queried
+// concurrently without attacker-controlled insertion, so avoiding SipHash cuts
+// per-lookup hash overhead while keeping zero external crates.
+const FX_HASH_K: u64 = 0x517cc1b727220a95;
+
+#[derive(Default)]
+struct FastHostHasher(u64);
+
+impl FastHostHasher {
+    #[inline]
+    fn mix_word(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(FX_HASH_K);
+    }
+}
+
+impl Hasher for FastHostHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.mix_word(i as u64);
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let word = u64::from_ne_bytes(bytes[..8].try_into().unwrap());
+            self.mix_word(word);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let word = u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as u64;
+            self.mix_word(word);
+            bytes = &bytes[4..];
+        }
+        if bytes.len() >= 2 {
+            let word = u16::from_ne_bytes(bytes[..2].try_into().unwrap()) as u64;
+            self.mix_word(word);
+            bytes = &bytes[2..];
+        }
+        if let Some(&last) = bytes.first() {
+            self.mix_word(last as u64);
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct FastHostBuildHasher;
+
+impl BuildHasher for FastHostBuildHasher {
+    type Hasher = FastHostHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        FastHostHasher(0)
+    }
+}
+
+pub struct ScamList(HashSet<String, FastHostBuildHasher>);
 
 /// Builds a blocklist from text with one host per line. Lines starting
 /// with # are comments. A "127.0.0.1 host" hosts file layout also works.
@@ -648,7 +809,8 @@ pub unsafe extern "C" fn boring_scamlist_new(text: *const u8, len: usize) -> *mu
     let result = catch_unwind(|| {
         let bytes = unsafe { std::slice::from_raw_parts(text, len) };
         let text = String::from_utf8_lossy(bytes);
-        let mut set = std::collections::HashSet::new();
+        let estimated = (len / 24).min(1_000_000);
+        let mut set = HashSet::with_capacity_and_hasher(estimated, FastHostBuildHasher);
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
@@ -1290,6 +1452,160 @@ fake-shop.co.uk
             1
         );
         unsafe { boring_scamlist_free(handle) };
+    }
+
+    #[test]
+    fn check_request_multi_matches_single_engine_loop_semantics() {
+        let e_main = engine(&[(
+            "||tracker.test^\n\
+             ||ads.test/player.js$script,redirect=noop.js\n\
+             ||forced.test^$important\n",
+            false,
+        )]);
+        let e_cookies = engine(&[(
+            "||cookie-cmp.test^\n\
+             @@||tracker.test/allowed.js\n\
+             @@||forced.test/try-allow.js\n",
+            false,
+        )]);
+        let resources = format!(
+            "[{}]",
+            resource(
+                "noop.js",
+                serde_json::json!({ "mime": "application/javascript" }),
+                "(function() {})();",
+                0,
+            )
+        );
+        give_resources(&e_main, &resources);
+
+        let handles: [*const EngineHandle; 2] = [e_main.0, e_cookies.0];
+        let run_multi = |url: &str, rtype: &str| -> (c_int, Option<String>) {
+            let url = CString::new(url).unwrap();
+            let source = CString::new("https://page.test/").unwrap();
+            let rtype = CString::new(rtype).unwrap();
+            let mut redirect: *mut c_char = std::ptr::null_mut();
+            let flags = unsafe {
+                boring_adblock_check_request_multi(
+                    handles.as_ptr(),
+                    handles.len(),
+                    url.as_ptr(),
+                    source.as_ptr(),
+                    rtype.as_ptr(),
+                    &mut redirect,
+                )
+            };
+            let redirect = (!redirect.is_null()).then(|| take_string(redirect));
+            (flags, redirect)
+        };
+
+        // 1. Blocked by main engine only.
+        let (flags, redir) = run_multi("https://tracker.test/bad.js", "script");
+        assert_eq!(flags, BORING_ADBLOCK_MATCHED);
+        assert!(redir.is_none());
+
+        // 2. Blocked by main, cancelled by exception in cookies engine.
+        let (flags, _) = run_multi("https://tracker.test/allowed.js", "script");
+        assert_ne!(flags & BORING_ADBLOCK_MATCHED, 0);
+        assert_ne!(flags & BORING_ADBLOCK_EXCEPTION, 0);
+        assert_eq!(flags & BORING_ADBLOCK_IMPORTANT, 0);
+
+        // 3. Blocked by second engine (cookies).
+        let (flags, _) = run_multi("https://cookie-cmp.test/banner.js", "script");
+        assert_eq!(flags, BORING_ADBLOCK_MATCHED);
+
+        // 4. $important in main short-circuits exception in cookies.
+        let (flags, _) = run_multi("https://forced.test/try-allow.js", "script");
+        assert_ne!(flags & BORING_ADBLOCK_IMPORTANT, 0);
+        assert_eq!(flags & BORING_ADBLOCK_EXCEPTION, 0);
+
+        // 5. $redirect stub propagated cleanly.
+        let (flags, redir) = run_multi("https://ads.test/player.js", "script");
+        assert_ne!(flags & BORING_ADBLOCK_MATCHED, 0);
+        assert!(redir
+            .expect("redirect data url")
+            .starts_with("data:application/javascript;base64,"));
+
+        // 6. Clean URL returns 0.
+        let (flags, redir) = run_multi("https://clean.example.org/app.js", "script");
+        assert_eq!(flags, 0);
+        assert!(redir.is_none());
+
+        // 7. Null entries inside array are skipped; null/zero/oversize count return 0.
+        let mixed: [*const EngineHandle; 3] = [std::ptr::null(), e_cookies.0, std::ptr::null()];
+        let url = CString::new("https://cookie-cmp.test/banner.js").unwrap();
+        let source = CString::new("https://page.test/").unwrap();
+        let rtype = CString::new("script").unwrap();
+        let mut out: *mut c_char = std::ptr::null_mut();
+        assert_eq!(
+            unsafe {
+                boring_adblock_check_request_multi(
+                    mixed.as_ptr(),
+                    mixed.len(),
+                    url.as_ptr(),
+                    source.as_ptr(),
+                    rtype.as_ptr(),
+                    &mut out,
+                )
+            },
+            BORING_ADBLOCK_MATCHED
+        );
+        assert!(out.is_null());
+
+        let too_many = [e_main.0 as *const EngineHandle; BORING_ADBLOCK_MAX_MULTI_ENGINES + 1];
+        assert_eq!(
+            unsafe {
+                boring_adblock_check_request_multi(
+                    too_many.as_ptr(),
+                    too_many.len(),
+                    url.as_ptr(),
+                    source.as_ptr(),
+                    rtype.as_ptr(),
+                    &mut out,
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                boring_adblock_check_request_multi(
+                    std::ptr::null(),
+                    2,
+                    url.as_ptr(),
+                    source.as_ptr(),
+                    rtype.as_ptr(),
+                    &mut out,
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                boring_adblock_check_request_multi(
+                    handles.as_ptr(),
+                    0,
+                    url.as_ptr(),
+                    source.as_ptr(),
+                    rtype.as_ptr(),
+                    &mut out,
+                )
+            },
+            0
+        );
+        let all_null = [std::ptr::null::<EngineHandle>(); 2];
+        assert_eq!(
+            unsafe {
+                boring_adblock_check_request_multi(
+                    all_null.as_ptr(),
+                    all_null.len(),
+                    url.as_ptr(),
+                    source.as_ptr(),
+                    rtype.as_ptr(),
+                    &mut out,
+                )
+            },
+            0
+        );
     }
 
     #[test]

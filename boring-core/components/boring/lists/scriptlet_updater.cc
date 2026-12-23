@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/at_exit.h"
 #include "base/base64.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
@@ -452,15 +453,54 @@ void ScriptletUpdater::AddUpdateCallback(base::RepeatingClosure callback) {
   update_callbacks_.push_back(std::move(callback));
 }
 
+void ScriptletUpdater::RegisterAtExitCleanupOnce() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (at_exit_registered_) {
+    return;
+  }
+  at_exit_registered_ = true;
+  base::AtExitManager::RegisterTask(base::BindOnce([] {
+    ScriptletUpdater::GetInstance()->ResetForShutdown();
+  }));
+}
+
+void ScriptletUpdater::ResetForShutdown() {
+  weak_factory_.InvalidateWeakPtrs();
+  loader_.reset();
+  factory_.reset();
+  check_scheduled_ = false;
+  running_ = false;
+}
+
+void ScriptletUpdater::NotifyPrefChanged(const PrefService* prefs) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (prefs && prefs->FindPreference(prefs::kBoringScriptletHotUpdates)) {
+    const bool disabled = !prefs->GetBoolean(prefs::kBoringScriptletHotUpdates);
+    disabled_by_pref_.store(disabled, std::memory_order_release);
+    if (disabled && check_scheduled_) {
+      weak_factory_.InvalidateWeakPtrs();
+      check_scheduled_ = false;
+    }
+  }
+}
+
 void ScriptletUpdater::MaybeCheck(
     const PrefService* prefs,
     scoped_refptr<network::SharedURLLoaderFactory> factory) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (prefs && prefs->FindPreference(prefs::kBoringScriptletHotUpdates)) {
+    disabled_by_pref_.store(
+        !prefs->GetBoolean(prefs::kBoringScriptletHotUpdates),
+        std::memory_order_release);
+  }
   if (!IsEnabled(prefs)) {
     if (check_scheduled_) {
       weak_factory_.InvalidateWeakPtrs();
       check_scheduled_ = false;
     }
+    return;
+  }
+  if (disabled_by_pref_.load(std::memory_order_acquire)) {
     return;
   }
   if (running_ || check_scheduled_ || !factory || !GetFeedUrl().is_valid()) {
@@ -474,12 +514,14 @@ void ScriptletUpdater::MaybeCheck(
   }
   if (!check_now && !startup_deferred_ &&
       base::SequencedTaskRunner::HasCurrentDefault()) {
+    RegisterAtExitCleanupOnce();
     startup_deferred_ = true;
     check_scheduled_ = true;
     // Never bind raw per-profile PrefService* across the 20s delay: this
     // singleton outlives individual Profiles under multi-profile teardown.
-    // MaybeCheck() cancels the pending callback when disabled, and
-    // StartScheduledCheck() re-checks IsEnabled(/*prefs=*/nullptr).
+    // MaybeCheck()/NotifyPrefChanged() update `disabled_by_pref_` and cancel
+    // the pending callback when disabled, and StartScheduledCheck() re-checks
+    // both `disabled_by_pref_` and IsEnabled(/*prefs=*/nullptr).
     base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE,
         base::BindOnce(&ScriptletUpdater::StartScheduledCheck,
@@ -494,7 +536,9 @@ void ScriptletUpdater::StartScheduledCheck(
     scoped_refptr<network::SharedURLLoaderFactory> factory) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   check_scheduled_ = false;
-  if (running_ || !factory || !IsEnabled(/*prefs=*/nullptr)) {
+  if (running_ || !factory ||
+      disabled_by_pref_.load(std::memory_order_acquire) ||
+      !IsEnabled(/*prefs=*/nullptr)) {
     return;
   }
   StartCheck(std::move(factory));
@@ -503,6 +547,7 @@ void ScriptletUpdater::StartScheduledCheck(
 void ScriptletUpdater::StartCheck(
     scoped_refptr<network::SharedURLLoaderFactory> factory) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  RegisterAtExitCleanupOnce();
   running_ = true;
   asked_ = false;
   saved_ok_ = false;
@@ -563,7 +608,9 @@ ScriptletUpdater::Local ScriptletUpdater::LookAtWhatWeHave() {
 void ScriptletUpdater::OnLookedAtDisk(Local local) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   last_disk_check_ = base::TimeTicks::Now();
-  if (!local.worth_asking) {
+  if (!local.worth_asking ||
+      disabled_by_pref_.load(std::memory_order_acquire) ||
+      !IsEnabled(/*prefs=*/nullptr)) {
     Finish();
     return;
   }

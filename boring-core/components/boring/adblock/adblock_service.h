@@ -3,7 +3,9 @@
 #ifndef COMPONENTS_BORING_ADBLOCK_ADBLOCK_SERVICE_H_
 #define COMPONENTS_BORING_ADBLOCK_ADBLOCK_SERVICE_H_
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -279,10 +281,35 @@ class AdblockService {
                                      Sources* sources,
                                      std::string_view cache_name);
 
+  // Stack-backed engine list for the per-subresource hot path (avoids heap
+  // allocation for up to 4 active engines: main + cookies + aggressive +
+  // custom), spilling to `overflow` only when more than 4 engines are active.
+  struct EngineList {
+    static constexpr size_t kInlineCapacity = 4;
+
+    EngineList();
+    EngineList(EngineList&&) noexcept;
+    EngineList& operator=(EngineList&&) noexcept;
+    EngineList(const EngineList&) = delete;
+    EngineList& operator=(const EngineList&) = delete;
+    ~EngineList();
+
+    void push_back(scoped_refptr<AdblockEngine> engine);
+    bool empty() const { return count == 0; }
+    size_t size() const { return count; }
+    const scoped_refptr<AdblockEngine>& operator[](size_t index) const {
+      return index < kInlineCapacity ? inline_engines[index]
+                                     : overflow[index - kInlineCapacity];
+    }
+
+    std::array<scoped_refptr<AdblockEngine>, kInlineCapacity> inline_engines;
+    std::vector<scoped_refptr<AdblockEngine>> overflow;
+    size_t count = 0;
+  };
+
   // The engines to ask for `lists`, main first. Empty when the main one
   // is not ready. Asks for any optional engine not built yet.
-  std::vector<scoped_refptr<AdblockEngine>> EnginesFor(
-      const EnabledLists& lists);
+  EngineList EnginesFor(const EnabledLists& lists);
 
   void PostLoad();
 

@@ -3,6 +3,7 @@
 #include "components/boring/adblock/adblock_service.h"
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <optional>
 #include <set>
@@ -1043,9 +1044,25 @@ void AdblockService::WantLists(const EnabledLists& lists) {
   PostLoad();
 }
 
-std::vector<scoped_refptr<AdblockEngine>> AdblockService::EnginesFor(
+AdblockService::EngineList::EngineList() = default;
+AdblockService::EngineList::EngineList(EngineList&&) noexcept = default;
+AdblockService::EngineList& AdblockService::EngineList::operator=(
+    EngineList&&) noexcept = default;
+AdblockService::EngineList::~EngineList() = default;
+
+void AdblockService::EngineList::push_back(
+    scoped_refptr<AdblockEngine> engine) {
+  if (count < kInlineCapacity) {
+    inline_engines[count++] = std::move(engine);
+  } else {
+    overflow.push_back(std::move(engine));
+    ++count;
+  }
+}
+
+AdblockService::EngineList AdblockService::EnginesFor(
     const EnabledLists& lists) {
-  std::vector<scoped_refptr<AdblockEngine>> engines;
+  EngineList engines;
   bool need_load = false;
   {
     base::AutoLock lock(lock_);
@@ -1157,7 +1174,7 @@ AdblockService::Decision AdblockService::Check(const GURL& url,
   // Check whether the engine is ready before touching GetBoringLibrary(), so
   // navigation and renderer threads never block on DLL verification while the
   // background startup load is still initializing.
-  const std::vector<scoped_refptr<AdblockEngine>> engines = EnginesFor(lists);
+  const EngineList engines = EnginesFor(lists);
   if (engines.empty()) {
     return decision;
   }
@@ -1166,6 +1183,48 @@ AdblockService::Decision AdblockService::Check(const GURL& url,
     return decision;
   }
 
+  // Single-engine check when optional engines are still building.
+  if (engines.size() == 1) {
+    char* engine_redirect = nullptr;
+    const int flags = lib->adblock_check_request(
+        engines[0]->handle(), spec, source, request_type.c_str(),
+        /*previously_matched=*/0, /*force_check_exceptions=*/0,
+        &engine_redirect);
+    EngineString owned(engine_redirect);
+    const bool matched = (flags & kAdblockMatched) != 0;
+    const bool exception = (flags & kAdblockException) != 0;
+    const bool important = (flags & kAdblockImportant) != 0;
+    decision.block = important || (matched && !exception);
+    if (decision.block && owned.value) {
+      decision.redirect = owned.value;
+    }
+    return decision;
+  }
+
+  // Multi-engine fast path (default users run main + cookies): cross FFI once
+  // and parse Request::new once in Rust across up to kMaxAdblockMultiEngines.
+  if (engines.size() <= kMaxAdblockMultiEngines &&
+      lib->adblock_check_request_multi) {
+    std::array<const void*, kMaxAdblockMultiEngines> handles{};
+    for (size_t i = 0; i < engines.size(); ++i) {
+      handles[i] = engines[i]->handle();
+    }
+    char* engine_redirect = nullptr;
+    const int flags = lib->adblock_check_request_multi(
+        handles.data(), engines.size(), spec, source, request_type.c_str(),
+        &engine_redirect);
+    EngineString owned(engine_redirect);
+    const bool matched = (flags & kAdblockMatched) != 0;
+    const bool exception = (flags & kAdblockException) != 0;
+    const bool important = (flags & kAdblockImportant) != 0;
+    decision.block = important || (matched && !exception);
+    if (decision.block && owned.value) {
+      decision.redirect = owned.value;
+    }
+    return decision;
+  }
+
+  // Fallback when more than kMaxAdblockMultiEngines engines are active.
   // With more than one engine, every engine reports its exceptions even
   // when it has no block of its own, because a later engine's block has
   // to answer to them.
@@ -1174,10 +1233,10 @@ AdblockService::Decision AdblockService::Check(const GURL& url,
   bool exception = false;
   bool important = false;
   std::string redirect;
-  for (const auto& engine : engines) {
+  for (size_t i = 0; i < engines.size(); ++i) {
     char* engine_redirect = nullptr;
     const int flags = lib->adblock_check_request(
-        engine->handle(), spec, source, request_type.c_str(),
+        engines[i]->handle(), spec, source, request_type.c_str(),
         matched ? 1 : 0, force_exceptions, &engine_redirect);
     EngineString owned(engine_redirect);
     if (owned.value && redirect.empty()) {
@@ -1210,7 +1269,7 @@ mojom::UrlCosmeticResourcesPtr AdblockService::GetCosmeticResources(
   if (!url.SchemeIsHTTPOrHTTPS()) {
     return nullptr;
   }
-  const std::vector<scoped_refptr<AdblockEngine>> engines = EnginesFor(lists);
+  const EngineList engines = EnginesFor(lists);
   if (engines.empty()) {
     return nullptr;
   }
@@ -1225,9 +1284,9 @@ mojom::UrlCosmeticResourcesPtr AdblockService::GetCosmeticResources(
   std::set<std::string> exceptions;
   auto result = mojom::UrlCosmeticResources::New();
   const char* spec = url.spec().c_str();
-  for (const auto& engine : engines) {
+  for (size_t i = 0; i < engines.size(); ++i) {
     EngineString json(
-        lib->adblock_url_cosmetic_resources(engine->handle(), spec));
+        lib->adblock_url_cosmetic_resources(engines[i]->handle(), spec));
     if (!json.value) {
       continue;
     }
@@ -1271,7 +1330,7 @@ std::vector<std::string> AdblockService::GetHiddenClassIdSelectors(
   if (classes.empty() && ids.empty()) {
     return selectors;
   }
-  const std::vector<scoped_refptr<AdblockEngine>> engines = EnginesFor(lists);
+  const EngineList engines = EnginesFor(lists);
   if (engines.empty()) {
     return selectors;
   }
@@ -1284,10 +1343,11 @@ std::vector<std::string> AdblockService::GetHiddenClassIdSelectors(
   const std::vector<const char*> id_ptrs = CStrings(ids);
   const std::vector<const char*> exception_ptrs = CStrings(exceptions);
   std::set<std::string> merged;
-  for (const auto& engine : engines) {
+  for (size_t i = 0; i < engines.size(); ++i) {
     EngineString json(lib->adblock_hidden_class_id_selectors(
-        engine->handle(), class_ptrs.data(), class_ptrs.size(), id_ptrs.data(),
-        id_ptrs.size(), exception_ptrs.data(), exception_ptrs.size()));
+        engines[i]->handle(), class_ptrs.data(), class_ptrs.size(),
+        id_ptrs.data(), id_ptrs.size(), exception_ptrs.data(),
+        exception_ptrs.size()));
     if (!json.value) {
       continue;
     }

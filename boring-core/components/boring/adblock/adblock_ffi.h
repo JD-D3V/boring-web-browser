@@ -23,10 +23,12 @@ struct BoringAdblockList {
   int trusted = 0;
 };
 
-// Bits returned by BoringLibrary::adblock_check_request.
+// Bits returned by BoringLibrary::adblock_check_request and
+// BoringLibrary::adblock_check_request_multi.
 inline constexpr int kAdblockMatched = 1;    // a blocking rule matched
 inline constexpr int kAdblockException = 2;  // an exception rule matched
 inline constexpr int kAdblockImportant = 4;  // block, exceptions or not
+inline constexpr size_t kMaxAdblockMultiEngines = 8;
 
 // The C functions the DLL exports.
 struct BoringLibrary {
@@ -60,6 +62,17 @@ struct BoringLibrary {
                                int previously_matched,
                                int force_check_exceptions,
                                char** redirect_out) = nullptr;
+
+  // Checks up to kMaxAdblockMultiEngines (8) engines in one FFI crossing,
+  // parsing the network request once in Rust and merging exceptions /
+  // $important rules across all active engines. Null pointers inside
+  // `engines` are safely skipped.
+  int (*adblock_check_request_multi)(const void* const* engines,
+                                     size_t engine_count,
+                                     const char* url,
+                                     const char* source_url,
+                                     const char* request_type,
+                                     char** redirect_out) = nullptr;
 
   // Cosmetic filters. Both return JSON, or null on failure; free the
   // result with string_free.

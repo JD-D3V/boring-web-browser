@@ -53,14 +53,24 @@ class PhoneScamTabHelper
   // after the tab has moved on is dropped.
   void Scan(int document, bool is_second_look);
   bool ResolveShouldScanDom(content::WebContents* contents, const GURL& url);
-  void OnScanned(int document, base::Value result);
-  void OnLoginScanned(int document, GURL scanned_url, base::Value result);
+  void OnCombinedScanned(int document,
+                         GURL scanned_url,
+                         bool scan_untrusted_dom,
+                         base::Value result);
+  void OnScanned(int document, const base::DictValue& dict);
+  void OnLoginScanned(int document,
+                      const GURL& scanned_url,
+                      const base::DictValue& dict);
   void Warn();
   void WarnWithMessage(std::u16string message);
 
   int document_ = 0;
   // The bar has gone up for this document.
   bool warned_ = false;
+  // True once the isolated-world globalThis.__boringScamBundle has been
+  // bootstrapped for this document so the t+3s second look invokes cached
+  // functions instead of recompiling both detector scripts.
+  bool bundle_installed_for_document_ = false;
   // Cached cheap/engaged-site pre-check result for the current document so the
   // second look never deep-copies GetLatestEngagedSites() twice.
   std::optional<bool> should_scan_dom_for_document_;

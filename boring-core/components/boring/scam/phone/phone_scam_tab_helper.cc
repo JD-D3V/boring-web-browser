@@ -55,30 +55,81 @@ constexpr size_t kMaxExtractedLogos = 16;
 constexpr char16_t kNotice[] =
     u"Real companies do not put phone numbers in pop-up warnings.";
 
-// The detector is a file that evaluates to an object. It is called inside
-// a function, so nothing it makes is left in the isolated world. Scripts are
-// pre-built and cached once as UTF-16 via base::NoDestructor to avoid repeated
-// concatenation and UTF-8->UTF-16 conversions on every page load.
-const std::u16string& GetPhoneScamScript(bool tab_suspicious) {
-  static const base::NoDestructor<std::u16string> kNormalScript(
-      base::UTF8ToUTF16(
-          base::StrCat({"(function() {\nvar detector =\n", kPhoneScamDetectScript,
-                        "\nreturn detector.scanDocument(document, window, "
-                        "false);\n})()"})));
-  static const base::NoDestructor<std::u16string> kSuspiciousScript(
-      base::UTF8ToUTF16(
-          base::StrCat({"(function() {\nvar detector =\n", kPhoneScamDetectScript,
-                        "\nreturn detector.scanDocument(document, window, "
-                        "true);\n})()"})));
-  return tab_suspicious ? *kSuspiciousScript : *kNormalScript;
+// Coalesced isolated-world bundle cached on `globalThis.__boringScamBundle`.
+// On first look, installs both the phone-scam and login-impersonation
+// detectors once and runs them in a single ExecuteJavaScriptInIsolatedWorld
+// IPC. On the t+3s second look, invokes the cached functions directly without
+// recompiling either detector in V8. Scripts are pre-built once as UTF-16 via
+// base::NoDestructor to avoid repeated concatenation and UTF-8->UTF-16 work.
+const std::u16string& GetCombinedScamBootstrapScript(bool tab_suspicious,
+                                                     bool include_login) {
+  auto make_script = [](const char* suspicious_lit, const char* login_expr,
+                        bool embed_login) {
+    return base::UTF8ToUTF16(base::StrCat({
+        "(function() {\n"
+        "var b = globalThis.__boringScamBundle || "
+        "(globalThis.__boringScamBundle = {});\n"
+        "if (!b.phone) { b.phone =\n",
+        kPhoneScamDetectScript,
+        "\n; }\n",
+        embed_login ? "if (!b.login) { b.login =\n" : "",
+        embed_login ? kLoginImpersonationDetectScript : "",
+        embed_login ? "\n; }\n" : "",
+        "return { phone: b.phone.scanDocument(document, window, ",
+        suspicious_lit,
+        "), login: ",
+        login_expr,
+        " };\n})()",
+    }));
+  };
+  static const base::NoDestructor<std::u16string> kNormalWithLogin(
+      make_script("false", "b.login.extractSignals(document, window)", true));
+  static const base::NoDestructor<std::u16string> kSuspiciousWithLogin(
+      make_script("true", "b.login.extractSignals(document, window)", true));
+  static const base::NoDestructor<std::u16string> kSuspiciousPhoneOnly(
+      make_script("true", "null", false));
+  static const base::NoDestructor<std::u16string> kNormalPhoneOnly(
+      make_script("false", "null", false));
+  if (include_login) {
+    return tab_suspicious ? *kSuspiciousWithLogin : *kNormalWithLogin;
+  }
+  return tab_suspicious ? *kSuspiciousPhoneOnly : *kNormalPhoneOnly;
 }
 
-const std::u16string& GetLoginImpersonationScript() {
-  static const base::NoDestructor<std::u16string> kLoginScript(
-      base::UTF8ToUTF16(base::StrCat(
-          {"(function() {\nvar detector =\n", kLoginImpersonationDetectScript,
-           "\nreturn detector.extractSignals(document, window);\n})()"})));
-  return *kLoginScript;
+const std::u16string& GetCombinedScamInvokeScript(bool tab_suspicious,
+                                                  bool include_login) {
+  static const base::NoDestructor<std::u16string> kNormalWithLogin(
+      u"(function() {\n"
+      u"var b = globalThis.__boringScamBundle;\n"
+      u"if (!b || !b.phone) return null;\n"
+      u"return { phone: b.phone.scanDocument(document, window, false), "
+      u"login: b.login ? b.login.extractSignals(document, window) : null };\n"
+      u"})()");
+  static const base::NoDestructor<std::u16string> kSuspiciousWithLogin(
+      u"(function() {\n"
+      u"var b = globalThis.__boringScamBundle;\n"
+      u"if (!b || !b.phone) return null;\n"
+      u"return { phone: b.phone.scanDocument(document, window, true), "
+      u"login: b.login ? b.login.extractSignals(document, window) : null };\n"
+      u"})()");
+  static const base::NoDestructor<std::u16string> kSuspiciousPhoneOnly(
+      u"(function() {\n"
+      u"var b = globalThis.__boringScamBundle;\n"
+      u"if (!b || !b.phone) return null;\n"
+      u"return { phone: b.phone.scanDocument(document, window, true), "
+      u"login: null };\n"
+      u"})()");
+  static const base::NoDestructor<std::u16string> kNormalPhoneOnly(
+      u"(function() {\n"
+      u"var b = globalThis.__boringScamBundle;\n"
+      u"if (!b || !b.phone) return null;\n"
+      u"return { phone: b.phone.scanDocument(document, window, false), "
+      u"login: null };\n"
+      u"})()");
+  if (include_login) {
+    return tab_suspicious ? *kSuspiciousWithLogin : *kNormalWithLogin;
+  }
+  return tab_suspicious ? *kSuspiciousPhoneOnly : *kNormalPhoneOnly;
 }
 
 std::string ClampedString(const base::DictValue& dict, const char* key) {
@@ -157,6 +208,7 @@ void PhoneScamTabHelper::DidFinishNavigation(content::NavigationHandle* handle) 
       !handle->IsSameDocument()) {
     ++document_;
     warned_ = false;
+    bundle_installed_for_document_ = false;
     should_scan_dom_for_document_.reset();
     second_look_timer_.Stop();
   }
@@ -211,34 +263,55 @@ void PhoneScamTabHelper::Scan(int document, bool is_second_look) {
     return;
   }
 
-  frame->ExecuteJavaScriptInIsolatedWorld(
-      GetPhoneScamScript(looks_like_scam),
-      base::BindOnce(&PhoneScamTabHelper::OnScanned,
-                     weak_factory_.GetWeakPtr(), document),
-      kBoringWorldId);
+  const bool use_cached_invoke =
+      is_second_look && bundle_installed_for_document_;
+  const std::u16string& script =
+      use_cached_invoke
+          ? GetCombinedScamInvokeScript(looks_like_scam, scan_untrusted_dom)
+          : GetCombinedScamBootstrapScript(looks_like_scam, scan_untrusted_dom);
+  bundle_installed_for_document_ = true;
 
-  if (scan_untrusted_dom) {
-    frame->ExecuteJavaScriptInIsolatedWorld(
-        GetLoginImpersonationScript(),
-        base::BindOnce(&PhoneScamTabHelper::OnLoginScanned,
-                       weak_factory_.GetWeakPtr(), document, url),
-        kBoringWorldId);
-  }
+  frame->ExecuteJavaScriptInIsolatedWorld(
+      script,
+      base::BindOnce(&PhoneScamTabHelper::OnCombinedScanned,
+                     weak_factory_.GetWeakPtr(), document, url,
+                     scan_untrusted_dom),
+      kBoringWorldId);
 }
 
-void PhoneScamTabHelper::OnScanned(int document, base::Value result) {
+void PhoneScamTabHelper::OnCombinedScanned(int document,
+                                           GURL scanned_url,
+                                           bool scan_untrusted_dom,
+                                           base::Value result) {
   if (document != document_ || warned_) {
     return;
   }
   const base::DictValue* dict = result.GetIfDict();
-  if (dict && dict->FindBool("scary").value_or(false)) {
+  if (!dict) {
+    return;
+  }
+  if (const base::DictValue* phone_dict = dict->FindDict("phone")) {
+    OnScanned(document, *phone_dict);
+  }
+  if (!warned_ && scan_untrusted_dom) {
+    if (const base::DictValue* login_dict = dict->FindDict("login")) {
+      OnLoginScanned(document, scanned_url, *login_dict);
+    }
+  }
+}
+
+void PhoneScamTabHelper::OnScanned(int document, const base::DictValue& dict) {
+  if (document != document_ || warned_) {
+    return;
+  }
+  if (dict.FindBool("scary").value_or(false)) {
     Warn();
   }
 }
 
 void PhoneScamTabHelper::OnLoginScanned(int document,
-                                        GURL scanned_url,
-                                        base::Value result) {
+                                        const GURL& scanned_url,
+                                        const base::DictValue& dict) {
   if (document != document_ || warned_) {
     return;
   }
@@ -253,29 +326,24 @@ void PhoneScamTabHelper::OnLoginScanned(int document,
     return;
   }
 
-  const base::DictValue* dict = result.GetIfDict();
-  if (!dict) {
-    return;
-  }
-
   LoginImpersonationSignals signals;
   signals.host = current_url.GetHost();
   signals.registrable_domain = GetBlockingSite(current_url);
   signals.has_password_field =
-      dict->FindBool("hasPasswordField").value_or(false);
-  signals.has_payment_field = dict->FindBool("hasPaymentField").value_or(false);
+      dict.FindBool("hasPasswordField").value_or(false);
+  signals.has_payment_field = dict.FindBool("hasPaymentField").value_or(false);
   if (!signals.has_password_field && !signals.has_payment_field) {
     return;
   }
-  signals.has_login_submit = dict->FindBool("hasLoginSubmit").value_or(false);
+  signals.has_login_submit = dict.FindBool("hasLoginSubmit").value_or(false);
   signals.distinct_payment_brand_badges =
-      std::max(0, dict->FindInt("distinctPaymentBrandBadges").value_or(0));
-  signals.title = ClampedString(*dict, "title");
-  signals.og_site_name = ClampedString(*dict, "ogSiteName");
-  signals.primary_heading = ClampedString(*dict, "primaryHeading");
-  signals.form_heading = ClampedString(*dict, "formHeading");
-  signals.submit_text = ClampedString(*dict, "submitText");
-  if (const base::ListValue* logos = dict->FindList("logoAlts")) {
+      std::max(0, dict.FindInt("distinctPaymentBrandBadges").value_or(0));
+  signals.title = ClampedString(dict, "title");
+  signals.og_site_name = ClampedString(dict, "ogSiteName");
+  signals.primary_heading = ClampedString(dict, "primaryHeading");
+  signals.form_heading = ClampedString(dict, "formHeading");
+  signals.submit_text = ClampedString(dict, "submitText");
+  if (const base::ListValue* logos = dict.FindList("logoAlts")) {
     for (const base::Value& item : *logos) {
       if (signals.logo_alts.size() >= kMaxExtractedLogos) {
         break;
