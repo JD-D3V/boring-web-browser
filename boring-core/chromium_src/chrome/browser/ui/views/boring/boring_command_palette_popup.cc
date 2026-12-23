@@ -17,6 +17,7 @@
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/download/download_prefs.h"
+#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
 #include "chrome/browser/performance_manager/mechanisms/page_discarder.h"
@@ -25,9 +26,11 @@
 #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/performance_controls/tab_resource_usage_tab_helper.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
@@ -43,6 +46,7 @@
 #include "components/boring/command_palette/tab_cleanup_planner.h"
 #include "components/boring/containers/container_model.h"
 #include "components/boring/containers/container_partition_router.h"
+#include "components/boring/containers/container_service.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/folder_copy/folder_sync_service.h"
 #include "components/boring/media/media_hub_controller.h"
@@ -50,6 +54,9 @@
 #include "components/boring/screenshot/screenshot_service.h"
 #include "components/boring/translate/translate_tab_helper.h"
 #include "components/boring/workspaces/workspace_controller.h"
+#include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_types.h"
+#include "components/keyed_service/core/service_access_type.h"
 #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
 #include "components/performance_manager/public/graph/page_node.h"
 #include "components/performance_manager/public/performance_manager.h"
@@ -194,6 +201,59 @@ constexpr int kRowIconSize = 15;
 constexpr int kSearchIconSize = 16;
 constexpr int kPageJumpStep = 5;
 constexpr size_t kMaxIndexedBookmarks = 512;
+constexpr int kMaxHistoryResults = 20;
+constexpr int kHistorySearchDays = 90;
+
+uint64_t ReadTabMemoryBytes(tabs::TabInterface* tab) {
+  if (!tab) {
+    return 0;
+  }
+  TabResourceUsageTabHelper* helper = TabResourceUsageTabHelper::From(tab);
+  if (!helper) {
+    return 0;
+  }
+  return helper->GetMemoryUsage().InBytes();
+}
+
+bool ProfilesMatchForPalette(Profile* current, Profile* candidate) {
+  if (!current || !candidate) {
+    return false;
+  }
+  if (current->IsOffTheRecord() != candidate->IsOffTheRecord() ||
+      current->IsGuestSession() != candidate->IsGuestSession()) {
+    return false;
+  }
+  return current == candidate &&
+         current->GetOriginalProfile() == candidate->GetOriginalProfile();
+}
+
+bool ActivateTabInBrowser(BrowserWindowInterface* target_browser,
+                          cp::TabId tab_id) {
+  if (!target_browser || target_browser->IsDeleteScheduled()) {
+    return false;
+  }
+  TabStripModel* strip = target_browser->GetTabStripModel();
+  if (!strip) {
+    return false;
+  }
+  for (int i = 0; i < strip->count(); ++i) {
+    tabs::TabInterface* tab = strip->GetTabAtIndex(i);
+    if (!tab) {
+      continue;
+    }
+    const int32_t raw = tab->GetHandle().raw_value();
+    if (raw > 0 && static_cast<cp::TabId>(raw) == tab_id) {
+      strip->ActivateTabAt(
+          i, TabStripUserGestureDetails(
+                 TabStripUserGestureDetails::GestureType::kOther));
+      if (ui::BaseWindow* window = target_browser->GetWindow()) {
+        window->Activate();
+      }
+      return true;
+    }
+  }
+  return false;
+}
 
 void SetLabelFont(views::Label* label, int size, gfx::Font::Weight weight) {
   const gfx::FontList base = label->font_list();
@@ -222,6 +282,8 @@ const gfx::VectorIcon& VectorIconForItem(const cp::PaletteItem& item) {
       return kBoringClockIcon;
     case cp::ItemKind::kBookmark:
       return kBoringMarkIcon;
+    case cp::ItemKind::kHistory:
+      return kBoringClockIcon;
     case cp::ItemKind::kWorkspaceSwitch:
     case cp::ItemKind::kWorkspaceMoveTab:
       return kBoringFolderIcon;
@@ -253,6 +315,7 @@ const gfx::VectorIcon& VectorIconForItem(const cp::PaletteItem& item) {
         case cp::BuiltinActionId::kCloseDuplicateTabs:
           return kBoringTrashIcon;
         case cp::BuiltinActionId::kSleepBackgroundTabs:
+        case cp::BuiltinActionId::kSleepHeavyTabs:
           return kBoringClockIcon;
         case cp::BuiltinActionId::kMuteOtherTabs:
           return kBoringSlidersIcon;
@@ -277,6 +340,10 @@ std::u16string BuildAccessibleRowName(const cp::PaletteItem& item) {
   if (!item.subtitle.empty()) {
     name += u", ";
     name += base::UTF8ToUTF16(item.subtitle);
+  }
+  if (!item.memory_badge.empty()) {
+    name += u", memory ";
+    name += base::UTF8ToUTF16(item.memory_badge);
   }
   if (!item.shortcut_hint.empty()) {
     name += u", shortcut ";
@@ -376,6 +443,7 @@ std::vector<cp::TabCleanupEntry> SnapshotTabStripEntries(TabStripModel* strip) {
     entry.is_muted = wc->IsAudioMuted();
     entry.is_discarded = wc->WasDiscarded();
     entry.is_internal_url = !url.is_valid() || !url.SchemeIsHTTPOrHTTPS();
+    entry.memory_bytes = ReadTabMemoryBytes(strip->GetTabAtIndex(i));
     entry.has_unsaved_form_or_beforeunload =
         wc->NeedToFireBeforeUnloadOrUnloadEvents();
     entry.has_active_media_capture =
@@ -534,6 +602,25 @@ class PaletteRowButton : public views::Button {
       SetLabelFont(sub, 11, gfx::Font::Weight::NORMAL);
     }
 
+    // Optional right-aligned memory footprint badge pill (e.g. "420 MB").
+    if (!item.memory_badge.empty()) {
+      auto* mem_pill =
+          AddChildView(std::make_unique<views::BoxLayoutView>());
+      mem_pill->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+      mem_pill->SetCrossAxisAlignment(
+          views::BoxLayout::CrossAxisAlignment::kCenter);
+      mem_pill->SetInsideBorderInsets(gfx::Insets::VH(2, 6));
+      mem_pill->SetBackground(boring_ui::CreateTonalChipBackground(
+          owner_widget_.get(), 6.0f, 0x22));
+      mem_pill->SetCanProcessEventsWithinSubtree(false);
+
+      auto* mem_label = mem_pill->AddChildView(
+          std::make_unique<views::Label>(base::UTF8ToUTF16(item.memory_badge)));
+      mem_label->SetEnabledColor(kColorBoringShelfHeading);
+      mem_label->SetCanProcessEventsWithinSubtree(false);
+      SetLabelFont(mem_label, 11, gfx::Font::Weight::MEDIUM);
+    }
+
     // Optional right-aligned shortcut hint keycap.
     if (!item.shortcut_hint.empty()) {
       auto* shortcut_pill =
@@ -648,6 +735,7 @@ BoringCommandPalettePopup::BoringCommandPalettePopup(
       closed_(std::move(closed)),
       instance_id_(NextPaletteInstanceId()) {
   if (initial_model.has_value()) {
+    using_custom_model_ = true;
     model_ = std::move(*initial_model);
   } else {
     PopulateModelFromBrowser();
@@ -713,7 +801,7 @@ BoringCommandPalettePopup::BoringCommandPalettePopup(
   search_field_ =
       search_bar->AddChildView(std::make_unique<views::Textfield>());
   search_field_->SetPlaceholderText(
-      u"Search tabs, bookmarks, workspaces, or type > for actions");
+      u"Search tabs, history, bookmarks, workspaces, or type > for actions");
   search_field_->SetBackgroundColor(std::nullopt);
   search_field_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(3, 2)));
   const gfx::FontList tf_base = search_field_->GetFontList();
@@ -778,6 +866,8 @@ BoringCommandPalettePopup::BoringCommandPalettePopup(
 
 BoringCommandPalettePopup::~BoringCommandPalettePopup() {
   weak_factory_.InvalidateWeakPtrs();
+  CancelPendingHistoryQueries();
+  history_urls_by_id_.clear();
   browser_did_close_subscription_ = {};
   close_pending_ = true;
   closed_.Reset();
@@ -823,6 +913,7 @@ void BoringCommandPalettePopup::Show(std::string_view initial_query) {
 }
 
 void BoringCommandPalettePopup::Close() {
+  CancelPendingHistoryQueries();
   if (widget_ && !widget_->IsClosed()) {
     close_pending_ = true;
     widget_->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
@@ -923,6 +1014,9 @@ void BoringCommandPalettePopup::SetQuery(std::string_view query) {
 }
 
 void BoringCommandPalettePopup::RefreshModel(cp::CommandPaletteModel model) {
+  CancelPendingHistoryQueries();
+  history_urls_by_id_.clear();
+  using_custom_model_ = true;
   model_ = std::move(model);
   const std::string query =
       search_field_ ? base::UTF16ToUTF8(search_field_->GetText()) : "";
@@ -972,31 +1066,47 @@ bool BoringCommandPalettePopup::HandleKeyEvent(views::Textfield* /*sender*/,
 }
 
 void BoringCommandPalettePopup::PopulateModelFromBrowser() {
+  CancelPendingHistoryQueries();
+  history_urls_by_id_.clear();
   model_.Clear();
   model_.AddBuiltInActions();
 
-  if (!browser_) {
+  if (!browser_ || browser_->IsDeleteScheduled()) {
     return;
   }
 
   const int64_t now_ms = NowEpochMs();
   bool has_active_tab = false;
+  Profile* profile = browser_->GetProfile();
 
-  // 1. Open tabs (sanitized title + display host only; never credentialed URL).
-  if (TabStripModel* strip = browser_->GetTabStripModel()) {
+  auto index_browser_tabs = [&](BrowserWindowInterface* target_browser,
+                                size_t window_index,
+                                bool is_current_window) {
+    if (!target_browser || target_browser->IsDeleteScheduled()) {
+      return;
+    }
+    TabStripModel* strip = target_browser->GetTabStripModel();
+    if (!strip) {
+      return;
+    }
     const int active_index = strip->active_index();
-    has_active_tab = active_index >= 0 && active_index < strip->count();
+    if (is_current_window) {
+      has_active_tab = active_index >= 0 && active_index < strip->count();
+    }
     for (int i = 0; i < strip->count(); ++i) {
       tabs::TabInterface* tab = strip->GetTabAtIndex(i);
       const cp::TabId tid = TabIdFromInterface(tab);
       if (!tab || tid == cp::kInvalidTabId) {
         continue;
       }
-      cp::OpenTabInput input;
+      cp::OpenTabEntry input;
       input.tab_id = tid;
       input.title = base::UTF16ToUTF8(tab->GetTitle());
       input.url_or_host = tab->GetURL().spec();
-      input.is_active = (i == active_index);
+      input.is_active = is_current_window && (i == active_index);
+      input.window_index = window_index;
+      input.is_current_window = is_current_window;
+      input.memory_bytes = ReadTabMemoryBytes(tab);
       if (content::WebContents* wc = tab->GetContents()) {
         input.is_audible = wc->IsCurrentlyAudible();
         input.is_muted = wc->IsAudioMuted();
@@ -1013,9 +1123,31 @@ void BoringCommandPalettePopup::PopulateModelFromBrowser() {
       }
       model_.AddOpenTab(input);
     }
+  };
+
+  // 1. Cross-window open tabs matching this profile & OTR isolation boundary
+  //    (sanitized title, safe display host, window badge, and live memory).
+  index_browser_tabs(browser_.get(), /*window_index=*/1,
+                     /*is_current_window=*/true);
+  if (profile) {
+    if (GlobalBrowserCollection* collection =
+            GlobalBrowserCollection::GetInstance()) {
+      size_t next_window_index = 2;
+      collection->ForEach([&](BrowserWindowInterface* candidate) {
+        if (!candidate || candidate == browser_.get() ||
+            candidate->IsDeleteScheduled()) {
+          return true;
+        }
+        if (!ProfilesMatchForPalette(profile, candidate->GetProfile())) {
+          return true;
+        }
+        index_browser_tabs(candidate, next_window_index++,
+                           /*is_current_window=*/false);
+        return true;
+      });
+    }
   }
 
-  Profile* profile = browser_->GetProfile();
   if (!profile) {
     return;
   }
@@ -1051,14 +1183,28 @@ void BoringCommandPalettePopup::PopulateModelFromBrowser() {
     }
   }
 
-  // 4. Cookie Containers (Open in <Name> + Clear <Name> cookies).
-  for (const boring::containers::ContainerPreset& preset :
-       boring::containers::DefaultContainerPresets()) {
-    cp::ContainerInput input;
-    input.container_id = preset.id;
-    input.name = preset.name;
-    input.is_default = preset.is_default;
-    model_.AddContainer(input);
+  // 4. Cookie Containers: load live custom & default containers from
+  //    ContainerService (falling back to defaults only if service is null).
+  if (boring::containers::ContainerService* container_service =
+          boring::containers::ContainerService::GetForBrowserContext(profile)) {
+    for (const boring::containers::Container& container :
+         container_service->model().containers()) {
+      cp::ContainerInput input;
+      input.container_id = container.id;
+      input.name = container.name;
+      input.is_default = container.is_default;
+      input.last_used_ms = container.updated_at_ms;
+      model_.AddContainer(input);
+    }
+  } else {
+    for (const boring::containers::ContainerPreset& preset :
+         boring::containers::DefaultContainerPresets()) {
+      cp::ContainerInput input;
+      input.container_id = preset.id;
+      input.name = preset.name;
+      input.is_default = preset.is_default;
+      model_.AddContainer(input);
+    }
   }
 
   // 5. Bookmarks (bounded traversal, display host only).
@@ -1075,7 +1221,8 @@ void BoringCommandPalettePopup::PopulateModelFromBrowser() {
   }
 }
 
-void BoringCommandPalettePopup::UpdateResults(std::string_view raw_query) {
+void BoringCommandPalettePopup::ApplyModelSearchResults(
+    std::string_view raw_query) {
   cp::SearchOptions options;
   options.max_results = cp::kDefaultResultLimit;
   options.now_ms = NowEpochMs();
@@ -1104,6 +1251,104 @@ void BoringCommandPalettePopup::UpdateResults(std::string_view raw_query) {
   }
 
   RebuildResultsList();
+}
+
+void BoringCommandPalettePopup::UpdateResults(std::string_view raw_query) {
+  ApplyModelSearchResults(raw_query);
+  MaybeStartHistoryQuery(raw_query, last_parsed_query_);
+}
+
+void BoringCommandPalettePopup::MaybeStartHistoryQuery(
+    std::string_view raw_query,
+    const cp::ParsedQuery& parsed) {
+  CancelPendingHistoryQueries();
+
+  if (close_pending_ || using_custom_model_ || !browser_ ||
+      browser_->IsDeleteScheduled()) {
+    return;
+  }
+
+  if (parsed.scope != cp::FilterScope::kAll || parsed.query.empty()) {
+    if (!history_urls_by_id_.empty()) {
+      history_urls_by_id_.clear();
+      model_.ClearHistoryEntries();
+      ApplyModelSearchResults(raw_query);
+    }
+    return;
+  }
+
+  // Strictly skip History queries for Incognito / Off-The-Record / Guest
+  // profiles so private sessions never query or expose browsing history.
+  Profile* profile = browser_->GetProfile();
+  if (!profile || profile->IsOffTheRecord() || profile->IsGuestSession()) {
+    return;
+  }
+
+  history::HistoryService* history_service =
+      HistoryServiceFactory::GetForProfileIfExists(
+          profile, ServiceAccessType::EXPLICIT_ACCESS);
+  if (!history_service) {
+    return;
+  }
+
+  history::QueryOptions options;
+  options.max_count = kMaxHistoryResults;
+  options.duplicate_policy = history::QueryOptions::REMOVE_ALL_DUPLICATES;
+  options.SetRecentDayRange(kHistorySearchDays);
+
+  const uint64_t generation = history_query_generation_;
+  history_service->QueryHistory(
+      base::UTF8ToUTF16(parsed.query), options,
+      base::BindOnce(&BoringCommandPalettePopup::OnHistoryQueryComplete,
+                     weak_factory_.GetWeakPtr(), generation,
+                     std::string(raw_query)),
+      &history_task_tracker_);
+}
+
+void BoringCommandPalettePopup::OnHistoryQueryComplete(
+    uint64_t generation,
+    std::string raw_query,
+    history::QueryResults results) {
+  if (close_pending_ || generation != history_query_generation_ || !browser_ ||
+      browser_->IsDeleteScheduled()) {
+    return;
+  }
+
+  Profile* profile = browser_->GetProfile();
+  if (!profile || profile->IsOffTheRecord() || profile->IsGuestSession()) {
+    return;
+  }
+
+  model_.ClearHistoryEntries();
+  history_urls_by_id_.clear();
+
+  for (const history::URLResult& row : results) {
+    if (!row.url().is_valid() || !row.url().SchemeIsHTTPOrHTTPS()) {
+      continue;
+    }
+    cp::HistoryEntry entry;
+    entry.url = row.url().spec();
+    entry.title = base::UTF16ToUTF8(row.title());
+    entry.visit_count = row.visit_count();
+    const base::Time visit_time =
+        !row.visit_time().is_null() ? row.visit_time() : row.last_visit();
+    if (!visit_time.is_null()) {
+      entry.last_visit_ms = visit_time.InMillisecondsSinceUnixEpoch();
+    }
+    if (model_.AddHistoryEntry(entry)) {
+      const std::string item_id = cp::HistoryItemIdForUrl(entry.url);
+      if (!item_id.empty()) {
+        history_urls_by_id_[item_id] = row.url();
+      }
+    }
+  }
+
+  ApplyModelSearchResults(raw_query);
+}
+
+void BoringCommandPalettePopup::CancelPendingHistoryQueries() {
+  ++history_query_generation_;
+  history_task_tracker_.TryCancelAll();
 }
 
 void BoringCommandPalettePopup::RebuildResultsList() {
@@ -1204,6 +1449,9 @@ void BoringCommandPalettePopup::ActivateResultAt(size_t index) {
       case cp::ItemKind::kBookmark:
         delegate->OnOpenBookmark(chosen.target_id);
         break;
+      case cp::ItemKind::kHistory:
+        delegate->OnOpenHistoryEntry(chosen.target_id);
+        break;
       case cp::ItemKind::kWorkspaceSwitch:
         delegate->OnSwitchWorkspace(chosen.target_id);
         break;
@@ -1238,19 +1486,22 @@ void BoringCommandPalettePopup::DispatchFallbackAction(
 
   switch (item.kind) {
     case cp::ItemKind::kOpenTab:
-      if (TabStripModel* strip = browser_->GetTabStripModel()) {
-        for (int i = 0; i < strip->count(); ++i) {
-          if (TabIdFromInterface(strip->GetTabAtIndex(i)) == item.tab_id) {
-            strip->ActivateTabAt(
-                i, TabStripUserGestureDetails(
-                       TabStripUserGestureDetails::GestureType::kOther));
-            if (self && self->browser_) {
-              if (ui::BaseWindow* window = self->browser_->GetWindow()) {
-                window->Activate();
-              }
+      if (ActivateTabInBrowser(browser_.get(), item.tab_id)) {
+        return;
+      }
+      if (Profile* profile = browser_->GetProfile()) {
+        if (GlobalBrowserCollection* collection =
+                GlobalBrowserCollection::GetInstance()) {
+          collection->ForEach([&](BrowserWindowInterface* candidate) {
+            if (!candidate || candidate == browser_.get() ||
+                candidate->IsDeleteScheduled()) {
+              return true;
             }
-            return;
-          }
+            if (!ProfilesMatchForPalette(profile, candidate->GetProfile())) {
+              return true;
+            }
+            return !ActivateTabInBrowser(candidate, item.tab_id);
+          });
         }
       }
       return;
@@ -1385,6 +1636,7 @@ void BoringCommandPalettePopup::DispatchFallbackAction(
           }
           return;
         case cp::BuiltinActionId::kSleepBackgroundTabs:
+        case cp::BuiltinActionId::kSleepHeavyTabs:
           if (TabStripModel* strip = browser_->GetTabStripModel();
               strip && strip->count() > 1 &&
               performance_manager::PerformanceManager::IsAvailable()) {
@@ -1393,7 +1645,9 @@ void BoringCommandPalettePopup::DispatchFallbackAction(
             const std::vector<std::string> never_sleep =
                 CollectNeverSleepSites(browser_->GetProfile());
             const std::vector<int> to_sleep =
-                cp::PlanSleepBackgroundTabs(snapshot, never_sleep);
+                item.action_id == cp::BuiltinActionId::kSleepHeavyTabs
+                    ? cp::PlanSleepHeavyTabs(snapshot, never_sleep)
+                    : cp::PlanSleepBackgroundTabs(snapshot, never_sleep);
             std::vector<base::WeakPtr<content::WebContents>> targets;
             targets.reserve(to_sleep.size());
             for (int idx : to_sleep) {
@@ -1499,6 +1753,19 @@ void BoringCommandPalettePopup::DispatchFallbackAction(
         }
       }
       return;
+    case cp::ItemKind::kHistory:
+      if (Profile* profile = browser_->GetProfile();
+          profile && !profile->IsOffTheRecord() && !profile->IsGuestSession()) {
+        auto it = history_urls_by_id_.find(item.id);
+        if (it != history_urls_by_id_.end() && it->second.is_valid() &&
+            it->second.SchemeIsHTTPOrHTTPS()) {
+          NavigateParams params(browser_.get(), it->second,
+                                ui::PAGE_TRANSITION_AUTO_BOOKMARK);
+          params.disposition = WindowOpenDisposition::kNewForegroundTab;
+          Navigate(&params);
+        }
+      }
+      return;
     case cp::ItemKind::kWorkspaceMoveTab:
       if (Profile* profile = browser_->GetProfile();
           profile && !profile->IsOffTheRecord() && !profile->IsGuestSession()) {
@@ -1580,6 +1847,8 @@ void BoringCommandPalettePopup::DetachChildReferences() {
 
 void BoringCommandPalettePopup::OnBrowserDidClose(
     BrowserWindowInterface* browser) {
+  CancelPendingHistoryQueries();
+  history_urls_by_id_.clear();
   browser_did_close_subscription_ = {};
   browser_ = nullptr;
   close_pending_ = true;
@@ -1601,6 +1870,7 @@ void BoringCommandPalettePopup::OnBrowserDidClose(
 
 void BoringCommandPalettePopup::OnCloseRequested(
     views::Widget::ClosedReason /*reason*/) {
+  CancelPendingHistoryQueries();
   close_pending_ = true;
   if (closed_) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(

@@ -4,17 +4,20 @@
 #define CHROME_BROWSER_UI_VIEWS_BORING_BORING_WORKSPACE_STRIP_H_
 
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/views/boring/boring_workspace_menu.h"
+#include "components/boring/performance/memory_summary.h"
 #include "components/boring/workspaces/workspace_controller.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/views/context_menu_controller.h"
@@ -36,6 +39,9 @@ class BoringWorkspacePillButton : public views::Button {
   METADATA_HEADER(BoringWorkspacePillButton, views::Button)
 
  public:
+  using MemoryRefreshCallback =
+      base::RepeatingCallback<boring::performance::WorkspaceMemorySummary()>;
+
   static constexpr int kHeight = 30;
   static constexpr int kRadius = 10;
 
@@ -43,7 +49,9 @@ class BoringWorkspacePillButton : public views::Button {
       PressedCallback callback,
       const boring::workspaces::WorkspacePillSummary& summary,
       size_t total_workspaces,
-      bool compact);
+      bool compact,
+      const boring::performance::WorkspaceMemorySummary& memory_summary = {},
+      MemoryRefreshCallback memory_refresh_callback = {});
   BoringWorkspacePillButton(const BoringWorkspacePillButton&) = delete;
   BoringWorkspacePillButton& operator=(const BoringWorkspacePillButton&) =
       delete;
@@ -53,7 +61,13 @@ class BoringWorkspacePillButton : public views::Button {
   const boring::workspaces::WorkspacePillSummary& summary() const {
     return summary_;
   }
+  const boring::performance::WorkspaceMemorySummary& memory_summary() const {
+    return memory_summary_;
+  }
   bool is_active() const { return summary_.is_active; }
+
+  void SetMemorySummary(
+      const boring::performance::WorkspaceMemorySummary& memory_summary);
 
   // views::Button:
   void StateChanged(ButtonState old_state) override;
@@ -67,6 +81,8 @@ class BoringWorkspacePillButton : public views::Button {
 
   const boring::workspaces::WorkspacePillSummary summary_;
   const bool compact_;
+  boring::performance::WorkspaceMemorySummary memory_summary_;
+  MemoryRefreshCallback memory_refresh_callback_;
   raw_ptr<views::Label> name_label_ = nullptr;
   raw_ptr<views::Label> count_label_ = nullptr;
 };
@@ -159,6 +175,11 @@ class BoringWorkspaceStrip
   void SyncExistingTabsFromTabStrip();
   void ApplyVisibilityPlan(const boring::workspaces::TabVisibilityPlan& plan);
   boring::workspaces::TabId ActiveStripTabId() const;
+  std::map<std::string, boring::performance::WorkspaceMemorySummary>
+  ComputeWorkspaceMemorySummaries() const;
+  boring::performance::WorkspaceMemorySummary ComputeMemorySummaryForWorkspace(
+      const std::string& workspace_id,
+      size_t fallback_tab_count) const;
 
   void OnPillPressed(const std::string& workspace_id);
   void OnAddWorkspacePressed();

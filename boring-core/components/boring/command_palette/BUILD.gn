@@ -14,8 +14,12 @@ source_set("command_palette_core") {
   ]
 }
 
-# Chromium 159 umbrella target exposing the Quick-Command Palette component.
-# Zero Chromium patches.
+# Chromium 159 umbrella target exposing the Quick-Command Palette component
+# and the pure C++20 memory summary formatter used by Command Palette &
+# Workspace Strip views. Zero Chromium patches.
 source_set("command_palette") {
-  public_deps = [ ":command_palette_core" ]
+  public_deps = [
+    ":command_palette_core",
+    "//components/boring/performance:memory_summary",
+  ]
 }

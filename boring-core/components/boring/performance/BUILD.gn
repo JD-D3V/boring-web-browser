@@ -5,6 +5,14 @@
 # and the vote that freezes background tabs. Wired in by
 # patches/performance-tab-sleeping.patch.
 
+# Pure C++20 tab and workspace memory footprint formatter and aggregator.
+source_set("memory_summary") {
+  sources = [
+    "memory_summary.cc",
+    "memory_summary.h",
+  ]
+}
+
 static_library("performance") {
   sources = [
     "gpu_diagnostics.cc",
@@ -20,6 +28,7 @@ static_library("performance") {
   # idle_tab_freezer.h builds on the performance manager's graph, and the
   # patched discard opt-out helper reads the pref name from core.
   public_deps = [
+    ":memory_summary",
     "//components/boring/core",
     "//components/performance_manager",
   ]

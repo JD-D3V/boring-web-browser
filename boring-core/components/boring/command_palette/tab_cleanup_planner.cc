@@ -255,6 +255,27 @@ bool IsBetterDuplicateKeeper(const TabCleanupEntry& candidate,
   return candidate.index < current.index;
 }
 
+bool IsEligibleBackgroundSleepTab(
+    const TabCleanupEntry& entry,
+    const std::vector<std::string>& never_sleep_sites) {
+  if (entry.index < 0) {
+    return false;
+  }
+  if (entry.is_active || entry.is_pinned || entry.is_audible ||
+      entry.has_active_media_capture ||
+      entry.has_unsaved_form_or_beforeunload || entry.is_discarded ||
+      entry.is_internal_url || IsInternalOrNonWebUrl(entry.url)) {
+    return false;
+  }
+  const std::string_view host_source =
+      entry.origin_host.empty() ? std::string_view(entry.url)
+                                : std::string_view(entry.origin_host);
+  if (HostMatchesNeverSleepSites(host_source, never_sleep_sites)) {
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 bool IsInternalOrNonWebUrl(std::string_view raw_url) {
@@ -490,19 +511,29 @@ std::vector<int> PlanSleepBackgroundTabs(
   to_sleep.reserve(entries.size());
 
   for (const TabCleanupEntry& entry : entries) {
-    if (entry.index < 0) {
+    if (!IsEligibleBackgroundSleepTab(entry, never_sleep_sites)) {
       continue;
     }
-    if (entry.is_active || entry.is_pinned || entry.is_audible ||
-        entry.has_active_media_capture ||
-        entry.has_unsaved_form_or_beforeunload || entry.is_discarded ||
-        entry.is_internal_url || IsInternalOrNonWebUrl(entry.url)) {
+    to_sleep.push_back(entry.index);
+  }
+
+  std::sort(to_sleep.begin(), to_sleep.end());
+  to_sleep.erase(std::unique(to_sleep.begin(), to_sleep.end()), to_sleep.end());
+  return to_sleep;
+}
+
+std::vector<int> PlanSleepHeavyTabs(
+    std::span<const TabCleanupEntry> entries,
+    const std::vector<std::string>& never_sleep_sites,
+    uint64_t threshold_bytes) {
+  std::vector<int> to_sleep;
+  to_sleep.reserve(entries.size());
+
+  for (const TabCleanupEntry& entry : entries) {
+    if (!IsEligibleBackgroundSleepTab(entry, never_sleep_sites)) {
       continue;
     }
-    const std::string_view host_source =
-        entry.origin_host.empty() ? std::string_view(entry.url)
-                                  : std::string_view(entry.origin_host);
-    if (HostMatchesNeverSleepSites(host_source, never_sleep_sites)) {
+    if (entry.memory_bytes == 0 || entry.memory_bytes < threshold_bytes) {
       continue;
     }
     to_sleep.push_back(entry.index);

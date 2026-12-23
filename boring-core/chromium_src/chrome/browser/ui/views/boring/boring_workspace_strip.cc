@@ -20,6 +20,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/layout_constants.h"
+#include "chrome/browser/ui/performance_controls/tab_resource_usage_tab_helper.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
@@ -154,6 +155,17 @@ boring::workspaces::TabId TabIdFromInterface(const tabs::TabInterface* tab) {
                  : boring::workspaces::kInvalidTabId;
 }
 
+uint64_t ReadTabMemoryBytes(tabs::TabInterface* tab) {
+  if (!tab) {
+    return 0;
+  }
+  TabResourceUsageTabHelper* helper = TabResourceUsageTabHelper::From(tab);
+  if (!helper) {
+    return 0;
+  }
+  return helper->GetMemoryUsage().InBytes();
+}
+
 boring::workspaces::WorkspaceTab BuildWorkspaceTab(TabStripModel* model,
                                                    tabs::TabInterface* tab,
                                                    int index) {
@@ -181,7 +193,8 @@ boring::i18n::Locale CurrentWorkspaceLocale() {
 }
 
 std::u16string BuildAccessiblePillName(
-    const boring::workspaces::WorkspacePillSummary& summary) {
+    const boring::workspaces::WorkspacePillSummary& summary,
+    const boring::performance::WorkspaceMemorySummary& memory_summary) {
   const boring::i18n::Locale locale = CurrentWorkspaceLocale();
   const std::u16string name = base::UTF8ToUTF16(summary.name);
   const std::u16string count = base::NumberToString16(summary.tab_count);
@@ -189,6 +202,12 @@ std::u16string BuildAccessiblePillName(
       summary.tab_count == 1 ? boring::i18n::StringId::kWorkspacesPillA11yOne
                              : boring::i18n::StringId::kWorkspacesPillA11yMany,
       locale, {std::u16string_view(name), std::u16string_view(count)});
+  const std::string ram_badge =
+      boring::performance::FormatCompactBadge(memory_summary);
+  if (!ram_badge.empty()) {
+    text += u", ";
+    text += base::UTF8ToUTF16(ram_badge);
+  }
   if (summary.is_active) {
     text = boring::i18n::FormatString16(
         boring::i18n::StringId::kWorkspacesPillA11yActive, locale,
@@ -198,40 +217,48 @@ std::u16string BuildAccessiblePillName(
 }
 
 std::u16string BuildPillTooltip(
-    const boring::workspaces::WorkspacePillSummary& summary) {
+    const boring::workspaces::WorkspacePillSummary& summary,
+    const boring::performance::WorkspaceMemorySummary& memory_summary) {
   const boring::i18n::Locale locale = CurrentWorkspaceLocale();
+  const size_t shortcut_num = summary.display_index + 1;
+  const bool has_shortcut =
+      shortcut_num >= boring::workspaces::kMinShortcutIndex &&
+      shortcut_num <= boring::workspaces::kMaxShortcutIndex;
+
+  boring::performance::WorkspaceMemorySummary effective = memory_summary;
+  effective.tab_count = summary.tab_count;
+
+  if (locale == boring::i18n::Locale::kEn) {
+    return base::UTF8ToUTF16(boring::performance::FormatWorkspaceMemoryTooltip(
+        summary.name, effective, has_shortcut ? shortcut_num : 0));
+  }
+
   const std::u16string name = base::UTF8ToUTF16(summary.name);
   const std::u16string count = base::NumberToString16(summary.tab_count);
-  const size_t shortcut_num = summary.display_index + 1;
-  if (locale == boring::i18n::Locale::kEn) {
-    std::u16string tip = name;
-    tip += u" (";
-    tip += count;
-    tip += (summary.tab_count == 1 ? u" tab" : u" tabs");
-    if (shortcut_num >= boring::workspaces::kMinShortcutIndex &&
-        shortcut_num <= boring::workspaces::kMaxShortcutIndex) {
-      tip += u", Alt+Shift+";
-      tip += base::NumberToString16(shortcut_num);
-    }
-    tip += u")";
-    return tip;
-  }
-  if (shortcut_num >= boring::workspaces::kMinShortcutIndex &&
-      shortcut_num <= boring::workspaces::kMaxShortcutIndex) {
+  std::u16string tip;
+  if (has_shortcut) {
     const std::u16string num = base::NumberToString16(shortcut_num);
-    return boring::i18n::FormatString16(
+    tip = boring::i18n::FormatString16(
         summary.tab_count == 1
             ? boring::i18n::StringId::kWorkspacesPillTooltipShortcutOne
             : boring::i18n::StringId::kWorkspacesPillTooltipShortcutMany,
         locale,
         {std::u16string_view(name), std::u16string_view(count),
          std::u16string_view(num)});
+  } else {
+    tip = boring::i18n::FormatString16(
+        summary.tab_count == 1
+            ? boring::i18n::StringId::kWorkspacesPillTooltipOne
+            : boring::i18n::StringId::kWorkspacesPillTooltipMany,
+        locale, {std::u16string_view(name), std::u16string_view(count)});
   }
-  return boring::i18n::FormatString16(
-      summary.tab_count == 1
-          ? boring::i18n::StringId::kWorkspacesPillTooltipOne
-          : boring::i18n::StringId::kWorkspacesPillTooltipMany,
-      locale, {std::u16string_view(name), std::u16string_view(count)});
+  const std::string ram_badge =
+      boring::performance::FormatCompactBadge(effective);
+  if (!ram_badge.empty()) {
+    tip += u" - ";
+    tip += base::UTF8ToUTF16(ram_badge);
+  }
+  return tip;
 }
 
 // Anti-aliased accent dot drawn inside each workspace pill.
@@ -436,10 +463,14 @@ BoringWorkspacePillButton::BoringWorkspacePillButton(
     PressedCallback callback,
     const boring::workspaces::WorkspacePillSummary& summary,
     size_t total_workspaces,
-    bool compact)
+    bool compact,
+    const boring::performance::WorkspaceMemorySummary& memory_summary,
+    MemoryRefreshCallback memory_refresh_callback)
     : views::Button(std::move(callback)),
       summary_(summary),
-      compact_(compact) {
+      compact_(compact),
+      memory_summary_(memory_summary),
+      memory_refresh_callback_(std::move(memory_refresh_callback)) {
   SetFocusBehavior(FocusBehavior::ALWAYS);
   auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kHorizontal,
@@ -500,16 +531,31 @@ BoringWorkspacePillButton::BoringWorkspacePillButton(
   GetViewAccessibility().SetPosInSet(
       static_cast<int>(summary_.display_index + 1));
   GetViewAccessibility().SetSetSize(static_cast<int>(total_workspaces));
-  GetViewAccessibility().SetName(BuildAccessiblePillName(summary_));
-  SetTooltipText(BuildPillTooltip(summary_));
+  GetViewAccessibility().SetName(
+      BuildAccessiblePillName(summary_, memory_summary_));
+  SetTooltipText(BuildPillTooltip(summary_, memory_summary_));
 
   UpdateLook();
 }
 
 BoringWorkspacePillButton::~BoringWorkspacePillButton() = default;
 
+void BoringWorkspacePillButton::SetMemorySummary(
+    const boring::performance::WorkspaceMemorySummary& memory_summary) {
+  if (memory_summary_ == memory_summary) {
+    return;
+  }
+  memory_summary_ = memory_summary;
+  GetViewAccessibility().SetName(
+      BuildAccessiblePillName(summary_, memory_summary_));
+  SetTooltipText(BuildPillTooltip(summary_, memory_summary_));
+}
+
 void BoringWorkspacePillButton::StateChanged(ButtonState old_state) {
   views::Button::StateChanged(old_state);
+  if (GetState() == STATE_HOVERED && memory_refresh_callback_) {
+    SetMemorySummary(memory_refresh_callback_.Run());
+  }
   UpdateLook();
 }
 
@@ -1045,12 +1091,32 @@ void BoringWorkspaceStrip::Rebuild() {
     return;
   }
 
+  const std::map<std::string, boring::performance::WorkspaceMemorySummary>
+      memory_by_workspace = ComputeWorkspaceMemorySummaries();
   const bool compact = !IsWide();
   for (const auto& summary : summaries) {
+    boring::performance::WorkspaceMemorySummary mem_summary;
+    if (auto it = memory_by_workspace.find(summary.id);
+        it != memory_by_workspace.end()) {
+      mem_summary = it->second;
+    }
+    mem_summary.tab_count = summary.tab_count;
+
+    auto refresh_cb = base::BindRepeating(
+        [](base::WeakPtr<BoringWorkspaceStrip> self, std::string ws_id,
+           size_t fallback_count)
+            -> boring::performance::WorkspaceMemorySummary {
+          if (!self) {
+            return {};
+          }
+          return self->ComputeMemorySummaryForWorkspace(ws_id, fallback_count);
+        },
+        weak_factory_.GetWeakPtr(), summary.id, summary.tab_count);
+
     auto pill = std::make_unique<BoringWorkspacePillButton>(
         base::BindRepeating(&BoringWorkspaceStrip::OnPillPressed,
                             base::Unretained(this), summary.id),
-        summary, summaries.size(), compact);
+        summary, summaries.size(), compact, mem_summary, std::move(refresh_cb));
     pill->set_context_menu_controller(this);
     pill_buttons_.push_back(AddChildView(std::move(pill)));
   }
@@ -1124,6 +1190,62 @@ boring::workspaces::TabId BoringWorkspaceStrip::ActiveStripTabId() const {
     return boring::workspaces::kInvalidTabId;
   }
   return TabIdFromInterface(tab_strip_model_->GetActiveTab());
+}
+
+std::map<std::string, boring::performance::WorkspaceMemorySummary>
+BoringWorkspaceStrip::ComputeWorkspaceMemorySummaries() const {
+  std::map<std::string, boring::performance::WorkspaceMemorySummary> summaries;
+  if (!controller_) {
+    return summaries;
+  }
+  std::set<boring::workspaces::TabId> seen_ids;
+  auto collect_from = [&](TabStripModel* model) {
+    if (!model) {
+      return;
+    }
+    for (int i = 0; i < model->count(); ++i) {
+      tabs::TabInterface* tab = model->GetTabAtIndex(i);
+      const boring::workspaces::TabId tid = TabIdFromInterface(tab);
+      if (tid == boring::workspaces::kInvalidTabId ||
+          !seen_ids.insert(tid).second) {
+        continue;
+      }
+      const std::string owner_ws =
+          controller_->model().OwnerWorkspaceOfTab(tid);
+      if (owner_ws.empty()) {
+        continue;
+      }
+      summaries[owner_ws].AddTabMemory(ReadTabMemoryBytes(tab));
+    }
+  };
+  for (const auto& [window, strip] : Strips()) {
+    if (strip && strip->controller_ == controller_) {
+      collect_from(strip->tab_strip_model_);
+    }
+  }
+  collect_from(tab_strip_model_);
+  return summaries;
+}
+
+boring::performance::WorkspaceMemorySummary
+BoringWorkspaceStrip::ComputeMemorySummaryForWorkspace(
+    const std::string& workspace_id,
+    size_t fallback_tab_count) const {
+  const std::map<std::string, boring::performance::WorkspaceMemorySummary>
+      all = ComputeWorkspaceMemorySummaries();
+  boring::performance::WorkspaceMemorySummary result;
+  if (auto it = all.find(workspace_id); it != all.end()) {
+    result = it->second;
+  }
+  if (controller_) {
+    if (const boring::workspaces::Workspace* ws =
+            controller_->model().FindWorkspace(workspace_id)) {
+      result.tab_count = ws->tab_ids.size();
+      return result;
+    }
+  }
+  result.tab_count = fallback_tab_count;
+  return result;
 }
 
 BoringWorkspacePillButton* BoringWorkspaceStrip::FindPillForWorkspace(

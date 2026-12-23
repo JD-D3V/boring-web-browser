@@ -3,12 +3,16 @@
 #ifndef COMPONENTS_BORING_COMMAND_PALETTE_TAB_CLEANUP_PLANNER_H_
 #define COMPONENTS_BORING_COMMAND_PALETTE_TAB_CLEANUP_PLANNER_H_
 
+#include <cstdint>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace boring::command_palette {
+
+// Default threshold (400 MiB) for PlanSleepHeavyTabs().
+inline constexpr uint64_t kDefaultHeavyTabThresholdBytes = 400ULL * 1024 * 1024;
 
 // Pure C++20 deterministic tab hygiene planner for Quick-Command Palette
 // power actions (close duplicate tabs, sleep background tabs, mute other
@@ -27,6 +31,7 @@ struct TabCleanupEntry {
   bool has_unsaved_form_or_beforeunload = false;
   bool is_discarded = false;
   bool is_internal_url = false;
+  uint64_t memory_bytes = 0;
 
   bool operator==(const TabCleanupEntry& other) const = default;
 };
@@ -73,6 +78,18 @@ std::vector<int> PlanCloseDuplicateTabs(
 std::vector<int> PlanSleepBackgroundTabs(
     std::span<const TabCleanupEntry> entries,
     const std::vector<std::string>& never_sleep_sites);
+
+// Selects background tabs whose measured memory usage is at or above
+// |threshold_bytes| (default 400 MiB) while applying the exact same safety
+// exclusions as PlanSleepBackgroundTabs (never active, pinned, audible,
+// WebRTC/media-capture, unsaved-form/beforeunload, already-discarded,
+// internal/non-HTTP(S), unmeasured 0-byte tabs, or hosts matching
+// |never_sleep_sites| via exact or subdomain match). Returns tab indices
+// sorted in strictly ascending order.
+std::vector<int> PlanSleepHeavyTabs(
+    std::span<const TabCleanupEntry> entries,
+    const std::vector<std::string>& never_sleep_sites,
+    uint64_t threshold_bytes = kDefaultHeavyTabThresholdBytes);
 
 // Selects all non-active audible tabs that are not already muted. Returns tab
 // indices sorted in strictly ascending order.

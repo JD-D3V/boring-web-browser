@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,12 +16,18 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/task/cancelable_task_tracker.h"
 #include "components/boring/command_palette/command_palette_model.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/controls/textfield/textfield_controller.h"
 #include "ui/views/widget/widget.h"
+#include "url/gurl.h"
 
 class BrowserWindowInterface;
+
+namespace history {
+class QueryResults;
+}  // namespace history
 
 namespace views {
 class Button;
@@ -61,6 +68,7 @@ class BoringCommandPalettePopup : public views::TextfieldController {
     virtual void OnActivateOpenTab(uint64_t tab_id) = 0;
     virtual void OnReopenEarlierTab(const std::string& earlier_id) = 0;
     virtual void OnOpenBookmark(const std::string& bookmark_id) = 0;
+    virtual void OnOpenHistoryEntry(const std::string& history_id) {}
     virtual void OnSwitchWorkspace(const std::string& workspace_id) = 0;
     virtual void OnMoveCurrentTabToWorkspace(
         const std::string& workspace_id) = 0;
@@ -121,7 +129,14 @@ class BoringCommandPalettePopup : public views::TextfieldController {
 
  private:
   void PopulateModelFromBrowser();
+  void ApplyModelSearchResults(std::string_view raw_query);
   void UpdateResults(std::string_view raw_query);
+  void MaybeStartHistoryQuery(std::string_view raw_query,
+                              const boring::command_palette::ParsedQuery& parsed);
+  void OnHistoryQueryComplete(uint64_t generation,
+                              std::string raw_query,
+                              history::QueryResults results);
+  void CancelPendingHistoryQueries();
   void RebuildResultsList();
   void MoveSelectionBy(int delta, bool wrap = true);
   void ApplyRowSelectionStates();
@@ -139,11 +154,18 @@ class BoringCommandPalettePopup : public views::TextfieldController {
   base::OnceClosure closed_;
   const uint64_t instance_id_;
   bool close_pending_ = false;
+  bool using_custom_model_ = false;
 
   boring::command_palette::CommandPaletteModel model_;
   boring::command_palette::ParsedQuery last_parsed_query_;
   std::vector<boring::command_palette::SearchResult> current_results_;
   size_t selected_index_ = 0;
+
+  // Live async history search state (regular profiles only; strictly skipped
+  // in off-the-record/guest profiles and cancelled on every query edit/close).
+  base::CancelableTaskTracker history_task_tracker_;
+  std::map<std::string, GURL> history_urls_by_id_;
+  uint64_t history_query_generation_ = 0;
 
   // The delegate must outlive the widget, so it is declared first and
   // destroyed last (matching BoringMediaPopup and BoringEarlierPopup).

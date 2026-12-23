@@ -479,8 +479,8 @@ int main() {
     if (!model.CheckInvariants(&inv_err)) {
       return Fail("CommandPaletteModel invariants failed: " + inv_err);
     }
-    if (cp::BuiltinActionCatalog().size() != 16u) {
-      return Fail("expected 16 builtin actions, got " +
+    if (cp::BuiltinActionCatalog().size() != 17u) {
+      return Fail("expected 17 builtin actions, got " +
                   std::to_string(cp::BuiltinActionCatalog().size()));
     }
 
@@ -597,7 +597,7 @@ class Wave18CPaletteMemoryProbeTest(unittest.TestCase):
         )
         payload = json.loads(done.stdout.strip())
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["builtin_count"], 16)
+        self.assertEqual(payload["builtin_count"], 17)
         self.assertEqual(payload["min_minutes"], 5)
         self.assertEqual(payload["max_minutes"], 720)
         self.assertEqual(payload["default_minutes"], 120)

@@ -34,6 +34,7 @@ inline constexpr size_t kMaxSubtitleLength = 180;
 inline constexpr size_t kMaxKeywordsLength = 180;
 inline constexpr size_t kMaxHostLength = 253;
 inline constexpr size_t kMaxShortcutLength = 40;
+inline constexpr size_t kMaxMemoryBadgeLength = 32;
 inline constexpr size_t kMaxHighlightPositions = 128;
 
 using TabId = uint64_t;
@@ -44,6 +45,7 @@ enum class ItemKind {
   kOpenTab = 0,
   kEarlierTab,
   kBookmark,
+  kHistory,
   kWorkspaceSwitch,
   kWorkspaceMoveTab,
   kContainerOpen,
@@ -80,6 +82,7 @@ enum class BuiltinActionId {
   kToggleSplitView,
   kCloseDuplicateTabs,
   kSleepBackgroundTabs,
+  kSleepHeavyTabs,
   kMuteOtherTabs,
   kReopenClosedTab,
   kOpenCrashDiagnostics,
@@ -138,6 +141,19 @@ struct OpenTabInput {
   bool is_active = false;
   bool is_audible = false;
   bool is_muted = false;
+  // 1-based browser window index (0 = unspecified / single-window mode).
+  size_t window_index = 0;
+  bool is_current_window = true;
+  // Live per-tab memory footprint in bytes (0 = unknown / omitted).
+  uint64_t memory_bytes = 0;
+};
+using OpenTabEntry = OpenTabInput;
+
+struct HistoryEntry {
+  std::string url;
+  std::string title;
+  int visit_count = 0;
+  int64_t last_visit_ms = 0;
 };
 
 struct EarlierTabInput {
@@ -159,7 +175,7 @@ struct WorkspaceInput {
   std::string workspace_id;
   std::string name;
   size_t tab_count = 0;
-  // Zero-based display order; 0..8 receive Ctrl+Alt+1..9 shortcut hints.
+  // Zero-based display order; 0..8 receive Alt+Shift+1..9 shortcut hints.
   size_t display_index = 0;
   int64_t last_active_ms = 0;
   bool is_active = false;
@@ -190,6 +206,11 @@ struct PaletteItem {
   std::string host;
   std::string keywords;
   std::string shortcut_hint;
+  size_t window_index = 0;
+  bool is_current_window = true;
+  uint64_t memory_bytes = 0;
+  std::string memory_badge;
+  int visit_count = 0;
   int64_t last_used_ms = 0;
 
   bool operator==(const PaletteItem& other) const = default;
@@ -250,6 +271,15 @@ std::string SanitizePaletteText(std::string_view raw,
 // "https://user:pass@host" or "http://token@host".
 bool ContainsCredentialedUrl(std::string_view text);
 
+// Returns a deterministic credential-free palette item ID ("history:<hex>")
+// for a navigable history URL, or empty string when |raw_url| has no safe
+// display host (for example file:, data:, javascript:, about:).
+std::string HistoryItemIdForUrl(std::string_view raw_url);
+
+// Formats a byte count into a concise badge string (e.g. "42 MB", "420 MB",
+// "1.1 GB", or "" when 0 bytes). Matches boring::performance::FormatMemoryBytes.
+std::string FormatTabMemoryBadge(uint64_t bytes);
+
 // Standalone fuzzy subsequence matcher & scorer for a single field.
 // |normalized_query| should be ASCII-lowercased and bounded to kMaxQueryLength.
 FieldMatchResult FuzzyMatchField(std::string_view normalized_query,
@@ -281,6 +311,15 @@ class CommandPaletteModel {
   bool AddOpenTab(const OpenTabInput& tab);
   bool AddEarlierTab(const EarlierTabInput& tab);
   bool AddBookmark(const BookmarkInput& bookmark);
+  // Adds a recent browsing history item (regular profiles only; callers must
+  // never pass off-the-record data). Credentials, queries, and opaque schemes
+  // are stripped/rejected.
+  bool AddHistoryEntry(const HistoryEntry& entry);
+  // Removes all ItemKind::kHistory entries while preserving tabs, bookmarks,
+  // workspaces, containers, and actions.
+  void ClearHistoryEntries();
+  // Replaces all ItemKind::kHistory entries with |entries|. Returns count added.
+  size_t ReplaceHistoryEntries(std::span<const HistoryEntry> entries);
   // Adds "Switch to <Name>" and (when !is_active && has_movable_tab)
   // "Move tab to <Name>". Returns number of items added/updated.
   size_t AddWorkspace(const WorkspaceInput& workspace);

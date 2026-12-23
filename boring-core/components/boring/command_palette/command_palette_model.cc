@@ -41,8 +41,12 @@ constexpr int64_t kOneDayMs = 24LL * 60 * 60 * 1000;
 constexpr int64_t kSevenDaysMs = 7LL * 24 * 60 * 60 * 1000;
 
 constexpr size_t kMaxQueryTokens = 6;
+constexpr uint64_t kKiB = 1024ULL;
+constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+constexpr uint64_t kHeavyTabBadgeBytes = 400ULL * kMiB;
 
-constexpr std::array<BuiltinActionSpec, 16> kBuiltinActions = {{
+constexpr std::array<BuiltinActionSpec, 17> kBuiltinActions = {{
     {
         BuiltinActionId::kCaptureScreenshotRegion,
         "action:capture_screenshot_region",
@@ -137,6 +141,14 @@ constexpr std::array<BuiltinActionSpec, 16> kBuiltinActions = {{
         "Sleep background tabs",
         "Quick action",
         "sleep discard suspend unload background tabs memory saver free ram",
+        "",
+    },
+    {
+        BuiltinActionId::kSleepHeavyTabs,
+        "action:sleep_heavy_tabs",
+        "Sleep heavy tabs (>400 MB)",
+        "Quick action",
+        "sleep heavy high memory ram usage tabs 400 mb unload free",
         "",
     },
     {
@@ -426,8 +438,41 @@ int KindBasePriority(ItemKind kind) {
       return 15;
     case ItemKind::kBookmark:
       return 10;
+    case ItemKind::kHistory:
+      return 8;
   }
   return 0;
+}
+
+int ComputeVisitBoost(int visit_count) {
+  if (visit_count >= 50) {
+    return 24;
+  }
+  if (visit_count >= 15) {
+    return 18;
+  }
+  if (visit_count >= 5) {
+    return 12;
+  }
+  if (visit_count >= 2) {
+    return 6;
+  }
+  return 0;
+}
+
+std::string Fnv1a64Hex(std::string_view input) {
+  uint64_t hash = 14695981039346656037ULL;
+  for (unsigned char byte : input) {
+    hash ^= static_cast<uint64_t>(byte);
+    hash *= 1099511628211ULL;
+  }
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string out(16, '0');
+  for (size_t i = 0; i < 16; ++i) {
+    out[15 - i] = kHex[hash & 0xFu];
+    hash >>= 4;
+  }
+  return out;
 }
 
 int ComputeRecencyBoost(int64_t last_used_ms,
@@ -761,6 +806,8 @@ std::string_view CategoryLabel(ItemKind kind) {
       return "Earlier";
     case ItemKind::kBookmark:
       return "Bookmark";
+    case ItemKind::kHistory:
+      return "History";
     case ItemKind::kWorkspaceSwitch:
     case ItemKind::kWorkspaceMoveTab:
       return "Workspace";
@@ -797,6 +844,8 @@ std::string_view ItemKindToString(ItemKind kind) {
       return "earlier_tab";
     case ItemKind::kBookmark:
       return "bookmark";
+    case ItemKind::kHistory:
+      return "history";
     case ItemKind::kWorkspaceSwitch:
       return "workspace_switch";
     case ItemKind::kWorkspaceMoveTab:
@@ -839,6 +888,8 @@ std::string_view BuiltinActionIdToString(BuiltinActionId action_id) {
       return "close_duplicate_tabs";
     case BuiltinActionId::kSleepBackgroundTabs:
       return "sleep_background_tabs";
+    case BuiltinActionId::kSleepHeavyTabs:
+      return "sleep_heavy_tabs";
     case BuiltinActionId::kMuteOtherTabs:
       return "mute_other_tabs";
     case BuiltinActionId::kReopenClosedTab:
@@ -1142,6 +1193,42 @@ bool ContainsCredentialedUrl(std::string_view text) {
   return false;
 }
 
+std::string HistoryItemIdForUrl(std::string_view raw_url) {
+  const std::string_view trimmed = TrimAscii(raw_url);
+  if (trimmed.empty() || ExtractSafeDisplayHost(trimmed).empty()) {
+    return {};
+  }
+  return "history:" + Fnv1a64Hex(trimmed);
+}
+
+std::string FormatTabMemoryBadge(uint64_t bytes) {
+  if (bytes == 0) {
+    return {};
+  }
+  if (bytes < kMiB) {
+    const uint64_t kib = (bytes + kKiB - 1) / kKiB;
+    if (kib >= 1024ULL) {
+      return "1 MB";
+    }
+    return std::to_string(kib) + " KB";
+  }
+  if (bytes < kGiB) {
+    const uint64_t mib = (bytes + (kMiB / 2)) / kMiB;
+    if (mib >= 1024ULL) {
+      return "1.0 GB";
+    }
+    return std::to_string(mib) + " MB";
+  }
+  uint64_t whole_gib = bytes / kGiB;
+  const uint64_t rem_bytes = bytes % kGiB;
+  uint64_t tenths = (rem_bytes * 10ULL + (kGiB / 2)) / kGiB;
+  if (tenths >= 10ULL) {
+    ++whole_gib;
+    tenths = 0;
+  }
+  return std::to_string(whole_gib) + "." + std::to_string(tenths) + " GB";
+}
+
 std::string SanitizePaletteText(std::string_view raw, size_t max_len) {
   if (raw.empty() || max_len == 0) {
     return {};
@@ -1406,7 +1493,19 @@ bool CommandPaletteModel::AddOpenTab(const OpenTabInput& tab) {
   item.target_id = std::to_string(tab.tab_id);
   item.title = std::move(safe_title);
   item.host = safe_host;
-  item.subtitle = safe_host;
+  item.window_index = tab.window_index;
+  item.is_current_window = tab.is_current_window;
+  item.memory_bytes = tab.memory_bytes;
+  item.memory_badge = FormatTabMemoryBadge(tab.memory_bytes);
+  if (!tab.is_current_window) {
+    const std::string window_label =
+        tab.window_index > 0 ? ("Window " + std::to_string(tab.window_index))
+                             : std::string("Other window");
+    item.subtitle =
+        safe_host.empty() ? window_label : (safe_host + " - " + window_label);
+  } else {
+    item.subtitle = safe_host;
+  }
   if (tab.is_muted) {
     item.keywords = "open tab muted audio";
   } else if (tab.is_audible) {
@@ -1416,8 +1515,62 @@ bool CommandPaletteModel::AddOpenTab(const OpenTabInput& tab) {
   } else {
     item.keywords = "open tab";
   }
+  if (!tab.is_current_window) {
+    item.keywords += " other window";
+  }
+  if (tab.memory_bytes >= kHeavyTabBadgeBytes) {
+    item.keywords += " heavy memory";
+  }
   item.last_used_ms = std::max<int64_t>(0, tab.last_used_ms);
   return AddItem(std::move(item));
+}
+
+bool CommandPaletteModel::AddHistoryEntry(const HistoryEntry& entry) {
+  const std::string safe_host = ExtractSafeDisplayHost(entry.url);
+  if (safe_host.empty()) {
+    return false;
+  }
+  const std::string item_id = HistoryItemIdForUrl(entry.url);
+  if (item_id.empty()) {
+    return false;
+  }
+  std::string safe_title = SanitizePaletteText(entry.title, kMaxTitleLength);
+  if (safe_title.empty()) {
+    safe_title = safe_host;
+  }
+
+  PaletteItem item;
+  item.id = item_id;
+  item.kind = ItemKind::kHistory;
+  item.target_id = item_id;
+  item.title = std::move(safe_title);
+  item.host = safe_host;
+  item.visit_count = std::max(0, entry.visit_count);
+  item.subtitle =
+      item.visit_count >= 2
+          ? (safe_host + " - " + std::to_string(item.visit_count) + " visits")
+          : safe_host;
+  item.keywords = "history recent visited";
+  item.last_used_ms = std::max<int64_t>(0, entry.last_visit_ms);
+  return AddItem(std::move(item));
+}
+
+void CommandPaletteModel::ClearHistoryEntries() {
+  std::erase_if(items_, [](const PaletteItem& item) {
+    return item.kind == ItemKind::kHistory;
+  });
+}
+
+size_t CommandPaletteModel::ReplaceHistoryEntries(
+    std::span<const HistoryEntry> entries) {
+  ClearHistoryEntries();
+  size_t added = 0;
+  for (const HistoryEntry& entry : entries) {
+    if (AddHistoryEntry(entry)) {
+      ++added;
+    }
+  }
+  return added;
 }
 
 bool CommandPaletteModel::AddEarlierTab(const EarlierTabInput& tab) {
@@ -1573,6 +1726,11 @@ bool CommandPaletteModel::AddItem(PaletteItem item) {
   item.keywords = SanitizePaletteText(item.keywords, kMaxKeywordsLength);
   item.shortcut_hint =
       SanitizePaletteText(item.shortcut_hint, kMaxShortcutLength);
+  item.memory_badge =
+      SanitizePaletteText(item.memory_badge, kMaxMemoryBadgeLength);
+  if (item.visit_count < 0) {
+    item.visit_count = 0;
+  }
   if (item.last_used_ms < 0) {
     item.last_used_ms = 0;
   }
@@ -1654,12 +1812,15 @@ SearchResponse CommandPaletteModel::Search(std::string_view raw_query,
 
     const int recency =
         ComputeRecencyBoost(item.last_used_ms, options.now_ms, max_indexed_ts);
+    const int visit_boost =
+        item.kind == ItemKind::kHistory ? ComputeVisitBoost(item.visit_count)
+                                        : 0;
     const int kind_prio = KindBasePriority(item.kind);
 
     if (effective_query.empty()) {
       RankedEntry entry;
       entry.item = &item;
-      entry.score = kind_prio + recency;
+      entry.score = kind_prio + recency + visit_boost;
       entry.tier = MatchTier::kNone;
       entry.kind_priority = kind_prio;
       entry.lower_title = ToLowerAscii(item.title);
@@ -1674,7 +1835,7 @@ SearchResponse CommandPaletteModel::Search(std::string_view raw_query,
 
     RankedEntry entry;
     entry.item = &item;
-    entry.score = eval.score + recency;
+    entry.score = eval.score + recency + visit_boost;
     entry.tier = eval.tier;
     entry.kind_priority = kind_prio;
     entry.lower_title = ToLowerAscii(item.title);
@@ -1753,6 +1914,12 @@ bool CommandPaletteModel::CheckInvariants(std::string* error_out) const {
     if (item.shortcut_hint.size() > kMaxShortcutLength) {
       return fail("item has oversized shortcut_hint: " + item.id);
     }
+    if (item.memory_badge.size() > kMaxMemoryBadgeLength) {
+      return fail("item has oversized memory_badge: " + item.id);
+    }
+    if (item.visit_count < 0) {
+      return fail("item has negative visit_count: " + item.id);
+    }
     if (item.last_used_ms < 0) {
       return fail("item has negative last_used_ms: " + item.id);
     }
@@ -1762,11 +1929,16 @@ bool CommandPaletteModel::CheckInvariants(std::string* error_out) const {
     if (ContainsCredentialedUrl(item.title) ||
         ContainsCredentialedUrl(item.subtitle) ||
         ContainsCredentialedUrl(item.host) ||
-        ContainsCredentialedUrl(item.keywords)) {
+        ContainsCredentialedUrl(item.keywords) ||
+        ContainsCredentialedUrl(item.memory_badge) ||
+        ContainsCredentialedUrl(item.target_id)) {
       return fail("item exposes credentialed URL: " + item.id);
     }
     if (item.kind == ItemKind::kOpenTab && item.tab_id == kInvalidTabId) {
       return fail("open tab item missing valid tab_id: " + item.id);
+    }
+    if (item.kind == ItemKind::kHistory && item.host.empty()) {
+      return fail("history item missing safe display host: " + item.id);
     }
   }
   return true;
