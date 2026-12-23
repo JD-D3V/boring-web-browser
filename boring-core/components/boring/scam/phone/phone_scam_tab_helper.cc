@@ -10,9 +10,9 @@
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/no_destructor.h"
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/browser/lookalikes/lookalike_url_service.h"
 #include "chrome/browser/lookalikes/lookalike_url_service_factory.h"
@@ -56,18 +56,29 @@ constexpr char16_t kNotice[] =
     u"Real companies do not put phone numbers in pop-up warnings.";
 
 // The detector is a file that evaluates to an object. It is called inside
-// a function, so nothing it makes is left in the isolated world.
-std::string BuildScript(bool tab_suspicious) {
-  return base::StrCat({"(function() {\nvar detector =\n", kPhoneScamDetectScript,
-                       "\nreturn detector.scanDocument(document, window, ",
-                       tab_suspicious ? "true" : "false", ");\n})()"});
+// a function, so nothing it makes is left in the isolated world. Scripts are
+// pre-built and cached once as UTF-16 via base::NoDestructor to avoid repeated
+// concatenation and UTF-8->UTF-16 conversions on every page load.
+const std::u16string& GetPhoneScamScript(bool tab_suspicious) {
+  static const base::NoDestructor<std::u16string> kNormalScript(
+      base::UTF8ToUTF16(
+          base::StrCat({"(function() {\nvar detector =\n", kPhoneScamDetectScript,
+                        "\nreturn detector.scanDocument(document, window, "
+                        "false);\n})()"})));
+  static const base::NoDestructor<std::u16string> kSuspiciousScript(
+      base::UTF8ToUTF16(
+          base::StrCat({"(function() {\nvar detector =\n", kPhoneScamDetectScript,
+                        "\nreturn detector.scanDocument(document, window, "
+                        "true);\n})()"})));
+  return tab_suspicious ? *kSuspiciousScript : *kNormalScript;
 }
 
-std::string BuildLoginImpersonationScript() {
-  return base::StrCat({"(function() {\nvar detector =\n",
-                       kLoginImpersonationDetectScript,
-                       "\nreturn detector.extractSignals(document, window);"
-                       "\n})()"});
+const std::u16string& GetLoginImpersonationScript() {
+  static const base::NoDestructor<std::u16string> kLoginScript(
+      base::UTF8ToUTF16(base::StrCat(
+          {"(function() {\nvar detector =\n", kLoginImpersonationDetectScript,
+           "\nreturn detector.extractSignals(document, window);\n})()"})));
+  return *kLoginScript;
 }
 
 std::string ClampedString(const base::DictValue& dict, const char* key) {
@@ -79,11 +90,10 @@ std::string ClampedString(const base::DictValue& dict, const char* key) {
 }
 
 // Cheap browser-side pre-check so top-10k domains, engaged sites, localhost,
-// LAN hosts, and safe TLDs (.gov/.edu/.mil) never pay for a login-form DOM
-// scan. Uses LookalikeUrlService::GetLatestEngagedSites() and top-domain rules
-// only.
-bool ShouldScanForLoginImpersonation(content::WebContents* contents,
-                                     const GURL& url) {
+// LAN hosts, and safe TLDs (.gov/.edu/.mil) never pay for isolated-world V8
+// DOM scans (phone scam or login impersonation). Checks localhost/non-unique/
+// safe-TLD/top-10k BEFORE touching LookalikeUrlService::GetLatestEngagedSites().
+bool ShouldScanDomForScams(content::WebContents* contents, const GURL& url) {
   if (!contents || !url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
     return false;
   }
@@ -147,37 +157,69 @@ void PhoneScamTabHelper::DidFinishNavigation(content::NavigationHandle* handle) 
       !handle->IsSameDocument()) {
     ++document_;
     warned_ = false;
+    should_scan_dom_for_document_.reset();
+    second_look_timer_.Stop();
   }
 }
 
 void PhoneScamTabHelper::DocumentOnLoadCompletedInPrimaryMainFrame() {
-  Scan(document_);
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-      FROM_HERE,
+  second_look_timer_.Stop();
+  Scan(document_, /*is_second_look=*/false);
+  content::WebContents* contents = web_contents();
+  if (warned_ || !contents ||
+      contents->GetVisibility() == content::Visibility::HIDDEN) {
+    return;
+  }
+  const bool looks_like_scam = TakeoverTabHelper::LooksLikeScam(contents);
+  if (!looks_like_scam && !should_scan_dom_for_document_.value_or(false)) {
+    return;
+  }
+  second_look_timer_.Start(
+      FROM_HERE, kSecondLook,
       base::BindOnce(&PhoneScamTabHelper::Scan, weak_factory_.GetWeakPtr(),
-                     document_),
-      kSecondLook);
+                     document_, /*is_second_look=*/true));
 }
 
-void PhoneScamTabHelper::Scan(int document) {
+bool PhoneScamTabHelper::ResolveShouldScanDom(content::WebContents* contents,
+                                              const GURL& url) {
+  if (!should_scan_dom_for_document_.has_value()) {
+    should_scan_dom_for_document_ = ShouldScanDomForScams(contents, url);
+  }
+  return *should_scan_dom_for_document_;
+}
+
+void PhoneScamTabHelper::Scan(int document, bool is_second_look) {
   content::WebContents* contents = web_contents();
+  if (!contents) {
+    return;
+  }
+  if (is_second_look &&
+      contents->GetVisibility() == content::Visibility::HIDDEN) {
+    return;
+  }
   content::RenderFrameHost* frame = contents->GetPrimaryMainFrame();
   const GURL url = contents->GetLastCommittedURL();
-  if (document != document_ || warned_ || !frame->IsRenderFrameLive() ||
+  if (document != document_ || warned_ || !frame || !frame->IsRenderFrameLive() ||
       !url.SchemeIsHTTPOrHTTPS() ||
       !guards::IsEnabled(contents->GetBrowserContext())) {
     return;
   }
+
+  const bool looks_like_scam = TakeoverTabHelper::LooksLikeScam(contents);
+  const bool scan_untrusted_dom = ResolveShouldScanDom(contents, url);
+  if (!looks_like_scam && !scan_untrusted_dom) {
+    return;
+  }
+
   frame->ExecuteJavaScriptInIsolatedWorld(
-      base::UTF8ToUTF16(
-          BuildScript(TakeoverTabHelper::LooksLikeScam(contents))),
+      GetPhoneScamScript(looks_like_scam),
       base::BindOnce(&PhoneScamTabHelper::OnScanned,
                      weak_factory_.GetWeakPtr(), document),
       kBoringWorldId);
 
-  if (ShouldScanForLoginImpersonation(contents, url)) {
+  if (scan_untrusted_dom) {
     frame->ExecuteJavaScriptInIsolatedWorld(
-        base::UTF8ToUTF16(BuildLoginImpersonationScript()),
+        GetLoginImpersonationScript(),
         base::BindOnce(&PhoneScamTabHelper::OnLoginScanned,
                        weak_factory_.GetWeakPtr(), document, url),
         kBoringWorldId);
@@ -260,6 +302,7 @@ void PhoneScamTabHelper::WarnWithMessage(std::u16string message) {
     return;
   }
   warned_ = true;
+  second_look_timer_.Stop();
   content::WebContents* contents = web_contents();
   // The same signal the takeover detector sets, so the guards for remote
   // access downloads, pasted commands, and Passport risk summaries use their

@@ -3,6 +3,7 @@
 #ifndef COMPONENTS_BORING_PRIVACY_EPHEMERAL_SITE_CLEANER_H_
 #define COMPONENTS_BORING_PRIVACY_EPHEMERAL_SITE_CLEANER_H_
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -39,13 +40,17 @@ namespace boring {
 // Security and lifetime invariants:
 //   - Strictly non-OTR only: NEVER attaches SupportsUserData, PrefChangeRegistrar,
 //     or any observer to an off-the-record / incognito Profile or its windows/tabs.
-//   - Observes regular browser windows via Chromium 159's
-//     GlobalBrowserCollection::GetInstance() + BrowserCollectionObserver (never
-//     deprecated BrowserList), plus TabStripModelObserver and per-tab
-//     WebContentsObserver::DidFinishNavigation().
-//   - Uses a 5-second base::OneShotTimer grace period per pending eTLD+1,
-//     immediately cancelled if the user refreshes, navigates back, or reopens
-//     the tab (Ctrl+Shift+T) before the timer fires.
+//   - Lazily attaches GlobalBrowserCollection, TabStripModelObserver, and
+//     per-tab WebContentsObservers ONLY when ephemeral_global is enabled or
+//     ephemeral_sites is non-empty (zero per-tab observer overhead on default
+//     configuration).
+//   - Tracks (partition_key, eTLD+1) open-tab ref counts and purges matching
+//     site data from BOTH the default StoragePartition and active non-default
+//     boring_container StoragePartitions via
+//     BrowsingDataFilterBuilder::SetStoragePartitionConfig().
+//   - Uses a 5-second base::OneShotTimer grace period per pending
+//     (partition_key, eTLD+1), immediately cancelled if the user refreshes,
+//     navigates back, or reopens the tab (Ctrl+Shift+T) before the timer fires.
 //   - Executes fire-and-forget BrowsingDataRemover::RemoveWithFilter() with
 //     AddRegisterableDomain(site), DATA_TYPE_COOKIES | DATA_TYPE_DOM_STORAGE |
 //     DATA_TYPE_CACHE, and ORIGIN_TYPE_UNPROTECTED_WEB.
@@ -80,6 +85,7 @@ class EphemeralSiteCleaner : public base::SupportsUserData::Data,
   void TrackWebContents(content::WebContents* web_contents);
 
   size_t PendingPurgeCountForTesting() const { return pending_purges_.size(); }
+  bool ObserversAttachedForTesting() const { return observers_attached_; }
 
   // ProfileObserver:
   void OnProfileWillBeDestroyed(Profile* profile) override;
@@ -98,6 +104,16 @@ class EphemeralSiteCleaner : public base::SupportsUserData::Data,
  private:
   class TabNavigationObserver;
 
+  struct PartitionSiteKey {
+    std::string partition_key;
+    std::string site;
+
+    auto operator<=>(const PartitionSiteKey&) const = default;
+  };
+
+  bool HasActiveEphemeralTargets() const;
+  void AttachObserversIfNeeded();
+  void DetachObservers();
   void ReloadPolicyFromPrefs();
   void TrackBrowser(BrowserWindowInterface* browser);
   void UntrackBrowser(BrowserWindowInterface* browser);
@@ -105,17 +121,26 @@ class EphemeralSiteCleaner : public base::SupportsUserData::Data,
                           bool notify_closed);
   void OnTabNavigated(content::WebContents* web_contents, const GURL& url);
   void OnTabWebContentsDestroyed(content::WebContents* web_contents);
-  void ApplyTransition(const privacy::EphemeralSiteTransition& transition);
-  void SchedulePurge(const std::string& site);
-  void CancelPendingPurge(const std::string& site);
-  void ExecutePurge(const std::string& site);
+  std::string ResolveTabPartitionKey(content::WebContents* web_contents,
+                                     const GURL& url) const;
+  size_t OpenTabCountForPartitionSite(const PartitionSiteKey& key) const;
+  void RecordTabPartitionSite(uint64_t tab_id,
+                              const std::string& partition_key,
+                              const std::string& next_site);
+  void RecordTabClosed(uint64_t tab_id);
+  void SchedulePurge(const PartitionSiteKey& key);
+  void CancelPendingPurge(const PartitionSiteKey& key);
+  void ExecutePurge(const PartitionSiteKey& key);
   void Shutdown();
 
   static uint64_t TabKey(const content::WebContents* web_contents);
 
   raw_ptr<Profile> profile_ = nullptr;
   bool shutting_down_ = false;
+  bool observers_attached_ = false;
   privacy::EphemeralSiteTracker tracker_;
+  std::map<PartitionSiteKey, size_t> partition_site_ref_counts_;
+  std::map<uint64_t, PartitionSiteKey> tab_partition_sites_;
   PrefChangeRegistrar pref_registrar_;
   base::ScopedObservation<Profile, ProfileObserver> profile_observation_{this};
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
@@ -123,7 +148,7 @@ class EphemeralSiteCleaner : public base::SupportsUserData::Data,
   std::set<raw_ptr<TabStripModel>> observed_tab_strips_;
   std::map<content::WebContents*, std::unique_ptr<TabNavigationObserver>>
       tab_observers_;
-  std::map<std::string, std::unique_ptr<base::OneShotTimer>, std::less<>>
+  std::map<PartitionSiteKey, std::unique_ptr<base::OneShotTimer>>
       pending_purges_;
 };
 

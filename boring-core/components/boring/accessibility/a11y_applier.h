@@ -98,6 +98,7 @@ class A11yProfileObserver : public base::SupportsUserData::Data {
   const raw_ptr<content::BrowserContext> browser_context_;
   raw_ptr<PrefService> prefs_ = nullptr;
   PrefChangeRegistrar pref_registrar_;
+  A11yPrefs cached_prefs_;
   base::RepeatingCallbackList<void()> changed_callbacks_;
   bool applied_default_zoom_ = false;
   bool applied_min_font_size_ = false;

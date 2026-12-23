@@ -26,8 +26,13 @@ namespace boring {
 namespace {
 
 bool IsOn(content::NavigationHandle& handle) {
-  const PrefService* prefs =
-      user_prefs::UserPrefs::Get(handle.GetWebContents()->GetBrowserContext());
+  content::WebContents* contents = handle.GetWebContents();
+  content::BrowserContext* context =
+      contents ? contents->GetBrowserContext() : nullptr;
+  if (!context || !user_prefs::UserPrefs::IsInitialized(context)) {
+    return false;
+  }
+  const PrefService* prefs = user_prefs::UserPrefs::Get(context);
   return prefs && prefs->GetBoolean(prefs::kStripTrackingParams);
 }
 
@@ -58,6 +63,9 @@ void TrackingParamThrottle::MaybeCreateAndAdd(
   // past it.
   if (handle.IsHistory() ||
       handle.GetReloadType() != content::ReloadType::NONE) {
+    return;
+  }
+  if (!IsOn(handle)) {
     return;
   }
   registry.AddThrottle(std::make_unique<TrackingParamThrottle>(registry));

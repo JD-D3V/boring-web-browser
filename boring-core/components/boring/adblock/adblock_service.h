@@ -75,10 +75,15 @@ struct EnabledLists {
 // Protection page is picked up by the next page load.
 class ProfileLists : public base::RefCountedThreadSafe<ProfileLists> {
  public:
-  // The copy for this profile, made on first use and brought up to date
-  // from the prefs on every call. UI thread only.
+  // The copy for this profile, made on first use and kept in sync with prefs
+  // via PrefChangeRegistrar on regular (non-OTR) profiles. UI thread only.
   static scoped_refptr<ProfileLists> ForContext(
       content::BrowserContext* context);
+
+  // Fast UI-thread snapshot for CreateURLLoaderThrottles. Reuses the cached
+  // non-OTR UI snapshot with zero pref reads and zero mutex locks when no
+  // custom rules engine is active. UI thread only.
+  static EnabledLists GetSnapshotForContext(content::BrowserContext* context);
 
   ProfileLists();
 

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/barrier_callback.h"
+#include "base/barrier_closure.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -45,6 +46,8 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/views/boring/boring_session_recovery_bridge.h"
+#include "components/boring/containers/container_model.h"
+#include "components/boring/containers/container_service.h"
 #include "components/boring/passport/registry_answers.h"
 #include "components/boring/scam/lookalike_blocking_page.h"
 #include "components/boring/scam/scam_service.h"
@@ -66,6 +69,7 @@
 #include "content/public/browser/browsing_data_remover.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/reload_type.h"
+#include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/base_window.h"
 #include "ui/base/models/dialog_model.h"
@@ -83,10 +87,42 @@ using content::BrowsingDataRemover;
 // cache.
 constexpr uint64_t kSiteData =
     remover::DATA_TYPE_SITE_DATA | BrowsingDataRemover::DATA_TYPE_CACHE;
+// Partition-scoped subset safe for non-default StoragePartition removals
+// (Chromium 159 enforces !(remove_mask & ~DATA_TYPE_ON_STORAGE_PARTITION)).
+constexpr uint64_t kContainerPartitionDataMask =
+    kSiteData & BrowsingDataRemover::DATA_TYPE_ON_STORAGE_PARTITION;
 // What the person browsed this session: the history too.
 constexpr uint64_t kSessionData = kSiteData | remover::DATA_TYPE_HISTORY;
 constexpr uint64_t kOrigins = BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB |
                               BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB;
+
+// Collects StoragePartitionConfigs for every active non-default Cookie
+// Container on `profile` so "Forget this site" and "Forget this session" never
+// leave isolated container cookies/storage behind.
+std::vector<content::StoragePartitionConfig>
+CollectNonDefaultContainerPartitions(Profile* profile) {
+  std::vector<content::StoragePartitionConfig> configs;
+  if (!profile) {
+    return configs;
+  }
+  containers::ContainerService* service =
+      containers::ContainerService::GetForBrowserContext(profile);
+  if (!service) {
+    return configs;
+  }
+  for (const containers::Container& container : service->model().containers()) {
+    if (container.is_default || container.id.empty() ||
+        container.id == containers::kDefaultContainerId) {
+      continue;
+    }
+    const content::StoragePartitionConfig config =
+        service->BuildPartitionConfigForContainer(profile, container.id);
+    if (!config.is_default()) {
+      configs.push_back(config);
+    }
+  }
+  return configs;
+}
 
 // One run of the browsing data remover. Keeps the profile and the
 // browser alive until it is done, tells `done` and goes away. It owns
@@ -477,10 +513,21 @@ class SessionJob {
     if (self.IsValid()) {
       since = self.CreationTime();
     }
+    const std::vector<content::StoragePartitionConfig> container_configs =
+        CollectNonDefaultContainerPartitions(profile_);
+    base::RepeatingClosure on_removed = base::BarrierClosure(
+        1 + container_configs.size(),
+        base::BindOnce(&SessionJob::OnRemoved, weak_factory_.GetWeakPtr()));
     // Owns itself, see RemovalJob.
-    (new RemovalJob(profile_, base::BindOnce(&SessionJob::OnRemoved,
-                                             weak_factory_.GetWeakPtr())))
-        ->Start(since, kSessionData, nullptr);
+    (new RemovalJob(profile_, on_removed))->Start(since, kSessionData, nullptr);
+    for (const content::StoragePartitionConfig& config : container_configs) {
+      auto container_filter = content::BrowsingDataFilterBuilder::Create(
+          content::BrowsingDataFilterBuilder::Mode::kPreserve);
+      container_filter->SetStoragePartitionConfig(config);
+      (new RemovalJob(profile_, on_removed))
+          ->Start(since, kContainerPartitionDataMask,
+                  std::move(container_filter));
+    }
   }
 
   void OnRemoved() {
@@ -537,12 +584,27 @@ void ForgetSite(Profile* profile,
   ScamService::GetInstance()->ForgetSiteForSession(profile, site);
   // And what its registry answered, if the person asked it.
   passport::RegistryAnswers::Get(profile)->Forget(site);
+  const std::vector<content::StoragePartitionConfig> container_configs =
+      CollectNonDefaultContainerPartitions(profile);
+  base::RepeatingClosure on_done = base::BarrierClosure(
+      1 + container_configs.size(),
+      base::BindOnce(&ReloadTab, std::move(tab)));
+
   auto filter = content::BrowsingDataFilterBuilder::Create(
       content::BrowsingDataFilterBuilder::Mode::kDelete);
   filter->AddRegisterableDomain(site);
   // Owns itself, see RemovalJob.
-  (new RemovalJob(profile, base::BindOnce(&ReloadTab, std::move(tab))))
+  (new RemovalJob(profile, on_done))
       ->Start(base::Time(), kSiteData, std::move(filter));
+  for (const content::StoragePartitionConfig& config : container_configs) {
+    auto container_filter = content::BrowsingDataFilterBuilder::Create(
+        content::BrowsingDataFilterBuilder::Mode::kDelete);
+    container_filter->AddRegisterableDomain(site);
+    container_filter->SetStoragePartitionConfig(config);
+    (new RemovalJob(profile, on_done))
+        ->Start(base::Time(), kContainerPartitionDataMask,
+                std::move(container_filter));
+  }
 }
 
 void ShowForgetSessionDialog(BrowserWindowInterface* browser) {

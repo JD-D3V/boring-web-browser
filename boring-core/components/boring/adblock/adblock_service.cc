@@ -21,6 +21,7 @@
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/no_destructor.h"
 #include "base/strings/strcat.h"
@@ -37,6 +38,7 @@
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/lists/list_paths.h"
 #include "components/boring/lists/scriptlet_updater.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
@@ -72,17 +74,141 @@ constexpr size_t kMaxEngineCacheBytes = 256 * 1024 * 1024;
 // which way it went.
 constexpr char kCacheReportSwitch[] = "boring-adblock-cache-report";
 
-// Keeps one ProfileLists per profile. Holds only the copy, for the same
-// reason as BlockingOffSites: user data can outlive the PrefService.
-// Also caches the UI-thread pref snapshot so repeated calls on every
-// navigation skip lock acquisitions when nothing changed.
+// Keeps one ProfileLists per profile. On regular (non-OTR) profiles, binds a
+// PrefChangeRegistrar to the 5 adblock prefs so hot-path calls from
+// CreateURLLoaderThrottles perform zero pref reads, zero vector allocations,
+// and zero mutex locks when prefs have not changed. Never binds
+// PrefChangeRegistrar to OTR BrowserContexts whose PrefService tears down
+// before ~SupportsUserData().
 struct ProfileListsHolder : public base::SupportsUserData::Data {
+  ~ProfileListsHolder() override { pref_registrar.Reset(); }
+
+  void MarkDirty() { prefs_dirty = true; }
+
   scoped_refptr<ProfileLists> lists = base::MakeRefCounted<ProfileLists>();
+  PrefChangeRegistrar pref_registrar;
+  bool observing_prefs = false;
   bool initialized = false;
-  bool last_cookie_notices = false;
-  bool last_aggressive = false;
-  std::vector<std::string> last_regional;
+  bool prefs_dirty = true;
+  bool has_custom_rules = false;
+  bool has_user_lists = false;
+  base::TimeTicks last_user_list_check;
+  EnabledLists ui_snapshot;
 };
+
+constexpr base::TimeDelta kUserListCheckInterval = base::Minutes(1);
+
+constexpr const char* kWatchedAdblockPrefs[] = {
+    prefs::kBoringBlockCookieBanners,
+    prefs::kBoringRegionalLists,
+    prefs::kBoringBlockingLevel,
+    prefs::kBoringUserLists,
+    prefs::kBoringCustomRules,
+};
+
+ProfileListsHolder* RefreshProfileListsHolder(
+    content::BrowserContext* context) {
+  auto* holder =
+      static_cast<ProfileListsHolder*>(context->GetUserData(kProfileListsKey));
+  if (!holder) {
+    auto owned = std::make_unique<ProfileListsHolder>();
+    holder = owned.get();
+    context->SetUserData(kProfileListsKey, std::move(owned));
+  }
+
+  const bool is_otr = context->IsOffTheRecord();
+  PrefService* prefs = user_prefs::UserPrefs::IsInitialized(context)
+                           ? user_prefs::UserPrefs::Get(context)
+                           : nullptr;
+
+  if (!is_otr && !holder->observing_prefs && prefs) {
+    holder->pref_registrar.Init(prefs);
+    auto on_change = base::BindRepeating(&ProfileListsHolder::MarkDirty,
+                                         base::Unretained(holder));
+    for (const char* pref_name : kWatchedAdblockPrefs) {
+      if (prefs->FindPreference(pref_name)) {
+        holder->pref_registrar.Add(pref_name, on_change);
+      }
+    }
+    holder->observing_prefs = true;
+    holder->prefs_dirty = true;
+  }
+
+  // Fast path for regular (non-OTR) profiles when no watched pref has changed
+  // and no external user-list files require periodic re-checking.
+  if (!is_otr && holder->initialized && !holder->prefs_dirty) {
+    if (!holder->has_user_lists) {
+      return holder;
+    }
+    const base::TimeTicks now = base::TimeTicks::Now();
+    if (!holder->last_user_list_check.is_null() &&
+        (now - holder->last_user_list_check) < kUserListCheckInterval) {
+      return holder;
+    }
+  }
+
+  EnabledLists lists;
+  if (prefs) {
+    lists.cookie_notices = prefs->GetBoolean(prefs::kBoringBlockCookieBanners);
+    const base::ListValue& regional_pref =
+        prefs->GetList(prefs::kBoringRegionalLists);
+    if (!regional_pref.empty()) {
+      lists.regional.reserve(regional_pref.size());
+      for (const base::Value& id : regional_pref) {
+        if (id.is_string()) {
+          lists.regional.push_back(id.GetString());
+        }
+      }
+    }
+    lists.aggressive =
+        prefs->GetInteger(prefs::kBoringBlockingLevel) == kAggressiveLevel;
+  }
+
+  AdblockService* service = AdblockService::GetInstance();
+  const bool lists_changed =
+      !holder->initialized ||
+      lists.cookie_notices != holder->ui_snapshot.cookie_notices ||
+      lists.aggressive != holder->ui_snapshot.aggressive ||
+      lists.regional != holder->ui_snapshot.regional;
+  if (lists_changed) {
+    holder->initialized = true;
+    holder->ui_snapshot = lists;
+    service->WantLists(lists);
+    holder->lists->Set(std::move(lists));
+  }
+
+  if (prefs) {
+    const bool has_user_lists = !prefs->GetList(prefs::kBoringUserLists).empty();
+    holder->has_user_lists = has_user_lists;
+    if (has_user_lists) {
+      holder->last_user_list_check = base::TimeTicks::Now();
+      if (!is_otr) {
+        MaybeRefreshUserLists(context);
+      }
+    }
+    const std::string& custom = prefs->GetString(prefs::kBoringCustomRules);
+    UserListFiles user;
+    if (has_user_lists) {
+      user = GetUserListFiles(prefs, context->GetPath());
+    }
+    const std::string key =
+        user.key.empty() ? custom
+                         : base::StrCat({custom, "\n!user-lists\n", user.key});
+    holder->has_custom_rules = !key.empty();
+    if (holder->lists->NoteCustomRules(key)) {
+      service->BuildCustomRules(holder->lists, key, custom,
+                                std::move(user.paths));
+    }
+  } else {
+    holder->has_user_lists = false;
+    holder->has_custom_rules = false;
+  }
+
+  if (!is_otr && holder->observing_prefs) {
+    holder->prefs_dirty = false;
+  }
+  return holder;
+}
 
 // A regional list id becomes part of a file name, and it comes from a
 // pref, so only plain ids are accepted.
@@ -258,61 +384,20 @@ EnabledLists::~EnabledLists() = default;
 // static
 scoped_refptr<ProfileLists> ProfileLists::ForContext(
     content::BrowserContext* context) {
-  auto* holder =
-      static_cast<ProfileListsHolder*>(context->GetUserData(kProfileListsKey));
-  if (!holder) {
-    auto owned = std::make_unique<ProfileListsHolder>();
-    holder = owned.get();
-    context->SetUserData(kProfileListsKey, std::move(owned));
+  return RefreshProfileListsHolder(context)->lists;
+}
+
+// static
+EnabledLists ProfileLists::GetSnapshotForContext(
+    content::BrowserContext* context) {
+  if (!context) {
+    return EnabledLists();
   }
-  EnabledLists lists;
-  const PrefService* prefs = user_prefs::UserPrefs::Get(context);
-  if (prefs) {
-    lists.cookie_notices = prefs->GetBoolean(prefs::kBoringBlockCookieBanners);
-    for (const base::Value& id : prefs->GetList(prefs::kBoringRegionalLists)) {
-      if (id.is_string()) {
-        lists.regional.push_back(id.GetString());
-      }
-    }
-    lists.aggressive =
-        prefs->GetInteger(prefs::kBoringBlockingLevel) == kAggressiveLevel;
+  ProfileListsHolder* holder = RefreshProfileListsHolder(context);
+  if (!holder->has_custom_rules) {
+    return holder->ui_snapshot;
   }
-  AdblockService* service = AdblockService::GetInstance();
-  if (!holder->initialized ||
-      lists.cookie_notices != holder->last_cookie_notices ||
-      lists.aggressive != holder->last_aggressive ||
-      lists.regional != holder->last_regional) {
-    holder->initialized = true;
-    holder->last_cookie_notices = lists.cookie_notices;
-    holder->last_aggressive = lists.aggressive;
-    holder->last_regional = lists.regional;
-    service->WantLists(lists);
-    holder->lists->Set(std::move(lists));
-  }
-  // Read on every navigation like the rest, so an edit on the Protection
-  // page or a rule added by the element picker applies from the next
-  // page load without anyone having to say so.
-  if (prefs) {
-    const bool has_user_lists = !prefs->GetList(prefs::kBoringUserLists).empty();
-    if (has_user_lists && !context->IsOffTheRecord()) {
-      MaybeRefreshUserLists(context);
-    }
-    const std::string& custom = prefs->GetString(prefs::kBoringCustomRules);
-    // Lists the person added by address ride in the same engine, so the
-    // key says which copies it was built from as well as the rules.
-    UserListFiles user;
-    if (has_user_lists) {
-      user = GetUserListFiles(prefs, context->GetPath());
-    }
-    const std::string key =
-        user.key.empty() ? custom
-                         : base::StrCat({custom, "\n!user-lists\n", user.key});
-    if (holder->lists->NoteCustomRules(key)) {
-      service->BuildCustomRules(holder->lists, key, custom,
-                                std::move(user.paths));
-    }
-  }
-  return holder->lists;
+  return holder->lists->Get();
 }
 
 ProfileLists::ProfileLists() = default;
@@ -1032,6 +1117,43 @@ AdblockService::Decision AdblockService::Check(const GURL& url,
   if (!url.SchemeIsHTTPOrHTTPS() && !url.SchemeIsWSOrWSS()) {
     return decision;
   }
+
+  // Avoid heap-copying url.spec() and initiator.spec() on every subresource.
+  const char* spec = url.spec().c_str();
+  const char* source = initiator.is_valid() ? initiator.spec().c_str() : "";
+
+  // Fast path when only the main engine is enabled: avoids allocating a
+  // std::vector<scoped_refptr<AdblockEngine>> on every network request.
+  if (!lists.cookie_notices && !lists.aggressive && lists.regional.empty() &&
+      !lists.custom) {
+    scoped_refptr<AdblockEngine> main_engine;
+    {
+      base::AutoLock lock(lock_);
+      main_engine = main_;
+    }
+    if (!main_engine) {
+      return decision;
+    }
+    const BoringLibrary* lib = GetBoringLibrary();
+    if (!lib) {
+      return decision;
+    }
+    char* engine_redirect = nullptr;
+    const int flags = lib->adblock_check_request(
+        main_engine->handle(), spec, source, request_type.c_str(),
+        /*previously_matched=*/0, /*force_check_exceptions=*/0,
+        &engine_redirect);
+    EngineString owned(engine_redirect);
+    const bool matched = (flags & kAdblockMatched) != 0;
+    const bool exception = (flags & kAdblockException) != 0;
+    const bool important = (flags & kAdblockImportant) != 0;
+    decision.block = important || (matched && !exception);
+    if (decision.block && owned.value) {
+      decision.redirect = owned.value;
+    }
+    return decision;
+  }
+
   // Check whether the engine is ready before touching GetBoringLibrary(), so
   // navigation and renderer threads never block on DLL verification while the
   // background startup load is still initializing.
@@ -1044,8 +1166,6 @@ AdblockService::Decision AdblockService::Check(const GURL& url,
     return decision;
   }
 
-  const std::string spec = url.spec();
-  const std::string source = initiator.is_valid() ? initiator.spec() : "";
   // With more than one engine, every engine reports its exceptions even
   // when it has no block of its own, because a later engine's block has
   // to answer to them.
@@ -1057,7 +1177,7 @@ AdblockService::Decision AdblockService::Check(const GURL& url,
   for (const auto& engine : engines) {
     char* engine_redirect = nullptr;
     const int flags = lib->adblock_check_request(
-        engine->handle(), spec.c_str(), source.c_str(), request_type.c_str(),
+        engine->handle(), spec, source, request_type.c_str(),
         matched ? 1 : 0, force_exceptions, &engine_redirect);
     EngineString owned(engine_redirect);
     if (owned.value && redirect.empty()) {
@@ -1104,10 +1224,10 @@ mojom::UrlCosmeticResourcesPtr AdblockService::GetCosmeticResources(
   std::set<std::string> procedural_actions;
   std::set<std::string> exceptions;
   auto result = mojom::UrlCosmeticResources::New();
-  const std::string spec = url.spec();
+  const char* spec = url.spec().c_str();
   for (const auto& engine : engines) {
     EngineString json(
-        lib->adblock_url_cosmetic_resources(engine->handle(), spec.c_str()));
+        lib->adblock_url_cosmetic_resources(engine->handle(), spec));
     if (!json.value) {
       continue;
     }

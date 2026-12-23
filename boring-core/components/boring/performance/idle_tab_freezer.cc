@@ -136,14 +136,23 @@ void IdleTabFreezer::OnIsPinnedTabChanged(const PageNode* page) {
 
 void IdleTabFreezer::Update(const PageNode* page) {
   content::WebContents* contents = page->GetWebContents().get();
+  const bool is_discarded = !contents || contents->WasDiscarded();
+  auto it = votes_.find(page);
+  // Already-frozen background tabs cannot start new videos or downloads while
+  // frozen; skip polling IsBusyInBackground() when our vote is already held.
+  if (it != votes_.end() && !is_discarded &&
+      page->GetType() == PageType::kTab && !page->IsVisible() &&
+      page->GetLifecycleState() == PageNode::LifecycleState::kFrozen) {
+    return;
+  }
   // A vote lands on the tab's primary page, so only that page gets one.
   const bool vote =
-      contents && page->GetType() == PageType::kTab && !page->IsVisible() &&
+      !is_discarded && page->GetType() == PageType::kTab &&
+      !page->IsVisible() &&
       performance_manager::PerformanceManager::GetPrimaryPageNodeForWebContents(
           contents)
               .get() == page &&
       !KeepAwake(page);
-  auto it = votes_.find(page);
   if (vote == (it != votes_.end())) {
     return;
   }
@@ -156,26 +165,48 @@ void IdleTabFreezer::Update(const PageNode* page) {
 
 void IdleTabFreezer::UpdateRecheckTimer(const PageNode* excluding) {
   Graph* graph = GetOwningGraph();
-  bool has_hidden_tab = false;
+  bool has_active_hidden_tab = false;
   if (graph) {
     for (const PageNode* page : graph->GetAllPageNodes()) {
-      if (page != excluding && page->GetType() == PageType::kTab &&
-          !page->IsVisible()) {
-        has_hidden_tab = true;
-        break;
+      if (page == excluding || page->GetType() != PageType::kTab ||
+          page->IsVisible()) {
+        continue;
       }
+      if (page->GetLifecycleState() == PageNode::LifecycleState::kFrozen) {
+        continue;
+      }
+      content::WebContents* contents = page->GetWebContents().get();
+      if (!contents || contents->WasDiscarded()) {
+        continue;
+      }
+      has_active_hidden_tab = true;
+      break;
     }
   }
-  if (has_hidden_tab && !recheck_timer_.IsRunning()) {
+  if (has_active_hidden_tab && !recheck_timer_.IsRunning()) {
     recheck_timer_.Start(FROM_HERE, kRecheckInterval, this,
                          &IdleTabFreezer::UpdateAll);
-  } else if (!has_hidden_tab && recheck_timer_.IsRunning()) {
+  } else if (!has_active_hidden_tab && recheck_timer_.IsRunning()) {
     recheck_timer_.Stop();
   }
 }
 
 void IdleTabFreezer::UpdateAll() {
   for (const PageNode* page : GetOwningGraph()->GetAllPageNodes()) {
+    if (page->GetType() != PageType::kTab || page->IsVisible()) {
+      if (votes_.contains(page)) {
+        Update(page);
+      }
+      continue;
+    }
+    if (page->GetLifecycleState() == PageNode::LifecycleState::kFrozen) {
+      continue;
+    }
+    content::WebContents* contents = page->GetWebContents().get();
+    if (!contents || contents->WasDiscarded()) {
+      votes_.erase(page);
+      continue;
+    }
     Update(page);
   }
   UpdateRecheckTimer();

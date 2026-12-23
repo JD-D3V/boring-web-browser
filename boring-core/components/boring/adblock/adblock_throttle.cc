@@ -30,11 +30,11 @@ std::unique_ptr<AdblockThrottle> AdblockThrottle::MaybeCreate(
                              ->IsOff(top_frame_url)) {
     return nullptr;
   }
-  // Also brings the profile's list choices up to date for the checks
-  // that answer its renderers.
+  // Uses the PrefChangeRegistrar-cached UI snapshot (zero pref reads and zero
+  // mutex locks when no custom rules engine is active).
   EnabledLists lists;
   if (browser_context) {
-    lists = ProfileLists::ForContext(browser_context)->Get();
+    lists = ProfileLists::GetSnapshotForContext(browser_context);
   }
   AdblockService::GetInstance()->EnsureLoading();
   return std::make_unique<AdblockThrottle>(std::move(lists), top_frame_url);

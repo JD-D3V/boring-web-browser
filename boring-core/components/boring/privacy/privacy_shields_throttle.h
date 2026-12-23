@@ -12,10 +12,12 @@
 #include "components/boring/privacy/privacy_shields_v2.h"
 
 #if !defined(BORING_PRIVACY_SHIELDS_THROTTLE_STANDALONE)
+#include "base/memory/raw_ptr.h"
 #include "base/supports_user_data.h"
 #include "base/synchronization/lock.h"
 #include "base/thread_annotations.h"
 #include "base/time/time.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "content/public/browser/navigation_throttle.h"
 #include "content/public/browser/navigation_throttle_registry.h"
 
@@ -146,6 +148,15 @@ ShieldsNavigationDecision EvaluateShieldsNavigation(
     const privacy::RefererPolicyConfig& referer_config,
     privacy::BounceTrackerLedger* bounce_ledger);
 
+// Same as EvaluateShieldsNavigation() using an already-validated allowlist so
+// hot-path callers avoid re-parsing and re-normalizing pref entries per load.
+ShieldsNavigationDecision EvaluateShieldsNavigationWithValidatedAllowlist(
+    const ShieldsNavigationInput& input,
+    const privacy::LocalNetworkPolicy& lna_policy,
+    const ValidatedLnaAllowlist& validated_allowlist,
+    const privacy::RefererPolicyConfig& referer_config,
+    privacy::BounceTrackerLedger* bounce_ledger);
+
 #if !defined(BORING_PRIVACY_SHIELDS_THROTTLE_STANDALONE)
 
 // Per-BrowserContext in-memory Privacy Shields v2 state (policies + bounded
@@ -159,16 +170,28 @@ class PrivacyShieldsContextState : public base::SupportsUserData::Data {
   static PrivacyShieldsContextState* ForContext(
       content::BrowserContext* context);
 
-  PrivacyShieldsContextState();
+  explicit PrivacyShieldsContextState(
+      content::BrowserContext* context = nullptr);
   PrivacyShieldsContextState(const PrivacyShieldsContextState&) = delete;
   PrivacyShieldsContextState& operator=(const PrivacyShieldsContextState&) =
       delete;
   ~PrivacyShieldsContextState() override;
 
   // Evaluates a navigation start or redirect against this profile's active
-  // policies and updates the bounded bounce-tracker ledger under `lock_`.
+  // policies (using the cached ValidatedLnaAllowlist when available) and
+  // updates the bounded bounce-tracker ledger under `lock_`.
   ShieldsNavigationDecision EvaluateAndRecordNavigation(
       const ShieldsNavigationInput& input);
+
+  // Evaluates a navigation using an explicit pre-validated allowlist (used by
+  // off-the-record contexts where PrefChangeRegistrar is never attached).
+  ShieldsNavigationDecision EvaluateAndRecordNavigationWithAllowlist(
+      const ShieldsNavigationInput& input,
+      const ValidatedLnaAllowlist& validated_allowlist);
+
+  // Lazily binds PrefChangeRegistrar on regular (non-OTR) profiles once
+  // UserPrefs is initialized, caching the normalized ValidatedLnaAllowlist.
+  void EnsureLnaAllowlistCache(content::BrowserContext* context);
 
   privacy::LocalNetworkPolicy GetLocalNetworkPolicy() const;
   void SetLocalNetworkPolicy(privacy::LocalNetworkPolicy policy);
@@ -196,8 +219,18 @@ class PrivacyShieldsContextState : public base::SupportsUserData::Data {
   void Clear();
 
  private:
+  void RefreshLnaAllowlistFromPrefs();
+
+  raw_ptr<content::BrowserContext> browser_context_ = nullptr;
+  // Attached strictly to regular (non-OTR) BrowserContexts only; never bound
+  // to OffTheRecordProfileImpl whose PrefService tears down before
+  // ~SupportsUserData().
+  PrefChangeRegistrar lna_pref_registrar_;
+  bool lna_cache_initialized_ = false;
+
   mutable base::Lock lock_;
   privacy::LocalNetworkPolicy local_network_policy_ GUARDED_BY(lock_);
+  ValidatedLnaAllowlist cached_lna_allowlist_ GUARDED_BY(lock_);
   privacy::RefererPolicyConfig referer_policy_config_ GUARDED_BY(lock_);
   privacy::BounceTrackerLedger bounce_ledger_ GUARDED_BY(lock_);
 };

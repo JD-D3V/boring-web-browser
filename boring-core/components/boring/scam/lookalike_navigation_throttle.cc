@@ -64,16 +64,22 @@ bool FailsPrivateRegistryIdnSpoofCheck(const std::string& host,
   return lookalikes::ShouldBlockBySpoofCheckResult(tenant_info);
 }
 
-std::optional<Lookalike> FindLookalike(
-    const GURL& url,
-    const std::vector<lookalikes::DomainInfo>& engaged_sites) {
-  if (!url.SchemeIsHTTPOrHTTPS()) {
+struct LookalikeCandidate {
+  std::string host;
+  std::string public_domain;
+};
+
+// Cheap early-out checks run BEFORE deep-copying
+// LookalikeUrlService::GetLatestEngagedSites(): skips non-HTTP(S), IP
+// literals, localhost/intranet hosts, safe TLDs (.gov/.edu/.mil), and top-10k
+// domains in O(1) without touching engagement state.
+std::optional<LookalikeCandidate> ExtractLookalikeCandidate(const GURL& url) {
+  if (!url.SchemeIsHTTPOrHTTPS() || url.HostIsIPAddress()) {
     return std::nullopt;
   }
-  // The same early outs Chromium's service has: nothing to say about
-  // addresses that are not on the public web, or on a government ending.
   const std::string host = url.GetHost();
-  if (net::HostStringIsLocalhost(host) || net::IsHostnameNonUnique(host)) {
+  if (host.empty() || net::HostStringIsLocalhost(host) ||
+      net::IsHostnameNonUnique(host)) {
     return std::nullopt;
   }
   const std::string public_domain = lookalikes::GetETLDPlusOne(host);
@@ -92,6 +98,15 @@ std::optional<Lookalike> FindLookalike(
           domain.empty() ? public_domain : domain)) {
     return std::nullopt;
   }
+  return LookalikeCandidate{host, public_domain};
+}
+
+std::optional<Lookalike> FindLookalike(
+    const GURL& url,
+    const LookalikeCandidate& candidate,
+    const std::vector<lookalikes::DomainInfo>& engaged_sites) {
+  const std::string& host = candidate.host;
+  const std::string& public_domain = candidate.public_domain;
   // That name, or the whole host where there is none: rnetamask.eth.limo is
   // one person's, and eth.limo everyone's.
   const std::string site = GetBlockingSite(url);
@@ -196,6 +211,11 @@ LookalikeNavigationThrottle::Check() {
     return content::NavigationThrottle::PROCEED;
   }
   const GURL& url = handle->GetURL();
+  const std::optional<LookalikeCandidate> candidate =
+      ExtractLookalikeCandidate(url);
+  if (!candidate) {
+    return content::NavigationThrottle::PROCEED;
+  }
   LookalikeUrlService* service = nullptr;
   if (Profile* profile =
           context ? Profile::FromBrowserContext(context) : nullptr) {
@@ -208,9 +228,9 @@ LookalikeNavigationThrottle::Check() {
       // blocking or delaying this navigation.
       service->ForceUpdateEngagedSites(base::DoNothing());
     }
-    found = FindLookalike(url, service->GetLatestEngagedSites());
+    found = FindLookalike(url, *candidate, service->GetLatestEngagedSites());
   } else {
-    found = FindLookalike(url, {});
+    found = FindLookalike(url, *candidate, {});
   }
   if (!found) {
     return content::NavigationThrottle::PROCEED;

@@ -1,17 +1,33 @@
 --- a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
 +++ b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
-@@ -5,10 +5,17 @@
+@@ -5,10 +5,33 @@
  #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
  
  #include "base/system/sys_info.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
++#include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/core/frame/local_dom_window.h"
 +#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
++#include "v8/include/v8-isolate.h"
  
  namespace blink {
  
  unsigned NavigatorConcurrentHardware::hardwareConcurrency() const {
 +  // boring: the same count for every visitor while the fingerprint
-+  // switch is on, so the real core count stops identifying this
-+  // browser.
++  // switch is on and the site is not allowlisted, so the real core
++  // count stops identifying this browser.
++  if (v8::Isolate* isolate = v8::Isolate::TryGetCurrent();
++      isolate && isolate->InContext()) {
++    if (auto* window =
++            DynamicTo<LocalDOMWindow>(CurrentExecutionContext(isolate));
++        window && window->document()) {
++      if (window->document()->IsFingerprintNoiseActive()) {
++        return 8;
++      }
++      return static_cast<unsigned>(base::SysInfo::NumberOfProcessors());
++    }
++  }
 +  if (RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled()) {
 +    return 8;
 +  }
@@ -20,21 +36,27 @@
  
 --- a/third_party/blink/renderer/core/events/navigator_events.cc
 +++ b/third_party/blink/renderer/core/events/navigator_events.cc
-@@ -34,10 +34,16 @@
+@@ -34,10 +34,22 @@
  #include "third_party/blink/renderer/core/frame/local_frame.h"
  #include "third_party/blink/renderer/core/frame/navigator.h"
  #include "third_party/blink/renderer/core/frame/settings.h"
++#include "third_party/blink/renderer/core/dom/document.h"
 +#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
  
  namespace blink {
  
  int32_t NavigatorEvents::maxTouchPoints(Navigator& navigator) {
-+  // boring: report no touch screen while the fingerprint switch is on.
-+  // Touch and pointer events still arrive as usual.
-+  if (RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled()) {
+   LocalDOMWindow* window = navigator.DomWindow();
++  // boring: report no touch screen while the fingerprint switch is on
++  // and the site is not allowlisted. Touch and pointer events still arrive
++  // as usual.
++  const bool active =
++      window && window->document()
++          ? window->document()->IsFingerprintNoiseActive()
++          : RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled();
++  if (active) {
 +    return 0;
 +  }
-   LocalDOMWindow* window = navigator.DomWindow();
    return window ? window->GetFrame()->GetSettings()->GetMaxTouchPoints() : 0;
  }
 --- a/third_party/blink/renderer/core/frame/screen.cc
@@ -126,35 +148,82 @@
  void Screen::Trace(Visitor* visitor) const {
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-@@ -4202,6 +4202,10 @@
+@@ -4202,17 +4202,49 @@
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
          if (base::FeatureList::IsEnabled(blink::features::kSpoofWebGLInfo))
            return WebGLAny(script_state, String(blink::features::kSpoofWebGLRendererParam.Get()));
 +        // boring: a generic graphics card name while the fingerprint
-+        // switch is on.
-+        if (RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled())
-+          return WebGLAny(script_state, String("ANGLE (generic)"));
++        // switch is on and the site is not allowlisted.
++        {
++          bool spoof =
++              RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled();
++          if (spoof) {
++            if (auto* window = DynamicTo<LocalDOMWindow>(
++                    Host() ? Host()->GetTopExecutionContext()
++                           : ExecutionContext::From(script_state));
++                window && window->document()) {
++              spoof = window->document()->IsFingerprintNoiseActive();
++            }
++          }
++          if (spoof) {
++            return WebGLAny(script_state, String("ANGLE (generic)"));
++          }
++        }
          return WebGLAny(script_state,
                          String(ContextGL()->GetString(GL_RENDERER)));
        }
-@@ -4213,6 +4217,8 @@
+       SynthesizeGLError(
+           GL_INVALID_ENUM, "getParameter",
+           "invalid parameter name, WEBGL_debug_renderer_info not enabled");
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
          if (base::FeatureList::IsEnabled(blink::features::kSpoofWebGLInfo))
            return WebGLAny(script_state, String(blink::features::kSpoofWebGLVendorParam.Get()));
-+        if (RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled())
-+          return WebGLAny(script_state, String("Google Inc."));
++        {
++          bool spoof =
++              RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled();
++          if (spoof) {
++            if (auto* window = DynamicTo<LocalDOMWindow>(
++                    Host() ? Host()->GetTopExecutionContext()
++                           : ExecutionContext::From(script_state));
++                window && window->document()) {
++              spoof = window->document()->IsFingerprintNoiseActive();
++            }
++          }
++          if (spoof) {
++            return WebGLAny(script_state, String("Google Inc."));
++          }
++        }
          return WebGLAny(script_state,
                          String(ContextGL()->GetString(GL_VENDOR)));
        }
 --- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
 +++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
-@@ -144,8 +144,13 @@
+@@ -10,6 +10,8 @@
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_device_descriptor.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_queue_descriptor.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_request_adapter_options.h"
++#include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
++#include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/inspector/console_message.h"
+ #include "third_party/blink/renderer/modules/webgpu/dawn_enum_conversions.h"
+@@ -144,9 +146,22 @@
        info->AppendMemoryHeapInfo(MakeGarbageCollected<GPUMemoryHeapInfo>(m));
      }
    } else {
-+    // boring: no GPU maker or family while the fingerprint switch is on.
-+    const bool generic =
++    // boring: no GPU maker or family while the fingerprint switch is on
++    // and the site is not allowlisted.
++    bool generic =
 +        RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled();
++    if (generic && gpu_) {
++      if (auto* window =
++              DynamicTo<LocalDOMWindow>(gpu_->GetExecutionContext());
++          window && window->document()) {
++        generic = window->document()->IsFingerprintNoiseActive();
++      }
++    }
      info = MakeGarbageCollected<GPUAdapterInfo>(
 -        vendor_, architecture_, subgroup_min_size_, subgroup_max_size_,
 +        generic ? g_empty_string : vendor_,
@@ -162,13 +231,15 @@
 +        subgroup_min_size_, subgroup_max_size_,
          is_fallback_adapter);
    }
-
+ 
    // SAFETY: Required from caller
 diff --git a/third_party/blink/renderer/core/frame/navigator_cpu_performance.cc b/third_party/blink/renderer/core/frame/navigator_cpu_performance.cc
 --- a/third_party/blink/renderer/core/frame/navigator_cpu_performance.cc
 +++ b/third_party/blink/renderer/core/frame/navigator_cpu_performance.cc
-@@ -8,11 +8,17 @@
+@@ -8,11 +8,25 @@
  #include "third_party/blink/public/platform/platform.h"
++#include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/core/frame/local_dom_window.h"
  #include "third_party/blink/renderer/core/frame/navigator.h"
  #include "third_party/blink/renderer/core/probe/core_probes.h"
 +#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
@@ -177,9 +248,15 @@ diff --git a/third_party/blink/renderer/core/frame/navigator_cpu_performance.cc 
  
  // static
  uint16_t NavigatorCPUPerformance::cpuPerformance(Navigator& navigator) {
-+  // boring: the tier of 8 cores while the fingerprint switch is on, to match
-+  // hardwareConcurrency. The real one is worked out from the processor.
-+  if (RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled()) {
++  // boring: the tier of 8 cores while the fingerprint switch is on and the
++  // site is not allowlisted, to match hardwareConcurrency. The real one is
++  // worked out from the processor.
++  LocalDOMWindow* window = navigator.DomWindow();
++  if (window && window->document()) {
++    if (window->document()->IsFingerprintNoiseActive()) {
++      return 3;
++    }
++  } else if (RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled()) {
 +    return 3;
 +  }
    mojom::blink::PerformanceTier tier =
@@ -242,24 +319,14 @@ diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink
    should_record_sandboxed_srcdoc_baseurl_metrics_ =
        urlForBinding().IsAboutSrcdocUrl() && !fallback_base_url_.IsNull() &&
        dom_window_->IsSandboxed(network::mojom::blink::WebSandboxFlags::kOrigin);
-@@ -1203,6 +1209,75 @@
+@@ -1203,6 +1209,82 @@
  double Document::GetNoiseFactorY() {
    return noise_factor_y_;
  }
 +
 +namespace {
 +
-+bool IsHostFingerprintAllowlisted(const KURL& url) {
-+  if (!url.IsValid() || !url.ProtocolIsInHttpFamily()) {
-+    return false;
-+  }
-+  std::string host_utf8 = base::ToLowerASCII(url.Host().Utf8());
-+  if (!host_utf8.empty() && host_utf8.back() == '.') {
-+    host_utf8.pop_back();
-+  }
-+  if (host_utf8.empty()) {
-+    return false;
-+  }
++const std::vector<std::string>& GetFingerprintAllowlist() {
 +  static const base::NoDestructor<std::vector<std::string>> allowlist([] {
 +    std::vector<std::string> entries;
 +    const base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
@@ -281,10 +348,22 @@ diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink
 +    }
 +    return entries;
 +  }());
-+  if (allowlist->empty()) {
++  return *allowlist;
++}
++
++bool IsHostFingerprintAllowlisted(const KURL& url) {
++  const std::vector<std::string>& allowlist = GetFingerprintAllowlist();
++  if (allowlist.empty() || !url.IsValid() || !url.ProtocolIsInHttpFamily()) {
 +    return false;
 +  }
-+  for (const std::string& allowed : *allowlist) {
++  std::string host_utf8 = base::ToLowerASCII(url.Host().Utf8());
++  if (!host_utf8.empty() && host_utf8.back() == '.') {
++    host_utf8.pop_back();
++  }
++  if (host_utf8.empty()) {
++    return false;
++  }
++  for (const std::string& allowed : allowlist) {
 +    if (host_utf8 == allowed) {
 +      return true;
 +    }
@@ -303,6 +382,11 @@ diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink
 +bool Document::IsFingerprintNoiseActive() const {
 +  if (!RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled()) {
 +    return false;
++  }
++  // boring: fast path when no allowlist entries are configured (zero UTF-8
++  // host or KURL allocations on screen/canvas/audio/WebGL/WebGPU hot paths).
++  if (GetFingerprintAllowlist().empty()) {
++    return true;
 +  }
 +  if (IsHostFingerprintAllowlisted(Url())) {
 +    return false;

@@ -193,7 +193,7 @@ std::u16string BuildPillTooltip(
   const size_t shortcut_num = summary.display_index + 1;
   if (shortcut_num >= boring::workspaces::kMinShortcutIndex &&
       shortcut_num <= boring::workspaces::kMaxShortcutIndex) {
-    tip += u", Ctrl+Alt+";
+    tip += u", Alt+Shift+";
     tip += base::NumberToString16(shortcut_num);
   }
   tip += u")";
@@ -753,8 +753,9 @@ void BoringWorkspaceStrip::OnTabStripModelChanged(
 }
 
 void BoringWorkspaceStrip::OnTabChangedAt(tabs::TabInterface* tab,
-                                          TabChangeType /*change_type*/) {
-  if (!controller_ || !tab_strip_model_ || applying_visibility_ || !tab) {
+                                          TabChangeType change_type) {
+  if (change_type == TabChangeType::kLoadingOnly || !controller_ ||
+      !tab_strip_model_ || applying_visibility_ || !tab) {
     return;
   }
   const int index = tab_strip_model_->GetIndexOfTab(tab);

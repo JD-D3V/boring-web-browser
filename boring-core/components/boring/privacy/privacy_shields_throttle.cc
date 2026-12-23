@@ -14,10 +14,12 @@
 
 #if !defined(BORING_PRIVACY_SHIELDS_THROTTLE_STANDALONE)
 #include "base/containers/flat_set.h"
+#include "base/functional/bind.h"
 #include "base/supports_user_data.h"
 #include "base/synchronization/lock.h"
 #include "base/time/time.h"
 #include "base/values.h"
+#include "components/boring/privacy/bounce_purge_scheduler.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
@@ -320,7 +322,10 @@ class PrivacyShieldsTabObserver
             return false;
           }
           hop.accessed_storage = true;
-          state->RecordRedirectHop(hop);
+          if (state->RecordRedirectHop(hop) ==
+              privacy::BounceRecordOutcome::kRecordedBounce) {
+            BouncePurgeScheduler::NotifyBounceRecorded(context);
+          }
           return true;
         });
   }
@@ -396,6 +401,42 @@ void PopulateOriginFromHandle(content::NavigationHandle& handle,
       input->initiator_origin = parent_origin.Serialize();
     }
   }
+}
+
+PrefService* GetPrefsIfInitialized(content::BrowserContext* context) {
+  if (context && user_prefs::UserPrefs::IsInitialized(context)) {
+    return user_prefs::UserPrefs::Get(context);
+  }
+  return nullptr;
+}
+
+ValidatedLnaAllowlist ReadValidatedLnaAllowlistFromPrefs(
+    const PrefService* prefs) {
+  if (!prefs) {
+    return {};
+  }
+  const PrefService::Preference* pref =
+      prefs->FindPreference(kBoringLnaAllowlistPref);
+  if (!pref || !pref->GetValue() || !pref->GetValue()->is_list()) {
+    return {};
+  }
+  const base::ListValue& entries = pref->GetValue()->GetList();
+  if (entries.empty()) {
+    return {};
+  }
+  std::vector<std::string> raw_entries;
+  const size_t cap =
+      std::min(entries.size(), privacy::kMaxLocalNetworkAllowlistEntries);
+  raw_entries.reserve(cap);
+  for (const base::Value& entry : entries) {
+    if (raw_entries.size() >= privacy::kMaxLocalNetworkAllowlistEntries) {
+      break;
+    }
+    if (const std::string* raw = entry.GetIfString()) {
+      raw_entries.push_back(*raw);
+    }
+  }
+  return BuildValidatedLnaAllowlist(raw_entries);
 }
 
 #endif  // !defined(BORING_PRIVACY_SHIELDS_THROTTLE_STANDALONE)
@@ -567,16 +608,26 @@ ShieldsNavigationDecision EvaluateShieldsNavigation(
     const privacy::LocalNetworkPolicy& lna_policy,
     const privacy::RefererPolicyConfig& referer_config,
     privacy::BounceTrackerLedger* bounce_ledger) {
+  const ValidatedLnaAllowlist validated_allowlist =
+      input.lna_allowlist_entries.empty()
+          ? ValidatedLnaAllowlist{}
+          : BuildValidatedLnaAllowlist(input.lna_allowlist_entries);
+  return EvaluateShieldsNavigationWithValidatedAllowlist(
+      input, lna_policy, validated_allowlist, referer_config, bounce_ledger);
+}
+
+ShieldsNavigationDecision EvaluateShieldsNavigationWithValidatedAllowlist(
+    const ShieldsNavigationInput& input,
+    const privacy::LocalNetworkPolicy& lna_policy,
+    const ValidatedLnaAllowlist& validated_allowlist,
+    const privacy::RefererPolicyConfig& referer_config,
+    privacy::BounceTrackerLedger* bounce_ledger) {
   ShieldsNavigationDecision decision;
 
   // 1. Local-Network / Private-IP Port-Scan Blocker.
   if (ShouldEvaluateLocalNetworkAccess(input)) {
     decision.evaluated_lna = true;
     const std::string initiator = ResolveLocalNetworkInitiator(input);
-    const ValidatedLnaAllowlist validated_allowlist =
-        input.lna_allowlist_entries.empty()
-            ? ValidatedLnaAllowlist{}
-            : BuildValidatedLnaAllowlist(input.lna_allowlist_entries);
 
     const privacy::LocalNetworkPolicy* effective_policy_ptr = &lna_policy;
     privacy::LocalNetworkPolicy merged_lna_policy;
@@ -691,23 +742,78 @@ PrivacyShieldsContextState* PrivacyShieldsContextState::ForContext(
   auto* existing = static_cast<PrivacyShieldsContextState*>(
       context->GetUserData(kContextStateUserDataKey));
   if (existing) {
+    existing->EnsureLnaAllowlistCache(context);
     return existing;
   }
-  auto owned = std::make_unique<PrivacyShieldsContextState>();
+  auto owned = std::make_unique<PrivacyShieldsContextState>(context);
   PrivacyShieldsContextState* raw = owned.get();
   context->SetUserData(kContextStateUserDataKey, std::move(owned));
   return raw;
 }
 
-PrivacyShieldsContextState::PrivacyShieldsContextState() = default;
-PrivacyShieldsContextState::~PrivacyShieldsContextState() = default;
+PrivacyShieldsContextState::PrivacyShieldsContextState(
+    content::BrowserContext* context)
+    : browser_context_(context) {
+  EnsureLnaAllowlistCache(context);
+}
+
+PrivacyShieldsContextState::~PrivacyShieldsContextState() {
+  lna_pref_registrar_.Reset();
+  browser_context_ = nullptr;
+}
+
+void PrivacyShieldsContextState::EnsureLnaAllowlistCache(
+    content::BrowserContext* context) {
+  // Never bind PrefChangeRegistrar to an OTR BrowserContext because
+  // ~OffTheRecordProfileImpl() destroys its PrefService before
+  // ~SupportsUserData() runs.
+  if (!context || context->IsOffTheRecord() || lna_cache_initialized_) {
+    return;
+  }
+  PrefService* prefs = GetPrefsIfInitialized(context);
+  if (!prefs) {
+    return;
+  }
+  lna_pref_registrar_.Init(prefs);
+  if (prefs->FindPreference(kBoringLnaAllowlistPref)) {
+    lna_pref_registrar_.Add(
+        kBoringLnaAllowlistPref,
+        base::BindRepeating(
+            &PrivacyShieldsContextState::RefreshLnaAllowlistFromPrefs,
+            base::Unretained(this)));
+  }
+  RefreshLnaAllowlistFromPrefs();
+  lna_cache_initialized_ = true;
+}
+
+void PrivacyShieldsContextState::RefreshLnaAllowlistFromPrefs() {
+  ValidatedLnaAllowlist refreshed =
+      ReadValidatedLnaAllowlistFromPrefs(lna_pref_registrar_.prefs());
+  base::AutoLock auto_lock(lock_);
+  cached_lna_allowlist_ = std::move(refreshed);
+}
 
 ShieldsNavigationDecision
 PrivacyShieldsContextState::EvaluateAndRecordNavigation(
     const ShieldsNavigationInput& input) {
   base::AutoLock auto_lock(lock_);
-  return EvaluateShieldsNavigation(input, local_network_policy_,
-                                   referer_policy_config_, &bounce_ledger_);
+  if (!input.lna_allowlist_entries.empty()) {
+    return EvaluateShieldsNavigation(input, local_network_policy_,
+                                     referer_policy_config_, &bounce_ledger_);
+  }
+  return EvaluateShieldsNavigationWithValidatedAllowlist(
+      input, local_network_policy_, cached_lna_allowlist_,
+      referer_policy_config_, &bounce_ledger_);
+}
+
+ShieldsNavigationDecision
+PrivacyShieldsContextState::EvaluateAndRecordNavigationWithAllowlist(
+    const ShieldsNavigationInput& input,
+    const ValidatedLnaAllowlist& validated_allowlist) {
+  base::AutoLock auto_lock(lock_);
+  return EvaluateShieldsNavigationWithValidatedAllowlist(
+      input, local_network_policy_, validated_allowlist, referer_policy_config_,
+      &bounce_ledger_);
 }
 
 privacy::LocalNetworkPolicy PrivacyShieldsContextState::GetLocalNetworkPolicy()
@@ -930,36 +1036,20 @@ PrivacyShieldsThrottle::EvaluatePhase(bool is_redirect) {
   content::BrowserContext* context =
       contents ? contents->GetBrowserContext() : nullptr;
 
-  // Defensively read the shared user LNA allowlist list pref
-  // ("boring.privacy.lna_allowlist") without failing if unregistered.
-  if (context && user_prefs::UserPrefs::IsInitialized(context)) {
-    if (PrefService* prefs = user_prefs::UserPrefs::Get(context)) {
-      if (const PrefService::Preference* pref =
-              prefs->FindPreference(kBoringLnaAllowlistPref);
-          pref && pref->GetValue() && pref->GetValue()->is_list()) {
-        const base::ListValue& entries = pref->GetValue()->GetList();
-        const size_t cap = std::min(entries.size(),
-                                    privacy::kMaxLocalNetworkAllowlistEntries);
-        input.lna_allowlist_entries.reserve(cap);
-        for (const base::Value& entry : entries) {
-          if (input.lna_allowlist_entries.size() >=
-              privacy::kMaxLocalNetworkAllowlistEntries) {
-            break;
-          }
-          if (const std::string* raw = entry.GetIfString()) {
-            const std::string normalized = NormalizeLnaAllowlistEntry(*raw);
-            if (!normalized.empty()) {
-              input.lna_allowlist_entries.push_back(normalized);
-            }
-          }
-        }
-      }
-    }
-  }
-
   ShieldsNavigationDecision decision;
   if (auto* state = PrivacyShieldsContextState::ForContext(context)) {
-    decision = state->EvaluateAndRecordNavigation(input);
+    if (context && context->IsOffTheRecord()) {
+      // OTR profiles never bind PrefChangeRegistrar on SupportsUserData; parse
+      // once (zero double normalization) when evaluating OTR navigations.
+      const ValidatedLnaAllowlist otr_allowlist =
+          ReadValidatedLnaAllowlistFromPrefs(GetPrefsIfInitialized(context));
+      decision =
+          state->EvaluateAndRecordNavigationWithAllowlist(input, otr_allowlist);
+    } else {
+      // Regular profiles reuse the PrefChangeRegistrar-cached
+      // ValidatedLnaAllowlist with zero per-navigation pref lookups or copies.
+      decision = state->EvaluateAndRecordNavigation(input);
+    }
   } else {
     // Fail closed with default strict policies if no BrowserContext is bound.
     const privacy::LocalNetworkPolicy default_lna_policy;
@@ -974,6 +1064,12 @@ PrivacyShieldsThrottle::EvaluatePhase(bool is_redirect) {
   }
   if (decision.action == PrivacyShieldsThrottleAction::kCancelAndIgnore) {
     return CANCEL_AND_IGNORE;
+  }
+
+  if (decision.evaluated_bounce &&
+      decision.bounce_outcome ==
+          privacy::BounceRecordOutcome::kRecordedBounce) {
+    BouncePurgeScheduler::NotifyBounceRecorded(context);
   }
 
   // If a brief cross-site redirect hop had not yet received an async

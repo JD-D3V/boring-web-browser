@@ -133,7 +133,11 @@ class NotificationGuardTabHelper
 
   explicit NotificationGuardTabHelper(content::WebContents* web_contents);
 
-  void ScanPageForNotificationTrap(int document);
+  void ScanPageForNotificationTrap(int document, bool is_second_look);
+  bool ShouldScanPageForNotificationTrap(content::WebContents* contents,
+                                         const GURL& url) const;
+  void ApplyDestinationRiskReport(const DestinationRiskReport& report,
+                                  bool show_infobar_on_danger);
   void OnTrapScriptResult(int document, base::Value result);
   SiteFamiliarity DetermineSiteFamiliarity(const GURL& url) const;
   bool IsUnfamiliarOrSuspiciousTab(const GURL& url) const;

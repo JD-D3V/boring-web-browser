@@ -9,12 +9,16 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
+#if __has_include("base/no_destructor.h")
+#include "base/no_destructor.h"
+#endif
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -26,11 +30,20 @@
 #include "components/boring/guards/notification_trap_scripts.h"
 #include "components/boring/scam/takeover/takeover_policy.h"
 #include "components/boring/scam/takeover/takeover_tab_helper.h"
+#if __has_include("components/url_formatter/url_formatter.h")
+#include "components/url_formatter/url_formatter.h"  // nogncheck
+#endif
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
+#if __has_include("content/public/browser/visibility.h")
+#include "content/public/browser/visibility.h"
+#endif
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/isolated_world_ids.h"
+#if __has_include("net/base/registry_controlled_domains/registry_controlled_domain.h")
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+#endif
 #include "net/base/url_util.h"
 #include "ui/display/types/display_constants.h"
 #include "url/gurl.h"
@@ -40,22 +53,79 @@ namespace guards {
 
 namespace {
 
-// Cap cached visible page text to match notification_guard.cc's scan limit.
-constexpr size_t kMaxCachedPageTextBytes = 64 * 1024;
+// Cap retained visible page text to 16 KiB per tab (cleared on navigation) to
+// keep 50-tab idle browser RAM minimal while still covering overlay traps.
+constexpr size_t kMaxCachedPageTextBytes = 16 * 1024;
 constexpr size_t kMaxTrapDomTextBytes = 16 * 1024;
 constexpr size_t kMaxTrapHeadlineBytes = 512;
 
 // Isolated world matching ISOLATED_WORLD_ID_CHROME_INTERNAL (below chrome/).
 constexpr int32_t kBoringWorldId = content::ISOLATED_WORLD_ID_CONTENT_END + 3;
 
-// Fake-CAPTCHA overlays frequently appear shortly after initial load.
-constexpr base::TimeDelta kTrapSecondLook = base::Milliseconds(2500);
+// Fake-CAPTCHA overlays frequently appear shortly after initial load. Aligned
+// to 3s to coalesce timer wakeups with PhoneScamTabHelper.
+constexpr base::TimeDelta kTrapSecondLook = base::Seconds(3);
 
-std::string BuildTrapDetectScript() {
-  return base::StrCat({"(function() {\nvar detector =\n",
-                       kNotificationTrapDetectScript,
-                       "\nreturn detector.extractTrapText(document, window);"
-                       "\n})()"});
+const std::u16string& GetTrapDetectScript() {
+#if __has_include("base/no_destructor.h")
+  static const base::NoDestructor<std::u16string> kScript(
+      base::UTF8ToUTF16(base::StrCat(
+          {"(function() {\nvar detector =\n", kNotificationTrapDetectScript,
+           "\nreturn detector.extractTrapText(document, window);\n})()"})));
+  return *kScript;
+#else
+  static const std::u16string* const kScript = new std::u16string(
+      base::UTF8ToUTF16(base::StrCat(
+          {"(function() {\nvar detector =\n", kNotificationTrapDetectScript,
+           "\nreturn detector.extractTrapText(document, window);\n})()"})));
+  return *kScript;
+#endif
+}
+
+template <typename WebContentsT>
+bool IsTabHidden(WebContentsT* contents) {
+  if (!contents) {
+    return true;
+  }
+#if __has_include("content/public/browser/visibility.h")
+  if constexpr (requires(WebContentsT* wc) { wc->GetVisibility(); }) {
+    return contents->GetVisibility() == content::Visibility::HIDDEN;
+  } else {
+    return false;
+  }
+#else
+  if constexpr (requires(WebContentsT* wc) { wc->GetVisibility(); }) {
+    using VisibilityT = std::decay_t<decltype(contents->GetVisibility())>;
+    return contents->GetVisibility() == VisibilityT::HIDDEN;
+  } else {
+    return false;
+  }
+#endif
+}
+
+bool HasSafeInstitutionalTld(std::string_view host) {
+  return host.ends_with(".gov") || host.ends_with(".edu") ||
+         host.ends_with(".mil");
+}
+
+bool IsTopTenThousandDomain(const GURL& url, std::string_view host) {
+#if __has_include("components/url_formatter/url_formatter.h") && \
+    __has_include("net/base/registry_controlled_domains/registry_controlled_domain.h")
+  if (host.empty() || url.HostIsIPAddress()) {
+    return false;
+  }
+  const std::string reg =
+      net::registry_controlled_domains::GetDomainAndRegistry(
+          host, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+  if (reg.empty()) {
+    return false;
+  }
+  return url_formatter::IsDomainAndRegistryATopDomain(reg);
+#else
+  (void)url;
+  (void)host;
+  return false;
+#endif
 }
 
 bool IsPrivateOrLoopbackIp(std::string_view host) {
@@ -383,13 +453,9 @@ bool NotificationGuardTabHelper::ShouldBlockNotificationPayload(
   return true;
 }
 
-DestinationRiskReport NotificationGuardTabHelper::InspectDestinationUrl(
-    std::string_view raw_url_or_qr_payload,
-    bool is_qr_payload,
+void NotificationGuardTabHelper::ApplyDestinationRiskReport(
+    const DestinationRiskReport& report,
     bool show_infobar_on_danger) {
-  const DestinationRiskReport report =
-      is_qr_payload ? AnalyzeQrPayload(raw_url_or_qr_payload)
-                    : AnalyzeDestinationUrl(raw_url_or_qr_payload);
   last_risk_report_ = report;
 
   if (report.level == DestinationRiskLevel::kDanger) {
@@ -403,7 +469,16 @@ DestinationRiskReport NotificationGuardTabHelper::InspectDestinationUrl(
       ShowGuardNoticeIfNeeded(notice);
     }
   }
+}
 
+DestinationRiskReport NotificationGuardTabHelper::InspectDestinationUrl(
+    std::string_view raw_url_or_qr_payload,
+    bool is_qr_payload,
+    bool show_infobar_on_danger) {
+  const DestinationRiskReport report =
+      is_qr_payload ? AnalyzeQrPayload(raw_url_or_qr_payload)
+                    : AnalyzeDestinationUrl(raw_url_or_qr_payload);
+  ApplyDestinationRiskReport(report, show_infobar_on_danger);
   return report;
 }
 
@@ -489,11 +564,11 @@ void NotificationGuardTabHelper::DidFinishNavigation(
     if (!hop.is_valid()) {
       continue;
     }
-    const DestinationRiskReport preview = AnalyzeDestinationUrl(hop.spec());
-    const bool suppress_local_ip_bar = IsLocalRawIpOnlyDanger(hop, preview);
-    const DestinationRiskReport hop_report = InspectDestinationUrl(
-        hop.spec(), /*is_qr_payload=*/false,
-        /*show_infobar_on_danger=*/!suppress_local_ip_bar);
+    const DestinationRiskReport hop_report = AnalyzeDestinationUrl(hop.spec());
+    const bool suppress_local_ip_bar =
+        IsLocalRawIpOnlyDanger(hop, hop_report);
+    ApplyDestinationRiskReport(hop_report,
+                               /*show_infobar_on_danger=*/!suppress_local_ip_bar);
 
     if (HasRiskFlag(hop_report, DestinationRiskFlag::kPunycodeOrIdnSpoof)) {
       detected_punycode_spoof_ = true;
@@ -514,30 +589,67 @@ void NotificationGuardTabHelper::DidFinishNavigation(
   last_risk_report_ = std::move(highest_report);
 }
 
+bool NotificationGuardTabHelper::ShouldScanPageForNotificationTrap(
+    content::WebContents* contents,
+    const GURL& url) const {
+  if (!contents || !url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+    return false;
+  }
+  // Always scan if this tab already carries a scam/lookalike signal.
+  if (detected_lookalike_ || tab_marked_suspicious_ ||
+      TakeoverTabHelper::LooksLikeScam(contents)) {
+    return true;
+  }
+  const std::string host = url.HostNoBrackets();
+  if (host.empty() || net::IsLocalhost(url) || IsPrivateOrLoopbackIp(host) ||
+      IsLegitimateNotificationOrigin(host) || HasSafeInstitutionalTld(host) ||
+      IsTopTenThousandDomain(url, host)) {
+    return false;
+  }
+  return true;
+}
+
 void NotificationGuardTabHelper::DocumentOnLoadCompletedInPrimaryMainFrame() {
-  ScanPageForNotificationTrap(document_);
+  content::WebContents* contents = web_contents();
+  if (!contents) {
+    return;
+  }
+  const GURL& url = contents->GetLastCommittedURL();
+  if (!ShouldScanPageForNotificationTrap(contents, url)) {
+    return;
+  }
+  ScanPageForNotificationTrap(document_, /*is_second_look=*/false);
+  if (warned_for_document_ || detected_trap_.is_trap || IsTabHidden(contents)) {
+    return;
+  }
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE,
       base::BindOnce(&NotificationGuardTabHelper::ScanPageForNotificationTrap,
-                     weak_factory_.GetWeakPtr(), document_),
+                     weak_factory_.GetWeakPtr(), document_,
+                     /*is_second_look=*/true),
       kTrapSecondLook);
 }
 
-void NotificationGuardTabHelper::ScanPageForNotificationTrap(int document) {
+void NotificationGuardTabHelper::ScanPageForNotificationTrap(
+    int document,
+    bool is_second_look) {
   content::WebContents* contents = web_contents();
   if (document != document_ || warned_for_document_ ||
       detected_trap_.is_trap || !contents ||
       !IsEnabled(contents->GetBrowserContext())) {
     return;
   }
+  if (is_second_look && IsTabHidden(contents)) {
+    return;
+  }
   content::RenderFrameHost* frame = contents->GetPrimaryMainFrame();
   const GURL& url = contents->GetLastCommittedURL();
   if (!frame || !frame->IsRenderFrameLive() || frame->IsErrorDocument() ||
-      !url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+      !ShouldScanPageForNotificationTrap(contents, url)) {
     return;
   }
   frame->ExecuteJavaScriptInIsolatedWorld(
-      base::UTF8ToUTF16(BuildTrapDetectScript()),
+      GetTrapDetectScript(),
       base::BindOnce(&NotificationGuardTabHelper::OnTrapScriptResult,
                      weak_factory_.GetWeakPtr(), document),
       kBoringWorldId);
@@ -647,6 +759,7 @@ void NotificationGuardTabHelper::ShowGuardNoticeIfNeeded(
 
 void NotificationGuardTabHelper::ResetForNewDocument() {
   observed_page_text_.clear();
+  observed_page_text_.shrink_to_fit();
   detected_trap_ = NotificationTrapResult();
   detected_payload_scam_ = NotificationPayloadResult();
   last_permission_verdict_ = NotificationPermissionVerdict();

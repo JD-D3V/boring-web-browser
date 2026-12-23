@@ -11,6 +11,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/tab_list/tab_removed_reason.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
@@ -304,8 +305,13 @@ void BoringMediaButton::OnTabStripModelChanged(
     case TabStripModelChange::kRemoved:
       for (const auto& entry : change.GetRemove()->contents) {
         if (entry.contents) {
-          DetachWatcherForContents(entry.contents,
-                                   /*remove_from_controller=*/true);
+          // Dragging an audible tab across browser windows moves it to another
+          // TabStripModel without closing it; detach this window's watcher
+          // without dropping the tab from MediaHubController.
+          const bool remove_from_controller =
+              entry.remove_reason !=
+              TabRemovedReason::kInsertedIntoOtherTabStrip;
+          DetachWatcherForContents(entry.contents, remove_from_controller);
         }
       }
       break;

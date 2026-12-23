@@ -66,15 +66,23 @@ class BouncePurgeScheduler : public base::SupportsUserData::Data {
   static BouncePurgeScheduler* GetForBrowserContext(
       content::BrowserContext* context);
 
+  // Arms the lazy purge OneShotTimer when a stateful bounce hop is recorded
+  // for `context`. No-op for null or off-the-record contexts.
+  static void NotifyBounceRecorded(content::BrowserContext* context);
+
   explicit BouncePurgeScheduler(content::BrowserContext* context);
   BouncePurgeScheduler(const BouncePurgeScheduler&) = delete;
   BouncePurgeScheduler& operator=(const BouncePurgeScheduler&) = delete;
   ~BouncePurgeScheduler() override;
 
   // Polls `PrivacyShieldsContextState::CollectSitesDueForStoragePurge(now_ms)`
-  // and schedules `BrowsingDataRemover::RemoveWithFilter` for all due sites.
-  // Returns the number of validated domains submitted for removal.
+  // and schedules `BrowsingDataRemover::RemoveWithFilter` for all due sites
+  // across the default StoragePartition and active non-default container
+  // StoragePartitions. Returns the number of validated domains submitted.
   size_t RunPurgeCycleAt(int64_t now_ms);
+
+  // Arms `poll_timer_` lazily only when `PendingBounceCount() > 0`.
+  void ScheduleNextPollIfNeeded();
 
   bool IsRunning() const { return poll_timer_.IsRunning(); }
 
@@ -82,7 +90,7 @@ class BouncePurgeScheduler : public base::SupportsUserData::Data {
   void OnPollTimer();
 
   const raw_ptr<content::BrowserContext> browser_context_;
-  base::RepeatingTimer poll_timer_;
+  base::OneShotTimer poll_timer_;
 };
 
 #endif  // !defined(BORING_BOUNCE_PURGE_STANDALONE)

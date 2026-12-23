@@ -354,6 +354,7 @@ A11yProfileObserver::A11yProfileObserver(content::BrowserContext* context)
       }
     }
   }
+  cached_prefs_ = ReadA11yPrefsFromService(prefs_);
   ApplyProfileLevelSettings();
 }
 
@@ -363,7 +364,7 @@ A11yProfileObserver::~A11yProfileObserver() {
 }
 
 A11yPrefs A11yProfileObserver::CurrentPrefs() const {
-  return ReadA11yPrefsFromService(prefs_);
+  return cached_prefs_;
 }
 
 void A11yProfileObserver::ApplyProfileLevelSettings() {
@@ -372,7 +373,8 @@ void A11yProfileObserver::ApplyProfileLevelSettings() {
     return;
   }
 
-  const A11yPrefs current = CurrentPrefs();
+  cached_prefs_ = ReadA11yPrefsFromService(prefs_);
+  const A11yPrefs& current = cached_prefs_;
 
   const bool manage_zoom =
       applied_default_zoom_ || current.default_zoom_pct != kDefaultZoomPct ||
@@ -495,6 +497,9 @@ void A11yApplier::DOMContentLoaded(
     content::RenderFrameHost* render_frame_host) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   if (!render_frame_host || !render_frame_host->IsInPrimaryMainFrame()) {
+    return;
+  }
+  if (injected_on_current_document_) {
     return;
   }
   ApplyToPrimaryMainFrame(/*allow_teardown=*/false);

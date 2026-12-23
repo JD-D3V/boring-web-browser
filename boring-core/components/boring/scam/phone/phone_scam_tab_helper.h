@@ -3,9 +3,11 @@
 #ifndef COMPONENTS_BORING_SCAM_PHONE_PHONE_SCAM_TAB_HELPER_H_
 #define COMPONENTS_BORING_SCAM_PHONE_PHONE_SCAM_TAB_HELPER_H_
 
+#include <optional>
 #include <string>
 
 #include "base/memory/weak_ptr.h"
+#include "base/timer/timer.h"
 #include "base/values.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
@@ -49,7 +51,8 @@ class PhoneScamTabHelper
 
   // `document` is which page this was asked about: a scan that comes back
   // after the tab has moved on is dropped.
-  void Scan(int document);
+  void Scan(int document, bool is_second_look);
+  bool ResolveShouldScanDom(content::WebContents* contents, const GURL& url);
   void OnScanned(int document, base::Value result);
   void OnLoginScanned(int document, GURL scanned_url, base::Value result);
   void Warn();
@@ -58,6 +61,10 @@ class PhoneScamTabHelper
   int document_ = 0;
   // The bar has gone up for this document.
   bool warned_ = false;
+  // Cached cheap/engaged-site pre-check result for the current document so the
+  // second look never deep-copies GetLatestEngagedSites() twice.
+  std::optional<bool> should_scan_dom_for_document_;
+  base::OneShotTimer second_look_timer_;
 
   base::WeakPtrFactory<PhoneScamTabHelper> weak_factory_{this};
   WEB_CONTENTS_USER_DATA_KEY_DECL();

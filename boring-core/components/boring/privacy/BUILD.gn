@@ -52,12 +52,14 @@ static_library("privacy") {
   public_deps += [ ":privacy_core" ]
   deps = [
     "//base",
+    "//components/boring/containers",
     "//components/boring/core",
     "//components/prefs",
     "//components/user_prefs",
     "//content/public/browser",
     "//content/public/common",
     "//net",
+    "//services/network/public/mojom",
     "//third_party/blink/public/common",
     "//third_party/re2",
     "//ui/base",
@@ -93,6 +95,7 @@ static_library("ephemeral_site_cleaner") {
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui/tabs:tab_strip_model_observer",
+    "//components/boring/containers",
     "//components/boring/core",
     "//components/prefs",
     "//components/user_prefs",

@@ -11,13 +11,18 @@
 #include <vector>
 
 #if !defined(BORING_BOUNCE_PURGE_STANDALONE)
+#include <optional>
+
 #include "base/functional/bind.h"
 #include "base/time/time.h"
+#include "components/boring/containers/container_model.h"
+#include "components/boring/containers/container_service.h"
 #include "components/boring/privacy/privacy_shields_throttle.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/browsing_data_filter_builder.h"
 #include "content/public/browser/browsing_data_remover.h"
+#include "content/public/browser/storage_partition_config.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #endif  // !defined(BORING_BOUNCE_PURGE_STANDALONE)
 
@@ -114,19 +119,42 @@ BouncePurgeScheduler* BouncePurgeScheduler::GetForBrowserContext(
       context->GetUserData(kBouncePurgeSchedulerUserDataKey));
 }
 
+// static
+void BouncePurgeScheduler::NotifyBounceRecorded(
+    content::BrowserContext* context) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (BouncePurgeScheduler* scheduler = GetForBrowserContext(context)) {
+    scheduler->ScheduleNextPollIfNeeded();
+  }
+}
+
 BouncePurgeScheduler::BouncePurgeScheduler(content::BrowserContext* context)
     : browser_context_(context) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  if (browser_context_ && !browser_context_->IsOffTheRecord()) {
-    poll_timer_.Start(FROM_HERE,
-                      base::Seconds(kDefaultBouncePurgePollIntervalSeconds),
-                      base::BindRepeating(&BouncePurgeScheduler::OnPollTimer,
-                                          base::Unretained(this)));
-  }
+  ScheduleNextPollIfNeeded();
 }
 
 BouncePurgeScheduler::~BouncePurgeScheduler() {
   poll_timer_.Stop();
+}
+
+void BouncePurgeScheduler::ScheduleNextPollIfNeeded() {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!browser_context_ || browser_context_->IsOffTheRecord()) {
+    return;
+  }
+  PrivacyShieldsContextState* state =
+      PrivacyShieldsContextState::ForContext(browser_context_);
+  if (!state || state->PendingBounceCount() == 0) {
+    poll_timer_.Stop();
+    return;
+  }
+  if (!poll_timer_.IsRunning()) {
+    poll_timer_.Start(FROM_HERE,
+                      base::Seconds(kDefaultBouncePurgePollIntervalSeconds),
+                      base::BindOnce(&BouncePurgeScheduler::OnPollTimer,
+                                     base::Unretained(this)));
+  }
 }
 
 size_t BouncePurgeScheduler::RunPurgeCycleAt(int64_t now_ms) {
@@ -154,17 +182,14 @@ size_t BouncePurgeScheduler::RunPurgeCycleAt(int64_t now_ms) {
     return 0;
   }
 
-  std::unique_ptr<content::BrowsingDataFilterBuilder> filter =
-      content::BrowsingDataFilterBuilder::Create(
-          content::BrowsingDataFilterBuilder::Mode::kDelete);
   std::set<std::string> added;
   for (const std::string& domain : domains) {
     const std::string normalized = NormalizeDomainForChromiumFilter(domain);
-    if (!normalized.empty() && added.insert(normalized).second) {
-      filter->AddRegisterableDomain(normalized);
+    if (!normalized.empty()) {
+      added.insert(normalized);
     }
   }
-  if (added.empty() || filter->MatchesNothing()) {
+  if (added.empty()) {
     return 0;
   }
 
@@ -175,16 +200,56 @@ size_t BouncePurgeScheduler::RunPurgeCycleAt(int64_t now_ms) {
       content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB |
       content::BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB;
 
-  // Fire-and-forget RemoveWithFilter() avoids attaching a raw Observer pointer
-  // whose lifetime could diverge from BrowsingDataRemover during shutdown.
-  remover->RemoveWithFilter(base::Time(), base::Time::Max(),
-                            kBouncePurgeDataMask, kBouncePurgeOriginMask,
-                            std::move(filter));
+  auto issue_removal =
+      [&](const std::optional<content::StoragePartitionConfig>& config) {
+        std::unique_ptr<content::BrowsingDataFilterBuilder> filter =
+            content::BrowsingDataFilterBuilder::Create(
+                content::BrowsingDataFilterBuilder::Mode::kDelete);
+        for (const std::string& normalized : added) {
+          filter->AddRegisterableDomain(normalized);
+        }
+        if (filter->MatchesNothing()) {
+          return;
+        }
+        if (config.has_value()) {
+          filter->SetStoragePartitionConfig(*config);
+        }
+        // Fire-and-forget RemoveWithFilter() avoids attaching a raw Observer
+        // pointer whose lifetime could diverge from BrowsingDataRemover during
+        // shutdown.
+        remover->RemoveWithFilter(base::Time(), base::Time::Max(),
+                                  kBouncePurgeDataMask, kBouncePurgeOriginMask,
+                                  std::move(filter));
+      };
+
+  // Always purge the default StoragePartition.
+  issue_removal(std::nullopt);
+
+  // Also purge every active non-default boring_container StoragePartition so
+  // bounce-tracker cookies/storage inside Cookie Containers never survive.
+  if (containers::ContainerService* container_service =
+          containers::ContainerService::GetForBrowserContext(
+              browser_context_)) {
+    for (const containers::Container& container :
+         container_service->model().containers()) {
+      if (container.is_default || container.id.empty() ||
+          container.id == containers::kDefaultContainerId) {
+        continue;
+      }
+      const content::StoragePartitionConfig config =
+          container_service->BuildPartitionConfigForContainer(browser_context_,
+                                                              container.id);
+      if (!config.is_default()) {
+        issue_removal(config);
+      }
+    }
+  }
   return added.size();
 }
 
 void BouncePurgeScheduler::OnPollTimer() {
   RunPurgeCycleAt(base::Time::Now().InMillisecondsSinceUnixEpoch());
+  ScheduleNextPollIfNeeded();
 }
 
 #endif  // !defined(BORING_BOUNCE_PURGE_STANDALONE)

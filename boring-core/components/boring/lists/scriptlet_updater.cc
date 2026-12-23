@@ -76,6 +76,7 @@ constexpr std::string_view kOutcomeContent = "content";
 constexpr std::string_view kOutcomeStale = "stale";
 
 constexpr base::TimeDelta kStartupCheckDelay = base::Seconds(20);
+constexpr base::TimeDelta kNetworkRetryBackoff = base::Minutes(15);
 constexpr base::TimeDelta kInMemoryRecheckInterval = base::Hours(1);
 constexpr base::TimeDelta kRecheckInterval = base::Hours(24);
 
@@ -455,8 +456,14 @@ void ScriptletUpdater::MaybeCheck(
     const PrefService* prefs,
     scoped_refptr<network::SharedURLLoaderFactory> factory) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (running_ || check_scheduled_ || !factory || !IsEnabled(prefs) ||
-      !GetFeedUrl().is_valid()) {
+  if (!IsEnabled(prefs)) {
+    if (check_scheduled_) {
+      weak_factory_.InvalidateWeakPtrs();
+      check_scheduled_ = false;
+    }
+    return;
+  }
+  if (running_ || check_scheduled_ || !factory || !GetFeedUrl().is_valid()) {
     return;
   }
   const bool check_now =
@@ -469,6 +476,10 @@ void ScriptletUpdater::MaybeCheck(
       base::SequencedTaskRunner::HasCurrentDefault()) {
     startup_deferred_ = true;
     check_scheduled_ = true;
+    // Never bind raw per-profile PrefService* across the 20s delay: this
+    // singleton outlives individual Profiles under multi-profile teardown.
+    // MaybeCheck() cancels the pending callback when disabled, and
+    // StartScheduledCheck() re-checks IsEnabled(/*prefs=*/nullptr).
     base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE,
         base::BindOnce(&ScriptletUpdater::StartScheduledCheck,
@@ -483,7 +494,7 @@ void ScriptletUpdater::StartScheduledCheck(
     scoped_refptr<network::SharedURLLoaderFactory> factory) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   check_scheduled_ = false;
-  if (running_ || !factory) {
+  if (running_ || !factory || !IsEnabled(/*prefs=*/nullptr)) {
     return;
   }
   StartCheck(std::move(factory));
@@ -517,17 +528,21 @@ ScriptletUpdater::Local ScriptletUpdater::LookAtWhatWeHave() {
 
   const base::Time now = base::Time::Now();
   const base::Time marker_at = GetWrittenAt(GetScriptletMarkerPath());
+  const std::string marker = ReadScriptletMarker();
   const bool check_now =
       base::CommandLine::ForCurrentProcess()->HasSwitch(kCheckNowSwitch);
+  const base::TimeDelta cooldown =
+      (!marker.empty() && MarkerValue(marker, "outcome") == kOutcomeNetwork)
+          ? kNetworkRetryBackoff
+          : kRecheckInterval;
   if (!check_now && !marker_at.is_null() && marker_at <= now &&
-      (now - marker_at) < kRecheckInterval) {
+      (now - marker_at) < cooldown) {
     return local;
   }
 
   local.worth_asking = true;
   local.shipped_version = GetShippedScriptletVersion();
 
-  const std::string marker = ReadScriptletMarker();
   if (!marker.empty()) {
     local.has_verified_copy = MarkerValue(marker, "verified") == "1";
     int parsed_version = 0;
@@ -801,15 +816,22 @@ void ScriptletUpdater::FinishWith(std::string_view outcome) {
 }
 
 void ScriptletUpdater::Finish() {
-  // Record failed/stale checks (preserving previously verified metadata) so a
-  // down host or stale release is not re-fetched on every tab. On `saved_ok_`,
-  // ValidateAndSave already wrote the verified marker atomically.
-  if (asked_ && !saved_ok_) {
+  // Record up-to-date (stale) or permanent verification refusal outcomes on
+  // disk so we respect the 24-hour cooldown. Do NOT overwrite the marker file
+  // on transient offline network errors: updating marker mtime would lock out
+  // retries for 24 hours; instead use a short in-memory retry backoff.
+  const std::string final_outcome =
+      outcome_.empty() ? std::string(kOutcomeNetwork) : outcome_;
+  const bool is_transient_network_error = (final_outcome == kOutcomeNetwork);
+  if (asked_ && !saved_ok_ && !is_transient_network_error) {
     base::ThreadPool::PostTask(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
         base::BindOnce(&ScriptletUpdater::RecordOutcome, local_,
-                       outcome_.empty() ? std::string(kOutcomeNetwork)
-                                        : outcome_));
+                       final_outcome));
+  }
+  if (asked_ && !saved_ok_ && is_transient_network_error) {
+    last_disk_check_ = base::TimeTicks::Now() -
+                       (kInMemoryRecheckInterval - kNetworkRetryBackoff);
   }
   loader_.reset();
   factory_.reset();

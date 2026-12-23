@@ -43,18 +43,45 @@ int64_t NowUnixMs() {
   return (base::Time::Now() - base::Time::UnixEpoch()).InMilliseconds();
 }
 
+bool SnapshotsHaveSameContent(const session_guard::SessionSnapshot& a,
+                              const session_guard::SessionSnapshot& b) {
+  if (a.active_window_index != b.active_window_index ||
+      a.windows.size() != b.windows.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.windows.size(); ++i) {
+    const session_guard::SessionWindow& wa = a.windows[i];
+    const session_guard::SessionWindow& wb = b.windows[i];
+    if (wa.window_id != wb.window_id || wa.is_incognito != wb.is_incognito ||
+        wa.workspace_id != wb.workspace_id ||
+        wa.active_tab_index != wb.active_tab_index ||
+        wa.tabs.size() != wb.tabs.size()) {
+      return false;
+    }
+    for (size_t j = 0; j < wa.tabs.size(); ++j) {
+      const session_guard::SessionTab& ta = wa.tabs[j];
+      const session_guard::SessionTab& tb = wb.tabs[j];
+      if (ta.url != tb.url || ta.title != tb.title || ta.pinned != tb.pinned ||
+          ta.tab_group_id != tb.tab_group_id ||
+          ta.workspace_id != tb.workspace_id ||
+          ta.container_id != tb.container_id) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 void SaveSnapshotOnWorker(
     std::shared_ptr<session_guard::SessionRecoveryStore> store,
     std::shared_ptr<std::atomic<uint64_t>> write_generation,
     uint64_t expected_generation,
-    session_guard::SessionSnapshot snapshot) {
+    session_guard::SessionSnapshot clean) {
   if (!store || !write_generation ||
       write_generation->load(std::memory_order_acquire) !=
           expected_generation) {
     return;
   }
-  const session_guard::SessionSnapshot clean =
-      session_guard::SanitizeSessionSnapshot(snapshot);
   if (clean.IsEmpty()) {
     return;
   }
@@ -290,7 +317,7 @@ void BoringSessionRecoveryBridge::FlushDebouncedSnapshot() {
   const int64_t now_ms = NowUnixMs();
   session_guard::SessionSnapshot snapshot;
   snapshot.schema_version = session_guard::kSnapshotSchemaVersion;
-  snapshot.snapshot_seq = next_snapshot_seq_++;
+  snapshot.snapshot_seq = next_snapshot_seq_;
   snapshot.captured_at_ms = now_ms;
   snapshot.active_window_index = 0;
 
@@ -361,6 +388,13 @@ void BoringSessionRecoveryBridge::FlushDebouncedSnapshot() {
   if (sanitized.IsEmpty()) {
     return;
   }
+  // Avoid rewriting boring_session_backup.json on disk when the open windows
+  // and tabs have not changed since the last persisted snapshot.
+  if (!latest_snapshot_.IsEmpty() &&
+      SnapshotsHaveSameContent(sanitized, latest_snapshot_)) {
+    return;
+  }
+  ++next_snapshot_seq_;
   latest_snapshot_ = sanitized;
 
   const uint64_t gen = write_generation_->load(std::memory_order_acquire);
@@ -456,8 +490,7 @@ void BoringSessionRecoveryBridge::OnTabStripModelChanged(
 
 void BoringSessionRecoveryBridge::OnTabChangedAt(tabs::TabInterface* tab,
                                                  TabChangeType change_type) {
-  if (change_type == TabChangeType::kAll ||
-      change_type == TabChangeType::kLoadingOnly) {
+  if (change_type == TabChangeType::kAll) {
     ScheduleDebouncedSnapshot();
   }
 }
