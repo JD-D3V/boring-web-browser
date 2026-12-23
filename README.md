@@ -17,7 +17,7 @@ defaults and a calmer UI. It is not a new engine.
 New in release 5:
 
 - Chromium 159.0.8154.58 with upstream security fixes and rebased Chromium
-  159 patches (since consolidated from 110 in Release 5 down to 87 active
+  159 patches (since consolidated from 110 in Release 5 down to 74 active
   patches on the Release 6 staging branch; migrated Reader Mode to
   `web_distiller` / `reader_mode` and Settings to Chromium 159 Lit templates).
 - Windows 11 Glass UI: live Desktop Acrylic framing across the tab strip,
@@ -42,17 +42,21 @@ New in release 5:
 Release 5 (`159.0.8154.58.1`) remains the latest compiled and gated download
 until Chromium `159.0.8154.112` finishes final PGO compilation, full
 release-gate verification, and Windows Sandbox upgrade testing. Source work
-staged across Waves 1 to 15 adds:
+staged across Waves 1 to 19 adds:
 
-- **Patch diet and native tests:** consolidated from 110 down to **87 active
-  Chromium patches** (zero new patch files added), 40 feature modules under
+- **Patch diet and native tests:** consolidated from 110 down to **74 active
+  Chromium patches** (`1,045 / 1,100` hunks, zero new patch files added), 42
+  feature modules (expanding Release 6's baseline 40 feature modules) under
   `boring-core/components/boring/`, a native Chromium `boring_unittests` GN
   target, `2,400+` offline unit tests, and an automated performance
   regression gate (`perf_regression_gate.py`) anchored to the real measured
   Release 5 baseline.
-- **Warm startup and PGO tooling:** engine cache v2, flat binary
-  `ScamHostIndex`, `LoadCoalescer`, deferred `IdleTabFreezer`, and PGO build
-  readiness checks (`pre_compile_check.py`).
+- **Warm startup, hot-path speedups, and PGO tooling:** engine cache v2,
+  multi-engine Rust adblock FFI (`boring_adblock_check_request_multi`) with
+  stack-backed engine storage and FxHash scam lookups, fast v2 flat binary
+  `ScamHostIndex` bulk deserialization, pre-indexed login impersonation
+  scoring, coalesced isolated-world scam bundles, `LoadCoalescer`, deferred
+  `IdleTabFreezer`, and PGO build readiness checks (`pre_compile_check.py`).
 - **Scam protection v3:** daily PhishDestroy Content Active feed alongside
   CERT Polska and DurableNapkin, 242-brand + engaged/IDN lookalike checks,
   live login/payment-form brand impersonation warnings, live fake-CAPTCHA
@@ -75,8 +79,12 @@ staged across Waves 1 to 15 adds:
   translation and signed spellcheck packs, opt-in HIBP k-anonymity password
   breach checks, opt-in Microsoft Edge Widevine DRM handoff, read-only
   portable zip update notifications, local `chrome://boring-crashes` viewer,
-  and Windows Group Policy ADMX/ADML templates (10 Chromium-native + 13
-  Boring policies validated by `validate_admx.py`).
+  and Windows Group Policy ADMX/ADML templates (10 Chromium-native + 15
+  Boring policies validated by `validate_admx.py`, including
+  `BoringContainerProxyAllowed` and `BoringUpdatesEnabled`), live
+  `BDELTA1` + `zstd` delta staging with full-installer fallback, forwarding
+  `ContainerProxyBridge` per-container proxy routing, and off-UI-thread
+  custom keyboard shortcut hot-reload across open windows.
 
 See [docs/portfolio/LIMITATIONS.md](docs/portfolio/LIMITATIONS.md) for the
 exact shipped-versus-staged breakdown.
@@ -229,7 +237,7 @@ automatic updates. The daily check can be turned off on the Protection page.
 | --- | --- |
 | Blink, V8, the sandbox, site isolation | Chromium, untouched |
 | De-Googling | [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium) |
-| `boring-core/patches/` (87 active patches, down from 110 in Release 5) | Ours. UI shape, settings, new pages, privacy defaults, packaging |
+| `boring-core/patches/` (74 active patches, down from 110 in Release 5) | Ours. UI shape, settings, new pages, privacy defaults, packaging |
 | `boring-core/components/boring/` (40 modules + `unittests/`) | Ours. Blocking, per-site controls, Protection page, new tab, welcome, reader, summaries, tracking parameters, Cookie Containers, ephemeral auto-purge, updater policy, multi-browser + Firefox import, store helper setup, accounts, Passport, Earlier tabs, Workspaces, Media Hub, screenshots, on-device translation, DRM handoff, encrypted BYO-folder sync, opt-in self-host sync, local crashes viewer, Windows GPO policy store, and native `boring_unittests` |
 | `boring-core/chromium_src/` | Ours. Files copied into the Chromium tree: the Bar, the Passport, the Shelf, Earlier tabs, Workspaces UI, Media popup, accounts button, colours and icons |
 | `sync-server/` | Ours. Optional self-hosted Go sync server (`sync-server`) and standalone read-only `BSYNC01` vault exporter (`cmd/boring-vault-cli`) |
@@ -251,7 +259,7 @@ about 100 GB free on an SSD.
 1. Build [ungoogled-chromium-windows](https://github.com/ungoogled-software/ungoogled-chromium-windows)
    at tag `159.0.8154.58-1.1` (shipped Release 5) or `159.0.8154.112-1.1`
    (Release 6 staging) with its own `build.py`.
-   `--patch-set 159` below picks our 87 active patches rebased for Chromium 159.
+   `--patch-set 159` below picks our 74 active patches rebased for Chromium 159.
 2. Fetch the updater DLL, then apply our layer:
 
    ```

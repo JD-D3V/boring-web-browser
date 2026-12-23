@@ -131,8 +131,10 @@ class EveryPrefHasASwitchTest(unittest.TestCase):
     # first-run page, not from Protection.
     # kAppearanceGlass (cui-glass) is set from Settings, Appearance, not from
     # Protection.
-    # kBoringWebAppInstallApis is a Local State pref (takes effect on restart),
-    # not a profile-scoped Protection switch.
+    # kBoringWebAppInstallApis and kBoringUpdatesEnabled are Local State prefs
+    # (enterprise GPO / restart-scoped), not profile-scoped Protection switches.
+    # kBoringContainerProxyAllowed is an enterprise GPO policy pref for Cookie
+    # Container proxy overrides, not a Protection switch.
     # kBoringSelfHostSyncEnabled is set from Settings via SiteRulesHandler, not
     # from Protection.
     INTERNAL = {
@@ -141,6 +143,8 @@ class EveryPrefHasASwitchTest(unittest.TestCase):
         "kEarlierEnabled",
         "kAppearanceGlass",
         "kBoringWebAppInstallApis",
+        "kBoringUpdatesEnabled",
+        "kBoringContainerProxyAllowed",
         "kBoringSelfHostSyncEnabled",
     }
 

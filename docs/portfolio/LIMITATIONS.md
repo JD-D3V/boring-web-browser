@@ -51,8 +51,9 @@ Release 5 is the latest compiled, packaged, and gated Windows x64 binary.
 ### 2. Staged in the Release 6 branch (NOT shipped yet)
 
 The Release 6 staging branch consolidates our Chromium 159 patch set from
-`110` down to `87` active patches and adds modular features and tooling in
-source, verified offline through `2,400+` Python `pytest` unit tests,
+`110` down to `74` active patches (`1,045 / 1,100` hunks) and adds modular
+features and tooling in source, verified offline through `2,400+` Python
+`pytest` unit tests,
 standalone C++20 probes, Chromium 159 `clang-cl /Zs /WX` syntax checks,
 isolated-world Node.js `node --test` suites, Rust `cargo test --locked`, Go
 `go test -race`, standalone C++ fuzzers, and `validate_admx.py` /
@@ -62,10 +63,14 @@ into a Chromium `159.0.8154.112` release binary yet, nor run through a
 headful real-window pass, a full 9-scenario network audit on the new
 binary, or a clean Windows Sandbox install/upgrade test:**
 
-- Warm startup engine cache v2, flat binary `ScamHostIndex`,
-  `LoadCoalescer`, deferred `IdleTabFreezer`, and automated performance
-  regression gating (`perf_regression_gate.py` against
-  `testdata/perf_baseline_r5.json`).
+- Warm startup engine cache v2, multi-engine Rust adblock FFI
+  (`boring_adblock_check_request_multi`) with stack-backed `EngineList` and
+  FxHash `ScamList`, fast bulk-`memcpy` v2 flat binary `ScamHostIndex`
+  deserialization, pre-indexed `DetectLoginImpersonation`, coalesced
+  isolated-world scam detector bundles (`globalThis.__boringScamBundle`) +
+  zero-alloc clean-URL fast path, `LoadCoalescer`, deferred `IdleTabFreezer`,
+  and automated performance regression gating (`perf_regression_gate.py`
+  against `testdata/perf_baseline_r5.json`).
 - Expanded scam list (`phishdestroy-content` added alongside CERT Polska
   and DurableNapkin on a daily CI schedule), 242-brand / engaged / IDN
   lookalike detection, live login and payment-form brand impersonation
@@ -75,15 +80,20 @@ binary, or a clean Windows Sandbox install/upgrade test:**
   dismissal tracking, and hardened ClickFix/FileFix, RMM, download-lure,
   and phone scam guards.
 - Signed uBlock Origin scriptlet hot-updates (`scriptlets` release tag,
-  strictly separate from daily filter lists), Cookie Containers with
-  `StoragePartition` routing and opt-in per-container HTTP/HTTPS/SOCKS4/SOCKS5
-  proxy routing (`ProxyConfigClient` isolation, zero default hosts, never
-  storing proxy passwords), ephemeral per-site/global storage auto-purge,
-  and WebRTC / fingerprint / DoH / ECH controls.
+  strictly separate from daily filter lists, with 20s delayed pref-disable
+  and `AtExitManager` cleanup), Cookie Containers with `StoragePartition`
+  routing and opt-in per-container HTTP/HTTPS/SOCKS4/SOCKS5 proxy routing
+  (live forwarding `ContainerProxyBridge` across `kInherit <-> kFixedServer /
+  kDirect` transitions, corporate `kProxy` / `BoringContainerProxyAllowed`
+  GPO enforcement, zero default hosts, never storing proxy passwords),
+  ephemeral per-site/global storage auto-purge, and WebRTC / fingerprint /
+  DoH / ECH controls (with managed-policy fingerprint allowlist lock).
 - Cryptographically verified `BDELTA1` + `zstd` binary delta updates
-  (`components/boring/update/delta_patch.*`, `tools/make_delta.py`,
-  `make_appcast.py --delta`) with 3-stage Ed25519 + SHA-256 verification and
-  automatic full-installer fallback on any error or missing cached base.
+  (`components/boring/update/delta_patch.*`, wired live into
+  `BrowserUpdater::OnPreflightComplete` on `ThreadPool`, `tools/make_delta.py`,
+  `make_appcast.py --delta`) with 3-stage Ed25519 + SHA-256 verification,
+  `BoringUpdatesEnabled` GPO support, and automatic full-installer fallback
+  on any error or missing cached base.
 - Multi-browser importer expansion (Brave, Vivaldi, Opera, Opera GX, and
   Chromium alongside Chrome and Edge), always-on Windows Firefox desktop
   (`%APPDATA%`) and Microsoft Store MSIX (`Mozilla.Firefox_*`) profile
@@ -101,9 +111,11 @@ binary, or a clean Windows Sandbox install/upgrade test:**
   shortcuts, live per-site Media Hub `AutoplayPolicy` enforcement, Reader
   Mode ergonomics with live `ReaderPrefs` styling, built-in screenshot tool,
   and read-only portable zip update notifications.
-- Local offline crash inspector (`chrome://boring-crashes`), Windows Group
-  Policy ADMX/ADML templates and `BoringPolicyPrefStore` (10 Chromium-native
-  + 13 Boring policies), expanded 10-check `compat_matrix.py` (adding WebRTC
+- Local offline crash inspector (`chrome://boring-crashes`, read-only in
+  private windows with COM STA shell opens), Windows Group Policy ADMX/ADML
+  templates and `BoringPolicyPrefStore` (10 Chromium-native + 15 Boring
+  policies, including `BoringContainerProxyAllowed` and
+  `BoringUpdatesEnabled`), expanded 10-check `compat_matrix.py` (adding WebRTC
   privacy/loopback and GPU video decode probes), public scorecard generator
   (`make_scorecard.py`), and read-only release verification workflow
   (`.github/workflows/signpath-verify.yml`).
@@ -114,7 +126,7 @@ binary, or a clean Windows Sandbox install/upgrade test:**
 - GPU resilience diagnostics (`components/boring/performance/gpu_diagnostics.*`
   and `chrome://boring-protection` Graphics and hardware acceleration card
   with feature pills and restart-aware hardware acceleration toggle) plus
-  the 11-kernel Rust/C++20 hot-path micro-benchmark harness
+  the 12-kernel Rust/C++20 hot-path micro-benchmark harness
   (`boring-core/tools/bench/run_microbench.py`).
 - Zero-bloat compile-time UI localization (`components/boring/i18n/`) across
   6 built-in locales (`en`, `es`, `fr`, `de`, `pt-BR`, `ja`) wired into
@@ -301,9 +313,10 @@ an independent third-party security audit.
   while upstream Chromium menus and dialogs follow Chromium's locale packs.
 - Custom keyboard shortcuts (staged in Release 6) strictly forbid Windows
   `Ctrl+Alt` (AltGr), bare/Shift-only printable keys, critical reserved
-  browser/OS chords, and duplicate bindings; newly saved overrides take
-  effect on newly opened browser windows and are read-only in private
-  windows.
+  browser/OS chords aligned with Chromium's desktop accelerator table, and
+  duplicate bindings; overrides load asynchronously off the UI thread,
+  hot-reload live across open browser windows after saves/resets, and stay
+  read-only in private windows.
 
 ## Privacy is measured, not promised
 

@@ -8,9 +8,10 @@ This runbook covers two concrete jobs:
    gate + performance regression gate (`perf_regression_gate.py`), a clean
    Windows Sandbox upgrade from Release 5 (`159.0.8154.58.1 -> 159.0.8154.112.1`),
    and signing/publishing (SignPath, `appcast.xml`, WinGet, Scoop).
-2. Tracking our Chromium patch-diet progress (**achieved `87 / 110` active
-   patches**, surpassing the original `95-101` goal ahead of Chromium 160 so
-   future security point-releases stay under 48 hours end to end).
+2. Tracking our Chromium patch-diet progress (**achieved `74 / 110` active
+   patches and `1,045 / 1,100` hunks**, surpassing the original `95-101` goal
+   ahead of Chromium 160 so future security point-releases stay under 48 hours
+   end to end).
 
 Keep Release 5 (shipped `159.0.8154.58.1`) and Release 6 (staged in source, not
 yet compiled or gated) strictly separate until every gate below passes. See
@@ -60,7 +61,7 @@ What `pre_compile_check.py` enforces before compile starts:
 | Tree & `ninja_guard.py` | `build/src/BUILD.gn`, `out/<dir>/build.ninja`, `out/<dir>/args.gn`, in-tree `third_party/ninja/ninja.exe` matches `.ninja_log` | PATH `ninja` clashing with `.ninja_log` version (for example v6 vs v7) and forcing a full rebuild |
 | Build lock (`joblock.py`) | No active OS lock or live lease on `boring-build.lock` | Concurrent ninja runs corrupting `out\Default` |
 | `args.gn` & PGO | `is_debug=false`, `is_official_build=true`, `target_cpu` matches `--arch`, zero weak dev flags; under `--pgo`, `chrome_pgo_phase=2` + valid LLVM indexed `.profdata` via `stage_upstream.py` | Shipping debug/non-official flags or failing hours later on missing/corrupt `.profdata` |
-| Repo gates | `patch_budget.py --check` (`87 / 110` active), `security_audit.py --repo . --strict` (`10/10`), `check_connections.py`, `validate_admx.py`, `perf_regression_gate.py --self-check` | Compiling a tree with undocumented network hosts, sandbox flags, ADMX drift, or patch-series errors |
+| Repo gates | `patch_budget.py --check` (`74 / 110` active, `1,045 / 1,100` hunks), `security_audit.py --repo . --strict` (`10/10`), `check_connections.py`, `validate_admx.py`, `perf_regression_gate.py --self-check` | Compiling a tree with undocumented network hosts, sandbox flags, ADMX drift, or patch-series errors |
 | `boring_adblock.dll` | Checks `GUARD_CF` + `CET_COMPAT` on `out/<dir>/boring_adblock.dll` (and pre-compile staged `components/boring/adblock/lib/boring_adblock.dll`) | Packaging a stale Rust DLL built without CFG/CET |
 
 Never invoke a bare `ninja` from PATH against a Chromium tree. Always build
@@ -283,13 +284,13 @@ attestation, and package manifest covers the final shipped bytes:
 
 ---
 
-## Part 2: Chromium 160 Patch-Consolidation Status (Goal Achieved: `110 -> 87` Patches)
+## Part 2: Chromium 160 Patch-Consolidation Status (Goal Achieved: `110 -> 74` Patches)
 
 Keeping security updates under 48 hours depends on staying well below our
 patch-budget ceiling and collapsing stacked single-file diffs on busy Chromium
-hubs. **Waves 14A and 14B-base surpassed the original `95-101` patch goal,
-shrinking the active Chromium 159 series from `110` down to `87` patches
-(`23` patches of headroom below the `110` ceiling).**
+hubs. **Waves 14 and 19 surpassed the original `95-101` patch goal, shrinking
+the active Chromium 159 series from `110` down to `74` patches (`36` patches
+and `55` hunks of headroom below the `110 / 1,100` ceilings).**
 
 ### Current Chromium 159 baseline (`patch_budget.py`)
 
@@ -297,24 +298,27 @@ Measured directly from `python boring-core/tools/patch_budget.py --markdown --to
 
 | Metric | Release 5 Baseline | Current Release 6 Staging |
 | --- | --- | --- |
-| Active patches / ceiling | `110 / 110` (0 headroom) | **`87 / 110` (23 headroom)** |
-| Total hunks / ceiling | `1,051 / 1,100` | `1,069 / 1,100` (pre-15A/15B base; `<= 1,075` post-Wave 15) |
-| Source split | `84` in `patches/159/`, `26` shared | `65` in `patches/159/`, `22` shared in `patches/` |
-| Upstream files touched | `341` unique (`82` overlapping) | `367` unique (`495` total refs, `76` overlapping) |
-| High-churn patches | `63` | `44` |
+| Active patches / ceiling | `110 / 110` (0 headroom) | **`74 / 110` (36 headroom)** |
+| Total hunks / ceiling | `1,051 / 1,100` | **`1,045 / 1,100` (55 headroom)** |
+| Source split | `84` in `patches/159/`, `26` shared | `55` in `patches/159/`, `19` shared in `patches/` |
+| Upstream files touched | `341` unique (`82` overlapping) | `370` unique (`473` total refs, `64` overlapping) |
+| High-churn patches | `63` | `38` |
 | Automated consolidation candidates | `13` (`7` exact + `6` subset) | **`1` optional subset pair (`0` exact groups remaining)** |
 
-### Completed consolidation summary (`110 -> 87` patches, `-23` patches)
+### Completed consolidation summary (`110 -> 74` patches, `-36` patches)
 
 - All 7 original exact-match groups (`location_bar_view.cc`, `tab_features.cc`,
   `vector_icons/BUILD.gn`, `chrome_content_browser_client.cc`, WebUI config
-  pairs, and tab style pairs) plus the 7-patch tab revert stack (`tab-shape`,
+  pairs, and tab style pairs), the 7-patch tab revert stack (`tab-shape`,
   `tab-underline`, `tab-mock-metrics`, `tab-connected`, `tab-separator-pinned`,
-  `tab-chrome-sizes` folded into `tab-center-content.patch`) and 4 UI clusters
-  were consolidated cleanly with zero behavioral regressions and zero orphan
-  files.
+  `tab-chrome-sizes` folded into `tab-center-content.patch`), and Wave 19's
+  5 UI consolidation clusters (Toolbar -> `cui-toolbar.patch`, Settings ->
+  `settings-restyle.patch` / `cui-glass-webui.patch`, App Menu ->
+  `app-menu-refresh.patch`, LocationBar -> `bar.patch`, Native Glass ->
+  `cui-glass-native.patch`) were consolidated cleanly with byte-for-byte
+  patched-tree equivalence, zero behavioral regressions, and zero orphan files.
 
-### Remaining optional subset candidate (`87 -> 86`)
+### Remaining optional subset candidate (`74 -> 73`)
 
 | # | Kind | Overlapping File | Patches to Fold | Saves | Hunks | Lines |
 | ---: | --- | --- | --- | ---: | ---: | ---: |
@@ -322,18 +326,18 @@ Measured directly from `python boring-core/tools/patch_budget.py --markdown --to
 
 ### Highest-overlap Chromium 160 rebase hotspots to watch
 
-Even at `87` active patches, the busiest multi-patch upstream files reported
+Even at `74` active patches, the busiest multi-patch upstream files reported
 by `patch_budget.py` remain the primary conflict surfaces on a major milestone
 jump:
 
 | Upstream File | Current Stack | Total Hunks | Focus During M160 Rebase |
 | --- | ---: | ---: | --- |
 | `chrome/browser/ui/views/toolbar/BUILD.gn` | 7 patches | 19 | Keep new Boring targets under `//components/boring/core` to avoid extra GN hunks |
-| `chrome/browser/ui/views/location_bar/location_bar_view.cc` | 6 patches | 38 | Dropped from 9 -> 6; audit omnibox/Passport layout ordering first |
-| `chrome/browser/ui/layout_constants.cc` | 6 patches | 15 | Dropped from 9 -> 6; verify layout enum changes first |
-| `chrome/browser/ui/views/toolbar/toolbar_view.cc` | 6 patches | 15 | Verify `toolbar-buttons` / `toolbar-quick-buttons` hunk ordering after upstream refactors |
-| `chrome/browser/resources/settings/settings_ui/settings_ui.css` | 5 patches | 19 | Check Chromium Lit stylesheet selectors across restyle/Glass patches |
+| `chrome/browser/ui/views/location_bar/location_bar_view.cc` | 5 patches | 37 | Dropped from 9 -> 5; audit omnibox/Passport layout ordering first |
+| `chrome/browser/ui/layout_constants.cc` | 5 patches | 14 | Dropped from 9 -> 5; verify layout enum changes first |
 | `chrome/app/chrome_command_ids.h` | 5 patches | 6 | Dropped from 6 -> 5; check IDC range collisions (`40326..40335` reserved for Workspaces) |
+| `chrome/browser/resources/settings/settings_ui/settings_ui.css` | 4 patches | 18 | Dropped from 5 -> 4; check Chromium Lit stylesheet selectors across restyle/Glass patches |
+| `chrome/browser/ui/views/toolbar/toolbar_view.cc` | 4 patches | 15 | Dropped from 6 -> 4; verify `toolbar-buttons` / `cui-toolbar` hunk ordering after upstream refactors |
 
 ### Safe consolidation workflow and budget ratchet
 

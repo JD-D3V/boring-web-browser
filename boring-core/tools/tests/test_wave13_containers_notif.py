@@ -501,6 +501,8 @@ def _write_container_service_stubs(root: Path) -> None:
             #include <utility>
             #include "base/functional/callback.h"
             namespace base {
+            template <typename T>
+            T* Unretained(T* ptr) { return ptr; }
             template <typename Fn, typename... Args>
             OnceClosure BindOnce(Fn fn, Args&&... args) {
               auto bound = std::make_tuple(std::forward<Args>(args)...);
@@ -508,7 +510,34 @@ def _write_container_service_stubs(root: Path) -> None:
                 std::apply(fn, std::move(bound));
               });
             }
+            template <typename Obj, typename... Args>
+            OnceClosure BindOnce(void (Obj::*method)(Args...), Obj* obj, Args... args) {
+              return OnceClosure([method, obj, args...]() mutable {
+                (obj->*method)(std::move(args)...);
+              });
+            }
             }  // namespace base
+            """
+        ),
+        "base/memory/raw_ptr.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <cstddef>
+            template <typename T>
+            class raw_ptr {
+             public:
+              raw_ptr() = default;
+              raw_ptr(std::nullptr_t) : ptr_(nullptr) {}
+              raw_ptr(T* p) : ptr_(p) {}
+              raw_ptr& operator=(T* p) { ptr_ = p; return *this; }
+              raw_ptr& operator=(std::nullptr_t) { ptr_ = nullptr; return *this; }
+              T* get() const { return ptr_; }
+              T* operator->() const { return ptr_; }
+              T& operator*() const { return *ptr_; }
+              explicit operator bool() const { return ptr_ != nullptr; }
+             private:
+              T* ptr_ = nullptr;
+            };
             """
         ),
         "base/memory/ptr_util.h": textwrap.dedent(
@@ -850,62 +879,157 @@ def _write_container_service_stubs(root: Path) -> None:
             }  // namespace net
             """
         ),
-        "mojo/public/cpp/bindings/pending_remote.h": textwrap.dedent(
+        "components/prefs/pref_service.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <map>
+            #include <set>
+            #include <string>
+            class PrefService {
+             public:
+              struct Preference {};
+              const Preference* FindPreference(const std::string& path) const {
+                return bool_prefs_.contains(path) ? &dummy_pref_ : nullptr;
+              }
+              bool GetBoolean(const std::string& path) const {
+                auto it = bool_prefs_.find(path);
+                return it == bool_prefs_.end() ? false : it->second;
+              }
+              bool IsManagedPreference(const std::string& path) const {
+                return managed_prefs_.contains(path);
+              }
+             private:
+              Preference dummy_pref_;
+              std::map<std::string, bool> bool_prefs_;
+              std::set<std::string> managed_prefs_;
+            };
+            """
+        ),
+        "components/proxy_config/proxy_config_pref_names.h": textwrap.dedent(
+            """\
+            #pragma once
+            namespace proxy_config::prefs {
+            inline constexpr char kProxy[] = "proxy";
+            }  // namespace proxy_config::prefs
+            """
+        ),
+        "components/user_prefs/user_prefs.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include "base/supports_user_data.h"
+            class PrefService;
+            namespace user_prefs {
+            class UserPrefs {
+             public:
+              static bool IsInitialized(base::SupportsUserData*) { return false; }
+              static PrefService* Get(base::SupportsUserData*) { return nullptr; }
+            };
+            }  // namespace user_prefs
+            """
+        ),
+        "mojo/public/cpp/bindings/pending_receiver.h": textwrap.dedent(
             """\
             #pragma once
             #include <memory>
             namespace mojo {
             template <typename T>
-            class PendingReceiver {
-             public:
-              bool is_valid() const { return valid_; }
-              void reset() { valid_ = false; }
-              bool valid_ = false;
+            struct PipeState {
+              T* impl = nullptr;
+              std::shared_ptr<T> owned_sink;
             };
             template <typename T>
-            class PendingRemote {
+            class PendingReceiver {
              public:
-              bool is_valid() const { return valid_; }
-              void reset() { valid_ = false; }
-              PendingReceiver<T> InitWithNewPipeAndPassReceiver() {
-                valid_ = true;
-                PendingReceiver<T> r;
-                r.valid_ = true;
-                return r;
-              }
-              bool valid_ = false;
+              bool is_valid() const { return static_cast<bool>(pipe_); }
+              void reset() { pipe_.reset(); }
+              std::shared_ptr<PipeState<T>> pipe_;
             };
             }  // namespace mojo
             """
         ),
-        "mojo/public/cpp/bindings/remote_set.h": textwrap.dedent(
+        "mojo/public/cpp/bindings/pending_remote.h": textwrap.dedent(
             """\
             #pragma once
             #include <memory>
-            #include <vector>
+            #include "mojo/public/cpp/bindings/pending_receiver.h"
+            namespace mojo {
+            template <typename T>
+            class PendingRemote {
+             public:
+              bool is_valid() const { return static_cast<bool>(pipe_); }
+              void reset() { pipe_.reset(); }
+              PendingReceiver<T> InitWithNewPipeAndPassReceiver() {
+                pipe_ = std::make_shared<PipeState<T>>();
+                pipe_->owned_sink = std::make_shared<T>();
+                pipe_->impl = pipe_->owned_sink.get();
+                PendingReceiver<T> r;
+                r.pipe_ = pipe_;
+                return r;
+              }
+              std::shared_ptr<PipeState<T>> pipe_;
+            };
+            }  // namespace mojo
+            """
+        ),
+        "mojo/public/cpp/bindings/receiver.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <memory>
+            #include <utility>
+            #include "base/functional/callback.h"
+            #include "mojo/public/cpp/bindings/pending_receiver.h"
+            namespace mojo {
+            template <typename T>
+            class Receiver {
+             public:
+              explicit Receiver(T* impl) : impl_(impl) {}
+              ~Receiver() { reset(); }
+              void Bind(PendingReceiver<T> pending) {
+                pipe_ = std::move(pending.pipe_);
+                if (pipe_) {
+                  pipe_->impl = impl_;
+                }
+              }
+              void set_disconnect_handler(base::OnceClosure cb) {
+                disconnect_cb_ = std::move(cb);
+              }
+              void reset() {
+                if (pipe_ && pipe_->impl == impl_) {
+                  pipe_->impl = nullptr;
+                }
+                pipe_.reset();
+              }
+              bool is_bound() const { return static_cast<bool>(pipe_); }
+             private:
+              T* impl_ = nullptr;
+              std::shared_ptr<PipeState<T>> pipe_;
+              base::OnceClosure disconnect_cb_;
+            };
+            }  // namespace mojo
+            """
+        ),
+        "mojo/public/cpp/bindings/remote.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <memory>
+            #include <utility>
+            #include "base/functional/callback.h"
             #include "mojo/public/cpp/bindings/pending_remote.h"
             namespace mojo {
             template <typename T>
             class Remote {
              public:
-              Remote() : impl_(std::make_shared<T>()) {}
-              T* operator->() const { return impl_.get(); }
+              Remote() = default;
+              void Bind(PendingRemote<T> pending) { pipe_ = std::move(pending.pipe_); }
+              void set_disconnect_handler(base::OnceClosure cb) {
+                disconnect_cb_ = std::move(cb);
+              }
+              bool is_bound() const { return static_cast<bool>(pipe_); }
+              void reset() { pipe_.reset(); }
+              T* operator->() const { return pipe_ ? pipe_->impl : nullptr; }
              private:
-              std::shared_ptr<T> impl_;
-            };
-            template <typename T>
-            class RemoteSet {
-             public:
-              RemoteSet() = default;
-              RemoteSet(const RemoteSet&) = delete;
-              RemoteSet& operator=(const RemoteSet&) = delete;
-              void Add(PendingRemote<T>) { items_.emplace_back(); }
-              bool empty() const { return items_.empty(); }
-              size_t size() const { return items_.size(); }
-              auto begin() const { return items_.begin(); }
-              auto end() const { return items_.end(); }
-             private:
-              std::vector<Remote<T>> items_;
+              std::shared_ptr<PipeState<T>> pipe_;
+              base::OnceClosure disconnect_cb_;
             };
             }  // namespace mojo
             """
@@ -913,13 +1037,18 @@ def _write_container_service_stubs(root: Path) -> None:
         "services/network/public/mojom/proxy_config_with_annotation.mojom.h": textwrap.dedent(
             """\
             #pragma once
+            #include "base/functional/callback.h"
             #include "net/proxy_resolution/proxy_config_with_annotation.h"
             namespace network::mojom {
             class ProxyConfigClient {
              public:
+              using FlushProxyConfigCallback = base::OnceClosure;
               virtual ~ProxyConfigClient() = default;
               virtual void OnProxyConfigUpdated(
                   const net::ProxyConfigWithAnnotation& /*proxy_config*/) {}
+              virtual void FlushProxyConfig(FlushProxyConfigCallback callback) {
+                if (callback) std::move(callback).Run();
+              }
             };
             class ProxyConfigPollerClient {
              public:

@@ -10,12 +10,13 @@ sandbox and site isolation are all upstream and untouched.
 
 - Shipped Release 5 base: **Chromium 159.0.8154.58** (ungoogled-chromium tag
   `159.0.8154.58-1.1`, shipped with 110 patches on Chromium 159).
-- Release 6 staging branch: **87 active Chromium 159 patches** (consolidated
-  down from 110 in Release 5, zero new patch files added, enforced under a
-  110-patch / 1,100-hunk ceiling by `patch_budget.py --check`) plus 42
-  feature modules (expanding Release 6's baseline 40 feature modules with
-  Wave 18's `i18n` and `shortcuts`) and native `boring_unittests` ahead of
-  final PGO compile and release-gate verification on Chromium `159.0.8154.112`.
+- Release 6 staging branch: **74 active Chromium 159 patches** (consolidated
+  down from 110 in Release 5, `1,045 / 1,100` hunks, zero new patch files
+  added, enforced under a 110-patch / 1,100-hunk ceiling by
+  `patch_budget.py --check`) plus 42 feature modules (expanding Release 6's
+  baseline 40 feature modules with Wave 18's `i18n` and `shortcuts`) and
+  native `boring_unittests` ahead of final PGO compile and release-gate
+  verification on Chromium `159.0.8154.112`.
   See [LIMITATIONS.md](LIMITATIONS.md) for what is shipped versus staged.
 
 ## The layers
@@ -34,7 +35,7 @@ the built browser
 
 `boring-core` is structured to keep Chromium diffs small and rebaseable:
 
-- Patch files live under `boring-core/patches/` (87 active patches in
+- Patch files live under `boring-core/patches/` (74 active patches in
   `boring-core/patches/series`, resolved via `boring-core/patches/159/`
   overrides and shared `boring-core/patches/`), applied in order by
   `boring-core/tools/apply.py`.
@@ -85,8 +86,12 @@ to rebase onto each new upstream point release.
 - **Engine-level ad and tracker blocking**, via a small Rust static
   library (`boring-core/rust/`, crate `boring_adblock`) wrapping the
   third-party `adblock` crate and called from C++ over FFI
-  (`components/boring/adblock/adblock_ffi.cc`), with per-site toggles from
-  the toolbar shield and user-added HTTPS filter lists.
+  (`components/boring/adblock/adblock_ffi.cc`), with a multi-engine
+  `boring_adblock_check_request_multi` fast path (parsing each subresource
+  request once across up to 8 active engines with stack-backed `EngineList`
+  storage in `AdblockService`), a zero-dependency FxHash hasher for
+  `ScamList`, per-site toggles from the toolbar shield, and user-added HTTPS
+  filter lists.
 - **Warm startup cache v2, binary `ScamHostIndex`, and deferred tab
   freezing** (`components/boring/adblock/startup_cache.{h,cc}`,
   `adblock_service.*`, `scam/scam_service.*`, `lists/list_updater.*`,
@@ -95,9 +100,10 @@ to rebase onto each new upstream point release.
     fingerprint (skipping raw filter-list reads and hashing when files on
     disk are unchanged) and line 2 holds a full content SHA-256 fallback.
   - `ScamHostIndex` compiles `scamlist.txt` into a pre-parsed, sorted flat
-    binary cache with header validation and a 64-bit FNV-1a payload
-    checksum so warm startups load in one contiguous read and perform
-    zero-allocation `O(log N)` host lookups.
+    binary cache (format v2 with bulk `memcpy` deserialization and a 4-lane
+    64-bit word FNV-1a payload checksum, remaining backwards-compatible with
+    legacy v1 byte-wise FNV-1a caches) so warm startups load in one
+    contiguous read and perform zero-allocation `O(log N)` host lookups.
   - `LoadCoalescer` merges overlapping background list-load requests, and
     `IdleTabFreezer` defers background-tab freezing votes and its recheck
     timer until startup completes.
@@ -119,15 +125,17 @@ to rebase onto each new upstream point release.
   (blocking downgrades and same-Chromium replays), pinned hosts, Ed25519
   signature syntax, SHA-256 syntax, feed freshness, and retry backoff before
   invoking WinSparkle on installed copies. Release 6 adds a bounded
-  `BDELTA1` + `zstd` binary delta pipeline (`delta_patch.{h,cc}`,
-  `tools/make_delta.py`, optional `--delta` / `<sparkle:deltas>` in
-  `make_appcast.py`) enforcing mandatory 3-stage cryptographic verification
-  (Ed25519 signature of the `.bdelta` file against compiled `kUpdateKey`,
-  `from_sha256` verification of the cached base installer before decode, and
-  `target_sha256` plus full-installer Ed25519 signature verification of the
-  reconstructed target before atomic rename), deleting temporary files and
-  falling straight back to WinSparkle's full `<enclosure>` on any mismatch,
-  missing base, or I/O error. On portable zip copies (`kNotInstalled`),
+  `BDELTA1` + `zstd` binary delta pipeline (`delta_patch.{h,cc}`, wired live
+  into `BrowserUpdater::OnPreflightComplete`, `tools/make_delta.py`, optional
+  `--delta` / `<sparkle:deltas>` in `make_appcast.py`) enforcing mandatory
+  3-stage cryptographic verification (Ed25519 signature of the `.bdelta` file
+  against compiled `kUpdateKey`, `from_sha256` verification of the cached base
+  installer before decode, and `target_sha256` plus full-installer Ed25519
+  signature verification of the reconstructed target before atomic staging on
+  a `MayBlock` `ThreadPool` worker), deleting temporary files and falling
+  straight back to WinSparkle's full `<enclosure>` on any mismatch, missing
+  base, download failure, or I/O error, while honoring the
+  `BoringUpdatesEnabled` managed policy. On portable zip copies (`kNotInstalled`),
   Release 6 runs the same read-only pre-flight to notify users of newer
   security releases without ever downloading or modifying portable files
   (off in private windows and when disabled).
@@ -265,9 +273,13 @@ capabilities:
   `ContainerService::MaybeApplyContainerProxyToNetworkContextParams()`
   (hooked in `ChromeContentBrowserClient::ConfigureNetworkContextParams`)
   matches Chromium's `Storage/ext/boring_container/<UPPER_HEX_12(SHA256(id)[0..6])>`
-  partition path and binds a dedicated `ProxyConfigClient` pipe per container
-  so edits apply live via `OnProxyConfigUpdated()` without restarting and OS
-  proxy changes never clobber the container's proxy. Declared opt-in with
+  partition path and interposes a forwarding `ContainerProxyBridge`
+  (`ProxyConfigClient` receiver + downstream remote) on every non-default
+  container partition including `kInherit`, so `kInherit <-> kFixedServer /
+  kDirect` edits apply live via `OnProxyConfigUpdated()` without restarting,
+  live OS/VPN proxy updates stay intact in `kInherit` mode, and enterprise
+  `ProxyServer`/`ProxyMode` (`kProxy`) or `BoringContainerProxyAllowed=false`
+  GPO policies strictly block container proxy overrides. Declared opt-in with
   `hosts: []` under `container_proxy` in `connections.json`. SOCKS5 resolves
   domain names (DNS) through the configured proxy server, while HTTP/HTTPS
   and SOCKS4 proxies may resolve domain names locally. Separately,
@@ -284,8 +296,9 @@ capabilities:
   - `BoringPolicyPrefStore` and `policy_mapping.{h,cc}` enforce Windows
     Group Policy registry keys (`HKLM`/`HKCU`) with 1:1 parity against
     `packaging/enterprise/boring-browser.admx` and `en-US/boring-browser.adml`
-    (10 Chromium-native policies under `Software\Policies\Chromium` and 13
-    Boring policies under `Software\Policies\BoringBrowser`), verified by
+    (10 Chromium-native policies under `Software\Policies\Chromium` and 15
+    Boring policies under `Software\Policies\BoringBrowser`, including
+    `BoringContainerProxyAllowed` and `BoringUpdatesEnabled`), verified by
     `boring-core/tools/validate_admx.py`.
 - **Media Hub, Workspaces, Reader Mode, and daily-driver polish**
   (`components/boring/media/`, `components/boring/workspaces/`,
@@ -347,9 +360,12 @@ capabilities:
     explicitly forbidding Windows AltGr conflicts (`Ctrl+Alt`), bare or
     Shift-only printable keys, critical reserved browser/OS chords, and
     duplicate effective bindings.
-  - `shortcut_registry.{h,cc}` applies validated overrides inside
-    `BrowserView::LoadAccelerators()` without clobbering unrelated Chromium
-    shortcuts and backs live management cards and handlers on
+  - `shortcut_registry.{h,cc}` loads overrides asynchronously off the UI
+    thread on a serialized `MayBlock` `SequencedTaskRunner` with an in-memory
+    cache, applies validated overrides inside `BrowserView::LoadAccelerators()`
+    without clobbering unrelated Chromium shortcuts, live-reloads open
+    windows via `ReloadBoringAcceleratorsForProfile()` after saves/resets
+    (cleaning up cleanly on `~BrowserView()`), and backs management cards on
     `chrome://boring-protection` and `SiteRulesHandler` (`getShortcuts`,
     `saveShortcut`, `resetShortcuts`).
 - **Private on-device translation and signed spellcheck packs**
@@ -432,10 +448,10 @@ maintainable and measurable:
 - **Automated performance, protection, compatibility, and scorecard
   harnesses:**
   - `tools/bench/run_microbench.py`: offline deterministic Rust and C++20
-    hot-path micro-benchmark harness covering 11 core kernels (adblock engine
-    matching, scam host index lookup, lookalike brand scoring, tracking-param
-    stripping, clipboard command screening, sync encryption, and command
-    palette ranking) with `--check` sanity verification.
+    hot-path micro-benchmark harness covering 12 core kernels (single- and
+    multi-engine adblock FFI, scam host index lookup and deserialization,
+    login impersonation scoring, LNA/privacy-referer checks, and encrypted
+    folder-sync AEAD) with `--check` regression budget verification.
   - `bench_compare.py` and `perf_regression_gate.py`: interleaved local
     loopback benchmark comparing Boring Browser against installed Chrome and
     Edge across cold startup, warm startup, multi-tab memory, settled idle

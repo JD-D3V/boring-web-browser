@@ -109,12 +109,12 @@ Follow the full command-by-command build sequence in
 (`159.0.8154.58.1`) and staged Release 6 strictly separate until every gate
 below passes.
 
-- [ ] **Sync, re-apply 87-patch stack, pre-flight, and run 7-10h PGO compile:**
+- [ ] **Sync, re-apply 74-patch stack, pre-flight, and run 7-10h PGO compile:**
   - Sync the main local checkout with `origin/main` and keep `TMP` / `TEMP`
     off `C:`.
-  - Confirm `python boring-core/tools/patch_budget.py --check` (`87 / 110`
-    active patches, 0 orphans) and re-apply the patch stack cleanly to the
-    Chromium `159.0.8154.112` build tree (`apply.py --patch-set 159` or
+  - Confirm `python boring-core/tools/patch_budget.py --check` (`74 / 110`
+    active patches, `1,045 / 1,100` hunks, 0 orphans) and re-apply the patch
+    stack cleanly to the Chromium `159.0.8154.112` build tree (`apply.py --patch-set 159` or
     `bump.py`).
   - Run the strict PGO pre-compile flight check and confirm `READY`:
     ```powershell
