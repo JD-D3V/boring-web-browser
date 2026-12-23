@@ -10,7 +10,7 @@ diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
  
  // Spell-check
  #define IDC_SPELLCHECK_SUGGESTION_0     41000
-@@ -395,6 +397,20 @@
+@@ -395,6 +397,22 @@
  #define IDC_CONTENT_CONTEXT_USE_PASSKEY_FROM_ANOTHER_DEVICE 50194
  // Listen to this page context menu.
  #define IDC_CONTENT_CONTEXT_LISTEN_TO_THIS_PAGE 50195
@@ -28,38 +28,50 @@ diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
 +#define IDC_CONTENT_CONTEXT_BORING_BLOCK_ELEMENT 50251
 +// boring: copy the current address bar URL with tracking parameters removed.
 +#define IDC_OMNIBOX_BORING_COPY_CLEAN_LINK 50252
++// boring: inspect an on-page image for a QR code offline with safe preview.
++#define IDC_CONTENT_CONTEXT_BORING_INSPECT_QR 50253
  // Open with items.
  #define IDC_CONTENT_CONTEXT_OPEN_WITH1 50200
  // Context menu items that provide fast access to input methods.
 diff --git a/chrome/browser/renderer_context_menu/BUILD.gn b/chrome/browser/renderer_context_menu/BUILD.gn
 --- a/chrome/browser/renderer_context_menu/BUILD.gn
 +++ b/chrome/browser/renderer_context_menu/BUILD.gn
-@@ -127,6 +127,13 @@ source_set("impl") {
-       "//chrome/browser/custom_handlers",
-       "//chrome/browser/devtools",
-       "//chrome/browser/dictation",
-+      "//components/boring/containers",
+@@ -110,10 +110,31 @@ source_set("impl") {
+       "render_view_context_menu.cc",
+       "spelling_bubble_model.cc",
+       "spelling_menu_observer.cc",
++      "../ui/views/boring/boring_qr_preview_bubble.cc",
++      "../ui/views/boring/boring_qr_preview_bubble.h",
+     ]
+ 
+     deps += [
++      "//cc/paint",
+       "//chrome/app:command_ids",
 +      "//chrome/browser/reader_mode",
-+      "//components/boring/ai",
-+      "//components/boring/reader",
++      "//chrome/browser/ui/color:color_headers",
 +      "//components/boring/adblock:browser",
++      "//components/boring/ai",
++      "//components/boring/containers",
++      "//components/boring/guards",
 +      "//components/boring/privacy",
++      "//components/boring/reader",
++      "//components/boring/scam",
 +      "//components/boring/screenshot",
-       "//chrome/browser/glic",
-       "//chrome/browser/glic/browser_ui",
-       "//chrome/browser/glic/public:features",
++      "//components/vector_icons",
++      "//components/viz/common",
++      "//skia",
++      "//ui/base/clipboard",
++      "//ui/color",
++      "//ui/compositor",
++      "//ui/native_theme",
++      "//ui/views",
+       "//chrome/app:generated_resources",
+       "//chrome/browser:browser_features",
+       "//chrome/browser:browser_process",
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-@@ -21,6 +21,7 @@
- #include "base/feature_list.h"
- #include "base/functional/bind.h"
- #include "base/functional/callback.h"
-+#include "base/functional/callback_helpers.h"
- #include "base/i18n/break_iterator.h"
- #include "base/i18n/rtl.h"
- #include "base/logging.h"
-@@ -59,7 +60,21 @@
+@@ -59,7 +59,23 @@
  #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
  #include "chrome/browser/devtools/devtools_window.h"
  #include "chrome/browser/dictation/features.h"
@@ -77,11 +89,13 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
 +#include "components/boring/adblock/adblock_service.h"
 +#include "components/boring/adblock/element_picker.h"
 +#include "components/boring/privacy/tracking_params.h"
++#include "base/functional/callback_helpers.h"
++#include "chrome/browser/ui/views/boring/boring_qr_preview_bubble.h"
 +#include "components/boring/screenshot/screenshot_service.h"
  #include "chrome/browser/download/download_stats.h"
  #include "chrome/browser/enterprise/data_protection/data_protection_clipboard_utils.h"
  #include "chrome/browser/enterprise/isolated_mode/isolated_mode_settings_service_factory.h"
-@@ -1600,6 +1615,22 @@ void RenderViewContextMenu::InitMenu() {
+@@ -1600,6 +1616,22 @@ void RenderViewContextMenu::InitMenu() {
      added_accessibility_labels_items = AppendAccessibilityLabelsItems();
    }
  
@@ -104,7 +118,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    if (content_type_->SupportsGroup(
            ContextMenuContentType::ITEM_GROUP_DEVELOPER)) {
      AppendDeveloperItems();
-@@ -2064,6 +2095,7 @@ void RenderViewContextMenu::AppendLinkItems() {
+@@ -2064,6 +2096,7 @@ void RenderViewContextMenu::AppendLinkItems() {
            IDC_CONTENT_CONTEXT_OPENLINKNEWTAB,
            in_app ? IDS_CONTENT_CONTEXT_OPENLINKNEWTAB_INAPP
                   : IDS_CONTENT_CONTEXT_OPENLINKNEWTAB);
@@ -112,7 +126,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
      }
  
      if (show_open_in_new_window) {
-@@ -2267,6 +2299,12 @@ void RenderViewContextMenu::AppendCopyLinkLocationItem() {
+@@ -2267,6 +2300,12 @@ void RenderViewContextMenu::AppendCopyLinkLocationItem() {
                                    params_.link_url.SchemeIs(url::kMailToScheme)
                                        ? IDS_CONTENT_CONTEXT_COPYEMAILADDRESS
                                        : IDS_CONTENT_CONTEXT_COPYLINKLOCATION);
@@ -125,7 +139,22 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    if (features::IsMenuSimplificationEnabled() && !params_.has_image_contents &&
        GetLoadedReadingListModelForUrl(browser_context_, params_.link_url)) {
      menu_model_.AddItemWithStringIdAndIcon(
-@@ -2671,9 +2709,288 @@ bool RenderViewContextMenu::IsFullPagePlugin() const {
+@@ -2403,6 +2442,14 @@ void RenderViewContextMenu::AppendImageItems() {
+   menu_model_.AddItemWithStringId(IDC_CONTENT_CONTEXT_COPYIMAGELOCATION,
+                                   IDS_CONTENT_CONTEXT_COPYIMAGELOCATION);
+ 
++  // boring: inspect an on-page image for a QR code offline before opening.
++  if (params_.has_image_contents && params_.page_url.is_valid() &&
++      params_.page_url.SchemeIsHTTPOrHTTPS() &&
++      !IsDevToolsURL(params_.page_url)) {
++    menu_model_.AddItem(IDC_CONTENT_CONTEXT_BORING_INSPECT_QR,
++                        u"Inspect QR code safely");
++  }
++
+   // Don't double-add for linked images, which also add the item.
+   if (params_.link_url.is_empty()) {
+     AppendQRCodeGeneratorItem(/*for_image=*/true, /*draw_icon=*/false,
+@@ -2671,9 +2718,300 @@ bool RenderViewContextMenu::IsFullPagePlugin() const {
            (!embedder_web_contents_ || !embedder_web_contents_->IsSavable()));
  }
  
@@ -390,6 +419,18 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
 +  boring::StartElementPicker(source_web_contents_);
 +}
 +
++void RenderViewContextMenu::BoringInspectQrCode() {
++  if (!source_web_contents_ || source_web_contents_->IsBeingDestroyed() ||
++      !params_.has_image_contents || !params_.page_url.is_valid() ||
++      !params_.page_url.SchemeIsHTTPOrHTTPS() ||
++      IsDevToolsURL(params_.page_url)) {
++    return;
++  }
++  BoringQrPreviewBubble::InspectImageAtPoint(
++      source_web_contents_, GetRenderFrameHost(), params_.x, params_.y,
++      params_.node_bounds);
++}
++
  void RenderViewContextMenu::AppendPageItems() {
    AppendExitFullscreenItem();
  
@@ -414,7 +455,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    const bool glic_below_search =
        base::FeatureList::IsEnabled(features::kGlicContextMenuBelowSearch);
  
-@@ -3657,6 +3974,19 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+@@ -3657,6 +3995,19 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
    bool isolated_mode_enabled =
        enterprise_isolated_mode::IsolatedModeReplacesIncognito(GetProfile());
  
@@ -434,7 +475,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    switch (id) {
      case IDC_BACK:
        return embedder_web_contents_->GetController().CanGoBack();
-@@ -3774,6 +4104,23 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+@@ -3774,6 +4125,29 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
      case IDC_SAVE_PAGE:
        return IsSavePageEnabled();
  
@@ -455,10 +496,16 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
 +             params_.page_url.SchemeIsHTTPOrHTTPS() &&
 +             !boring::AdblockService::IsDisabled();
 +
++    case IDC_CONTENT_CONTEXT_BORING_INSPECT_QR:
++      return source_web_contents_ && !source_web_contents_->IsBeingDestroyed() &&
++             params_.has_image_contents && params_.page_url.is_valid() &&
++             params_.page_url.SchemeIsHTTPOrHTTPS() &&
++             !IsDevToolsURL(params_.page_url);
++
      case IDC_CONTENT_CONTEXT_RELOADFRAME:
        return params_.is_subframe &&
               params_.frame_url.DeprecatedGetOriginAsURL() !=
-@@ -4026,6 +4373,16 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+@@ -4026,6 +4400,16 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
      return;
    }
  
@@ -475,7 +522,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    switch (id) {
      case IDC_CONTENT_CONTEXT_OPENLINKNEWTAB: {
        ui::mojom::WindowOpenDisposition new_tab_disposition =
-@@ -4393,6 +4750,26 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+@@ -4393,6 +4777,30 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
        ExecPartialTranslate();
        break;
  
@@ -499,10 +546,14 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
 +      BoringBlockElement();
 +      break;
 +
++    case IDC_CONTENT_CONTEXT_BORING_INSPECT_QR:
++      BoringInspectQrCode();
++      break;
++
      case IDC_CONTENT_CONTEXT_RELOADFRAME:
        source_web_contents_->ReloadFocusedFrame();
        break;
-@@ -4984,6 +5361,9 @@ bool RenderViewContextMenu::AppendQRCodeGeneratorItem(
+@@ -4984,6 +5392,9 @@ bool RenderViewContextMenu::AppendQRCodeGeneratorItem(
  #if BUILDFLAG(IS_MAC)
    draw_icon &= features::IsMenuSimplificationEnabled();
  #endif
@@ -515,7 +566,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.h b/chrome/browser/renderer_context_menu/render_view_context_menu.h
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.h
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.h
-@@ -352,6 +352,20 @@ class RenderViewContextMenu
+@@ -352,6 +352,22 @@ class RenderViewContextMenu
    void AppendPluginItems();
    bool IsFullPagePlugin() const;
    void AppendPageItems();
@@ -533,10 +584,12 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.h b/c
 +  void BoringCopyCleanLink();
 +  // boring: starts the cosmetic element picker on the active page.
 +  void BoringBlockElement();
++  // boring: inspects an on-page image for a QR code offline.
++  void BoringInspectQrCode();
    void AppendExitFullscreenItem();
    void AppendCopyItem();
    void AppendLinkToTextItems();
-@@ -667,6 +681,10 @@ class RenderViewContextMenu
+@@ -667,6 +683,10 @@ class RenderViewContextMenu
  
    std::unique_ptr<ui::SimpleMenuModel> send_tab_to_self_submenu_;
  

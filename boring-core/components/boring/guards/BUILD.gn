@@ -5,9 +5,10 @@
 #   shell_command / clipboard_guard       stop a page copying a command
 #   notification_guard                    detect notification traps & spam
 #   qr_url_guard                          analyze risky QR/link destinations
-# remote_access_tools.cc, shell_command.cc, notification_guard.cc, and
-# qr_url_guard.cc are plain C++ so that tools/tests can build them without
-# Chromium.
+#   qr_inspector                          offline QR decoder & risk summary
+# remote_access_tools.cc, shell_command.cc, notification_guard.cc,
+# qr_url_guard.cc, and qr_inspector.cc are plain C++ so that tools/tests can
+# build them without Chromium.
 #
 # guard_infobar.cc names CreateConfirmInfoBar() from chrome/browser, the
 # one thing here that lives above components. It is a static build, so the
@@ -27,6 +28,8 @@ static_library("guards") {
     "notification_guard.h",
     "notification_guard_tab_helper.cc",
     "notification_guard_tab_helper.h",
+    "qr_inspector.cc",
+    "qr_inspector.h",
     "qr_url_guard.cc",
     "qr_url_guard.h",
     "remote_access_tools.cc",
@@ -35,13 +38,17 @@ static_library("guards") {
     "shell_command.h",
   ]
   inputs = [ "remote_access_tools.inc" ]
-  public_deps = [ "//components/boring/i18n" ]
+  public_deps = [
+    ":qr_scripts",
+    "//components/boring/i18n",
+  ]
   deps = [
     ":scripts",
     "//base",
     "//components/boring/clipboard_shield",
     "//components/boring/core",
     "//components/boring/downloads",
+    "//components/boring/scam:login_impersonation",
     "//components/boring/scam/takeover",
     "//components/download/public/common:public",
     "//components/infobars/content",
@@ -72,5 +79,17 @@ action("scripts") {
     rebase_path(outputs[0], root_build_dir),
     "kNotificationTrapDetectScript=" +
         rebase_path("notification_trap_detect.js", root_build_dir),
+  ]
+}
+
+# Embeds the pure offline isolated-world QR code decoder script while keeping
+# qr_decoder.js directly testable in Node.js (test_qr_decoder.js).
+action("qr_scripts") {
+  script = "//components/boring/assistance/embed_scripts.py"
+  sources = [ "qr_decoder.js" ]
+  outputs = [ "$target_gen_dir/qr_decoder_scripts.h" ]
+  args = [
+    rebase_path(outputs[0], root_build_dir),
+    "kQrDecoderScript=" + rebase_path("qr_decoder.js", root_build_dir),
   ]
 }
