@@ -1,0 +1,14 @@
+# Copyright 2026 boring. BSD style license.
+
+# Pure C++20 offline bookmark hygiene engine: URL tracking-param cleaner,
+# canonical duplicate finder, cascading bottom-up empty-folder finder,
+# informational insecure http:// counter, dry-run diff planner, and atomic
+# JSON undo snapshot store. Kept strictly free of //chrome/, //content/, and
+# //base dependencies so standalone probes and libFuzzer targets compile the
+# exact production code directly.
+source_set("bookmarks") {
+  sources = [
+    "bookmark_hygiene.cc",
+    "bookmark_hygiene.h",
+  ]
+}

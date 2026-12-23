@@ -2,6 +2,7 @@
 
 #include "components/boring/welcome/welcome_ui.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -19,6 +20,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -27,6 +29,9 @@
 #include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
+#include "components/bookmarks/browser/bookmark_utils.h"
+#include "components/bookmarks/common/bookmark_metrics.h"
+#include "components/boring/bookmarks/bookmark_hygiene.h"
 #include "components/boring/branding/brand_mark.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/i18n/i18n.h"
@@ -188,6 +193,13 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .ext-badge { flex: none; padding: 2px 8px; border-radius: 999px;
                background: var(--soft); color: var(--ink); font-size: 12px;
                font-weight: 600; }
+  .hygiene-metrics { display: flex; flex-wrap: wrap; gap: 0.45em;
+                     margin-top: 0.7em; }
+  .hygiene-pill { display: inline-block; padding: 3px 9px; border-radius: 999px;
+                  background: var(--soft); color: var(--ink); font-size: 12px;
+                  font-weight: 600; }
+  .hygiene-actions { margin-top: 0.85em; }
+  .hygiene-url { overflow-wrap: anywhere; }
   .start { margin-top: 1.5em; display: flex; justify-content: flex-end; }
   /* Press and hover: colour and a small scale only, so input never waits. */
   .primary, .secondary, .text-button {
@@ -293,6 +305,27 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     </div>
     <p class="why hidden" id="ext-status"></p>
     <ul class="ext-list hidden" id="ext-list"></ul>
+  </div>
+
+  <div class="panel" id="bookmark-hygiene">
+    <div class="row">
+      <div>
+        <strong>Bookmark hygiene</strong>
+        <p class="why">Offline preview of duplicate bookmarks, tracking
+        parameters, empty folders, and plain HTTP links. Nothing changes until
+        you apply, and one click restores the previous state.</p>
+      </div>
+      <button class="secondary" id="hygiene-scan">Scan bookmarks</button>
+    </div>
+    <p class="why hidden" id="hygiene-status" role="status"
+        aria-live="polite"></p>
+    <div class="hygiene-metrics hidden" id="hygiene-summary"></div>
+    <div class="guide-actions hygiene-actions hidden" id="hygiene-actions">
+      <button class="primary hidden" id="hygiene-apply">Clean bookmarks</button>
+      <button class="secondary hidden" id="hygiene-undo">Undo last
+      cleanup</button>
+    </div>
+    <ul class="ext-list hidden" id="hygiene-preview"></ul>
   </div>
 
   <div class="panel">
@@ -555,6 +588,228 @@ window.loadExtensionInventory = function(data) {
   list.classList.remove('hidden');
 };
 
+var hygieneScanBtn = el('hygiene-scan');
+var hygieneApplyBtn = el('hygiene-apply');
+var hygieneUndoBtn = el('hygiene-undo');
+
+function setHygieneBusy(busy) {
+  if (hygieneScanBtn) hygieneScanBtn.disabled = busy;
+  if (hygieneApplyBtn) hygieneApplyBtn.disabled = busy;
+  if (hygieneUndoBtn) hygieneUndoBtn.disabled = busy;
+}
+
+function updateHygieneActionsVisibility(showApply, showUndo) {
+  var actions = el('hygiene-actions');
+  if (hygieneApplyBtn) hygieneApplyBtn.classList.toggle('hidden', !showApply);
+  if (hygieneUndoBtn) hygieneUndoBtn.classList.toggle('hidden', !showUndo);
+  if (actions) actions.classList.toggle('hidden', !showApply && !showUndo);
+}
+
+if (hygieneScanBtn) {
+  hygieneScanBtn.addEventListener('click', function() {
+    var status = el('hygiene-status');
+    setHygieneBusy(true);
+    if (status) {
+      status.className = 'why';
+      status.textContent = 'Scanning bookmarks offline...';
+    }
+    chrome.send('boringScanBookmarkHygiene');
+  });
+}
+
+if (hygieneApplyBtn) {
+  hygieneApplyBtn.addEventListener('click', function() {
+    var status = el('hygiene-status');
+    setHygieneBusy(true);
+    if (status) {
+      status.className = 'why';
+      status.textContent = 'Saving undo snapshot and cleaning bookmarks...';
+    }
+    chrome.send('boringApplyBookmarkHygiene');
+  });
+}
+
+if (hygieneUndoBtn) {
+  hygieneUndoBtn.addEventListener('click', function() {
+    var status = el('hygiene-status');
+    setHygieneBusy(true);
+    if (status) {
+      status.className = 'why';
+      status.textContent = 'Restoring previous bookmarks...';
+    }
+    chrome.send('boringUndoBookmarkHygiene');
+  });
+}
+
+window.loadBookmarkHygieneScan = function(data) {
+  var status = el('hygiene-status');
+  var summary = el('hygiene-summary');
+  var preview = el('hygiene-preview');
+  var isOtr = !!(data && (data.offTheRecord || data.error === 'off_the_record'));
+  setHygieneBusy(isOtr);
+  if (summary) {
+    summary.textContent = '';
+    summary.classList.add('hidden');
+  }
+  if (preview) {
+    preview.textContent = '';
+    preview.classList.add('hidden');
+  }
+  if (!data || !data.ok) {
+    updateHygieneActionsVisibility(false, !isOtr && !!(data && data.hasUndo));
+    if (status) {
+      status.className = 'why';
+      status.textContent = (data && typeof data.message === 'string' &&
+                            data.message.length > 0)
+          ? data.message
+          : 'Could not scan bookmarks right now.';
+    }
+    return;
+  }
+
+  var urlsToClean = Number(data.urlsToClean || 0);
+  var dups = Number(data.duplicatesToRemove || 0);
+  var emptyFolders = Number(data.emptyFoldersToRemove || 0);
+  var insecureHttp = Number(data.insecureHttpCount || 0);
+  var hasChanges = !!(data.hasChanges || urlsToClean > 0 || dups > 0 ||
+                      emptyFolders > 0);
+  var hasUndo = !!data.hasUndo;
+
+  if (summary) {
+    var pills = [
+      urlsToClean + (urlsToClean === 1 ? ' tracking URL' : ' tracking URLs'),
+      dups + (dups === 1 ? ' duplicate' : ' duplicates'),
+      emptyFolders + (emptyFolders === 1 ? ' empty folder' : ' empty folders'),
+    ];
+    if (insecureHttp > 0) {
+      pills.push(insecureHttp + (insecureHttp === 1
+          ? ' plain HTTP link (info only)'
+          : ' plain HTTP links (info only)'));
+    }
+    pills.forEach(function(label) {
+      var span = document.createElement('span');
+      span.className = 'hygiene-pill';
+      span.textContent = label;
+      summary.appendChild(span);
+    });
+    summary.classList.remove('hidden');
+  }
+
+  if (status) {
+    status.className = hasChanges ? 'why' : 'done';
+    if (hasChanges) {
+      status.textContent =
+          'Dry-run preview ready. Review below, then select Clean bookmarks ' +
+          'to apply with automatic undo backup.';
+    } else if (insecureHttp > 0) {
+      status.textContent =
+          'No tracking parameters, duplicates, or empty folders found. ' +
+          'Plain HTTP links are listed for awareness and are never rewritten.';
+    } else {
+      status.textContent = 'Bookmarks already look clean.';
+    }
+  }
+
+  updateHygieneActionsVisibility(hasChanges, hasUndo);
+
+  if (preview && Array.isArray(data.previewItems) &&
+      data.previewItems.length > 0) {
+    data.previewItems.forEach(function(item) {
+      var li = document.createElement('li');
+      li.className = 'ext-item';
+      var meta = document.createElement('div');
+      meta.className = 'ext-meta';
+      var name = document.createElement('div');
+      name.className = 'ext-name';
+      name.textContent = item.title || item.before || 'Bookmark';
+      meta.appendChild(name);
+      var sub = document.createElement('p');
+      sub.className = 'ext-sub hygiene-url';
+      if (item.kind === 'clean_url') {
+        sub.textContent = 'Clean URL: ' + (item.after || '');
+      } else if (item.kind === 'remove_duplicate') {
+        sub.textContent = 'Remove duplicate: ' + (item.before || '');
+      } else {
+        sub.textContent = 'Remove empty folder';
+      }
+      meta.appendChild(sub);
+      li.appendChild(meta);
+      var badge = document.createElement('span');
+      badge.className = 'ext-badge';
+      if (item.kind === 'clean_url') {
+        badge.textContent = 'Clean URL';
+      } else if (item.kind === 'remove_duplicate') {
+        badge.textContent = 'Duplicate';
+      } else {
+        badge.textContent = 'Empty folder';
+      }
+      li.appendChild(badge);
+      preview.appendChild(li);
+    });
+    preview.classList.remove('hidden');
+  }
+};
+
+window.loadBookmarkHygieneApply = function(data) {
+  var status = el('hygiene-status');
+  var preview = el('hygiene-preview');
+  var isOtr = !!(data && (data.offTheRecord || data.error === 'off_the_record'));
+  setHygieneBusy(isOtr);
+  if (!data || !data.ok) {
+    updateHygieneActionsVisibility(false, !isOtr && !!(data && data.hasUndo));
+    if (status) {
+      status.className = 'why';
+      status.textContent = (data && typeof data.message === 'string' &&
+                            data.message.length > 0)
+          ? data.message
+          : 'Could not clean bookmarks. No bookmarks were changed.';
+    }
+    return;
+  }
+  if (preview) {
+    preview.textContent = '';
+    preview.classList.add('hidden');
+  }
+  var cleaned = Number(data.cleanedUrls || 0);
+  var removedDups = Number(data.removedDuplicates || 0);
+  var removedFolders = Number(data.removedEmptyFolders || 0);
+  if (status) {
+    status.className = 'done';
+    status.textContent =
+        'Cleanup applied: ' + cleaned + ' URLs cleaned, ' + removedDups +
+        ' duplicates removed, ' + removedFolders + ' empty folders removed. ' +
+        'Undo snapshot saved.';
+  }
+  updateHygieneActionsVisibility(false, !!data.hasUndo);
+};
+
+window.loadBookmarkHygieneUndo = function(data) {
+  var status = el('hygiene-status');
+  var isOtr = !!(data && (data.offTheRecord || data.error === 'off_the_record'));
+  setHygieneBusy(isOtr);
+  if (!data || !data.ok) {
+    updateHygieneActionsVisibility(false, !isOtr && !!(data && data.hasUndo));
+    if (status) {
+      status.className = 'why';
+      status.textContent = (data && typeof data.message === 'string' &&
+                            data.message.length > 0)
+          ? data.message
+          : 'Could not restore the previous cleanup.';
+    }
+    return;
+  }
+  var restoredUrls = Number(data.restoredUrls || 0);
+  var restoredBookmarks = Number(data.restoredBookmarks || 0);
+  var restoredFolders = Number(data.restoredFolders || 0);
+  if (status) {
+    status.className = 'done';
+    status.textContent =
+        'Restored ' + restoredUrls + ' URLs, ' + restoredBookmarks +
+        ' bookmarks, and ' + restoredFolders + ' folders.';
+  }
+  updateHygieneActionsVisibility(false, !!data.hasUndo);
+};
+
 window.loadWelcome = function(state) {
   switches.forEach(function(id) {
     var wasOff = !el(id + '-off').classList.contains('hidden');
@@ -591,6 +846,20 @@ window.loadWelcome = function(state) {
           'welcome.import_bookmarks_html_otr',
           'Switch to a regular window to import bookmarks.');
     }
+  }
+  var hStatus = el('hygiene-status');
+  if (state && state.offTheRecord) {
+    setHygieneBusy(true);
+    updateHygieneActionsVisibility(false, false);
+    if (hStatus) {
+      hStatus.className = 'why';
+      hStatus.textContent =
+          'Switch to a regular window to scan or clean bookmarks.';
+    }
+  } else if (state && state.hasBookmarkHygieneUndo && hygieneUndoBtn) {
+    var applyVisible = !!(hygieneApplyBtn &&
+                          !hygieneApplyBtn.classList.contains('hidden'));
+    updateHygieneActionsVisibility(applyVisible, true);
   }
 };
 var colorSeq = 0;
@@ -691,6 +960,18 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
         "importBookmarksHtml",
         base::BindRepeating(&WelcomeMessageHandler::HandleImportBookmarksHtml,
                             base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "boringScanBookmarkHygiene",
+        base::BindRepeating(&WelcomeMessageHandler::HandleScanBookmarkHygiene,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "boringApplyBookmarkHygiene",
+        base::BindRepeating(&WelcomeMessageHandler::HandleApplyBookmarkHygiene,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "boringUndoBookmarkHygiene",
+        base::BindRepeating(&WelcomeMessageHandler::HandleUndoBookmarkHygiene,
+                            base::Unretained(this)));
   }
 
  private:
@@ -710,6 +991,582 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
     found.chromium = HasChromiumProfiles();
     found.firefox = HasWindowsFirefoxProfiles();
     return found;
+  }
+
+  static bool CheckHygieneUndoFileExists(std::string undo_path) {
+    if (undo_path.empty()) {
+      return false;
+    }
+    return base::PathExists(base::FilePath::FromUTF8Unsafe(undo_path));
+  }
+
+  static BookmarkHygieneIoStatus PersistHygieneUndoOffUiThread(
+      std::string undo_path,
+      BookmarkHygieneUndoRecord record) {
+    if (undo_path.empty()) {
+      return BookmarkHygieneIoStatus::kIoError;
+    }
+    // Never clobber an existing undo snapshot written by a newer schema.
+    BookmarkHygieneLoadOptions peek_opts;
+    peek_opts.is_off_the_record = true;
+    peek_opts.quarantine_corrupt_file = false;
+    const BookmarkHygieneUndoLoadResult existing =
+        LoadBookmarkHygieneUndoFile(undo_path, peek_opts);
+    BookmarkHygieneSaveOptions save_opts;
+    save_opts.is_off_the_record = false;
+    save_opts.can_safely_overwrite = existing.can_safely_overwrite();
+    return SaveBookmarkHygieneUndoFile(undo_path, record, save_opts);
+  }
+
+  static BookmarkHygieneUndoLoadResult LoadHygieneUndoOffUiThread(
+      std::string undo_path) {
+    BookmarkHygieneLoadOptions load_opts;
+    load_opts.is_off_the_record = false;
+    load_opts.quarantine_corrupt_file = true;
+    return LoadBookmarkHygieneUndoFile(undo_path, load_opts);
+  }
+
+  static void DeleteHygieneUndoOffUiThread(std::string undo_path,
+                                           bool can_safely_overwrite) {
+    BookmarkHygieneSaveOptions opts;
+    opts.is_off_the_record = false;
+    opts.can_safely_overwrite = can_safely_overwrite;
+    DeleteBookmarkHygieneUndoFile(undo_path, opts);
+  }
+
+  scoped_refptr<base::SequencedTaskRunner> GetHygieneIoTaskRunner() {
+    if (!hygiene_io_task_runner_) {
+      hygiene_io_task_runner_ = base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+           base::TaskShutdownBehavior::BLOCK_SHUTDOWN});
+    }
+    return hygiene_io_task_runner_;
+  }
+
+  std::string GetBookmarkHygieneUndoPathUtf8() {
+    if (IsOffTheRecord()) {
+      return {};
+    }
+    content::WebContents* contents = web_ui()->GetWebContents();
+    content::BrowserContext* context =
+        contents ? contents->GetBrowserContext() : nullptr;
+    if (!context || context->IsOffTheRecord()) {
+      return {};
+    }
+    const base::FilePath profile_path = context->GetPath();
+    if (profile_path.empty()) {
+      return {};
+    }
+    return BookmarkHygieneUndoPathUtf8(profile_path.AsUTF8Unsafe());
+  }
+
+  bookmarks::BookmarkModel* GetLoadedBookmarkModel() {
+    content::WebContents* contents = web_ui()->GetWebContents();
+    content::BrowserContext* context =
+        contents ? contents->GetBrowserContext() : nullptr;
+    if (!context || context->IsOffTheRecord()) {
+      return nullptr;
+    }
+    bookmarks::BookmarkModel* model =
+        BookmarkModelFactory::GetForBrowserContext(context);
+    if (!model || !model->loaded()) {
+      return nullptr;
+    }
+    return model;
+  }
+
+  // Iteratively snapshots the live BookmarkModel tree without recursion.
+  static bool SnapshotBookmarkModel(const bookmarks::BookmarkModel* model,
+                                    std::vector<BookmarkNodeSnapshot>* out) {
+    out->clear();
+    if (!model || !model->loaded() || !model->root_node()) {
+      return false;
+    }
+    const bookmarks::BookmarkNode* local_bar = model->bookmark_bar_node();
+    const bookmarks::BookmarkNode* account_bar =
+        model->account_bookmark_bar_node();
+
+    struct Frame {
+      raw_ptr<const bookmarks::BookmarkNode> node;
+      size_t index_in_parent = 0u;
+      size_t depth = 0u;
+    };
+    std::vector<Frame> stack;
+    stack.push_back(Frame{model->root_node(), 0u, 0u});
+
+    while (!stack.empty()) {
+      const Frame frame = stack.back();
+      stack.pop_back();
+      const bookmarks::BookmarkNode* node = frame.node;
+      if (!node) {
+        continue;
+      }
+      if (out->size() >= kMaxBookmarkHygieneNodes ||
+          frame.depth > kMaxBookmarkHygieneDepth) {
+        return false;
+      }
+
+      BookmarkNodeSnapshot snap;
+      snap.id = node->id();
+      snap.parent_id = node->parent() ? node->parent()->id() : node->id();
+      snap.is_folder = node->is_folder();
+      snap.title = base::UTF16ToUTF8(node->GetTitle());
+      if (node->is_url()) {
+        snap.url = node->url().spec();
+      }
+      snap.date_added_ms = node->date_added().InMillisecondsSinceUnixEpoch();
+      snap.is_permanent_root = model->is_permanent_node(node);
+      snap.is_bookmark_bar = (node == local_bar || node == account_bar);
+      snap.index_in_parent = frame.index_in_parent;
+      out->push_back(std::move(snap));
+
+      const auto& children = node->children();
+      for (size_t i = children.size(); i > 0u; --i) {
+        stack.push_back(
+            Frame{children[i - 1u].get(), i - 1u, frame.depth + 1u});
+      }
+    }
+    return true;
+  }
+
+  void SendBookmarkHygieneError(const char* js_callback,
+                                const std::string& code,
+                                const std::string& message) {
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    base::DictValue out;
+    out.Set("ok", false);
+    out.Set("offTheRecord", code == "off_the_record");
+    out.Set("hasUndo", has_bookmark_hygiene_undo_);
+    out.Set("error", code);
+    out.Set("message", message);
+    web_ui()->CallJavascriptFunctionUnsafe(js_callback, out);
+  }
+
+  void HandleScanBookmarkHygiene(const base::ListValue& args) {
+    AllowJavascript();
+    if (IsOffTheRecord()) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneScan", "off_the_record",
+          "Switch to a regular window to scan or clean bookmarks.");
+      return;
+    }
+    bookmarks::BookmarkModel* model = GetLoadedBookmarkModel();
+    if (!model) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneScan", "model_not_ready",
+          "Bookmarks are still loading. Try again in a moment.");
+      return;
+    }
+    std::vector<BookmarkNodeSnapshot> snapshot;
+    if (!SnapshotBookmarkModel(model, &snapshot)) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneScan", "bounds_exceeded",
+          "Bookmark library exceeds safe offline scan limits.");
+      return;
+    }
+
+    BookmarkHygieneOptions opts;
+    opts.is_off_the_record = false;
+    const BookmarkHygienePlan plan = BuildBookmarkHygienePlan(snapshot, opts);
+    if (!plan.ok) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneScan", "plan_failed",
+          "Could not build a safe bookmark cleanup plan.");
+      return;
+    }
+
+    base::DictValue out;
+    out.Set("ok", true);
+    out.Set("offTheRecord", false);
+    out.Set("hasUndo", has_bookmark_hygiene_undo_);
+    out.Set("totalBookmarks", static_cast<int>(plan.total_bookmarks_scanned));
+    out.Set("totalFolders", static_cast<int>(plan.total_folders_scanned));
+    out.Set("urlsToClean", static_cast<int>(plan.urls_to_clean.size()));
+    out.Set("duplicatesToRemove",
+            static_cast<int>(plan.duplicates_to_remove.size()));
+    out.Set("emptyFoldersToRemove",
+            static_cast<int>(plan.empty_folders_to_remove.size()));
+    out.Set("insecureHttpCount", static_cast<int>(plan.insecure_http_count));
+    out.Set("hasChanges", plan.has_changes());
+    base::ListValue preview;
+    for (const HygienePreviewItem& item : plan.preview_items) {
+      base::DictValue row;
+      row.Set("kind", item.kind);
+      row.Set("title", item.title);
+      row.Set("before", item.before);
+      row.Set("after", item.after);
+      preview.Append(std::move(row));
+    }
+    out.Set("previewItems", std::move(preview));
+    web_ui()->CallJavascriptFunctionUnsafe("loadBookmarkHygieneScan", out);
+  }
+
+  void HandleApplyBookmarkHygiene(const base::ListValue& args) {
+    AllowJavascript();
+    if (IsOffTheRecord()) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneApply", "off_the_record",
+          "Switch to a regular window to clean bookmarks.");
+      return;
+    }
+    if (hygiene_busy_) {
+      return;
+    }
+    bookmarks::BookmarkModel* model = GetLoadedBookmarkModel();
+    if (!model) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneApply", "model_not_ready",
+          "Bookmarks are still loading. Try again in a moment.");
+      return;
+    }
+    const std::string undo_path = GetBookmarkHygieneUndoPathUtf8();
+    if (undo_path.empty()) {
+      SendBookmarkHygieneError("loadBookmarkHygieneApply", "no_profile_path",
+                               "Could not locate profile folder for undo.");
+      return;
+    }
+
+    std::vector<BookmarkNodeSnapshot> snapshot;
+    if (!SnapshotBookmarkModel(model, &snapshot)) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneApply", "bounds_exceeded",
+          "Bookmark library exceeds safe offline cleanup limits.");
+      return;
+    }
+
+    BookmarkHygieneOptions opts;
+    opts.is_off_the_record = false;
+    BookmarkHygienePlan plan = BuildBookmarkHygienePlan(snapshot, opts);
+    if (!plan.ok) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneApply", "plan_failed",
+          "Could not build a safe bookmark cleanup plan.");
+      return;
+    }
+    if (!plan.has_changes()) {
+      base::DictValue out;
+      out.Set("ok", true);
+      out.Set("offTheRecord", false);
+      out.Set("hasUndo", has_bookmark_hygiene_undo_);
+      out.Set("cleanedUrls", 0);
+      out.Set("removedDuplicates", 0);
+      out.Set("removedEmptyFolders", 0);
+      web_ui()->CallJavascriptFunctionUnsafe("loadBookmarkHygieneApply", out);
+      return;
+    }
+
+    BookmarkHygieneUndoRecord undo_record = BuildUndoRecordFromPlan(
+        plan, base::Time::Now().InMillisecondsSinceUnixEpoch());
+    hygiene_busy_ = true;
+    // Crash-safe ordering: persist <Profile>/boring_bookmarks_undo.json off
+    // the UI thread FIRST, and mutate BookmarkModel ONLY after save succeeds.
+    GetHygieneIoTaskRunner()->PostTaskAndReplyWithResult(
+        FROM_HERE,
+        base::BindOnce(&WelcomeMessageHandler::PersistHygieneUndoOffUiThread,
+                       undo_path, std::move(undo_record)),
+        base::BindOnce(&WelcomeMessageHandler::OnBookmarkHygieneUndoSaved,
+                       weak_factory_.GetWeakPtr(), std::move(plan)));
+  }
+
+  void OnBookmarkHygieneUndoSaved(BookmarkHygienePlan plan,
+                                  BookmarkHygieneIoStatus save_status) {
+    hygiene_busy_ = false;
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    if (IsOffTheRecord()) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneApply", "off_the_record",
+          "Switch to a regular window to clean bookmarks.");
+      return;
+    }
+    if (save_status != BookmarkHygieneIoStatus::kOk) {
+      const char* code =
+          (save_status == BookmarkHygieneIoStatus::kNewerSchemaVersion)
+              ? "newer_schema"
+              : ((save_status == BookmarkHygieneIoStatus::kTooLarge)
+                     ? "undo_too_large"
+                     : "undo_save_failed");
+      const char* msg =
+          (save_status == BookmarkHygieneIoStatus::kNewerSchemaVersion)
+              ? "An existing undo snapshot was written by a newer version. No "
+                "bookmarks were changed."
+              : "Could not save the undo snapshot. No bookmarks were changed.";
+      SendBookmarkHygieneError("loadBookmarkHygieneApply", code, msg);
+      return;
+    }
+
+    bookmarks::BookmarkModel* model = GetLoadedBookmarkModel();
+    if (!model) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneApply", "model_not_ready",
+          "Bookmarks are not ready. Undo snapshot was saved without changes.");
+      return;
+    }
+
+    int cleaned_urls = 0;
+    int removed_duplicates = 0;
+    int removed_empty_folders = 0;
+    {
+      ScopedExtensiveBookmarkChanges extensive_changes(model);
+
+      // 1. Clean tracking parameters on surviving bookmarks.
+      for (const UrlCleanAction& action : plan.urls_to_clean) {
+        const bookmarks::BookmarkNode* node =
+            bookmarks::GetBookmarkNodeByID(model, action.node_id);
+        if (!node || !node->is_url() || model->is_permanent_node(node)) {
+          continue;
+        }
+        if (node->url().spec() != action.old_url) {
+          continue;
+        }
+        const GURL new_gurl(action.new_url);
+        if (!new_gurl.is_valid() || !new_gurl.SchemeIsHTTPOrHTTPS()) {
+          continue;
+        }
+        model->SetURL(node, new_gurl, bookmarks::metrics::BookmarkEditSource::kUser);
+        ++cleaned_urls;
+      }
+
+      // 2. Remove duplicate bookmarks.
+      for (const DuplicateRemoveAction& action : plan.duplicates_to_remove) {
+        const bookmarks::BookmarkNode* node =
+            bookmarks::GetBookmarkNodeByID(model, action.node_id);
+        if (!node || !node->is_url() || model->is_permanent_node(node)) {
+          continue;
+        }
+        if (node->url().spec() != action.url) {
+          continue;
+        }
+        model->Remove(node, bookmarks::metrics::BookmarkEditSource::kUser,
+                      FROM_HERE);
+        ++removed_duplicates;
+      }
+
+      // 3. Remove empty folders strictly bottom-up after live emptiness check.
+      for (const EmptyFolderRemoveAction& action :
+           plan.empty_folders_to_remove) {
+        const bookmarks::BookmarkNode* node =
+            bookmarks::GetBookmarkNodeByID(model, action.node_id);
+        if (!node || !node->is_folder() || model->is_permanent_node(node) ||
+            !node->children().empty()) {
+          continue;
+        }
+        model->Remove(node, bookmarks::metrics::BookmarkEditSource::kUser,
+                      FROM_HERE);
+        ++removed_empty_folders;
+      }
+    }
+
+    has_bookmark_hygiene_undo_ = true;
+    base::DictValue out;
+    out.Set("ok", true);
+    out.Set("offTheRecord", false);
+    out.Set("hasUndo", has_bookmark_hygiene_undo_);
+    out.Set("cleanedUrls", cleaned_urls);
+    out.Set("removedDuplicates", removed_duplicates);
+    out.Set("removedEmptyFolders", removed_empty_folders);
+    web_ui()->CallJavascriptFunctionUnsafe("loadBookmarkHygieneApply", out);
+  }
+
+  void HandleUndoBookmarkHygiene(const base::ListValue& args) {
+    AllowJavascript();
+    if (IsOffTheRecord()) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneUndo", "off_the_record",
+          "Switch to a regular window to undo bookmark cleanup.");
+      return;
+    }
+    if (hygiene_busy_) {
+      return;
+    }
+    bookmarks::BookmarkModel* model = GetLoadedBookmarkModel();
+    if (!model) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneUndo", "model_not_ready",
+          "Bookmarks are still loading. Try again in a moment.");
+      return;
+    }
+    const std::string undo_path = GetBookmarkHygieneUndoPathUtf8();
+    if (undo_path.empty()) {
+      SendBookmarkHygieneError("loadBookmarkHygieneUndo", "no_profile_path",
+                               "Could not locate profile folder for undo.");
+      return;
+    }
+
+    hygiene_busy_ = true;
+    GetHygieneIoTaskRunner()->PostTaskAndReplyWithResult(
+        FROM_HERE,
+        base::BindOnce(&WelcomeMessageHandler::LoadHygieneUndoOffUiThread,
+                       undo_path),
+        base::BindOnce(&WelcomeMessageHandler::OnBookmarkHygieneUndoLoaded,
+                       weak_factory_.GetWeakPtr(), undo_path));
+  }
+
+  void OnBookmarkHygieneUndoLoaded(std::string undo_path,
+                                   BookmarkHygieneUndoLoadResult loaded) {
+    hygiene_busy_ = false;
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    if (IsOffTheRecord()) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneUndo", "off_the_record",
+          "Switch to a regular window to undo bookmark cleanup.");
+      return;
+    }
+    if (loaded.status == BookmarkHygieneIoStatus::kNotFound) {
+      has_bookmark_hygiene_undo_ = false;
+      SendBookmarkHygieneError("loadBookmarkHygieneUndo", "not_found",
+                               "No bookmark cleanup undo snapshot was found.");
+      return;
+    }
+    if (loaded.status == BookmarkHygieneIoStatus::kNewerSchemaVersion) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneUndo", "newer_schema",
+          "That undo snapshot was saved by a newer version and was left "
+          "untouched.");
+      return;
+    }
+    if (loaded.status == BookmarkHygieneIoStatus::kTooLarge) {
+      has_bookmark_hygiene_undo_ = false;
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneUndo", "too_large",
+          "The saved undo snapshot exceeded the 10 MB safety limit and was "
+          "backed up as .corrupt.bak.");
+      return;
+    }
+    if (loaded.status != BookmarkHygieneIoStatus::kOk &&
+        loaded.status != BookmarkHygieneIoStatus::kRecoveredPartial) {
+      has_bookmark_hygiene_undo_ = false;
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneUndo", "corrupt",
+          "The saved undo snapshot was damaged and backed up as .corrupt.bak.");
+      return;
+    }
+    if (loaded.record.empty()) {
+      has_bookmark_hygiene_undo_ = false;
+      SendBookmarkHygieneError("loadBookmarkHygieneUndo", "empty",
+                               "The saved undo snapshot had nothing to undo.");
+      return;
+    }
+
+    bookmarks::BookmarkModel* model = GetLoadedBookmarkModel();
+    if (!model) {
+      SendBookmarkHygieneError(
+          "loadBookmarkHygieneUndo", "model_not_ready",
+          "Bookmarks are still loading. Try again in a moment.");
+      return;
+    }
+
+    const bookmarks::BookmarkNode* fallback_parent =
+        model->other_node() ? model->other_node() : model->bookmark_bar_node();
+    if (!fallback_parent) {
+      SendBookmarkHygieneError("loadBookmarkHygieneUndo", "model_not_ready",
+                               "Bookmarks folder is not available yet.");
+      return;
+    }
+
+    int restored_folders = 0;
+    int restored_bookmarks = 0;
+    int restored_urls = 0;
+    {
+      ScopedExtensiveBookmarkChanges extensive_changes(model);
+
+      // 1. Restore removed folders strictly top-down (parent before child).
+      std::unordered_map<int64_t, const bookmarks::BookmarkNode*>
+          restored_folder_map;
+      auto resolve_parent = [&](int64_t parent_id)
+          -> const bookmarks::BookmarkNode* {
+        if (const auto it = restored_folder_map.find(parent_id);
+            it != restored_folder_map.end() && it->second) {
+          return it->second;
+        }
+        const bookmarks::BookmarkNode* existing =
+            bookmarks::GetBookmarkNodeByID(model, parent_id);
+        if (existing && existing->is_folder()) {
+          return existing;
+        }
+        return fallback_parent;
+      };
+
+      for (const UndoFolderRecord& folder : loaded.record.removed_folders) {
+        const bookmarks::BookmarkNode* parent =
+            resolve_parent(folder.parent_id);
+        const size_t idx =
+            std::min(folder.index_in_parent, parent->children().size());
+        std::optional<base::Time> creation_time;
+        if (folder.date_added_ms > 0) {
+          creation_time =
+              base::Time::FromMillisecondsSinceUnixEpoch(folder.date_added_ms);
+        }
+        const bookmarks::BookmarkNode* added = model->AddFolder(
+            parent, idx, base::UTF8ToUTF16(folder.title),
+            /*meta_info=*/nullptr, creation_time);
+        if (added) {
+          restored_folder_map.emplace(folder.original_id, added);
+          ++restored_folders;
+        }
+      }
+
+      // 2. Restore removed duplicate bookmarks into their original folders.
+      for (const UndoBookmarkRecord& bm : loaded.record.removed_bookmarks) {
+        const GURL gurl(bm.url);
+        if (!gurl.is_valid()) {
+          continue;
+        }
+        const bookmarks::BookmarkNode* parent = resolve_parent(bm.parent_id);
+        const size_t idx =
+            std::min(bm.index_in_parent, parent->children().size());
+        std::optional<base::Time> creation_time;
+        if (bm.date_added_ms > 0) {
+          creation_time =
+              base::Time::FromMillisecondsSinceUnixEpoch(bm.date_added_ms);
+        }
+        const bookmarks::BookmarkNode* added = model->AddURL(
+            parent, idx, base::UTF8ToUTF16(bm.title), gurl,
+            /*meta_info=*/nullptr, creation_time, /*uuid=*/std::nullopt,
+            /*added_by_user=*/true);
+        if (added) {
+          ++restored_bookmarks;
+        }
+      }
+
+      // 3. Restore original URLs on cleaned bookmarks.
+      for (const UndoUrlRecord& u : loaded.record.cleaned_urls) {
+        const bookmarks::BookmarkNode* node =
+            bookmarks::GetBookmarkNodeByID(model, u.node_id);
+        if (!node || !node->is_url() || model->is_permanent_node(node)) {
+          continue;
+        }
+        const GURL old_gurl(u.old_url);
+        if (!old_gurl.is_valid()) {
+          continue;
+        }
+        model->SetURL(node, old_gurl,
+                      bookmarks::metrics::BookmarkEditSource::kUser);
+        ++restored_urls;
+      }
+    }
+
+    has_bookmark_hygiene_undo_ = false;
+    if (loaded.can_safely_overwrite()) {
+      GetHygieneIoTaskRunner()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&WelcomeMessageHandler::DeleteHygieneUndoOffUiThread,
+                         std::move(undo_path), loaded.can_safely_overwrite()));
+    }
+
+    base::DictValue out;
+    out.Set("ok", true);
+    out.Set("offTheRecord", false);
+    out.Set("hasUndo", has_bookmark_hygiene_undo_);
+    out.Set("restoredFolders", restored_folders);
+    out.Set("restoredBookmarks", restored_bookmarks);
+    out.Set("restoredUrls", restored_urls);
+    web_ui()->CallJavascriptFunctionUnsafe("loadBookmarkHygieneUndo", out);
   }
 
   static BookmarksHtmlFileLoadResult ReadAndParseBookmarksHtmlFile(
@@ -1020,6 +1877,18 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
   void HandleGet(const base::ListValue& args) {
     AllowJavascript();
     Send();
+    if (!IsOffTheRecord() && !checked_hygiene_undo_ && !checking_hygiene_undo_) {
+      const std::string undo_path = GetBookmarkHygieneUndoPathUtf8();
+      if (!undo_path.empty()) {
+        checking_hygiene_undo_ = true;
+        GetHygieneIoTaskRunner()->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&WelcomeMessageHandler::CheckHygieneUndoFileExists,
+                           undo_path),
+            base::BindOnce(&WelcomeMessageHandler::OnHygieneUndoChecked,
+                           weak_factory_.GetWeakPtr()));
+      }
+    }
     if (detected_.has_value() || detecting_) {
       return;
     }
@@ -1031,6 +1900,15 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
         base::BindOnce(&WelcomeMessageHandler::DetectAvailableBrowsers),
         base::BindOnce(&WelcomeMessageHandler::OnDetected,
                        weak_factory_.GetWeakPtr()));
+  }
+
+  void OnHygieneUndoChecked(bool exists) {
+    checking_hygiene_undo_ = false;
+    checked_hygiene_undo_ = true;
+    has_bookmark_hygiene_undo_ = exists;
+    if (IsJavascriptAllowed()) {
+      Send();
+    }
   }
 
   void OnDetected(DetectedBrowsers found) {
@@ -1087,6 +1965,8 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
     out.Set("chromium", detected_ ? detected_->chromium : false);
     out.Set("firefox", detected_ ? detected_->firefox : false);
     out.Set("offTheRecord", IsOffTheRecord());
+    out.Set("hasBookmarkHygieneUndo",
+            !IsOffTheRecord() && has_bookmark_hygiene_undo_);
     web_ui()->CallJavascriptFunctionUnsafe("loadWelcome", out);
   }
 
@@ -1097,6 +1977,8 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
     detecting_ = false;
     scanning_extensions_ = false;
     importing_bookmarks_html_ = false;
+    hygiene_busy_ = false;
+    checking_hygiene_undo_ = false;
   }
 
   void HandleTurnOn(const base::ListValue& args) {
@@ -1119,6 +2001,11 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
   bool detecting_ = false;
   bool scanning_extensions_ = false;
   bool importing_bookmarks_html_ = false;
+  bool hygiene_busy_ = false;
+  bool checked_hygiene_undo_ = false;
+  bool checking_hygiene_undo_ = false;
+  bool has_bookmark_hygiene_undo_ = false;
+  scoped_refptr<base::SequencedTaskRunner> hygiene_io_task_runner_;
   scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
   base::WeakPtrFactory<WelcomeMessageHandler> weak_factory_{this};
 };

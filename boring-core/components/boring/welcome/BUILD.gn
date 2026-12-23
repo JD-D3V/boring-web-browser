@@ -11,6 +11,7 @@ static_library("welcome") {
     "//chrome/browser/bookmarks",
     "//chrome/browser/ui/select_file_policy",
     "//components/bookmarks/browser",
+    "//components/boring/bookmarks",
     "//components/boring/branding",
     "//components/boring/core",
     "//components/boring/importer",
