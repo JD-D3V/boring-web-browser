@@ -52,6 +52,26 @@
       "max_p50_us": 60.0,
       "max_p95_us": 180.0
     },
+    "boring_adblock_url_cosmetic_resources_multi_2": {
+      "suite": "rust_adblock_ffi",
+      "max_p50_us": 110.0,
+      "max_p95_us": 330.0
+    },
+    "boring_adblock_hidden_class_id_selectors": {
+      "suite": "rust_adblock_ffi",
+      "max_p50_us": 120.0,
+      "max_p95_us": 360.0
+    },
+    "boring_adblock_hidden_class_id_selectors_multi_2": {
+      "suite": "rust_adblock_ffi",
+      "max_p50_us": 200.0,
+      "max_p95_us": 600.0
+    },
+    "boring_adblock_check_rules": {
+      "suite": "rust_adblock_ffi",
+      "max_p50_us": 150.0,
+      "max_p95_us": 450.0
+    },
     "boring_adblock_deserialize": {
       "suite": "rust_adblock_ffi",
       "max_p50_us": 15000.0,

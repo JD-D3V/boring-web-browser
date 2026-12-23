@@ -3,6 +3,7 @@
 #include "components/boring/containers/container_service.h"
 
 #include <algorithm>
+#include <concepts>
 #include <utility>
 
 #include "base/files/file_path.h"
@@ -51,6 +52,22 @@ void QuarantineStoreOnBackgroundSequence(std::string store_path) {
     return;
   }
   QuarantineContainerStoreFile(store_path);
+}
+
+template <typename Runner>
+concept HasCurrentDefaultTaskRunner = requires {
+  { Runner::HasCurrentDefault() } -> std::convertible_to<bool>;
+  { Runner::GetCurrentDefault() };
+};
+
+template <typename Runner = base::SequencedTaskRunner>
+scoped_refptr<Runner> CaptureCurrentUiTaskRunner() {
+  if constexpr (HasCurrentDefaultTaskRunner<Runner>) {
+    if (Runner::HasCurrentDefault()) {
+      return Runner::GetCurrentDefault();
+    }
+  }
+  return scoped_refptr<Runner>();
 }
 
 net::NetworkTrafficAnnotationTag ContainerProxyTrafficAnnotation() {
@@ -276,42 +293,184 @@ std::string ContainerService::ContainerIdForStoragePartitionConfig(
 
 ContainerService::ContainerService(content::BrowserContext* browser_context)
     : browser_context_(browser_context),
-      is_off_the_record_(browser_context->IsOffTheRecord()) {
+      is_off_the_record_(browser_context->IsOffTheRecord()),
+      alive_token_(std::make_shared<bool>(true)) {
   const int64_t now_ms = base::Time::Now().InMillisecondsSinceUnixEpoch();
   const base::FilePath profile_path = browser_context->GetPath();
   if (!profile_path.empty()) {
     store_path_ = ProfileStorePathUtf8(profile_path.AsUTF8Unsafe());
   }
 
-  bool needs_async_quarantine = false;
-  if (!store_path_.empty()) {
-    LoadOptions options;
-    // Never execute synchronous std::filesystem::copy_file on the UI thread
-    // during construction; defer corrupt-file quarantine onto the MayBlock
-    // ThreadPool sequence below (and never quarantine from OTR profiles).
-    options.quarantine_corrupt_file = false;
-    options.seed_default_presets_if_missing = true;
-    options.now_ms = now_ms;
-    StoreLoadResult loaded = LoadContainerStoreFile(store_path_, options);
-    model_ = std::move(loaded.model);
-    can_safely_overwrite_ =
-        !is_off_the_record_ && loaded.can_safely_overwrite();
-    needs_async_quarantine =
-        !is_off_the_record_ &&
-        (loaded.status == StoreIoStatus::kRecoveredPartial ||
-         loaded.status == StoreIoStatus::kFallbackToDefault);
-  } else {
-    model_ = ContainerModel::CreateWithDefaultPresets(now_ms);
-    can_safely_overwrite_ = false;
-  }
+  // Keep the default Personal container and built-in presets immediately
+  // usable on the UI thread with zero synchronous disk I/O during startup.
+  model_ = ContainerModel::CreateWithDefaultPresets(now_ms);
+  can_safely_overwrite_ = false;
   RebuildPartitionHashIndex();
-  if (needs_async_quarantine) {
-    ScheduleQuarantineAsync();
+
+  if (store_path_.empty()) {
+    is_loaded_ = true;
+    return;
   }
+  StartAsyncLoad(now_ms);
 }
 
 ContainerService::~ContainerService() {
+  if (alive_token_) {
+    *alive_token_ = false;
+  }
+  ready_callbacks_.clear();
   proxy_bridges_.clear();
+}
+
+void ContainerService::AddReadyCallback(base::OnceClosure callback) {
+  if (!callback) {
+    return;
+  }
+  if (is_loaded_) {
+    std::move(callback).Run();
+    return;
+  }
+  ready_callbacks_.push_back(std::move(callback));
+}
+
+// static
+void ContainerService::DispatchAsyncLoadResult(std::shared_ptr<bool> alive,
+                                               ContainerService* service,
+                                               StoreLoadResult loaded) {
+  if (alive && *alive && service) {
+    service->OnAsyncLoadComplete(std::move(loaded));
+  }
+}
+
+// static
+void ContainerService::LoadContainerStoreOnBackgroundSequence(
+    std::string store_path,
+    int64_t now_ms,
+    bool is_off_the_record,
+    scoped_refptr<base::SequencedTaskRunner> reply_runner,
+    std::shared_ptr<bool> alive,
+    ContainerService* service) {
+  LoadOptions options;
+  options.quarantine_corrupt_file = false;
+  options.seed_default_presets_if_missing = true;
+  options.now_ms = now_ms;
+  StoreLoadResult loaded = LoadContainerStoreFile(store_path, options);
+  if (!is_off_the_record &&
+      (loaded.status == StoreIoStatus::kRecoveredPartial ||
+       loaded.status == StoreIoStatus::kFallbackToDefault)) {
+    QuarantineContainerStoreFile(store_path);
+  }
+  if (reply_runner) {
+    reply_runner->PostTask(
+        FROM_HERE,
+        base::BindOnce(&ContainerService::DispatchAsyncLoadResult,
+                       std::move(alive), base::Unretained(service),
+                       std::move(loaded)));
+  } else if constexpr (!HasCurrentDefaultTaskRunner<
+                           base::SequencedTaskRunner>) {
+    // Synchronous single-thread stub path only; real Chromium always binds a
+    // reply_runner or falls back to LoadSynchronously() in StartAsyncLoad().
+    DispatchAsyncLoadResult(std::move(alive), service, std::move(loaded));
+  }
+}
+
+void ContainerService::StartAsyncLoad(int64_t now_ms) {
+  if (!EnsureIoTaskRunner()) {
+    LoadSynchronously(now_ms);
+    return;
+  }
+  scoped_refptr<base::SequencedTaskRunner> reply_runner =
+      CaptureCurrentUiTaskRunner();
+  if constexpr (HasCurrentDefaultTaskRunner<base::SequencedTaskRunner>) {
+    if (!reply_runner) {
+      // No UI SequencedTaskRunner is bound on the calling thread; load
+      // synchronously on this thread rather than bouncing raw `this` from a
+      // background worker without a reply sequence.
+      LoadSynchronously(now_ms);
+      return;
+    }
+  }
+  io_task_runner_->PostTask(
+      FROM_HERE,
+      base::BindOnce(&ContainerService::LoadContainerStoreOnBackgroundSequence,
+                     store_path_, now_ms, is_off_the_record_,
+                     std::move(reply_runner), alive_token_,
+                     base::Unretained(this)));
+}
+
+void ContainerService::LoadSynchronously(int64_t now_ms) {
+  LoadOptions options;
+  options.quarantine_corrupt_file = false;
+  options.seed_default_presets_if_missing = true;
+  options.now_ms = now_ms;
+  StoreLoadResult loaded = LoadContainerStoreFile(store_path_, options);
+  if (!is_off_the_record_ &&
+      (loaded.status == StoreIoStatus::kRecoveredPartial ||
+       loaded.status == StoreIoStatus::kFallbackToDefault) &&
+      EnsureIoTaskRunner()) {
+    io_task_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(&QuarantineStoreOnBackgroundSequence, store_path_));
+  }
+  OnAsyncLoadComplete(std::move(loaded));
+}
+
+void ContainerService::OnAsyncLoadComplete(StoreLoadResult loaded) {
+  is_loaded_ = true;
+  can_safely_overwrite_ =
+      !is_off_the_record_ && loaded.can_safely_overwrite();
+  model_ = std::move(loaded.model);
+
+  const bool had_pre_load_mutations = !pending_proxy_updates_.empty() ||
+                                      !pending_site_rule_updates_.empty();
+  for (const PendingProxyUpdate& update : pending_proxy_updates_) {
+    model_.SetContainerProxy(update.container_id, update.config, update.now_ms);
+  }
+  pending_proxy_updates_.clear();
+  for (const PendingSiteRuleUpdate& update : pending_site_rule_updates_) {
+    if (update.remove) {
+      model_.RemoveSiteRule(update.raw_host);
+    } else {
+      model_.SetSiteRule(update.raw_host, update.container_id,
+                         update.include_subdomains, update.now_ms);
+    }
+  }
+  pending_site_rule_updates_.clear();
+
+  RebuildPartitionHashIndex();
+
+  // Re-push saved non-inherit proxy overrides to any ContainerProxyBridge
+  // instances attached before asynchronous store loading finished. Snapshot
+  // keys first because PushLiveProxyConfigUpdate prunes disconnected bridges.
+  if (!IsContainerProxyDisallowedByPolicy()) {
+    PruneEmptyProxyClients();
+    std::vector<std::string> container_ids;
+    container_ids.reserve(proxy_bridges_.size());
+    for (const auto& [container_id, bridges] : proxy_bridges_) {
+      if (!bridges.empty()) {
+        container_ids.push_back(container_id);
+      }
+    }
+    for (const std::string& container_id : container_ids) {
+      const ContainerProxyConfig effective = GetContainerProxy(container_id);
+      if (effective.mode != ContainerProxyMode::kInherit &&
+          ValidateContainerProxyConfig(effective).ok()) {
+        PushLiveProxyConfigUpdate(container_id, effective);
+      }
+    }
+  }
+
+  if (had_pre_load_mutations) {
+    PersistAsync();
+  }
+
+  std::vector<base::OnceClosure> callbacks = std::move(ready_callbacks_);
+  ready_callbacks_.clear();
+  for (base::OnceClosure& cb : callbacks) {
+    if (cb) {
+      std::move(cb).Run();
+    }
+  }
 }
 
 content::StoragePartitionConfig ContainerService::ResolvePartitionConfigForSite(
@@ -389,6 +548,9 @@ bool ContainerService::SetContainerProxy(std::string_view container_id,
   const Container* updated = model_.FindContainer(container_id);
   if (!updated) {
     return false;
+  }
+  if (!is_loaded_) {
+    pending_proxy_updates_.push_back({updated->id, updated->proxy, now_ms});
   }
   PersistAsync();
   PushLiveProxyConfigUpdate(updated->id, updated->proxy, effective_prefs);
@@ -481,6 +643,12 @@ bool ContainerService::SetSiteRule(std::string_view raw_host,
       ContainerStatus::kOk) {
     return false;
   }
+  if (!is_loaded_) {
+    pending_site_rule_updates_.push_back({/*remove=*/false,
+                                          std::string(raw_host),
+                                          std::string(container_id),
+                                          include_subdomains, now_ms});
+  }
   PersistAsync();
   return true;
 }
@@ -491,6 +659,10 @@ bool ContainerService::RemoveSiteRule(std::string_view raw_host) {
   }
   if (model_.RemoveSiteRule(raw_host) != ContainerStatus::kOk) {
     return false;
+  }
+  if (!is_loaded_) {
+    pending_site_rule_updates_.push_back(
+        {/*remove=*/true, std::string(raw_host), std::string(), false, 0});
   }
   PersistAsync();
   return true;
@@ -532,18 +704,6 @@ bool ContainerService::EnsureIoTaskRunner() {
       {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
        base::TaskShutdownBehavior::BLOCK_SHUTDOWN});
   return static_cast<bool>(io_task_runner_);
-}
-
-void ContainerService::ScheduleQuarantineAsync() {
-  if (is_off_the_record_ || store_path_.empty()) {
-    return;
-  }
-  if (!EnsureIoTaskRunner()) {
-    return;
-  }
-  io_task_runner_->PostTask(
-      FROM_HERE,
-      base::BindOnce(&QuarantineStoreOnBackgroundSequence, store_path_));
 }
 
 void ContainerService::RebuildPartitionHashIndex() {
@@ -627,7 +787,8 @@ void ContainerService::PushLiveProxyConfigUpdate(
 }
 
 void ContainerService::PersistAsync() {
-  if (is_off_the_record_ || !can_safely_overwrite_ || store_path_.empty()) {
+  if (!is_loaded_ || is_off_the_record_ || !can_safely_overwrite_ ||
+      store_path_.empty()) {
     return;
   }
   if (!EnsureIoTaskRunner()) {

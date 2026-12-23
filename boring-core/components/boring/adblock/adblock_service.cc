@@ -355,6 +355,21 @@ void AppendStrings(const base::DictValue& dict,
   }
 }
 
+void MoveStrings(base::DictValue& dict,
+                 std::string_view key,
+                 std::vector<std::string>* out) {
+  base::ListValue* list = dict.FindList(key);
+  if (!list) {
+    return;
+  }
+  out->reserve(list->size());
+  for (base::Value& item : *list) {
+    if (item.is_string()) {
+      out->push_back(std::move(item.GetString()));
+    }
+  }
+}
+
 std::vector<const char*> CStrings(const std::vector<std::string>& strings) {
   std::vector<const char*> out;
   out.reserve(strings.size());
@@ -1278,12 +1293,46 @@ mojom::UrlCosmeticResourcesPtr AdblockService::GetCosmeticResources(
     return nullptr;
   }
 
+  auto result = mojom::UrlCosmeticResources::New();
+  const char* spec = url.spec().c_str();
+
+  // Multi-engine fast path (default users run main + cookies): cross FFI once,
+  // merge & subtract cross-engine exceptions in Rust, and parse 1 JSON dict
+  // straight into vectors with zero std::set allocations.
+  if (engines.size() <= kMaxAdblockMultiEngines &&
+      lib->adblock_url_cosmetic_resources_multi) {
+    std::array<const void*, kMaxAdblockMultiEngines> handles{};
+    for (size_t i = 0; i < engines.size(); ++i) {
+      handles[i] = engines[i]->handle();
+    }
+    EngineString json(lib->adblock_url_cosmetic_resources_multi(
+        handles.data(), engines.size(), spec));
+    if (json.value) {
+      std::optional<base::DictValue> dict =
+          base::JSONReader::ReadDict(json.value, base::JSON_PARSE_RFC);
+      if (dict) {
+        MoveStrings(*dict, "hide_selectors", &result->hide_selectors);
+        MoveStrings(*dict, "procedural_actions", &result->procedural_actions);
+        MoveStrings(*dict, "exceptions", &result->exceptions);
+        if (std::string* script = dict->FindString("injected_script");
+            script && !script->empty()) {
+          result->injected_script = std::move(*script);
+          if (!result->injected_script.ends_with('\n')) {
+            result->injected_script.push_back('\n');
+          }
+        }
+        result->generichide = dict->FindBool("generichide").value_or(false);
+      }
+    }
+    result->auto_reject_cookies = lists.cookie_notices;
+    return result;
+  }
+
+  // Fallback when more than kMaxAdblockMultiEngines engines are active.
   // Sets, because the same rule is often in more than one list.
   std::set<std::string> hide_selectors;
   std::set<std::string> procedural_actions;
   std::set<std::string> exceptions;
-  auto result = mojom::UrlCosmeticResources::New();
-  const char* spec = url.spec().c_str();
   for (size_t i = 0; i < engines.size(); ++i) {
     EngineString json(
         lib->adblock_url_cosmetic_resources(engines[i]->handle(), spec));
@@ -1342,6 +1391,37 @@ std::vector<std::string> AdblockService::GetHiddenClassIdSelectors(
   const std::vector<const char*> class_ptrs = CStrings(classes);
   const std::vector<const char*> id_ptrs = CStrings(ids);
   const std::vector<const char*> exception_ptrs = CStrings(exceptions);
+
+  // Multi-engine fast path: build classes/ids/exceptions once in Rust,
+  // deduplicate across all active engines, and parse 1 JSON list directly
+  // into `selectors` with zero std::set allocations.
+  if (engines.size() <= kMaxAdblockMultiEngines &&
+      lib->adblock_hidden_class_id_selectors_multi) {
+    std::array<const void*, kMaxAdblockMultiEngines> handles{};
+    for (size_t i = 0; i < engines.size(); ++i) {
+      handles[i] = engines[i]->handle();
+    }
+    EngineString json(lib->adblock_hidden_class_id_selectors_multi(
+        handles.data(), engines.size(), class_ptrs.data(), class_ptrs.size(),
+        id_ptrs.data(), id_ptrs.size(), exception_ptrs.data(),
+        exception_ptrs.size()));
+    if (!json.value) {
+      return selectors;
+    }
+    std::optional<base::ListValue> list =
+        base::JSONReader::ReadList(json.value, base::JSON_PARSE_RFC);
+    if (!list) {
+      return selectors;
+    }
+    selectors.reserve(list->size());
+    for (base::Value& item : *list) {
+      if (item.is_string()) {
+        selectors.push_back(std::move(item.GetString()));
+      }
+    }
+    return selectors;
+  }
+
   std::set<std::string> merged;
   for (size_t i = 0; i < engines.size(); ++i) {
     EngineString json(lib->adblock_hidden_class_id_selectors(

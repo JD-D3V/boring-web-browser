@@ -74,10 +74,13 @@ struct BoringLibrary {
                                      const char* request_type,
                                      char** redirect_out) = nullptr;
 
-  // Cosmetic filters. Both return JSON, or null on failure; free the
+  // Cosmetic filters. All return JSON, or null on failure; free the
   // result with string_free.
   char* (*adblock_url_cosmetic_resources)(const void* engine,
                                           const char* url) = nullptr;
+  char* (*adblock_url_cosmetic_resources_multi)(const void* const* engines,
+                                                size_t engine_count,
+                                                const char* url) = nullptr;
   char* (*adblock_hidden_class_id_selectors)(const void* engine,
                                              const char* const* classes,
                                              size_t class_count,
@@ -85,6 +88,15 @@ struct BoringLibrary {
                                              size_t id_count,
                                              const char* const* exceptions,
                                              size_t exception_count) = nullptr;
+  char* (*adblock_hidden_class_id_selectors_multi)(
+      const void* const* engines,
+      size_t engine_count,
+      const char* const* classes,
+      size_t class_count,
+      const char* const* ids,
+      size_t id_count,
+      const char* const* exceptions,
+      size_t exception_count) = nullptr;
   void (*adblock_string_free)(char* s) = nullptr;
 
   // Engine cache. serialize returns null on failure, else bytes to free

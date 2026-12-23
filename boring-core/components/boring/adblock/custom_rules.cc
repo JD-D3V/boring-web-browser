@@ -84,6 +84,9 @@ std::vector<CustomRuleProblem> CheckCustomRules(std::string_view text) {
 }
 
 bool AddCustomRule(content::BrowserContext* context, std::string_view rule) {
+  if (!context || context->IsOffTheRecord()) {
+    return false;
+  }
   const std::string_view trimmed =
       base::TrimWhitespaceASCII(rule, base::TRIM_ALL);
   if (trimmed.empty() || trimmed.find_first_of("\r\n") != std::string::npos) {
@@ -438,6 +441,9 @@ std::string AddUserList(content::BrowserContext* context,
 }
 
 void RemoveUserList(content::BrowserContext* context, std::string_view url) {
+  if (!context || context->IsOffTheRecord()) {
+    return;
+  }
   PrefService* prefs = user_prefs::UserPrefs::Get(context);
   if (!prefs) {
     return;
@@ -456,6 +462,9 @@ void RemoveUserList(content::BrowserContext* context, std::string_view url) {
 }
 
 void MaybeRefreshUserLists(content::BrowserContext* context) {
+  if (!context || context->IsOffTheRecord()) {
+    return;
+  }
   PrefService* prefs = user_prefs::UserPrefs::Get(context);
   if (!prefs) {
     return;

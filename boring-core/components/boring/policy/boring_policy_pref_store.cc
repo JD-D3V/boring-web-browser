@@ -2,6 +2,7 @@
 
 #include "components/boring/policy/boring_policy_pref_store.h"
 
+#include <algorithm>
 #include <atomic>
 #include <optional>
 #include <string>
@@ -9,6 +10,8 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/memory/raw_ptr.h"
+#include "base/no_destructor.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
@@ -95,6 +98,122 @@ std::vector<ResolvedPolicyValue> ReadPlatformBoringPolicies(PolicyScope scope) {
 
 }  // namespace
 
+#if BUILDFLAG(IS_WIN)
+// Process-wide Windows registry watcher hub shared across kLocalState and
+// kProfile BoringPolicyPrefStore instances so only one HKLM and one HKCU
+// RegNotifyChangeKeyValue watcher exist on Software\Policies instead of one
+// pair per PrefStore.
+class RegistryWatcherHub {
+ public:
+  static RegistryWatcherHub* GetInstance() {
+    static base::NoDestructor<RegistryWatcherHub> hub;
+    return hub.get();
+  }
+
+  RegistryWatcherHub() = default;
+  RegistryWatcherHub(const RegistryWatcherHub&) = delete;
+  RegistryWatcherHub& operator=(const RegistryWatcherHub&) = delete;
+
+  void Register(BoringPolicyPrefStore* store,
+                base::WeakPtr<BoringPolicyPrefStore> weak_store) {
+    if (!store || !weak_store) {
+      return;
+    }
+    subscribers_.push_back({store, std::move(weak_store)});
+    EnsureWatchingHive(/*is_machine=*/true);
+    EnsureWatchingHive(/*is_machine=*/false);
+  }
+
+  void Unregister(BoringPolicyPrefStore* store) {
+    std::erase_if(subscribers_, [store](const Subscriber& entry) {
+      return entry.raw == store || !entry.weak;
+    });
+    if (subscribers_.empty()) {
+      StopWatching();
+    }
+  }
+
+  void EnsureWatchingHive(bool is_machine) {
+    std::unique_ptr<base::win::RegKey>& slot =
+        is_machine ? hklm_watch_key_ : hkcu_watch_key_;
+    if (slot && slot->Valid()) {
+      return;
+    }
+    slot.reset();
+
+    if (!base::SequencedTaskRunner::HasCurrentDefault()) {
+      return;
+    }
+
+    const HKEY root = is_machine ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
+    auto key = std::make_unique<base::win::RegKey>();
+    LONG status = key->Open(root, kBoringPolicyRegistryPathWide,
+                            KEY_NOTIFY | KEY_QUERY_VALUE);
+    if (status != ERROR_SUCCESS) {
+      // Watch Software\Policies (subtree notification) when BoringBrowser does
+      // not exist yet so a later gpupdate /force creating BoringBrowser still
+      // triggers a live refresh without polling.
+      status = key->Open(root, kWindowsPoliciesParentPathWide, KEY_NOTIFY);
+    }
+    if (status != ERROR_SUCCESS) {
+      return;
+    }
+
+    if (key->StartWatching(
+            base::BindOnce(&RegistryWatcherHub::OnHiveChanged,
+                           weak_ptr_factory_.GetWeakPtr(), is_machine))) {
+      slot = std::move(key);
+    }
+  }
+
+  size_t subscriber_count() const { return subscribers_.size(); }
+
+  size_t active_handle_count() const {
+    return static_cast<size_t>(hklm_watch_key_ && hklm_watch_key_->Valid()) +
+           static_cast<size_t>(hkcu_watch_key_ && hkcu_watch_key_->Valid());
+  }
+
+ private:
+  struct Subscriber {
+    raw_ptr<BoringPolicyPrefStore> raw;
+    base::WeakPtr<BoringPolicyPrefStore> weak;
+  };
+
+  void StopWatching() {
+    weak_ptr_factory_.InvalidateWeakPtrs();
+    hklm_watch_key_.reset();
+    hkcu_watch_key_.reset();
+  }
+
+  void OnHiveChanged(bool is_machine) {
+    // Re-arm once for the entire process before refreshing subscribers so a
+    // registry write arriving during refresh is never lost.
+    std::unique_ptr<base::win::RegKey>& slot =
+        is_machine ? hklm_watch_key_ : hkcu_watch_key_;
+    slot.reset();
+    if (!subscribers_.empty()) {
+      EnsureWatchingHive(is_machine);
+    }
+
+    std::vector<scoped_refptr<BoringPolicyPrefStore>> snapshot;
+    snapshot.reserve(subscribers_.size());
+    for (const Subscriber& entry : subscribers_) {
+      if (entry.weak) {
+        snapshot.emplace_back(entry.weak.get());
+      }
+    }
+    for (const scoped_refptr<BoringPolicyPrefStore>& store : snapshot) {
+      store->OnRegistryKeyChanged(is_machine);
+    }
+  }
+
+  std::vector<Subscriber> subscribers_;
+  std::unique_ptr<base::win::RegKey> hklm_watch_key_;
+  std::unique_ptr<base::win::RegKey> hkcu_watch_key_;
+  base::WeakPtrFactory<RegistryWatcherHub> weak_ptr_factory_{this};
+};
+#endif  // BUILDFLAG(IS_WIN)
+
 BoringPolicyPrefStore::BoringPolicyPrefStore(
     scoped_refptr<PrefStore> underlying_managed_prefs,
     PolicyScope scope)
@@ -136,8 +255,10 @@ BoringPolicyPrefStore::BoringPolicyPrefStore(
 BoringPolicyPrefStore::~BoringPolicyPrefStore() {
 #if BUILDFLAG(IS_WIN)
   weak_ptr_factory_.InvalidateWeakPtrs();
-  hklm_watch_key_.reset();
-  hkcu_watch_key_.reset();
+  if (registered_with_watcher_hub_) {
+    registered_with_watcher_hub_ = false;
+    RegistryWatcherHub::GetInstance()->Unregister(this);
+  }
 #endif
 }
 
@@ -186,47 +307,27 @@ void BoringPolicyPrefStore::ApplyResolvedPolicies(
 
 #if BUILDFLAG(IS_WIN)
 void BoringPolicyPrefStore::StartRegistryWatchers() {
-  if (!base::SequencedTaskRunner::HasCurrentDefault()) {
+  if (!base::SequencedTaskRunner::HasCurrentDefault() ||
+      registered_with_watcher_hub_) {
     return;
   }
-  WatchRegistryHive(/*is_machine=*/true);
-  WatchRegistryHive(/*is_machine=*/false);
+  registered_with_watcher_hub_ = true;
+  RegistryWatcherHub::GetInstance()->Register(this,
+                                              weak_ptr_factory_.GetWeakPtr());
 }
 
 void BoringPolicyPrefStore::WatchRegistryHive(bool is_machine) {
-  std::unique_ptr<base::win::RegKey>& slot =
-      is_machine ? hklm_watch_key_ : hkcu_watch_key_;
-  slot.reset();
-
   if (!base::SequencedTaskRunner::HasCurrentDefault()) {
     return;
   }
-
-  const HKEY root = is_machine ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
-  auto key = std::make_unique<base::win::RegKey>();
-  LONG status = key->Open(root, kBoringPolicyRegistryPathWide,
-                          KEY_NOTIFY | KEY_QUERY_VALUE);
-  if (status != ERROR_SUCCESS) {
-    // Watch Software\Policies (subtree notification) when BoringBrowser does
-    // not exist yet so a later gpupdate /force creating BoringBrowser still
-    // triggers a live refresh without polling.
-    status = key->Open(root, kWindowsPoliciesParentPathWide, KEY_NOTIFY);
-  }
-  if (status != ERROR_SUCCESS) {
-    return;
-  }
-
-  if (key->StartWatching(
-          base::BindOnce(&BoringPolicyPrefStore::OnRegistryKeyChanged,
-                         weak_ptr_factory_.GetWeakPtr(), is_machine))) {
-    slot = std::move(key);
-  }
+  RegistryWatcherHub::GetInstance()->EnsureWatchingHive(is_machine);
 }
 
 void BoringPolicyPrefStore::OnRegistryKeyChanged(bool is_machine) {
   scoped_refptr<BoringPolicyPrefStore> keep_alive(this);
-  // Re-arm before reading so a policy write arriving during
-  // RefreshFromPlatform() signals the next watch event instead of being lost.
+  // Ensure the shared process-wide watcher hub is re-armed before reading so a
+  // policy write arriving during RefreshFromPlatform() signals the next watch
+  // event instead of being lost.
   WatchRegistryHive(is_machine);
   RefreshFromPlatform();
 }
@@ -328,6 +429,24 @@ void BoringPolicyPrefStore::ResetActiveLocalStatePolicyCacheForTesting() {
   g_local_state_updates_enabled_policy.store(-1, std::memory_order_release);
   g_local_state_web_app_install_apis_policy.store(-1,
                                                   std::memory_order_release);
+}
+
+// static
+size_t BoringPolicyPrefStore::ActiveRegistryWatcherHubSubscriberCountForTesting() {
+#if BUILDFLAG(IS_WIN)
+  return RegistryWatcherHub::GetInstance()->subscriber_count();
+#else
+  return 0;
+#endif
+}
+
+// static
+size_t BoringPolicyPrefStore::ActiveRegistryWatcherHandleCountForTesting() {
+#if BUILDFLAG(IS_WIN)
+  return RegistryWatcherHub::GetInstance()->active_handle_count();
+#else
+  return 0;
+#endif
 }
 
 }  // namespace boring::policy

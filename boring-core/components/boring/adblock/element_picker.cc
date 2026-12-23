@@ -14,6 +14,7 @@
 #include "components/boring/adblock/adblock_service.h"
 #include "components/boring/adblock/custom_rules.h"
 #include "components/boring/adblock/mojom/adblock.mojom.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -54,6 +55,10 @@ void OnPicked(base::WeakPtr<content::WebContents> contents,
   if (!contents || selector.empty()) {
     return;  // Cancelled, or the tab went away.
   }
+  content::BrowserContext* context = contents->GetBrowserContext();
+  if (!context || context->IsOffTheRecord()) {
+    return;
+  }
   if (!IsAcceptableSelector(selector)) {
     LOG(WARNING) << "boring: the element picker sent a selector we will not "
                     "use";
@@ -64,7 +69,7 @@ void OnPicked(base::WeakPtr<content::WebContents> contents,
     LOG(WARNING) << "boring: the picked rule does not parse: " << rule;
     return;
   }
-  AddCustomRule(contents->GetBrowserContext(), rule);
+  AddCustomRule(context, rule);
 }
 
 class ElementPickerTestHookImpl : public mojom::ElementPickerTestHook {
@@ -96,6 +101,10 @@ class ElementPickerTestHookImpl : public mojom::ElementPickerTestHook {
 
 void StartElementPicker(content::WebContents* contents) {
   if (!contents || AdblockService::IsDisabled()) {
+    return;
+  }
+  content::BrowserContext* context = contents->GetBrowserContext();
+  if (!context || context->IsOffTheRecord()) {
     return;
   }
   content::RenderFrameHost* frame = contents->GetPrimaryMainFrame();

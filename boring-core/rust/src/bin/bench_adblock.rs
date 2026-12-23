@@ -15,9 +15,11 @@ use std::time::Instant;
 
 use boring_adblock::{
     boring_adblock_bytes_free, boring_adblock_check_request, boring_adblock_check_request_multi,
-    boring_adblock_crate_version, boring_adblock_deserialize, boring_adblock_free,
-    boring_adblock_new, boring_adblock_serialize, boring_adblock_string_free,
-    boring_adblock_url_cosmetic_resources, boring_scamlist_contains, boring_scamlist_free,
+    boring_adblock_check_rules, boring_adblock_crate_version, boring_adblock_deserialize,
+    boring_adblock_free, boring_adblock_hidden_class_id_selectors,
+    boring_adblock_hidden_class_id_selectors_multi, boring_adblock_new, boring_adblock_serialize,
+    boring_adblock_string_free, boring_adblock_url_cosmetic_resources,
+    boring_adblock_url_cosmetic_resources_multi, boring_scamlist_contains, boring_scamlist_free,
     boring_scamlist_new, EngineHandle, ScamList,
 };
 
@@ -115,6 +117,7 @@ fn build_synthetic_filter_list() -> String {
     out.push_str("@@||cdn.news-site.test/assets/$image\n");
     out.push_str("##.ad-banner\n");
     out.push_str("##.sponsored-card\n");
+    out.push_str("###ad-top-rail\n");
     out.push_str("news-site.test##.promo-overlay\n");
     out.push_str("news-site.test##.newsletter-wall\n");
     out.push_str("shop-portal.test##.upsell-modal\n");
@@ -142,6 +145,10 @@ fn build_synthetic_cookie_list() -> String {
     out.push_str("||consent.cookie-cmp.test^$third-party\n");
     out.push_str("||cmp.privacy-notice.test/sdk.js$script\n");
     out.push_str("@@||cdn.news-site.test/assets/hero.webp$image\n");
+    out.push_str("##.cookie-consent-banner\n");
+    out.push_str("###cookie-notice-bar\n");
+    out.push_str("news-site.test##.cmp-popup\n");
+    out.push_str("news-site.test#@#.promo-overlay\n");
     for i in 0..300 {
         out.push_str(&format!("||cmp-{i:04}.consent-banner.test^$third-party\n"));
     }
@@ -377,6 +384,107 @@ fn run_benchmarks(cfg: &Config) -> Result<serde_json::Value, String> {
         }
     });
 
+    // 2b. boring_adblock_url_cosmetic_resources_multi_2 (main + cookies in 1 FFI call)
+    let cosmetic_multi_2_stats = measure(cfg.iters, 8, cfg.warmup, |i| {
+        let url = &cosmetic_urls[i % cosmetic_urls.len()];
+        let json_ptr = unsafe {
+            boring_adblock_url_cosmetic_resources_multi(
+                multi_handles.as_ptr(),
+                multi_handles.len(),
+                url.as_ptr(),
+            )
+        };
+        black_box(json_ptr);
+        if !json_ptr.is_null() {
+            unsafe { boring_adblock_string_free(json_ptr) };
+        }
+    });
+
+    // 2c. boring_adblock_hidden_class_id_selectors & _multi_2 (200 classes / 50 ids / 20 exceptions)
+    let hidden_classes_cs: Vec<CString> = (0..200)
+        .map(|i| match i {
+            0 => CString::new("ad-banner").unwrap(),
+            1 => CString::new("sponsored-card").unwrap(),
+            2 => CString::new("cookie-consent-banner").unwrap(),
+            _ => CString::new(format!("page-item-{i:03}")).unwrap(),
+        })
+        .collect();
+    let hidden_ids_cs: Vec<CString> = (0..50)
+        .map(|i| match i {
+            0 => CString::new("ad-top-rail").unwrap(),
+            1 => CString::new("cookie-notice-bar").unwrap(),
+            _ => CString::new(format!("node-id-{i:02}")).unwrap(),
+        })
+        .collect();
+    let hidden_exc_cs: Vec<CString> = (0..20)
+        .map(|i| match i {
+            0 => CString::new(".sponsored-card").unwrap(),
+            _ => CString::new(format!(".exc-rule-{i:02}")).unwrap(),
+        })
+        .collect();
+    let hidden_class_ptrs: Vec<*const c_char> =
+        hidden_classes_cs.iter().map(|s| s.as_ptr()).collect();
+    let hidden_id_ptrs: Vec<*const c_char> = hidden_ids_cs.iter().map(|s| s.as_ptr()).collect();
+    let hidden_exc_ptrs: Vec<*const c_char> = hidden_exc_cs.iter().map(|s| s.as_ptr()).collect();
+
+    let hidden_single_stats = measure(cfg.iters, 8, cfg.warmup, |_| {
+        let json_ptr = unsafe {
+            boring_adblock_hidden_class_id_selectors(
+                engine.0,
+                hidden_class_ptrs.as_ptr(),
+                hidden_class_ptrs.len(),
+                hidden_id_ptrs.as_ptr(),
+                hidden_id_ptrs.len(),
+                hidden_exc_ptrs.as_ptr(),
+                hidden_exc_ptrs.len(),
+            )
+        };
+        black_box(json_ptr);
+        if !json_ptr.is_null() {
+            unsafe { boring_adblock_string_free(json_ptr) };
+        }
+    });
+
+    let hidden_multi_2_stats = measure(cfg.iters, 8, cfg.warmup, |_| {
+        let json_ptr = unsafe {
+            boring_adblock_hidden_class_id_selectors_multi(
+                multi_handles.as_ptr(),
+                multi_handles.len(),
+                hidden_class_ptrs.as_ptr(),
+                hidden_class_ptrs.len(),
+                hidden_id_ptrs.as_ptr(),
+                hidden_id_ptrs.len(),
+                hidden_exc_ptrs.as_ptr(),
+                hidden_exc_ptrs.len(),
+            )
+        };
+        black_box(json_ptr);
+        if !json_ptr.is_null() {
+            unsafe { boring_adblock_string_free(json_ptr) };
+        }
+    });
+
+    // 2d. boring_adblock_check_rules (custom filter list syntax validation)
+    let custom_rules_sample = "! Custom user filters\n\
+        ||ads.example.test^$third-party\n\
+        ||tracker.example.test/pixel.gif$image\n\
+        @@||cdn.example.test/safe.js$script\n\
+        example.com##.promo-banner\n\
+        example.com#@#.sponsored-card\n\
+        example.com##div:has-text(Sponsored)\n\
+        ||bad.example.test^$nosuchoption\n\
+        example.com##+js(trusted-set-cookie, a, b)\n\
+        news.example.test##.newsletter-modal\n";
+    let check_rules_stats = measure(cfg.iters, 8, cfg.warmup, |_| {
+        let json_ptr = unsafe {
+            boring_adblock_check_rules(custom_rules_sample.as_ptr(), custom_rules_sample.len())
+        };
+        black_box(json_ptr);
+        if !json_ptr.is_null() {
+            unsafe { boring_adblock_string_free(json_ptr) };
+        }
+    });
+
     // 3. boring_adblock_deserialize
     let deserialize_warmup = cfg.warmup.min(16);
     let deserialize_stats = measure(cfg.deserialize_iters, 1, deserialize_warmup, |_| {
@@ -424,6 +532,10 @@ fn run_benchmarks(cfg: &Config) -> Result<serde_json::Value, String> {
             "boring_adblock_check_request": check_request_stats.to_json(),
             "boring_adblock_check_request_multi_2": check_request_multi_2_stats.to_json(),
             "boring_adblock_url_cosmetic_resources": cosmetic_stats.to_json(),
+            "boring_adblock_url_cosmetic_resources_multi_2": cosmetic_multi_2_stats.to_json(),
+            "boring_adblock_hidden_class_id_selectors": hidden_single_stats.to_json(),
+            "boring_adblock_hidden_class_id_selectors_multi_2": hidden_multi_2_stats.to_json(),
+            "boring_adblock_check_rules": check_rules_stats.to_json(),
             "boring_adblock_deserialize": deserialize_stats.to_json(),
             "boring_scamlist_contains": scam_stats.to_json(),
         }

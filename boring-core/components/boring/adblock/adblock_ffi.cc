@@ -234,8 +234,12 @@ struct Loaded {
              &api.adblock_check_request_multi) &&
         Bind(handle, "boring_adblock_url_cosmetic_resources",
              &api.adblock_url_cosmetic_resources) &&
+        Bind(handle, "boring_adblock_url_cosmetic_resources_multi",
+             &api.adblock_url_cosmetic_resources_multi) &&
         Bind(handle, "boring_adblock_hidden_class_id_selectors",
              &api.adblock_hidden_class_id_selectors) &&
+        Bind(handle, "boring_adblock_hidden_class_id_selectors_multi",
+             &api.adblock_hidden_class_id_selectors_multi) &&
         Bind(handle, "boring_adblock_string_free", &api.adblock_string_free) &&
         Bind(handle, "boring_adblock_serialize", &api.adblock_serialize) &&
         Bind(handle, "boring_adblock_bytes_free", &api.adblock_bytes_free) &&

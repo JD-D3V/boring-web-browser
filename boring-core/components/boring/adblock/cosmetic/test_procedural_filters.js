@@ -158,6 +158,9 @@ class Node {
   get children() {
     return this.childNodes.filter((n) => n.nodeType === 1);
   }
+  get childElementCount() {
+    return this.children.length;
+  }
   get textContent() {
     return this.childNodes.map((n) => n.textContent).join('');
   }
@@ -313,7 +316,15 @@ function makeWindow(doc, {pathname = '/', search = '', styles} = {}) {
         this.callback = callback;
       }
       observe() {
-        observers.push(this);
+        if (!observers.includes(this)) {
+          observers.push(this);
+        }
+      }
+      disconnect() {
+        const idx = observers.indexOf(this);
+        if (idx !== -1) {
+          observers.splice(idx, 1);
+        }
       }
     },
   };

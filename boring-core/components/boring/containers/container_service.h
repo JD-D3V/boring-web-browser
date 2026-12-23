@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/functional/callback_forward.h"
@@ -17,6 +18,7 @@
 #include "base/supports_user_data.h"
 #include "components/boring/containers/container_model.h"
 #include "components/boring/containers/container_proxy.h"
+#include "components/boring/containers/container_store.h"
 #include "content/public/browser/storage_partition_config.h"
 #include "net/proxy_resolution/proxy_config_with_annotation.h"
 #include "services/network/public/mojom/network_context.mojom-forward.h"
@@ -72,8 +74,14 @@ class ContainerService : public base::SupportsUserData::Data {
 
   const ContainerModel& model() const { return model_; }
   bool is_off_the_record() const { return is_off_the_record_; }
+  bool is_loaded() const { return is_loaded_; }
   bool can_safely_overwrite() const { return can_safely_overwrite_; }
   const std::string& store_path() const { return store_path_; }
+
+  // Registers a one-shot observer invoked once asynchronous loading of
+  // `boring_containers.json` finishes on `io_task_runner_`. Invokes |callback|
+  // immediately if the store has already finished loading.
+  void AddReadyCallback(base::OnceClosure callback);
 
   // Resolves the StoragePartitionConfig for |site| from the cached model with
   // zero disk I/O. Forces `in_memory = true` whenever this context or
@@ -158,13 +166,37 @@ class ContainerService : public base::SupportsUserData::Data {
 
  private:
   class ContainerProxyBridge;
+  struct PendingSiteRuleUpdate {
+    bool remove = false;
+    std::string raw_host;
+    std::string container_id;
+    bool include_subdomains = true;
+    int64_t now_ms = 0;
+  };
+  struct PendingProxyUpdate {
+    std::string container_id;
+    ContainerProxyConfig config;
+    int64_t now_ms = 0;
+  };
 
   explicit ContainerService(content::BrowserContext* browser_context);
 
+  static void DispatchAsyncLoadResult(std::shared_ptr<bool> alive,
+                                      ContainerService* service,
+                                      StoreLoadResult loaded);
+  static void LoadContainerStoreOnBackgroundSequence(
+      std::string store_path,
+      int64_t now_ms,
+      bool is_off_the_record,
+      scoped_refptr<base::SequencedTaskRunner> reply_runner,
+      std::shared_ptr<bool> alive,
+      ContainerService* service);
+  void StartAsyncLoad(int64_t now_ms);
+  void LoadSynchronously(int64_t now_ms);
+  void OnAsyncLoadComplete(StoreLoadResult loaded);
   const PrefService* ResolvePrefs(
       const PrefService* explicit_prefs = nullptr) const;
   bool EnsureIoTaskRunner();
-  void ScheduleQuarantineAsync();
   void RebuildPartitionHashIndex();
   void PruneEmptyProxyClients();
   void RemoveBridge(ContainerProxyBridge* bridge);
@@ -183,8 +215,13 @@ class ContainerService : public base::SupportsUserData::Data {
   ContainerModel model_;
   std::string store_path_;
   bool is_off_the_record_ = false;
+  bool is_loaded_ = false;
   bool can_safely_overwrite_ = false;
   scoped_refptr<base::SequencedTaskRunner> io_task_runner_;
+  std::shared_ptr<bool> alive_token_;
+  std::vector<PendingProxyUpdate> pending_proxy_updates_;
+  std::vector<PendingSiteRuleUpdate> pending_site_rule_updates_;
+  std::vector<base::OnceClosure> ready_callbacks_;
 
   // UPPER_HEX_12(SHA256(container_id)[0..6]) -> container_id.
   std::map<std::string, std::string> partition_hash_to_container_id_;

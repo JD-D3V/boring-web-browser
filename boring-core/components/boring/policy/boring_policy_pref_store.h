@@ -95,6 +95,11 @@ class BoringPolicyPrefStore : public PrefStore, public PrefStore::Observer {
   // Resets the lock-free Local State policy cache (for unit tests).
   static void ResetActiveLocalStatePolicyCacheForTesting();
 
+  // Diagnostics for the process-wide Windows registry watcher hub shared
+  // across kLocalState and kProfile BoringPolicyPrefStore instances.
+  static size_t ActiveRegistryWatcherHubSubscriberCountForTesting();
+  static size_t ActiveRegistryWatcherHandleCountForTesting();
+
  private:
   struct ForTestingTag {};
 
@@ -109,6 +114,7 @@ class BoringPolicyPrefStore : public PrefStore, public PrefStore::Observer {
       bool notify_observers);
 
 #if BUILDFLAG(IS_WIN)
+  friend class RegistryWatcherHub;
   void StartRegistryWatchers();
   void WatchRegistryHive(bool is_machine);
   void OnRegistryKeyChanged(bool is_machine);
@@ -122,8 +128,7 @@ class BoringPolicyPrefStore : public PrefStore, public PrefStore::Observer {
   base::ObserverList<PrefStore::Observer, true> observers_;
 
 #if BUILDFLAG(IS_WIN)
-  std::unique_ptr<base::win::RegKey> hklm_watch_key_;
-  std::unique_ptr<base::win::RegKey> hkcu_watch_key_;
+  bool registered_with_watcher_hub_ = false;
   base::WeakPtrFactory<BoringPolicyPrefStore> weak_ptr_factory_{this};
 #endif
 };

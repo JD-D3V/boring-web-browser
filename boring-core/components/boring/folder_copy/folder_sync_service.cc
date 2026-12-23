@@ -37,9 +37,11 @@
 #include "base/json/json_writer.h"
 #include "base/location.h"
 #include "base/memory/ptr_util.h"
+#include "base/memory/weak_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/uuid.h"
@@ -52,6 +54,8 @@
 #include "components/boring/folder_copy/folder_copy_settings.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/browser_task_traits.h"
+#include "content/public/browser/browser_thread.h"
 #include "crypto/hash.h"
 #include "third_party/boringssl/src/include/openssl/mem.h"
 #include "third_party/boringssl/src/include/openssl/rand.h"
@@ -1914,24 +1918,72 @@ FolderSyncService::ScopedSecretString::~ScopedSecretString() {
   CleanseString(&value);
 }
 
+namespace {
+
+constexpr char kSyncStartScheduledKey[] = "boring-folder-sync-start-scheduled";
+
+struct SyncStartScheduledSentinel : public base::SupportsUserData::Data {};
+
+bool IsFolderSyncEnabledInPrefs(const PrefService* prefs) {
+  return prefs &&
+         prefs->FindPreference(boring::prefs::kBoringFolderSyncEnabled) &&
+         prefs->GetBoolean(boring::prefs::kBoringFolderSyncEnabled);
+}
+
+}  // namespace
+
 // static
 void FolderSyncService::Start(Profile* profile) {
   if (!profile || profile->IsOffTheRecord() || !profile->GetPrefs() ||
-      profile->GetUserData(kSyncServiceUserDataKey)) {
+      profile->GetUserData(kSyncServiceUserDataKey) ||
+      profile->GetUserData(kSyncStartScheduledKey)) {
     return;
   }
+  // Never force BookmarkModelFactory, pref observers, or background local
+  // state disk I/O during startup when encrypted folder sync is disabled.
+  if (!IsFolderSyncEnabledInPrefs(profile->GetPrefs())) {
+    return;
+  }
+  profile->SetUserData(kSyncStartScheduledKey,
+                       std::make_unique<SyncStartScheduledSentinel>());
+  content::GetUIThreadTaskRunner({base::TaskPriority::BEST_EFFORT})
+      ->PostTask(FROM_HERE,
+                 base::BindOnce(
+                     [](base::WeakPtr<Profile> weak_profile) {
+                       if (!weak_profile || weak_profile->IsOffTheRecord() ||
+                           !weak_profile->GetPrefs()) {
+                         return;
+                       }
+                       weak_profile->RemoveUserData(kSyncStartScheduledKey);
+                       if (weak_profile->GetUserData(kSyncServiceUserDataKey) ||
+                           !IsFolderSyncEnabledInPrefs(
+                               weak_profile->GetPrefs())) {
+                         return;
+                       }
+                       FolderSyncService::Get(weak_profile.get());
+                     },
+                     profile->GetWeakPtr()));
+}
+
+// static
+FolderSyncService* FolderSyncService::Get(Profile* profile) {
+  if (!profile || profile->IsOffTheRecord() || !profile->GetPrefs()) {
+    return nullptr;
+  }
+  if (auto* existing = GetForBrowserContext(profile)) {
+    return existing;
+  }
+  // Lazily create on explicit caller demand (e.g. Protection Sync UI) even
+  // when eager startup was skipped or is still queued on BEST_EFFORT.
   bookmarks::BookmarkModel* model =
       BookmarkModelFactory::GetForBrowserContext(profile);
   auto service = base::WrapUnique(
       new FolderSyncService(profile, profile->GetPrefs(), model));
   FolderSyncService* raw = service.get();
   profile->SetUserData(kSyncServiceUserDataKey, std::move(service));
+  profile->RemoveUserData(kSyncStartScheduledKey);
   raw->Init();
-}
-
-// static
-FolderSyncService* FolderSyncService::Get(Profile* profile) {
-  return GetForBrowserContext(profile);
+  return raw;
 }
 
 // static

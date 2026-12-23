@@ -21,14 +21,22 @@ function startCosmeticFilters(sendClassIds, config, doc, win) {
   'use strict';
 
   const MIN_INTERVAL_MS = 100;
-  // Past this many added subtrees in one pass, one scan of the whole
-  // document is cheaper than scanning each.
-  const MAX_PENDING_ROOTS = 1000;
+  // Burst thresholds: once a mutation wave exceeds either limit, disconnect
+  // the observer so Blink returns to its zero-observer fast path until the
+  // next throttled run() drains the burst and re-attaches.
+  const BURST_RECORD_THRESHOLD = 16;
+  const BURST_PENDING_THRESHOLD = 64;
   // Names per native call, so one huge page cannot build one huge message.
   const MAX_NAMES_PER_CALL = 1000;
   // A page that invents endless class names (some do, per element) stops
   // being asked about after this many.
   const MAX_SEEN_NAMES = 20000;
+  const OBSERVER_OPTIONS = {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['class', 'id'],
+  };
 
   const generic = !!config.generic;
   const filters = [];
@@ -51,6 +59,8 @@ function startCosmeticFilters(sendClassIds, config, doc, win) {
   let pendingRoots = [];
   let pendingSelf = [];
   let scanAll = true;
+  let observing = false;
+  let permanentlyDisconnected = false;
   // For each marking attribute, the elements it was set on last pass.
   let marked = new Map();
   let timer = 0;
@@ -76,15 +86,26 @@ function startCosmeticFilters(sendClassIds, config, doc, win) {
 
   function noteSubtree(root) {
     note(root);
-    for (const element of root.querySelectorAll('[id],[class]')) {
-      note(element);
+    if (root.childElementCount > 0) {
+      for (const element of root.querySelectorAll('[id],[class]')) {
+        note(element);
+      }
+    }
+  }
+
+  function maybeDisconnectPermanently() {
+    if (seenClasses.size + seenIds.size > MAX_SEEN_NAMES &&
+        filters.length === 0) {
+      permanentlyDisconnected = true;
+      detachObserver();
     }
   }
 
   function scanGeneric() {
     if (seenClasses.size + seenIds.size > MAX_SEEN_NAMES) {
-      pendingRoots = [];
-      pendingSelf = [];
+      pendingRoots.length = 0;
+      pendingSelf.length = 0;
+      maybeDisconnectPermanently();
       return;
     }
     if (scanAll) {
@@ -101,13 +122,14 @@ function startCosmeticFilters(sendClassIds, config, doc, win) {
         note(element);
       }
     }
-    pendingRoots = [];
-    pendingSelf = [];
+    pendingRoots.length = 0;
+    pendingSelf.length = 0;
     while (newClasses.length || newIds.length) {
       const classes = newClasses.splice(0, MAX_NAMES_PER_CALL);
       const ids = newIds.splice(0, MAX_NAMES_PER_CALL - classes.length);
       sendClassIds(classes, ids);
     }
+    maybeDisconnectPermanently();
   }
 
   function applyAction(action, element) {
@@ -187,6 +209,30 @@ function startCosmeticFilters(sendClassIds, config, doc, win) {
     marked = nowMarked;
   }
 
+  function attachObserver() {
+    if (observing || permanentlyDisconnected) {
+      return;
+    }
+    observer.observe(doc, OBSERVER_OPTIONS);
+    observing = true;
+  }
+
+  function detachObserver() {
+    if (!observing) {
+      return;
+    }
+    observer.disconnect();
+    observing = false;
+  }
+
+  function enterBurstMode() {
+    scanAll = true;
+    pendingRoots.length = 0;
+    pendingSelf.length = 0;
+    detachObserver();
+    schedule();
+  }
+
   function run() {
     timer = 0;
     lastRun = Date.now();
@@ -197,6 +243,10 @@ function startCosmeticFilters(sendClassIds, config, doc, win) {
       applyProcedural();
     }
     scanAll = false;
+    maybeDisconnectPermanently();
+    if (!permanentlyDisconnected && !observing) {
+      attachObserver();
+    }
   }
 
   function schedule() {
@@ -208,29 +258,41 @@ function startCosmeticFilters(sendClassIds, config, doc, win) {
   }
 
   const observer = new win.MutationObserver((records) => {
+    if (permanentlyDisconnected) {
+      return;
+    }
+    if (scanAll) {
+      pendingRoots.length = 0;
+      pendingSelf.length = 0;
+      if (records.length >= BURST_RECORD_THRESHOLD) {
+        detachObserver();
+      }
+      schedule();
+      return;
+    }
+    if (records.length >= BURST_RECORD_THRESHOLD) {
+      enterBurstMode();
+      return;
+    }
     for (const record of records) {
       if (record.type === 'attributes') {
         pendingSelf.push(record.target);
-        continue;
-      }
-      for (const node of record.addedNodes) {
-        if (node.nodeType === 1) {
-          pendingRoots.push(node);
+      } else {
+        for (const node of record.addedNodes) {
+          if (node.nodeType === 1) {
+            pendingRoots.push(node);
+          }
         }
       }
+      if (pendingRoots.length + pendingSelf.length > BURST_PENDING_THRESHOLD) {
+        enterBurstMode();
+        return;
+      }
     }
-    if (pendingRoots.length + pendingSelf.length > MAX_PENDING_ROOTS) {
-      scanAll = true;
-      pendingRoots = [];
-      pendingSelf = [];
+    if (pendingRoots.length || pendingSelf.length || filters.length) {
+      schedule();
     }
-    schedule();
   });
-  observer.observe(doc, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: ['class', 'id'],
-  });
+  attachObserver();
   schedule();
 }

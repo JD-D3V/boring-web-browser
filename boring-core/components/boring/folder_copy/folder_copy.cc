@@ -19,9 +19,11 @@
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/ref_counted.h"
+#include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/bind_post_task.h"
+#include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "chrome/browser/bookmarks/bookmark_html_writer.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
@@ -35,6 +37,8 @@
 #include "components/user_data_importer/common/imported_bookmark_entry.h"
 #include "components/user_data_importer/common/importer_data_types.h"
 #include "components/user_data_importer/common/importer_type.h"
+#include "content/public/browser/browser_task_traits.h"
+#include "content/public/browser/browser_thread.h"
 #include "url/gurl.h"
 
 namespace boring::folder_copy {
@@ -42,7 +46,17 @@ namespace boring::folder_copy {
 namespace {
 
 constexpr char kUserDataKey[] = "boring-folder-copy";
+constexpr char kStartScheduledKey[] = "boring-folder-copy-start-scheduled";
 constexpr char kExportTempName[] = "folder-copy-export.tmp";
+
+struct StartScheduledSentinel : public base::SupportsUserData::Data {};
+
+bool IsFolderCopyConfigured(const PrefService* prefs) {
+  const bool has_switch =
+      base::CommandLine::ForCurrentProcess()->HasSwitch(kFolderCopyDirSwitch);
+  return has_switch ||
+         (prefs && !prefs->GetFilePath(prefs::kBoringFolderCopyDir).empty());
+}
 constexpr base::TimeDelta kDebounce = base::Seconds(3);
 constexpr base::TimeDelta kStartupDelay = base::Seconds(5);
 constexpr size_t kMaxBookmarksFileBytes = 64 * 1024 * 1024;
@@ -202,19 +216,50 @@ class BookmarkLoad : public importer::ImporterProgressObserver {
 // static
 void FolderCopy::Start(Profile* profile) {
   if (!profile || profile->IsOffTheRecord() || !profile->GetPrefs() ||
-      profile->GetUserData(kUserDataKey)) {
+      profile->GetUserData(kUserDataKey) ||
+      profile->GetUserData(kStartScheduledKey)) {
     return;
   }
-  auto copy = base::WrapUnique(new FolderCopy(profile));
-  FolderCopy* raw = copy.get();
-  profile->SetUserData(kUserDataKey, std::move(copy));
-  raw->Init();
+  // Never force BookmarkModelFactory, pref observers, or disk I/O during
+  // startup when folder copy is unconfigured.
+  if (!IsFolderCopyConfigured(profile->GetPrefs())) {
+    return;
+  }
+  profile->SetUserData(kStartScheduledKey,
+                       std::make_unique<StartScheduledSentinel>());
+  content::GetUIThreadTaskRunner({base::TaskPriority::BEST_EFFORT})
+      ->PostTask(FROM_HERE,
+                 base::BindOnce(
+                     [](base::WeakPtr<Profile> weak_profile) {
+                       if (!weak_profile || weak_profile->IsOffTheRecord() ||
+                           !weak_profile->GetPrefs()) {
+                         return;
+                       }
+                       weak_profile->RemoveUserData(kStartScheduledKey);
+                       if (weak_profile->GetUserData(kUserDataKey) ||
+                           !IsFolderCopyConfigured(weak_profile->GetPrefs())) {
+                         return;
+                       }
+                       FolderCopy::Get(weak_profile.get());
+                     },
+                     profile->GetWeakPtr()));
 }
 
 // static
 FolderCopy* FolderCopy::Get(Profile* profile) {
-  return profile ? static_cast<FolderCopy*>(profile->GetUserData(kUserDataKey))
-                 : nullptr;
+  if (!profile || profile->IsOffTheRecord() || !profile->GetPrefs()) {
+    return nullptr;
+  }
+  if (auto* existing =
+          static_cast<FolderCopy*>(profile->GetUserData(kUserDataKey))) {
+    return existing;
+  }
+  auto copy = base::WrapUnique(new FolderCopy(profile));
+  FolderCopy* raw = copy.get();
+  profile->SetUserData(kUserDataKey, std::move(copy));
+  profile->RemoveUserData(kStartScheduledKey);
+  raw->Init();
+  return raw;
 }
 
 FolderCopy::FolderCopy(Profile* profile)

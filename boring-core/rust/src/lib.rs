@@ -707,6 +707,201 @@ pub unsafe extern "C" fn boring_adblock_hidden_class_id_selectors(
     }
 }
 
+// Writes a JSON string array from `items` directly into `buf` without
+// allocating intermediate `serde_json::Value` trees.
+fn write_json_str_array<'a>(
+    buf: &mut Vec<u8>,
+    items: impl IntoIterator<Item = &'a str>,
+) -> serde_json::Result<()> {
+    buf.push(b'[');
+    let mut first = true;
+    for item in items {
+        if !first {
+            buf.push(b',');
+        }
+        first = false;
+        serde_json::to_writer(&mut *buf, item)?;
+    }
+    buf.push(b']');
+    Ok(())
+}
+
+/// Cosmetic filters for `url` merged across up to `BORING_ADBLOCK_MAX_MULTI_ENGINES`
+/// (8) engines in a single FFI crossing and single JSON encode: unions
+/// `hide_selectors`, `procedural_actions`, and `exceptions` using
+/// `FastHostBuildHasher`, subtracts cross-engine exceptions from
+/// `hide_selectors`, concatenates non-empty `injected_script` entries with
+/// newlines, and ORs `generichide`.
+///
+/// Null entries inside `engines` are safely skipped. Returns null on invalid
+/// arguments, empty/all-null handles, `engine_count > BORING_ADBLOCK_MAX_MULTI_ENGINES`,
+/// or panic. Free the result with `boring_adblock_string_free`.
+///
+/// # Safety
+/// `engines` must be null or point to `engine_count` pointers that are each
+/// null or a valid unfreed engine from `boring_adblock_new*`. `url` must be
+/// null or a valid NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn boring_adblock_url_cosmetic_resources_multi(
+    engines: *const *const EngineHandle,
+    engine_count: usize,
+    url: *const c_char,
+) -> *mut c_char {
+    if engines.is_null() || engine_count == 0 || engine_count > BORING_ADBLOCK_MAX_MULTI_ENGINES {
+        return std::ptr::null_mut();
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let raw_ptrs = unsafe { std::slice::from_raw_parts(engines, engine_count) };
+        let mut active: [Option<&EngineHandle>; BORING_ADBLOCK_MAX_MULTI_ENGINES] =
+            [None; BORING_ADBLOCK_MAX_MULTI_ENGINES];
+        let mut active_count = 0usize;
+        for &ptr in raw_ptrs {
+            if let Some(engine) = engine_ref(ptr) {
+                active[active_count] = Some(engine);
+                active_count += 1;
+            }
+        }
+        if active_count == 0 {
+            return None;
+        }
+        let url = cstr(url)?;
+        if active_count == 1 {
+            let guard = active[0]?.0.read().ok()?;
+            return serde_json::to_string(&guard.url_cosmetic_resources(url)).ok();
+        }
+
+        let mut hide_selectors: HashSet<String, FastHostBuildHasher> =
+            HashSet::with_hasher(FastHostBuildHasher);
+        let mut procedural_actions: HashSet<String, FastHostBuildHasher> =
+            HashSet::with_hasher(FastHostBuildHasher);
+        let mut exceptions: HashSet<String, FastHostBuildHasher> =
+            HashSet::with_hasher(FastHostBuildHasher);
+        let mut injected_script = String::new();
+        let mut generichide = false;
+        let mut any_ok = false;
+
+        for engine in active[..active_count].iter().flatten() {
+            let Ok(guard) = engine.0.read() else {
+                continue;
+            };
+            any_ok = true;
+            let res = guard.url_cosmetic_resources(url);
+            hide_selectors.extend(res.hide_selectors);
+            procedural_actions.extend(res.procedural_actions);
+            exceptions.extend(res.exceptions);
+            if !res.injected_script.is_empty() {
+                if !injected_script.is_empty() {
+                    injected_script.push('\n');
+                }
+                injected_script.push_str(&res.injected_script);
+            }
+            generichide |= res.generichide;
+        }
+        if !any_ok {
+            return None;
+        }
+        for exception in &exceptions {
+            hide_selectors.remove(exception);
+        }
+
+        let mut buf = Vec::with_capacity(256 + injected_script.len());
+        buf.extend_from_slice(b"{\"hide_selectors\":");
+        write_json_str_array(&mut buf, hide_selectors.iter().map(String::as_str)).ok()?;
+        buf.extend_from_slice(b",\"procedural_actions\":");
+        write_json_str_array(&mut buf, procedural_actions.iter().map(String::as_str)).ok()?;
+        buf.extend_from_slice(b",\"exceptions\":");
+        write_json_str_array(&mut buf, exceptions.iter().map(String::as_str)).ok()?;
+        buf.extend_from_slice(b",\"injected_script\":");
+        serde_json::to_writer(&mut buf, injected_script.as_str()).ok()?;
+        buf.extend_from_slice(b",\"generichide\":");
+        buf.extend_from_slice(if generichide { b"true}" } else { b"false}" });
+        String::from_utf8(buf).ok()
+    }));
+    match result {
+        Ok(Some(json)) => to_c_string(json),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+/// Generic hide selectors for `classes` and `ids` merged across up to
+/// `BORING_ADBLOCK_MAX_MULTI_ENGINES` (8) engines in a single FFI crossing.
+/// Converts `classes`, `ids`, and `exceptions` once, deduplicates selectors
+/// across all engines using `FastHostBuildHasher`, and returns a single JSON
+/// array of strings.
+///
+/// Null entries inside `engines` are safely skipped. Returns null on invalid
+/// arguments, empty/all-null handles, `engine_count > BORING_ADBLOCK_MAX_MULTI_ENGINES`,
+/// or panic. Free the result with `boring_adblock_string_free`.
+///
+/// # Safety
+/// `engines` must be null or point to `engine_count` pointers that are each
+/// null or a valid unfreed engine from `boring_adblock_new*`. Each string
+/// array must be null or point to its count of pointers, each null or a valid
+/// NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn boring_adblock_hidden_class_id_selectors_multi(
+    engines: *const *const EngineHandle,
+    engine_count: usize,
+    classes: *const *const c_char,
+    class_count: usize,
+    ids: *const *const c_char,
+    id_count: usize,
+    exceptions: *const *const c_char,
+    exception_count: usize,
+) -> *mut c_char {
+    if engines.is_null() || engine_count == 0 || engine_count > BORING_ADBLOCK_MAX_MULTI_ENGINES {
+        return std::ptr::null_mut();
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let raw_ptrs = unsafe { std::slice::from_raw_parts(engines, engine_count) };
+        let mut active: [Option<&EngineHandle>; BORING_ADBLOCK_MAX_MULTI_ENGINES] =
+            [None; BORING_ADBLOCK_MAX_MULTI_ENGINES];
+        let mut active_count = 0usize;
+        for &ptr in raw_ptrs {
+            if let Some(engine) = engine_ref(ptr) {
+                active[active_count] = Some(engine);
+                active_count += 1;
+            }
+        }
+        if active_count == 0 {
+            return None;
+        }
+        let classes = unsafe { str_array(classes, class_count) };
+        let ids = unsafe { str_array(ids, id_count) };
+        let exceptions: HashSet<String> = unsafe { str_array(exceptions, exception_count) }
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if active_count == 1 {
+            let guard = active[0]?.0.read().ok()?;
+            let selectors = guard.hidden_class_id_selectors(classes, ids, &exceptions);
+            return serde_json::to_string(&selectors).ok();
+        }
+
+        let mut merged: HashSet<String, FastHostBuildHasher> =
+            HashSet::with_hasher(FastHostBuildHasher);
+        let mut any_ok = false;
+        for engine in active[..active_count].iter().flatten() {
+            let Ok(guard) = engine.0.read() else {
+                continue;
+            };
+            any_ok = true;
+            let selectors = guard.hidden_class_id_selectors(&classes, &ids, &exceptions);
+            merged.extend(selectors);
+        }
+        if !any_ok {
+            return None;
+        }
+        let mut buf = Vec::with_capacity(64 + merged.len() * 24);
+        write_json_str_array(&mut buf, merged.iter().map(String::as_str)).ok()?;
+        String::from_utf8(buf).ok()
+    }));
+    match result {
+        Ok(Some(json)) => to_c_string(json),
+        _ => std::ptr::null_mut(),
+    }
+}
+
 /// Frees a string returned by this library.
 ///
 /// # Safety
@@ -1606,6 +1801,279 @@ fake-shop.co.uk
             },
             0
         );
+    }
+
+    #[test]
+    fn url_cosmetic_resources_multi_merges_and_subtracts_cross_engine_exceptions() {
+        let e_main = engine(&[(
+            "example.com##.ad-banner\n\
+             example.com##.shared-promo\n\
+             example.com##.excepted-in-custom\n\
+             example.com##div:has-text(Sponsored)\n\
+             example.com##+js(script-a, 1)\n",
+            false,
+        )]);
+        let e_cookies = engine(&[(
+            "example.com##.cookie-wall\n\
+             example.com##.shared-promo\n\
+             example.com##div:has-text(Cookies)\n\
+             example.com##+js(script-b, 2)\n",
+            false,
+        )]);
+        let e_custom = engine(&[(
+            "example.com#@#.excepted-in-custom\n\
+             @@||generichide.example^$generichide\n",
+            false,
+        )]);
+        let resources = format!(
+            "[{}, {}]",
+            resource(
+                "script-a.js",
+                serde_json::json!("template"),
+                "window.__a = '{{1}}';",
+                0,
+            ),
+            resource(
+                "script-b.js",
+                serde_json::json!("template"),
+                "window.__b = '{{1}}';",
+                0,
+            ),
+        );
+        give_resources(&e_main, &resources);
+        give_resources(&e_cookies, &resources);
+
+        let handles: [*const EngineHandle; 3] = [e_main.0, e_cookies.0, e_custom.0];
+        let url = CString::new("https://example.com/article").unwrap();
+        let json = take_string(unsafe {
+            boring_adblock_url_cosmetic_resources_multi(
+                handles.as_ptr(),
+                handles.len(),
+                url.as_ptr(),
+            )
+        });
+        let res: serde_json::Value = serde_json::from_str(&json).unwrap();
+
+        let mut hide: Vec<String> = res["hide_selectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        hide.sort();
+        assert_eq!(
+            hide,
+            vec![
+                ".ad-banner".to_string(),
+                ".cookie-wall".to_string(),
+                ".shared-promo".to_string()
+            ]
+        );
+        let exceptions: Vec<String> = res["exceptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        assert!(exceptions.contains(&".excepted-in-custom".to_string()));
+        assert_eq!(res["procedural_actions"].as_array().unwrap().len(), 2);
+        let script = res["injected_script"].as_str().unwrap();
+        assert!(script.contains("window.__a = '1';"), "{script}");
+        assert!(script.contains("window.__b = '2';"), "{script}");
+        assert_eq!(res["generichide"], false);
+
+        // $generichide in any engine propagates as true.
+        let gh_url = CString::new("https://generichide.example/page").unwrap();
+        let gh_json = take_string(unsafe {
+            boring_adblock_url_cosmetic_resources_multi(
+                handles.as_ptr(),
+                handles.len(),
+                gh_url.as_ptr(),
+            )
+        });
+        let gh_res: serde_json::Value = serde_json::from_str(&gh_json).unwrap();
+        assert_eq!(gh_res["generichide"], true);
+
+        // Null entries inside engines array are skipped cleanly.
+        let sparse: [*const EngineHandle; 3] = [std::ptr::null(), e_cookies.0, std::ptr::null()];
+        let sparse_json = take_string(unsafe {
+            boring_adblock_url_cosmetic_resources_multi(sparse.as_ptr(), sparse.len(), url.as_ptr())
+        });
+        let sparse_res: serde_json::Value = serde_json::from_str(&sparse_json).unwrap();
+        assert!(sparse_res["hide_selectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == ".cookie-wall"));
+
+        // Invalid args return null safely.
+        unsafe {
+            assert!(
+                boring_adblock_url_cosmetic_resources_multi(std::ptr::null(), 1, url.as_ptr())
+                    .is_null()
+            );
+            assert!(
+                boring_adblock_url_cosmetic_resources_multi(handles.as_ptr(), 0, url.as_ptr())
+                    .is_null()
+            );
+            let too_many = [e_main.0 as *const EngineHandle; BORING_ADBLOCK_MAX_MULTI_ENGINES + 1];
+            assert!(boring_adblock_url_cosmetic_resources_multi(
+                too_many.as_ptr(),
+                too_many.len(),
+                url.as_ptr()
+            )
+            .is_null());
+            let all_null = [std::ptr::null::<EngineHandle>(); 2];
+            assert!(boring_adblock_url_cosmetic_resources_multi(
+                all_null.as_ptr(),
+                all_null.len(),
+                url.as_ptr()
+            )
+            .is_null());
+            assert!(boring_adblock_url_cosmetic_resources_multi(
+                handles.as_ptr(),
+                handles.len(),
+                std::ptr::null()
+            )
+            .is_null());
+        }
+    }
+
+    #[test]
+    fn hidden_class_id_selectors_multi_merges_dedups_and_respects_exceptions() {
+        let e_main = engine(&[(
+            "##.ad-banner\n\
+             ##.shared-slot\n\
+             ##.excepted-card\n\
+             ###ad-header\n",
+            false,
+        )]);
+        let e_cookies = engine(&[(
+            "##.cookie-modal\n\
+             ##.shared-slot\n\
+             ###consent-bar\n",
+            false,
+        )]);
+
+        let classes_cs: Vec<CString> = [
+            "ad-banner",
+            "shared-slot",
+            "excepted-card",
+            "cookie-modal",
+            "unrelated",
+        ]
+        .into_iter()
+        .map(|s| CString::new(s).unwrap())
+        .collect();
+        let ids_cs: Vec<CString> = ["ad-header", "consent-bar", "main-app"]
+            .into_iter()
+            .map(|s| CString::new(s).unwrap())
+            .collect();
+        let exc_cs: Vec<CString> = [".excepted-card"]
+            .into_iter()
+            .map(|s| CString::new(s).unwrap())
+            .collect();
+
+        let class_ptrs: Vec<*const c_char> = classes_cs.iter().map(|s| s.as_ptr()).collect();
+        let id_ptrs: Vec<*const c_char> = ids_cs.iter().map(|s| s.as_ptr()).collect();
+        let exc_ptrs: Vec<*const c_char> = exc_cs.iter().map(|s| s.as_ptr()).collect();
+        let handles: [*const EngineHandle; 2] = [e_main.0, e_cookies.0];
+
+        let json = take_string(unsafe {
+            boring_adblock_hidden_class_id_selectors_multi(
+                handles.as_ptr(),
+                handles.len(),
+                class_ptrs.as_ptr(),
+                class_ptrs.len(),
+                id_ptrs.as_ptr(),
+                id_ptrs.len(),
+                exc_ptrs.as_ptr(),
+                exc_ptrs.len(),
+            )
+        });
+        let mut got: Vec<String> = serde_json::from_str(&json).unwrap();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                "#ad-header".to_string(),
+                "#consent-bar".to_string(),
+                ".ad-banner".to_string(),
+                ".cookie-modal".to_string(),
+                ".shared-slot".to_string(),
+            ]
+        );
+
+        // Compare exact parity against single-engine loop.
+        let mut expected = HashSet::new();
+        for &h in &handles {
+            let single_json = take_string(unsafe {
+                boring_adblock_hidden_class_id_selectors(
+                    h,
+                    class_ptrs.as_ptr(),
+                    class_ptrs.len(),
+                    id_ptrs.as_ptr(),
+                    id_ptrs.len(),
+                    exc_ptrs.as_ptr(),
+                    exc_ptrs.len(),
+                )
+            });
+            let single: Vec<String> = serde_json::from_str(&single_json).unwrap();
+            expected.extend(single);
+        }
+        let mut expected_sorted: Vec<String> = expected.into_iter().collect();
+        expected_sorted.sort();
+        assert_eq!(got, expected_sorted);
+
+        // Null/zero/oversize bounds safety.
+        unsafe {
+            assert!(boring_adblock_hidden_class_id_selectors_multi(
+                std::ptr::null(),
+                2,
+                class_ptrs.as_ptr(),
+                class_ptrs.len(),
+                id_ptrs.as_ptr(),
+                id_ptrs.len(),
+                exc_ptrs.as_ptr(),
+                exc_ptrs.len(),
+            )
+            .is_null());
+            assert!(boring_adblock_hidden_class_id_selectors_multi(
+                handles.as_ptr(),
+                0,
+                class_ptrs.as_ptr(),
+                class_ptrs.len(),
+                id_ptrs.as_ptr(),
+                id_ptrs.len(),
+                exc_ptrs.as_ptr(),
+                exc_ptrs.len(),
+            )
+            .is_null());
+            let too_many = [e_main.0 as *const EngineHandle; BORING_ADBLOCK_MAX_MULTI_ENGINES + 1];
+            assert!(boring_adblock_hidden_class_id_selectors_multi(
+                too_many.as_ptr(),
+                too_many.len(),
+                class_ptrs.as_ptr(),
+                class_ptrs.len(),
+                id_ptrs.as_ptr(),
+                id_ptrs.len(),
+                exc_ptrs.as_ptr(),
+                exc_ptrs.len(),
+            )
+            .is_null());
+            let all_null = [std::ptr::null::<EngineHandle>(); 2];
+            assert!(boring_adblock_hidden_class_id_selectors_multi(
+                all_null.as_ptr(),
+                all_null.len(),
+                class_ptrs.as_ptr(),
+                class_ptrs.len(),
+                id_ptrs.as_ptr(),
+                id_ptrs.len(),
+                exc_ptrs.as_ptr(),
+                exc_ptrs.len(),
+            )
+            .is_null());
+        }
     }
 
     #[test]

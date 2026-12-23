@@ -1174,9 +1174,11 @@ class Wave19BFix2ContainerProxyBridgeGpoAndAsyncQuarantineTest(unittest.TestCase
                       assert(!std::filesystem::exists(backup_file));
                       assert(base::SequencedTaskRunner::pending_tasks.size() == 1u);
 
-                      // Even if a write is queued right after ctor, quarantine runs FIRST on the same sequence!
+                      // Pre-load write is buffered until async load + quarantine finishes on
+                      // io_task_runner_, so quarantine ALWAYS runs FIRST and no unmerged write
+                      // can race or overwrite disk before load completes!
                       assert(corrupt_svc->SetSiteRule("example.com", "work", true));
-                      assert(base::SequencedTaskRunner::pending_tasks.size() == 2u);
+                      assert(base::SequencedTaskRunner::pending_tasks.size() == 1u);
                       assert(!std::filesystem::exists(backup_file));
 
                       assert(base::SequencedTaskRunner::FlushAll() == 2u);
