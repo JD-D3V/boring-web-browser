@@ -29,6 +29,8 @@ source_set("hibp_client") {
   public_deps = [ ":password_hygiene" ]
 
   deps = [
+    "//base",
+    "//net",
     "//services/network/public/cpp",
     "//services/network/public/mojom",
     "//url",

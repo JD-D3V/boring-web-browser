@@ -54,32 +54,51 @@ diff --git a/chrome/browser/prefs/chrome_pref_service_factory.cc b/chrome/browse
  #include "components/component_updater/pref_names.h"
  #include "components/policy/core/browser/configuration_policy_pref_store.h"
  #include "components/pref_registry/pref_registry_syncable.h"
-@@ -335,7 +336,15 @@ void PrepareFactory(sync_preferences::PrefServiceSyncableFactory* factory,
+@@ -334,8 +335,19 @@ void PrepareFactory(sync_preferences::PrefServiceSyncableFactory* factory,
+                     scoped_refptr<PersistentPrefStore> user_pref_store,
                      scoped_refptr<PrefStore> extension_prefs,
                      bool async,
-                     policy::BrowserPolicyConnector* policy_connector) {
+-                    policy::BrowserPolicyConnector* policy_connector) {
 -  factory->SetManagedPolicies(policy_service, policy_connector);
++                    policy::BrowserPolicyConnector* policy_connector,
++                    boring::policy::PolicyScope boring_policy_scope =
++                        boring::policy::PolicyScope::kProfile) {
 +  // boring: overlay HKLM > HKCU Software\Policies\BoringBrowser GPO values atop
-+  // Chromium's ConfigurationPolicyPrefStore so pref->IsManaged() enforces both.
++  // Chromium's ConfigurationPolicyPrefStore so pref->IsManaged() enforces both,
++  // strictly filtered to Local State vs Profile scope.
 +  scoped_refptr<PrefStore> chromium_managed_prefs =
 +      base::MakeRefCounted<policy::ConfigurationPolicyPrefStore>(
 +          policy_connector, policy_service, policy_connector->GetHandlerList(),
 +          policy::POLICY_LEVEL_MANDATORY);
 +  factory->set_managed_prefs(
 +      base::MakeRefCounted<boring::policy::BoringPolicyPrefStore>(
-+          std::move(chromium_managed_prefs)));
++          std::move(chromium_managed_prefs), boring_policy_scope));
    factory->SetRecommendedPolicies(policy_service, policy_connector);
    factory->set_async(async);
    factory->set_extension_prefs(std::move(extension_prefs));
+@@ -409,6 +421,7 @@ std::unique_ptr<PrefService> CreateLocalState(
+   sync_preferences::PrefServiceSyncableFactory factory;
+   PrepareFactory(&factory, pref_filename, policy_service, pref_store,
+                  /*extension_prefs=*/nullptr,
+-                 /*async=*/false, policy_connector);
++                 /*async=*/false, policy_connector,
++                 boring::policy::PolicyScope::kLocalState);
+   return factory.Create(std::move(pref_registry));
+ }
 diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
 --- a/chrome/browser/prefs/BUILD.gn
 +++ b/chrome/browser/prefs/BUILD.gn
-@@ -136,6 +136,8 @@ source_set("impl") {
+@@ -136,6 +136,13 @@ source_set("impl") {
      "//chrome/browser/webauthn",
      "//components/blocked_content",
      "//components/bookmarks/common",
++    "//components/boring/accounts",
++    "//components/boring/ai",
++    "//components/boring/core",
 +    "//components/boring/drm_handoff",
++    "//components/boring/newtab",
 +    "//components/boring/policy",
++    "//components/boring/webstore",
      "//components/breadcrumbs/core:status",
      "//components/browser_sync:switches",
      "//components/browsing_data/core",

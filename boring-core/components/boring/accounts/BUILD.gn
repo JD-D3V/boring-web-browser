@@ -22,6 +22,7 @@ static_library("accounts") {
     "//components/user_prefs",
     "//content/public/browser",
     "//net",
+    "//ui/base",
     "//url",
   ]
 }

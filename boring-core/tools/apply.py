@@ -14,8 +14,10 @@ rather than one per engine version.
 """
 
 import argparse
+import contextlib
 import filecmp
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -41,6 +43,11 @@ DEFAULT_SRC = str(build_config.src_dir(use_env=False))
 # is not what a 153 tree wants back, and restoring the wrong one looks
 # like a working restore until something fails to compile hours later.
 PRISTINE = os.path.join(CORE, ".pristine")
+# Tracks tree-relative paths of brand-new files created by overlay_chromium_src
+# (files that did not exist in upstream Chromium) so --restore and subsequent
+# apply.py runs cleanly remove orphaned or renamed overlay files without ever
+# touching upstream files.
+OVERLAY_CREATED_MANIFEST = ".overlay-created.json"
 
 REBRAND_FILES = (
     *STRING_FILES,
@@ -480,26 +487,137 @@ def apply_patches(src, patch_set=None, pristine=PRISTINE):
             print(f"preserved mtimes on {restored} unchanged patched file(s)")
 
 
+def _overlay_manifest_path(pristine=PRISTINE):
+    """Path to the JSON manifest of overlay-created files inside pristine."""
+    return os.path.join(pristine, OVERLAY_CREATED_MANIFEST)
+
+
+def load_overlay_created(pristine=PRISTINE):
+    """Return normalized POSIX relative paths recorded in .overlay-created.json."""
+    path = _overlay_manifest_path(pristine)
+    if not os.path.isfile(path):
+        return set()
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    raw_items = data.get("created", []) if isinstance(data, dict) else data
+    if not isinstance(raw_items, list):
+        return set()
+    created = set()
+    for item in raw_items:
+        if not isinstance(item, str):
+            continue
+        rel_posix = os.path.normpath(item.replace("\\", "/")).replace("\\", "/")
+        if rel_posix != "." and _is_safe_relpath(rel_posix):
+            created.add(rel_posix)
+    return created
+
+
+def save_overlay_created(created, pristine=PRISTINE):
+    """Atomically write sorted POSIX relative paths to <pristine>/.overlay-created.json."""
+    os.makedirs(pristine, exist_ok=True)
+    path = _overlay_manifest_path(pristine)
+    normalized = sorted(
+        {
+            os.path.normpath(item.replace("\\", "/")).replace("\\", "/")
+            for item in created
+            if isinstance(item, str)
+            and _is_safe_relpath(item)
+            and os.path.normpath(item.replace("\\", "/")) != "."
+        }
+    )
+    payload = {"version": 1, "created": normalized}
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".overlay-created-", suffix=".tmp", dir=pristine
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(payload, f, indent=2)
+            f.write("\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def _prune_empty_parents(src, path):
+    """Remove now-empty parent directories strictly inside src."""
+    src_abs = os.path.abspath(src)
+    cur = os.path.dirname(os.path.abspath(path))
+    while cur and cur != src_abs:
+        try:
+            if os.path.commonpath([src_abs, cur]) != src_abs:
+                break
+        except ValueError:
+            break
+        try:
+            os.rmdir(cur)
+        except OSError:
+            break
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+
+
 def overlay_chromium_src(src, pristine=PRISTINE):
-    """Replace Chromium files with our chromium_src copies, keeping pristine backups."""
+    """Replace Chromium files with our chromium_src copies, keeping pristine backups.
+
+    Newly created overlay files (not present in upstream Chromium) are recorded
+    in <pristine>/.overlay-created.json so subsequent apply.py runs and
+    --restore cleanly remove orphaned or renamed overlay files.
+    """
     overlay = os.path.join(CORE, "chromium_src")
-    if not os.path.isdir(overlay):
-        return
-    for root, _dirs, files in os.walk(overlay):
-        for f in files:
-            s = os.path.join(root, f)
-            rel = os.path.relpath(s, overlay)
-            d = os.path.join(src, rel)
-            same = os.path.exists(d) and filecmp.cmp(s, d, shallow=False)
-            # Never snapshot a file that already matches our overlay: on a
-            # second run with a fresh pristine store that would record our own
-            # copy as Chromium's original.
-            if os.path.exists(d) and not same:
-                snapshot(src, rel, pristine)
-            os.makedirs(os.path.dirname(d), exist_ok=True)
-            if not same:
-                shutil.copy(s, d)  # fresh mtime, see sync_tree
-                print("overlay", rel)
+    tracked = load_overlay_created(pristine)
+    manifest_existed = os.path.isfile(_overlay_manifest_path(pristine))
+    current_overlay = set()
+
+    if os.path.isdir(overlay):
+        for root, _dirs, files in os.walk(overlay):
+            for f in files:
+                s = os.path.join(root, f)
+                rel = os.path.relpath(s, overlay)
+                rel_posix = rel.replace(os.sep, "/")
+                current_overlay.add(rel_posix)
+                d = os.path.join(src, rel)
+                existed = os.path.exists(d)
+                same = existed and filecmp.cmp(s, d, shallow=False)
+                has_pristine = os.path.exists(os.path.join(pristine, rel))
+                # Never snapshot a file that already matches our overlay or was
+                # created by our overlay: on a second run with a fresh pristine
+                # store or an updated overlay file that would record our own
+                # copy as Chromium's original.
+                if existed and not same and rel_posix not in tracked:
+                    snapshot(src, rel, pristine)
+                elif not existed and not has_pristine:
+                    tracked.add(rel_posix)
+                os.makedirs(os.path.dirname(d), exist_ok=True)
+                if not same:
+                    shutil.copy(s, d)  # fresh mtime, see sync_tree
+                    print("overlay", rel)
+
+    # Remove previously created overlay files that were deleted or renamed out
+    # of chromium_src, while never touching upstream files backed up in pristine.
+    for rel_posix in sorted(tracked - current_overlay):
+        if not _is_safe_relpath(rel_posix):
+            tracked.discard(rel_posix)
+            continue
+        rel_os = rel_posix.replace("/", os.sep)
+        if os.path.exists(os.path.join(pristine, rel_os)):
+            tracked.discard(rel_posix)
+            continue
+        dst = os.path.join(src, rel_os)
+        if os.path.isfile(dst):
+            os.remove(dst)
+            _prune_empty_parents(src, dst)
+            print("remove stale overlay", rel_os)
+        tracked.discard(rel_posix)
+
+    if tracked or manifest_existed:
+        save_overlay_created(tracked, pristine)
 
 
 def restore(src, patch_set=None, pristine=PRISTINE):
@@ -517,12 +635,35 @@ def restore(src, patch_set=None, pristine=PRISTINE):
             env=git_env,
             capture_output=True,
         )
-    # Restore pristine copies.
+    # Remove brand-new overlay files recorded in .overlay-created.json, never
+    # deleting any file that has a pristine upstream backup.
+    tracked_overlay = load_overlay_created(pristine)
+    for rel_posix in sorted(tracked_overlay):
+        if not _is_safe_relpath(rel_posix):
+            continue
+        rel_os = rel_posix.replace("/", os.sep)
+        if os.path.exists(os.path.join(pristine, rel_os)):
+            continue
+        dst = os.path.join(src, rel_os)
+        if os.path.isfile(dst):
+            os.remove(dst)
+            _prune_empty_parents(src, dst)
+            print("removed overlay", rel_os)
+    manifest_path = _overlay_manifest_path(pristine)
+    if os.path.isfile(manifest_path):
+        os.remove(manifest_path)
+    # Restore pristine copies (skipping internal manifest metadata files).
     if os.path.isdir(pristine):
         for root, _dirs, files in os.walk(pristine):
             for f in files:
                 keep = os.path.join(root, f)
                 rel = os.path.relpath(keep, pristine)
+                if rel == OVERLAY_CREATED_MANIFEST or (
+                    root == pristine
+                    and f.startswith(".overlay-created-")
+                    and f.endswith(".tmp")
+                ):
+                    continue
                 shutil.copy2(keep, os.path.join(src, rel))
                 print("restored", rel)
     # Remove our component tree.

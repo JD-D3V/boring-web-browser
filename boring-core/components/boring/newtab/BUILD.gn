@@ -7,6 +7,7 @@ static_library("newtab") {
   sources = [
     "newtab_ui.cc",
     "newtab_ui.h",
+    "newtab_wallpapers.h",
     "search_engine_menu.h",
   ]
   deps = [
@@ -23,6 +24,7 @@ static_library("newtab") {
     "//components/user_prefs",
     "//content/public/browser",
     "//content/public/common",
+    "//services/network/public/mojom",
     "//ui/base",
     "//ui/gfx/geometry",
     "//url",

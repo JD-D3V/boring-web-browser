@@ -22,6 +22,6 @@ static_library("policy") {
   ]
   deps = [
     "//base",
-    "//build:buildflags",
+    "//build:buildflag_header_h",
   ]
 }

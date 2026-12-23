@@ -37,6 +37,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -66,6 +67,7 @@ DEFAULT_JOBS = min(12, os.cpu_count() or 12)
 DEFAULT_HEADLESS_JOBS = 8
 DEFAULT_NET_JOBS = 8
 DEFAULT_NET_SECONDS = 90
+TARGET_CPU_RE = re.compile(r'^\s*target_cpu\s*=\s*"([^"]+)"')
 
 
 @dataclass
@@ -328,6 +330,93 @@ def build_execution_waves(
     return waves
 
 
+def base_tool_env(tree: Path, out_dir: Path) -> dict[str, str | None]:
+    """Standard environment overrides for verification tools and check_package."""
+    tmp_dir = r"E:\tmp" if os.name == "nt" else tempfile.gettempdir()
+    return {
+        "BORING_OUT": str(out_dir),
+        "BORING_SRC": str(tree / "build" / "src"),
+        "TMP": tmp_dir,
+        "TEMP": tmp_dir,
+        "PYTHONUTF8": "1",
+    }
+
+
+def detect_out_arch(out_dir: Path, explicit_arch: str | None = None) -> str:
+    """Resolve target Windows arch (x64 or arm64) from flag or out/<dir>/args.gn."""
+    if explicit_arch is not None:
+        return build_config.normalize_arch(explicit_arch)
+    args_gn = out_dir / "args.gn"
+    if args_gn.is_file():
+        try:
+            for raw in args_gn.read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines():
+                stripped = raw.split("#", 1)[0].strip()
+                match = TARGET_CPU_RE.match(stripped)
+                if match:
+                    candidate = match.group(1).strip().lower()
+                    if candidate in build_config.SUPPORTED_ARCHES:
+                        return build_config.normalize_arch(candidate)
+        except OSError:
+            pass
+    return build_config.DEFAULT_ARCH
+
+
+def discover_js_test_suites(repo_dir: Path = REPO) -> list[Path]:
+    """Discover all isolated-world JS test suites (mirrors .github/workflows/tests.yml)."""
+    boring_dir = repo_dir / "boring-core" / "components" / "boring"
+    suites: list[Path] = []
+    if boring_dir.is_dir():
+        suites.extend(sorted(boring_dir.rglob("test_*.js")))
+    proto_test = (
+        repo_dir / "boring-core" / "tools" / "tests" / "assistance_protocol.test.cjs"
+    )
+    if proto_test.is_file():
+        suites.append(proto_test)
+    return suites
+
+
+def build_extended_unit_commands(
+    tree: Path,
+    out_dir: Path,
+    *,
+    repo_dir: Path = REPO,
+) -> list[CommandSpec]:
+    """Build validate_admx, node --test, and cargo test --locked commands for unit."""
+    base_env = base_tool_env(tree, out_dir)
+    tools_dir = repo_dir / "boring-core" / "tools"
+    rust_dir = repo_dir / "boring-core" / "rust"
+    cmds: list[CommandSpec] = [
+        CommandSpec(
+            label="validate_admx",
+            argv=[sys.executable, str(tools_dir / "validate_admx.py")],
+            cwd=repo_dir,
+            env_overrides=dict(base_env),
+        ),
+    ]
+    js_suites = discover_js_test_suites(repo_dir)
+    if js_suites:
+        cmds.append(
+            CommandSpec(
+                label="js_tests",
+                argv=["node", "--test", *(str(p) for p in js_suites)],
+                cwd=repo_dir,
+                env_overrides=dict(base_env),
+            )
+        )
+    if (rust_dir / "Cargo.toml").is_file():
+        cmds.append(
+            CommandSpec(
+                label="cargo_test",
+                argv=["cargo", "test", "--locked"],
+                cwd=rust_dir,
+                env_overrides=dict(base_env),
+            )
+        )
+    return cmds
+
+
 def build_stage_plans(
     tree: Path,
     out_dir: Path,
@@ -340,16 +429,12 @@ def build_stage_plans(
     look_dir: Path | None = None,
     perf_report: Path | None = None,
     perf_baseline: Path | None = None,
+    arch: str | None = None,
+    with_full_unit: bool = False,
 ) -> dict[str, StagePlan]:
     """Construct the exact non-overlapping command plan for every stage."""
-    src = tree / "build" / "src"
-    base_env: dict[str, str | None] = {
-        "BORING_OUT": str(out_dir),
-        "BORING_SRC": str(src),
-        "TMP": r"E:\tmp" if os.name == "nt" else tempfile.gettempdir(),
-        "TEMP": r"E:\tmp" if os.name == "nt" else tempfile.gettempdir(),
-        "PYTHONUTF8": "1",
-    }
+    _ = detect_out_arch(out_dir, arch)
+    base_env = base_tool_env(tree, out_dir)
 
     unit_cmds = [
         CommandSpec(
@@ -409,6 +494,8 @@ def build_stage_plans(
                 env_overrides=dict(base_env),
             )
         )
+    if with_full_unit:
+        unit_cmds.extend(build_extended_unit_commands(tree, out_dir, repo_dir=REPO))
 
     # Headless stage explicitly strips BORING_ALLOW_HEADFUL so headful smokes
     # NEVER overlap with the window stage.
@@ -729,6 +816,8 @@ def run_stage(
     out_dir: Path,
     logs_dir: Path,
     runner=run_command_spec,
+    *,
+    arch: str | None = None,
 ) -> tuple[int, float, Path]:
     log_path = logs_dir / f"{plan.name}.log"
     started = time.monotonic()
@@ -738,10 +827,11 @@ def run_stage(
             return code, time.monotonic() - started, log_path
 
     # Post-package artifact verification reads the newest zip/installer written
-    # by package.py right above.
+    # by package.py right above for the active target architecture (x64/arm64).
     if plan.name == "package":
-        zip_path = newest_artifact(tree / "build", "*_windows_x64.zip")
-        installer = newest_artifact(tree / "build", "*_installer_x64.exe")
+        resolved_arch = detect_out_arch(out_dir, arch)
+        zip_path = newest_artifact(tree / "build", f"*_windows_{resolved_arch}.zip")
+        installer = newest_artifact(tree / "build", f"*_installer_{resolved_arch}.exe")
         if not zip_path or not installer:
             return 1, time.monotonic() - started, log_path
         version = read_chromium_version(tree / "build" / "src")
@@ -752,6 +842,8 @@ def run_stage(
             str(zip_path),
             "--installer",
             str(installer),
+            "--arch",
+            resolved_arch,
         ]
         if version:
             argv.extend(["--expect-version", version])
@@ -759,7 +851,7 @@ def run_stage(
             label="check_package",
             argv=argv,
             cwd=HERE,
-            env_overrides={"BORING_OUT": str(out_dir)},
+            env_overrides=base_tool_env(tree, out_dir),
         )
         code = runner(check_spec, log_path)
         if code != 0:
@@ -846,6 +938,19 @@ def _build_parser() -> argparse.ArgumentParser:
         help="baseline bench_compare.py JSON report for the perf stage (defaults to testdata/perf_baseline_r5.json)",
     )
     ap.add_argument(
+        "--arch",
+        choices=build_config.SUPPORTED_ARCHES,
+        default=None,
+        help="target Windows architecture for package verification (x64 or arm64; auto-detected from args.gn or defaults to x64)",
+    )
+    ap.add_argument(
+        "--full-unit",
+        "--with-full-unit",
+        dest="full_unit",
+        action="store_true",
+        help="also run validate_admx.py, isolated-world JS (node --test), and Rust (cargo test --locked) inside the unit stage",
+    )
+    ap.add_argument(
         "--keep-going",
         action="store_true",
         help="continue running remaining stages after a failure",
@@ -890,6 +995,7 @@ def main(argv: list[str] | None = None, *, runner=run_command_spec) -> int:
     look_dir = find_look_dir(args.look_dir, with_capture=args.with_look_capture)
     perf_report = Path(args.perf_report).resolve() if args.perf_report else None
     perf_baseline = Path(args.perf_baseline).resolve() if args.perf_baseline else None
+    arch = detect_out_arch(out_dir, args.arch)
     plans = build_stage_plans(
         tree,
         out_dir,
@@ -899,6 +1005,8 @@ def main(argv: list[str] | None = None, *, runner=run_command_spec) -> int:
         look_dir=look_dir,
         perf_report=perf_report,
         perf_baseline=perf_baseline,
+        arch=arch,
+        with_full_unit=args.full_unit,
     )
     waves = build_execution_waves(selected, plans, serial=args.serial)
 
@@ -943,7 +1051,7 @@ def main(argv: list[str] | None = None, *, runner=run_command_spec) -> int:
             with state_lock:
                 print(f"\n[{stage}] running...", flush=True)
             code, elapsed, log_path = run_stage(
-                plans[stage], tree, out_dir, logs_dir, runner=runner
+                plans[stage], tree, out_dir, logs_dir, runner=runner, arch=arch
             )
             status = "pass" if code == 0 else "fail"
             with state_lock:

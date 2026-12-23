@@ -115,7 +115,7 @@ diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab
 diff --git a/chrome/browser/ui/tabs/BUILD.gn b/chrome/browser/ui/tabs/BUILD.gn
 --- a/chrome/browser/ui/tabs/BUILD.gn
 +++ b/chrome/browser/ui/tabs/BUILD.gn
-@@ -697,6 +697,19 @@ if (!is_android) {
+@@ -697,6 +697,20 @@ if (!is_android) {
        "//chrome/browser/web_applications/isolated_web_apps:isolated_web_apps_no_pwa_core_deps",
        "//chrome/common",
        "//components/blocked_content",
@@ -127,6 +127,7 @@ diff --git a/chrome/browser/ui/tabs/BUILD.gn b/chrome/browser/ui/tabs/BUILD.gn
 +      "//components/boring/lists",
 +      "//components/boring/privacy",
 +      "//components/boring/privacy:ephemeral_site_cleaner",
++      "//components/boring/scam/phone",
 +      "//components/boring/scam/takeover",
 +      "//components/boring/screenshot",
 +      "//components/boring/serp",

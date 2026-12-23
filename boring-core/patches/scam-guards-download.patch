@@ -37,3 +37,15 @@
    return true;
  }
  
+--- a/chrome/browser/download/BUILD.gn
++++ b/chrome/browser/download/BUILD.gn
+@@ -214,6 +214,7 @@
+     "//chrome/browser/ui/select_file_policy",
+     "//chrome/common:non_code_constants",
+     "//components/background_fetch",
++    "//components/boring/guards",
+     "//components/download/content/factory",
+     "//components/enterprise/common/proto:connectors_proto_gen",
+     "//components/enterprise/connectors/core",
+
+ 

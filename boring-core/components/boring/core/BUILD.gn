@@ -5,6 +5,7 @@ static_library("core") {
     "boring_capabilities.h",
     "boring_prefs.cc",
     "boring_prefs.h",
+    "boring_release.h",
     "native_hosts.cc",
     "native_hosts.h",
   ]
@@ -21,10 +22,11 @@ static_library("core") {
   data_deps = [ "//components/boring/notices" ]
 }
 
-# Reachability group for Wave 4/5/6/8/9 modules so `gn check //components/boring/*`
-# verifies their headers, deps, and visibility without adding Chromium patches.
-# Kept separate from :core so modules under components/boring/ can depend on
-# //components/boring/core without introducing a GN dependency cycle.
+# Reachability group for Wave 4/5/6/8/9 modules so `gn check
+# //components/boring/*` verifies their headers, deps, and visibility without
+# adding Chromium patches. Kept separate from :core so modules under
+# components/boring/ can depend on //components/boring/core without introducing
+# a GN dependency cycle.
 group("wave4_modules") {
   deps = [
     "//components/boring/accessibility",

@@ -6,7 +6,9 @@
 #include <utility>
 #include <vector>
 
+#include "base/functional/bind.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -20,7 +22,10 @@ namespace boring::policy {
 namespace {
 
 #if BUILDFLAG(IS_WIN)
-std::vector<RawRegistryDwordEntry> ReadBoringRegistryHive(HKEY root) {
+constexpr wchar_t kWindowsPoliciesParentPathWide[] = L"Software\\Policies";
+
+std::vector<RawRegistryDwordEntry> ReadBoringRegistryHive(HKEY root,
+                                                          PolicyScope scope) {
   std::vector<RawRegistryDwordEntry> entries;
   base::win::RegKey key;
   if (key.Open(root, kBoringPolicyRegistryPathWide, KEY_QUERY_VALUE) !=
@@ -29,6 +34,9 @@ std::vector<RawRegistryDwordEntry> ReadBoringRegistryHive(HKEY root) {
   }
 
   for (const BoringPolicySpec& spec : GetBoringPolicySpecs()) {
+    if (spec.scope != scope) {
+      continue;
+    }
     const std::wstring wide_name = base::UTF8ToWide(spec.policy_name);
     DWORD value = 0;
     // ReadValueDW succeeds strictly for REG_DWORD values and automatically
@@ -45,14 +53,15 @@ std::vector<RawRegistryDwordEntry> ReadBoringRegistryHive(HKEY root) {
 }
 #endif  // BUILDFLAG(IS_WIN)
 
-std::vector<ResolvedPolicyValue> ReadPlatformBoringPolicies() {
+std::vector<ResolvedPolicyValue> ReadPlatformBoringPolicies(PolicyScope scope) {
 #if BUILDFLAG(IS_WIN)
   const std::vector<RawRegistryDwordEntry> hklm =
-      ReadBoringRegistryHive(HKEY_LOCAL_MACHINE);
+      ReadBoringRegistryHive(HKEY_LOCAL_MACHINE, scope);
   const std::vector<RawRegistryDwordEntry> hkcu =
-      ReadBoringRegistryHive(HKEY_CURRENT_USER);
+      ReadBoringRegistryHive(HKEY_CURRENT_USER, scope);
   return MergeMachineAndUserPolicies(hklm, hkcu);
 #else
+  (void)scope;
   return {};
 #endif
 }
@@ -60,40 +69,59 @@ std::vector<ResolvedPolicyValue> ReadPlatformBoringPolicies() {
 }  // namespace
 
 BoringPolicyPrefStore::BoringPolicyPrefStore(
-    scoped_refptr<PrefStore> underlying_managed_prefs)
-    : underlying_managed_prefs_(std::move(underlying_managed_prefs)) {
-  ApplyResolvedPolicies(ReadPlatformBoringPolicies(),
+    scoped_refptr<PrefStore> underlying_managed_prefs,
+    PolicyScope scope)
+    : scope_(scope),
+      underlying_managed_prefs_(std::move(underlying_managed_prefs)) {
+  ApplyResolvedPolicies(ReadPlatformBoringPolicies(scope_),
                         /*notify_observers=*/false);
   if (underlying_managed_prefs_) {
     underlying_observation_.Observe(underlying_managed_prefs_.get());
   }
+#if BUILDFLAG(IS_WIN)
+  StartRegistryWatchers();
+#endif
 }
 
 // static
 scoped_refptr<BoringPolicyPrefStore> BoringPolicyPrefStore::CreateForTesting(
     scoped_refptr<PrefStore> underlying_managed_prefs,
-    std::vector<ResolvedPolicyValue> resolved_policies) {
+    std::vector<ResolvedPolicyValue> resolved_policies,
+    PolicyScope scope) {
   return base::WrapRefCounted(new BoringPolicyPrefStore(
-      std::move(underlying_managed_prefs), std::move(resolved_policies),
+      std::move(underlying_managed_prefs), std::move(resolved_policies), scope,
       ForTestingTag{}));
 }
 
 BoringPolicyPrefStore::BoringPolicyPrefStore(
     scoped_refptr<PrefStore> underlying_managed_prefs,
     std::vector<ResolvedPolicyValue> resolved_policies,
+    PolicyScope scope,
     ForTestingTag)
-    : underlying_managed_prefs_(std::move(underlying_managed_prefs)) {
+    : scope_(scope),
+      underlying_managed_prefs_(std::move(underlying_managed_prefs)) {
   ApplyResolvedPolicies(resolved_policies, /*notify_observers=*/false);
   if (underlying_managed_prefs_) {
     underlying_observation_.Observe(underlying_managed_prefs_.get());
   }
 }
 
-BoringPolicyPrefStore::~BoringPolicyPrefStore() = default;
+BoringPolicyPrefStore::~BoringPolicyPrefStore() {
+#if BUILDFLAG(IS_WIN)
+  weak_ptr_factory_.InvalidateWeakPtrs();
+  hklm_watch_key_.reset();
+  hkcu_watch_key_.reset();
+#endif
+}
 
 void BoringPolicyPrefStore::RefreshFromPlatform() {
-  ApplyResolvedPolicies(ReadPlatformBoringPolicies(),
+  ApplyResolvedPolicies(ReadPlatformBoringPolicies(scope_),
                         /*notify_observers=*/true);
+}
+
+void BoringPolicyPrefStore::ApplyResolvedPoliciesForTesting(
+    const std::vector<ResolvedPolicyValue>& resolved_policies) {
+  ApplyResolvedPolicies(resolved_policies, /*notify_observers=*/true);
 }
 
 void BoringPolicyPrefStore::ApplyResolvedPolicies(
@@ -101,6 +129,9 @@ void BoringPolicyPrefStore::ApplyResolvedPolicies(
     bool notify_observers) {
   PrefValueMap next_prefs;
   for (const ResolvedPolicyValue& policy : resolved_policies) {
+    if (policy.scope != scope_) {
+      continue;
+    }
     if (policy.type == PolicyValueType::kBoolean) {
       next_prefs.SetBoolean(policy.pref_path, policy.bool_value);
     } else if (policy.type == PolicyValueType::kInteger) {
@@ -122,6 +153,54 @@ void BoringPolicyPrefStore::ApplyResolvedPolicies(
     }
   }
 }
+
+#if BUILDFLAG(IS_WIN)
+void BoringPolicyPrefStore::StartRegistryWatchers() {
+  if (!base::SequencedTaskRunner::HasCurrentDefault()) {
+    return;
+  }
+  WatchRegistryHive(/*is_machine=*/true);
+  WatchRegistryHive(/*is_machine=*/false);
+}
+
+void BoringPolicyPrefStore::WatchRegistryHive(bool is_machine) {
+  std::unique_ptr<base::win::RegKey>& slot =
+      is_machine ? hklm_watch_key_ : hkcu_watch_key_;
+  slot.reset();
+
+  if (!base::SequencedTaskRunner::HasCurrentDefault()) {
+    return;
+  }
+
+  const HKEY root = is_machine ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
+  auto key = std::make_unique<base::win::RegKey>();
+  LONG status = key->Open(root, kBoringPolicyRegistryPathWide,
+                          KEY_NOTIFY | KEY_QUERY_VALUE);
+  if (status != ERROR_SUCCESS) {
+    // Watch Software\Policies (subtree notification) when BoringBrowser does
+    // not exist yet so a later gpupdate /force creating BoringBrowser still
+    // triggers a live refresh without polling.
+    status = key->Open(root, kWindowsPoliciesParentPathWide, KEY_NOTIFY);
+  }
+  if (status != ERROR_SUCCESS) {
+    return;
+  }
+
+  if (key->StartWatching(
+          base::BindOnce(&BoringPolicyPrefStore::OnRegistryKeyChanged,
+                         weak_ptr_factory_.GetWeakPtr(), is_machine))) {
+    slot = std::move(key);
+  }
+}
+
+void BoringPolicyPrefStore::OnRegistryKeyChanged(bool is_machine) {
+  scoped_refptr<BoringPolicyPrefStore> keep_alive(this);
+  // Re-arm before reading so a policy write arriving during
+  // RefreshFromPlatform() signals the next watch event instead of being lost.
+  WatchRegistryHive(is_machine);
+  RefreshFromPlatform();
+}
+#endif  // BUILDFLAG(IS_WIN)
 
 void BoringPolicyPrefStore::AddObserver(PrefStore::Observer* observer) {
   observers_.AddObserver(observer);
