@@ -276,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.write:
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_bytes(rendered_bytes)
+        args.output.write_text(rendered, encoding="utf-8", newline="\n")
         print(
             f"Wrote {args.output} ({len(catalogs['en'])} keys x {len(LOCALE_SPECS)} locales, "
             f"{len(rendered_bytes)} bytes)"
@@ -286,8 +286,12 @@ def main(argv: list[str] | None = None) -> int:
     if not args.output.is_file():
         print(f"ERROR: Missing generated catalog: {args.output}", file=sys.stderr)
         return 1
-    existing_bytes = args.output.read_bytes()
-    if existing_bytes != rendered_bytes:
+    try:
+        existing_text = args.output.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as exc:
+        print(f"ERROR: Invalid UTF-8 in {args.output}: {exc}", file=sys.stderr)
+        return 1
+    if existing_text.replace("\r\n", "\n") != rendered:
         print(
             f"ERROR: Drift detected in {args.output}. "
             "Run: python boring-core/tools/gen_i18n_catalog.py --write",

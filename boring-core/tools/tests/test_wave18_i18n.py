@@ -412,6 +412,78 @@ class CatalogIntegrityAndGeneratorTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("is up to date", done.stdout)
 
+    def test_generator_check_handles_crlf_and_still_detects_real_drift(self) -> None:
+        with _make_temp_dir("boring-i18n-crlf-") as tmp:
+            tmp_dir = Path(tmp)
+            lf_path = tmp_dir / "catalog_data_lf.inc"
+            crlf_path = tmp_dir / "catalog_data_crlf.inc"
+            crlf_drift_path = tmp_dir / "catalog_data_crlf_drift.inc"
+            bom_path = tmp_dir / "catalog_data_bom.inc"
+
+            # --write always emits strictly LF line endings.
+            self.assertEqual(
+                gen_i18n_catalog.main(
+                    [
+                        "--write",
+                        "--locales-dir",
+                        str(LOCALES_DIR),
+                        "--output",
+                        str(lf_path),
+                    ]
+                ),
+                0,
+            )
+            lf_bytes = lf_path.read_bytes()
+            self.assertIn(b"\n", lf_bytes)
+            self.assertNotIn(b"\r\n", lf_bytes)
+
+            # CRLF-encoded copy with identical logical content passes --check.
+            crlf_bytes = lf_bytes.replace(b"\n", b"\r\n")
+            self.assertIn(b"\r\n", crlf_bytes)
+            crlf_path.write_bytes(crlf_bytes)
+            self.assertEqual(
+                gen_i18n_catalog.main(
+                    [
+                        "--check",
+                        "--locales-dir",
+                        str(LOCALES_DIR),
+                        "--output",
+                        str(crlf_path),
+                    ]
+                ),
+                0,
+            )
+
+            # Real content drift in a CRLF-encoded copy still fails --check.
+            crlf_drift_path.write_bytes(crlf_bytes + b"// drift\r\n")
+            self.assertNotEqual(
+                gen_i18n_catalog.main(
+                    [
+                        "--check",
+                        "--locales-dir",
+                        str(LOCALES_DIR),
+                        "--output",
+                        str(crlf_drift_path),
+                    ]
+                ),
+                0,
+            )
+
+            # UTF-8 BOM still fails --check.
+            bom_path.write_bytes(b"\xef\xbb\xbf" + lf_bytes)
+            self.assertNotEqual(
+                gen_i18n_catalog.main(
+                    [
+                        "--check",
+                        "--locales-dir",
+                        str(LOCALES_DIR),
+                        "--output",
+                        str(bom_path),
+                    ]
+                ),
+                0,
+            )
+
     def test_generator_rejects_drift_missing_keys_placeholders_emdash_and_xss(
         self,
     ) -> None:

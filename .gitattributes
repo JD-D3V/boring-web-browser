@@ -8,6 +8,9 @@ boring-core/components/boring/webstore/chromium-web-store/** -text
 # gn format enforces LF line endings; keep .gn/.gni files LF on Windows checkouts.
 *.gn text eol=lf
 *.gni text eol=lf
+# Generated i18n catalog and locale sources stay LF on Windows checkouts.
+boring-core/components/boring/i18n/catalog_data.inc text eol=lf
+boring-core/components/boring/i18n/locales/*.json text eol=lf
 # A test reads Cargo.lock for a two line pattern, so a CRLF checkout fails it.
 **/Cargo.lock text eol=lf
 # Vendored Chromium data files, byte-exact (hashes in boring-core/tools/data/SOURCES.txt).
