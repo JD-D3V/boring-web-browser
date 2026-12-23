@@ -118,6 +118,8 @@ def test_cpp_fuzz_harnesses_layout_and_no_markdown_files():
         "delta_patch": "ApplyDeltaBuffer",
         "container_proxy": "ParseContainerProxySpec",
         "binary_inspector": "InspectBinaryBytes",
+        "profile_backup": "PreviewProfileBackup",
+        "bookmarks_html": "ParseBookmarksHtml",
     }
     assert set(run_fuzz.TARGETS_BY_NAME) == set(expected_targets)
 

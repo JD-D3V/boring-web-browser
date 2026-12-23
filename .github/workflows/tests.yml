@@ -73,11 +73,14 @@ jobs:
           set -euo pipefail
           required=(
             boring-core/components/boring/scam/phone/test_phone_scam_detect.js
+            boring-core/components/boring/scam/phone/test_fake_update_detect.js
             boring-core/components/boring/scam/test_login_impersonation_detect.js
             boring-core/components/boring/guards/test_notification_trap_detect.js
+            boring-core/components/boring/guards/test_qr_decoder.js
             boring-core/components/boring/translate/test_dom_translator.js
             boring-core/components/boring/translate/test_bergamot_bridge.js
             boring-core/components/boring/screenshot/test_region_selector.js
+            boring-core/components/boring/screenshot/test_annotation_editor.js
             boring-core/components/boring/media/test_pip_controls.js
             boring-core/components/boring/reader/test_reader_ergonomics.js
             boring-core/components/boring/accessibility/test_high_contrast_helper.js

@@ -14,8 +14,10 @@
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/values.h"
+#include "components/boring/folder_copy/profile_backup.h"
 #include "components/boring/scam/family_safe_mode.h"
 #include "components/boring/scam/safety_log.h"
+#include "components/boring/sync/self_host_sync_client.h"
 #include "content/public/browser/web_ui_message_handler.h"
 
 class PrefChangeRegistrar;
@@ -191,6 +193,44 @@ base::DictValue BuildSelfHostSyncStatusDict(content::BrowserContext* context,
                                             bool has_token,
                                             bool busy);
 
+// Returns the process-wide per-profile MayBlock SequencedTaskRunner that
+// serializes all portable encrypted .bbackup export, preview, and restore I/O.
+scoped_refptr<base::SequencedTaskRunner> GetProfileBackupTaskRunner(
+    const base::FilePath& profile_path);
+
+// Captures portable non-sensitive profile sections (allowlisted settings,
+// custom filter rules, HTTPS user list URLs, and per-site lists) on the UI
+// thread. Strictly excludes cookies, saved passwords, tokens, and history.
+folder_copy::ProfileBackupManifest BuildProfileBackupManifestOnUi(
+    const PrefService* prefs);
+
+// Worker-thread helpers for portable encrypted .bbackup archives (strictly
+// refused in OTR for export/restore; cleanses temporary passphrases on exit).
+base::DictValue ExportProfileBackupOnWorker(
+    const base::FilePath& profile_path,
+    bool is_off_the_record,
+    folder_copy::ProfileBackupManifest manifest,
+    sync::ScopedSyncSecret passphrase);
+base::DictValue PreviewProfileBackupOnWorker(
+    const base::FilePath& profile_path,
+    sync::ScopedSyncSecret passphrase);
+base::DictValue RestoreProfileBackupOnWorker(
+    const base::FilePath& profile_path,
+    bool is_off_the_record,
+    sync::ScopedSyncSecret passphrase);
+
+// Non-secret UI state for opt-in Self-Host Sync Auto-Scheduler (default OFF)
+// and zero-network offline BORING-PAIR-V1 pairing QR bundle generator.
+base::DictValue BuildAutoSyncStatusDict(
+    content::BrowserContext* context,
+    const PrefService* prefs,
+    const sync::SelfHostSyncClient* client);
+base::DictValue BuildPairingQrDict(content::BrowserContext* context,
+                                   const PrefService* prefs,
+                                   std::string_view server_url,
+                                   std::string_view vault_id,
+                                   std::string_view key_fingerprint);
+
 // Answers the rows we add to Chromium's own site details page
 // (chrome://settings/content/siteDetails?site=...), exposes encrypted
 // BYO-folder sync actions, and exposes Reading comfort & accessibility
@@ -314,6 +354,13 @@ class SiteRulesHandler : public content::WebUIMessageHandler {
   void HandleSafetyLogGetState(const base::ListValue& args);
   void HandleSafetyLogClear(const base::ListValue& args);
   void HandleSafetyLogExport(const base::ListValue& args);
+
+  void HandleProfileBackupExport(const base::ListValue& args);
+  void HandleProfileBackupPreview(const base::ListValue& args);
+  void HandleProfileBackupRestore(const base::ListValue& args);
+  void HandleSelfHostSyncConfigureAutoSync(const base::ListValue& args);
+  void HandleSelfHostSyncResumeAutoSync(const base::ListValue& args);
+  void HandleSelfHostSyncBuildPairingQr(const base::ListValue& args);
 
   PrefService* GetPrefs();
   folder_copy::FolderSyncService* GetFolderSync();

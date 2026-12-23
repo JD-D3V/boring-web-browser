@@ -15,6 +15,7 @@
 #include "base/files/important_file_writer.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_split.h"
@@ -31,6 +32,7 @@
 #include "components/boring/folder_copy/folder_picker.h"
 #include "components/boring/folder_copy/folder_sync_crypto.h"
 #include "components/boring/folder_copy/folder_sync_service.h"
+#include "components/boring/folder_copy/profile_backup.h"
 #include "components/boring/importer/extension_inventory.h"
 #include "components/boring/performance/never_sleep_sites.h"
 #include "components/boring/privacy/doh_providers.h"
@@ -42,8 +44,10 @@
 #include "components/boring/shortcuts/shortcut_model.h"
 #include "components/boring/shortcuts/shortcut_registry.h"
 #include "components/boring/shortcuts/shortcut_store.h"
+#include "components/boring/sync/pairing_qr.h"
 #include "components/boring/sync/self_host_sync_client.h"
 #include "components/boring/sync/self_host_sync_config.h"
+#include "components/boring/sync/self_host_sync_scheduler.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_prefs/user_prefs.h"
@@ -124,6 +128,49 @@ constexpr char kFamilySafeModeRevertMessage[] = "boringFamilySafeModeRevert";
 constexpr char kSafetyLogGetStateMessage[] = "boringSafetyLogGetState";
 constexpr char kSafetyLogClearMessage[] = "boringSafetyLogClear";
 constexpr char kSafetyLogExportMessage[] = "boringSafetyLogExport";
+
+constexpr char kProfileBackupExportMessage[] = "boringProfileBackupExport";
+constexpr char kProfileBackupPreviewMessage[] = "boringProfileBackupPreview";
+constexpr char kProfileBackupRestoreMessage[] = "boringProfileBackupRestore";
+constexpr char kSelfHostSyncConfigureAutoSyncMessage[] =
+    "boringSelfHostSyncConfigureAutoSync";
+constexpr char kSelfHostSyncResumeAutoSyncMessage[] =
+    "boringSelfHostSyncResumeAutoSync";
+constexpr char kSelfHostSyncBuildPairingQrMessage[] =
+    "boringSelfHostSyncBuildPairingQr";
+constexpr base::FilePath::CharType kDefaultProfileBackupFileName[] =
+    FILE_PATH_LITERAL("boring-profile-backup.bbackup");
+
+base::DictValue BackupCountsToDict(
+    const folder_copy::BackupSectionCounts& counts) {
+  base::DictValue out;
+  out.Set("bookmarks", static_cast<int>(counts.bookmarks));
+  out.Set("settings", static_cast<int>(counts.settings));
+  out.Set("containers", static_cast<int>(counts.containers));
+  out.Set("workspaces", static_cast<int>(counts.workspaces));
+  out.Set("shortcuts", static_cast<int>(counts.shortcuts));
+  out.Set("hasReaderPrefs", counts.has_reader_prefs);
+  out.Set("customRules", static_cast<int>(counts.custom_rules));
+  out.Set("userListUrls", static_cast<int>(counts.user_list_urls));
+  out.Set("perSiteEntries", static_cast<int>(counts.total_per_site_entries()));
+  out.Set("localFiles", static_cast<int>(counts.local_files));
+  out.Set("totalItems", static_cast<int>(counts.total_items()));
+  return out;
+}
+
+void AppendPrefStringList(const PrefService* prefs,
+                          const char* pref_name,
+                          std::vector<std::string>* out) {
+  if (!prefs || !prefs->FindPreference(pref_name)) {
+    return;
+  }
+  for (const base::Value& item : prefs->GetList(pref_name)) {
+    if (item.is_string() && !item.GetString().empty() &&
+        out->size() < folder_copy::kMaxBackupPerSiteEntriesPerList) {
+      out->push_back(item.GetString());
+    }
+  }
+}
 
 class PrefServiceFamilySafeAdapter : public FamilySafePrefStore {
  public:
@@ -1527,6 +1574,31 @@ void SiteRulesHandler::RegisterMessages() {
   web_ui()->RegisterMessageCallback(
       kSafetyLogExportMessage,
       base::BindRepeating(&SiteRulesHandler::HandleSafetyLogExport,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kProfileBackupExportMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleProfileBackupExport,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kProfileBackupPreviewMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleProfileBackupPreview,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kProfileBackupRestoreMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleProfileBackupRestore,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSelfHostSyncConfigureAutoSyncMessage,
+      base::BindRepeating(
+          &SiteRulesHandler::HandleSelfHostSyncConfigureAutoSync,
+          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSelfHostSyncResumeAutoSyncMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSelfHostSyncResumeAutoSync,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSelfHostSyncBuildPairingQrMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSelfHostSyncBuildPairingQr,
                           base::Unretained(this)));
 }
 
@@ -2972,6 +3044,484 @@ void SiteRulesHandler::HandleSafetyLogExport(const base::ListValue& args) {
                          format),
           base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
                          weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+scoped_refptr<base::SequencedTaskRunner> GetProfileBackupTaskRunner(
+    const base::FilePath& profile_path) {
+  static std::mutex lock;
+  static base::NoDestructor<
+      std::map<base::FilePath, scoped_refptr<base::SequencedTaskRunner>>>
+      runners;
+  std::lock_guard<std::mutex> guard(lock);
+  auto& slot = (*runners)[profile_path];
+  if (!slot) {
+    slot = base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN});
+  }
+  return slot;
+}
+
+folder_copy::ProfileBackupManifest BuildProfileBackupManifestOnUi(
+    const PrefService* prefs) {
+  folder_copy::ProfileBackupManifest manifest;
+  manifest.schema_version = folder_copy::kProfileBackupSchemaVersion;
+  manifest.created_at_ms = base::Time::Now().InMillisecondsSinceUnixEpoch();
+  if (!prefs) {
+    return manifest;
+  }
+
+  static constexpr const char* kAllowlistedSettings[] = {
+      prefs::kStopTakeovers,
+      prefs::kWarnScamTricks,
+      prefs::kNoScamBypass,
+      prefs::kEarlierEnabled,
+      prefs::kHideSponsoredResults,
+      prefs::kListUpdates,
+      prefs::kFingerprintNoise,
+      prefs::kStripTrackingParams,
+      prefs::kSkipRedirects,
+      prefs::kBoringBlockCookieBanners,
+      prefs::kBoringDohCaptivePortalBanner,
+      prefs::kBoringEphemeralGlobal,
+      prefs::kBoringRegionalLists,
+      prefs::kBoringBlockingLevel,
+      prefs::kBoringScriptletHotUpdates,
+      prefs::kAppearanceLook,
+      prefs::kAppearanceAccent,
+      prefs::kAppearanceGlass,
+      prefs::kAppearanceGradient,
+      prefs::kAppearanceGradientColors,
+      prefs::kBoringA11yDefaultZoomPct,
+      prefs::kBoringA11yMinFontSizePx,
+      prefs::kBoringA11yAlwaysShowFocusRing,
+      prefs::kBoringA11yForceReducedMotion,
+      prefs::kBoringA11yHighLegibilityFont,
+      prefs::kBoringA11yUnderlineAllLinks,
+  };
+  for (const char* pref_name : kAllowlistedSettings) {
+    if (!folder_copy::IsAllowedBackupSettingKey(pref_name)) {
+      continue;
+    }
+    const base::Value* user_val = prefs->GetUserPrefValue(pref_name);
+    if (!user_val) {
+      continue;
+    }
+    std::optional<std::string> encoded = base::WriteJson(*user_val);
+    if (encoded && !encoded->empty()) {
+      manifest.settings[pref_name] = std::move(*encoded);
+    }
+  }
+
+  if (prefs->FindPreference(prefs::kBoringCustomRules)) {
+    const std::string& raw = prefs->GetString(prefs::kBoringCustomRules);
+    for (std::string_view line : base::SplitStringPiece(
+             raw, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+      if (line.size() <= 4096 &&
+          manifest.filters.custom_rules.size() <
+              folder_copy::kMaxBackupCustomRules) {
+        manifest.filters.custom_rules.emplace_back(line);
+      }
+    }
+  }
+
+  if (prefs->FindPreference(prefs::kBoringUserLists)) {
+    for (const base::Value& entry : prefs->GetList(prefs::kBoringUserLists)) {
+      if (!entry.is_dict()) {
+        continue;
+      }
+      const std::string* url = entry.GetDict().FindString("url");
+      if (url && !url->empty() &&
+          manifest.filters.user_list_urls.size() <
+              folder_copy::kMaxBackupUserListUrls) {
+        manifest.filters.user_list_urls.push_back(*url);
+      }
+    }
+  }
+
+  AppendPrefStringList(prefs, prefs::kBlockingOffSites,
+                       &manifest.per_site_lists.blocking_off_sites);
+  AppendPrefStringList(prefs, prefs::kBoringFingerprintAllowlist,
+                       &manifest.per_site_lists.fingerprint_allowlist);
+  AppendPrefStringList(prefs, prefs::kBoringLnaAllowlist,
+                       &manifest.per_site_lists.lna_allowlist);
+  AppendPrefStringList(prefs, prefs::kBoringEphemeralSites,
+                       &manifest.per_site_lists.ephemeral_sites);
+  AppendPrefStringList(prefs, prefs::kBoringEphemeralKeepSites,
+                       &manifest.per_site_lists.ephemeral_keep_sites);
+  AppendPrefStringList(prefs, prefs::kBoringNeverSleepSites,
+                       &manifest.per_site_lists.never_sleep_sites);
+  return manifest;
+}
+
+base::DictValue ExportProfileBackupOnWorker(
+    const base::FilePath& profile_path,
+    bool is_off_the_record,
+    folder_copy::ProfileBackupManifest manifest,
+    sync::ScopedSyncSecret passphrase) {
+  base::DictValue reply;
+  if (is_off_the_record || profile_path.empty()) {
+    passphrase.Scrub();
+    reply.Set("ok", false);
+    reply.Set("status", "off_the_record_refused");
+    reply.Set("message",
+              "Profile backup is not available in private windows.");
+    return reply;
+  }
+
+  static constexpr const char* kProfileLocalJsonFiles[] = {
+      "boring_containers.json",
+      "boring_workspaces.json",
+      "boring_shortcuts.json",
+      "boring_reader_prefs.json",
+  };
+  for (const char* name : kProfileLocalJsonFiles) {
+    const base::FilePath src = profile_path.AppendASCII(name);
+    std::string raw;
+    if (base::ReadFileToStringWithMaxSize(
+            src, &raw, folder_copy::kMaxBackupLocalFileBytes) &&
+        !raw.empty()) {
+      manifest.local_files.push_back({name, std::move(raw)});
+    }
+  }
+
+  const base::FilePath out_path =
+      profile_path.Append(kDefaultProfileBackupFileName);
+  const folder_copy::BackupCreateResult created =
+      folder_copy::ExportProfileBackupFile(
+          out_path.AsUTF8Unsafe(), manifest, passphrase.value(),
+          folder_copy::DefaultProfileBackupEncryptOptions(),
+          /*is_off_the_record=*/false);
+  passphrase.Scrub();
+
+  reply.Set("ok", created.ok());
+  reply.Set("status", folder_copy::BackupErrorToString(created.error));
+  reply.Set("message", created.message);
+  reply.Set("path", out_path.AsUTF8Unsafe());
+  reply.Set("counts", BackupCountsToDict(created.counts));
+  return reply;
+}
+
+base::DictValue PreviewProfileBackupOnWorker(
+    const base::FilePath& profile_path,
+    sync::ScopedSyncSecret passphrase) {
+  base::DictValue reply;
+  if (profile_path.empty()) {
+    passphrase.Scrub();
+    reply.Set("ok", false);
+    reply.Set("status", "invalid_profile_dir");
+    reply.Set("message", "Profile directory is unavailable.");
+    return reply;
+  }
+  const base::FilePath archive_path =
+      profile_path.Append(kDefaultProfileBackupFileName);
+  const folder_copy::BackupPreviewResult preview =
+      folder_copy::PreviewProfileBackupFile(archive_path.AsUTF8Unsafe(),
+                                            passphrase.value());
+  passphrase.Scrub();
+
+  reply.Set("ok", preview.ok());
+  reply.Set("status", folder_copy::BackupErrorToString(preview.error));
+  reply.Set("message", preview.message);
+  reply.Set("schemaVersion", static_cast<int>(preview.schema_version));
+  reply.Set("decryptedBytes", static_cast<int>(preview.decrypted_bytes));
+  reply.Set("counts", BackupCountsToDict(preview.counts));
+  base::ListValue files;
+  for (const std::string& name : preview.local_file_names) {
+    files.Append(name);
+  }
+  reply.Set("localFiles", std::move(files));
+  return reply;
+}
+
+base::DictValue RestoreProfileBackupOnWorker(
+    const base::FilePath& profile_path,
+    bool is_off_the_record,
+    sync::ScopedSyncSecret passphrase) {
+  base::DictValue reply;
+  if (is_off_the_record || profile_path.empty()) {
+    passphrase.Scrub();
+    reply.Set("ok", false);
+    reply.Set("status", "off_the_record_refused");
+    reply.Set("message",
+              "Profile restore is not available in private windows.");
+    return reply;
+  }
+
+  folder_copy::RestoreProfileOptions opts;
+  opts.profile_dir_utf8 = profile_path.AsUTF8Unsafe();
+  opts.is_off_the_record = false;
+  const base::FilePath archive_path =
+      profile_path.Append(kDefaultProfileBackupFileName);
+  const folder_copy::BackupRestoreResult restored =
+      folder_copy::RestoreProfileBackupFile(archive_path.AsUTF8Unsafe(),
+                                            passphrase.value(), opts);
+  passphrase.Scrub();
+
+  reply.Set("ok", restored.ok());
+  reply.Set("status", folder_copy::BackupErrorToString(restored.error));
+  reply.Set("message", restored.message);
+  reply.Set("rolledBack", restored.rolled_back);
+  reply.Set("rollbackSucceeded", restored.rollback_succeeded);
+  reply.Set("filesWritten", static_cast<int>(restored.files_written));
+  reply.Set("counts", BackupCountsToDict(restored.counts));
+  return reply;
+}
+
+base::DictValue BuildAutoSyncStatusDict(
+    content::BrowserContext* context,
+    const PrefService* prefs,
+    const sync::SelfHostSyncClient* client) {
+  const bool is_otr = !context || context->IsOffTheRecord();
+  const bool managed_disabled = sync::IsSelfHostSyncPolicyBlocked(prefs);
+  const sync::AutoSyncStatus status =
+      client ? client->GetAutoSyncStatus() : sync::AutoSyncStatus{};
+  const std::string server_url =
+      (prefs && prefs->FindPreference(prefs::kBoringSelfHostSyncUrl))
+          ? prefs->GetString(prefs::kBoringSelfHostSyncUrl)
+          : std::string();
+
+  base::DictValue out;
+  out.Set("isOffTheRecord", is_otr);
+  out.Set("managedDisabled", managed_disabled);
+  out.Set("enabled", !is_otr && !managed_disabled && status.enabled);
+  out.Set("state",
+          is_otr ? "paused"
+                 : (managed_disabled ? "paused"
+                                     : sync::AutoSyncStateToString(
+                                           status.state)));
+  out.Set("pauseReason",
+          is_otr ? "off_the_record"
+                 : (managed_disabled
+                        ? "policy_disabled"
+                        : sync::AutoSyncPauseReasonToString(
+                              status.pause_reason)));
+  out.Set("intervalMinutes", status.interval_minutes);
+  out.Set("nextDelayMinutes", status.next_delay_minutes);
+  out.Set("consecutiveFailures", static_cast<int>(status.consecutive_failures));
+  out.Set("completedCycles", static_cast<int>(status.completed_cycles));
+  out.Set("serverUrl", server_url);
+  out.Set("message",
+          is_otr ? "Auto-sync is not available in private windows."
+                 : (managed_disabled
+                        ? "Self-hosted sync is disabled by your organization's "
+                          "policy."
+                        : status.message));
+  return out;
+}
+
+base::DictValue BuildPairingQrDict(content::BrowserContext* context,
+                                   const PrefService* prefs,
+                                   std::string_view server_url,
+                                   std::string_view vault_id,
+                                   std::string_view key_fingerprint) {
+  base::DictValue out;
+  if (!context || context->IsOffTheRecord()) {
+    out.Set("ok", false);
+    out.Set("error", "Device pairing QR is not available in private windows.");
+    return out;
+  }
+  if (sync::IsSelfHostSyncPolicyBlocked(prefs)) {
+    out.Set("ok", false);
+    out.Set("error",
+            "Self-hosted sync is disabled by your organization's policy.");
+    return out;
+  }
+
+  std::string resolved_url(server_url);
+  if (resolved_url.empty() && prefs &&
+      prefs->FindPreference(prefs::kBoringSelfHostSyncUrl)) {
+    resolved_url = prefs->GetString(prefs::kBoringSelfHostSyncUrl);
+  }
+  std::string resolved_vid(vault_id);
+  if (resolved_vid.empty() && prefs &&
+      prefs->FindPreference(prefs::kBoringFolderSyncDeviceId)) {
+    resolved_vid = prefs->GetString(prefs::kBoringFolderSyncDeviceId);
+  }
+  if (resolved_vid.empty()) {
+    resolved_vid = "boring-vault-01";
+  }
+
+  std::string resolved_fp(key_fingerprint);
+  if (resolved_fp.empty()) {
+    const std::string seed = resolved_url + "|" + resolved_vid;
+    resolved_fp = sync::ComputeKeyFingerprintHex(std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(seed.data()), seed.size()));
+  }
+
+  sync::PairingBundleInput input;
+  input.server_url = std::move(resolved_url);
+  input.vault_id = std::move(resolved_vid);
+  input.key_fingerprint = std::move(resolved_fp);
+  // Never embed raw server auth tokens by default.
+  input.include_ephemeral_token = false;
+  input.acknowledged_short_lived_warning = false;
+
+  const sync::PairingQrSvgResult qr = sync::BuildPairingQrSvg(input, 4, 4);
+  if (!qr.ok()) {
+    out.Set("ok", false);
+    out.Set("error", qr.error_message);
+    return out;
+  }
+
+  std::string modules_bits;
+  modules_bits.reserve(qr.matrix.modules.size());
+  for (uint8_t m : qr.matrix.modules) {
+    modules_bits.push_back(m != 0 ? '1' : '0');
+  }
+  out.Set("ok", true);
+  out.Set("error", "");
+  out.Set("bundleText", qr.bundle_text);
+  out.Set("qrVersion", qr.matrix.version);
+  out.Set("qrSize", qr.matrix.size);
+  out.Set("qrModules", std::move(modules_bits));
+  out.Set("includesToken", qr.includes_ephemeral_token);
+  return out;
+}
+
+// [callback id, passphrase]
+void SiteRulesHandler::HandleProfileBackupExport(const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  std::string secret = args[1].GetString();
+  sync::ScopedSyncSecret scoped_pass(secret);
+  CleanseSecretBuffer(&secret);
+
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  folder_copy::ProfileBackupManifest manifest =
+      BuildProfileBackupManifestOnUi(GetPrefs());
+  GetProfileBackupTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&ExportProfileBackupOnWorker, profile_path, is_otr,
+                         std::move(manifest), std::move(scoped_pass)),
+          base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                         weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+// [callback id, passphrase]
+void SiteRulesHandler::HandleProfileBackupPreview(const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  std::string secret = args[1].GetString();
+  sync::ScopedSyncSecret scoped_pass(secret);
+  CleanseSecretBuffer(&secret);
+
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  GetProfileBackupTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&PreviewProfileBackupOnWorker, profile_path,
+                         std::move(scoped_pass)),
+          base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                         weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+// [callback id, passphrase]
+void SiteRulesHandler::HandleProfileBackupRestore(const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  std::string secret = args[1].GetString();
+  sync::ScopedSyncSecret scoped_pass(secret);
+  CleanseSecretBuffer(&secret);
+
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  GetProfileBackupTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&RestoreProfileBackupOnWorker, profile_path, is_otr,
+                         std::move(scoped_pass)),
+          base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                         weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+// [callback id, enabled, interval_minutes, passphrase]
+void SiteRulesHandler::HandleSelfHostSyncConfigureAutoSync(
+    const base::ListValue& args) {
+  if (args.size() < 3 || !args[0].is_string() || !args[1].is_bool() ||
+      !args[2].is_int()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  PrefService* prefs = GetPrefs();
+  std::string secret =
+      (args.size() >= 4 && args[3].is_string()) ? args[3].GetString() : "";
+  sync::ScopedSyncSecret scoped_pass(secret);
+  CleanseSecretBuffer(&secret);
+
+  sync::AutoSyncScheduleConfig cfg;
+  cfg.enabled = args[1].GetBool();
+  cfg.interval_minutes = args[2].GetInt();
+  const std::string endpoint =
+      (prefs && prefs->FindPreference(prefs::kBoringSelfHostSyncUrl))
+          ? prefs->GetString(prefs::kBoringSelfHostSyncUrl)
+          : std::string();
+  GetSelfHostSyncClient()->ConfigureAutoSync(
+      context, cfg, endpoint, std::move(scoped_pass),
+      /*explicit_user_click=*/true);
+
+  base::DictValue reply;
+  reply.Set("ok", !cfg.enabled || GetSelfHostSyncClient()->IsAutoSyncEnabled());
+  reply.Set("state",
+            BuildAutoSyncStatusDict(context, prefs, GetSelfHostSyncClient()));
+  ResolveJavascriptCallback(base::Value(args[0].GetString()), reply);
+}
+
+// [callback id]
+void SiteRulesHandler::HandleSelfHostSyncResumeAutoSync(
+    const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const bool resumed = GetSelfHostSyncClient()->ResumeAutoSync(
+      context, /*explicit_user_click=*/true);
+  base::DictValue reply;
+  reply.Set("ok", resumed);
+  reply.Set("state", BuildAutoSyncStatusDict(context, GetPrefs(),
+                                             GetSelfHostSyncClient()));
+  ResolveJavascriptCallback(base::Value(args[0].GetString()), reply);
+}
+
+// [callback id, server_url, vault_id, key_fingerprint]
+void SiteRulesHandler::HandleSelfHostSyncBuildPairingQr(
+    const base::ListValue& args) {
+  if (args.size() < 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const std::string url =
+      (args.size() >= 2 && args[1].is_string()) ? args[1].GetString() : "";
+  const std::string vid =
+      (args.size() >= 3 && args[2].is_string()) ? args[2].GetString() : "";
+  const std::string fp =
+      (args.size() >= 4 && args[3].is_string()) ? args[3].GetString() : "";
+  ResolveJavascriptCallback(
+      base::Value(args[0].GetString()),
+      BuildPairingQrDict(context, GetPrefs(), url, vid, fp));
 }
 
 }  // namespace boring

@@ -485,7 +485,7 @@ class Wave21ScreenshotHygieneAndContractTest(unittest.TestCase):
         )
         self.assertTrue(report["check"]["passed"], report["check"])
         self.assertEqual(report["summary"]["active_patches"], 74)
-        self.assertLessEqual(report["summary"]["total_hunks"], 1051)
+        self.assertLessEqual(report["summary"]["total_hunks"], 1052)
 
     def test_gn_format_dry_run_clean(self) -> None:
         gn = find_gn()

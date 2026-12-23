@@ -96,6 +96,28 @@ TARGETS: tuple[FuzzTarget, ...] = (
         windows_defines=("BORING_FUZZ_STANDALONE",),
         posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
     ),
+    FuzzTarget(
+        name="profile_backup",
+        harness="tools/fuzz/fuzz_profile_backup.cc",
+        sources=(
+            "components/boring/folder_copy/profile_backup.cc",
+            "components/boring/folder_copy/folder_sync_crypto.cc",
+            "components/boring/sync/pairing_qr.cc",
+            "components/boring/sync/self_host_sync_config.cc",
+        ),
+        windows_defines=("BORING_FOLDER_SYNC_STANDALONE", "BORING_FUZZ_STANDALONE"),
+        windows_libs=("bcrypt.lib",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+        posix_include_shims=True,
+        posix_libs=("-lcrypto",),
+    ),
+    FuzzTarget(
+        name="bookmarks_html",
+        harness="tools/fuzz/fuzz_bookmarks_html.cc",
+        sources=("components/boring/importer/bookmarks_html_importer.cc",),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
 )
 
 TARGETS_BY_NAME: dict[str, FuzzTarget] = {t.name: t for t in TARGETS}

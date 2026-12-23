@@ -11,12 +11,13 @@ sandbox and site isolation are all upstream and untouched.
 - Shipped Release 5 base: **Chromium 159.0.8154.58** (ungoogled-chromium tag
   `159.0.8154.58-1.1`, shipped with 110 patches on Chromium 159).
 - Release 6 staging branch: **74 active Chromium 159 patches** (consolidated
-  down from 110 in Release 5, `1,051 / 1,100` hunks, zero new patch files
+  down from 110 in Release 5, `1,052 / 1,100` hunks, zero new patch files
   added, enforced under a 110-patch / 1,100-hunk ceiling by
   `patch_budget.py --check`) plus 42 feature modules (expanding Release 6's
-  baseline 40 feature modules with Wave 18's `i18n` and `shortcuts`) and
-  native `boring_unittests` ahead of final PGO compile and release-gate
-  verification on Chromium `159.0.8154.112`.
+  baseline 40 feature modules with Wave 18's `i18n` and `shortcuts`),
+  **10/10** standalone + libFuzzer C++ harnesses, **15** isolated-world JS
+  suites, and native `boring_unittests` ahead of final PGO compile and
+  release-gate verification on Chromium `159.0.8154.112`.
   See [LIMITATIONS.md](LIMITATIONS.md) for what is shipped versus staged.
 
 ## The layers
@@ -206,6 +207,22 @@ to rebase onto each new upstream point release.
     QR-decoded payloads, and suspicious copied URLs (`ClipboardGuard`) for
     open-redirect, `data:`/`javascript:`, credential-in-URL, raw-IP, and
     punycode spoofing risks.
+  - **Live On-Page Offline QR Code Destination Inspector**
+    (`components/boring/guards/qr_decoder.js`, `qr_inspector.{h,cc}`,
+    `chromium_src/.../boring_qr_preview_bubble.{h,cc}`): right-click
+    "Inspect QR code safely" decodes same-origin images/canvases offline in
+    `kBoringWorldId` (falling back to `CopyFromSurface` + pure C++20
+    `DecodeQrFromGrayscale` for cross-origin images), screens destinations
+    with `InspectDecodedQrPayload`, and opens a calm preview bubble with
+    extra-confirm/block gates for dangerous schemes and OTR-safe copy.
+  - **Family Safe Mode, Local Safety Log, and ClearFake Guard**
+    (`components/boring/scam/family_safe_mode.{h,cc}`, `safety_log.{h,cc}`,
+    `scam/phone/fake_update_detect.js`): 1-click "Extra Protection" profile
+    lockdown with atomic pre-change snapshot and clean revert (respecting GPO
+    managed prefs and OTR read-only), bounded 250-entry non-OTR
+    `<Profile>/boring_safety_log.json` (origin hostnames only, zero PII,
+    JSON/Markdown export), and isolated-world fake browser update lure
+    detection wired into `PhoneScamTabHelper`.
   - `shell_command.{h,cc}`, `remote_access_tools.*`, and
     `download_guard.cc` detect ClickFix/FileFix clipboard command lures,
     scammer remote-access tools, and dangerous download lures/double
@@ -234,10 +251,14 @@ capabilities:
   both multi-profile `Local State` layouts and Opera root layouts.
   `firefox_profile_discovery.*` discovers Windows desktop (`%APPDATA%`) and
   Microsoft Store MSIX (`Mozilla.Firefox_*`) Firefox profiles with strict
-  path-traversal validation, and `extension_inventory.*` maps installed
-  Chrome/Firefox extensions locally with zero network lookups. Imports
-  bookmarks, history, and added search engines only; never passwords or
-  cookies.
+  path-traversal validation, `bookmarks_html_importer.{h,cc}` parses Netscape
+  `bookmarks.html` and Reading List exports non-recursively under strict
+  8 MiB / depth 32 / 10,000 bookmark / HTTP(S)-only bounds (paired with a
+  Welcome Wizard guided password CSV deep-link to
+  `chrome://password-manager/settings` and fuzzed by `fuzz_bookmarks_html.cc`),
+  and `extension_inventory.*` maps installed Chrome/Firefox extensions locally
+  with zero network lookups. Imports bookmarks, history, and added search
+  engines only; never passwords or cookies.
 - **Encrypted BYO-folder sync, opt-in self-hosted sync, and `boring-vault-cli`**
   (`components/boring/folder_copy/`, `components/boring/sync/`,
   `sync-server/`, `sync-server/cmd/boring-vault-cli/`):
@@ -248,12 +269,25 @@ capabilities:
     AAD-authenticated AEAD envelope (PBKDF2-HMAC-SHA256 600,000 iterations or
     scrypt + AES-256-GCM or ChaCha20-Poly1305) and a conflict-safe
     LWW-Element-Set CRDT with accidental-wipe protection.
+  - `components/boring/folder_copy/profile_backup.{h,cc}` (fuzzed by
+    `fuzz_profile_backup.cc`) builds single-file encrypted `.bbackup`
+    portable profile archives reusing `BSYNC01` (`scrypt` + `AES-256-GCM`,
+    distinct AAD `"boring-profile-backup-v1"`, `<= 32 MiB` manifest cap,
+    strict schema/unknown-key/path-traversal validation, strictly excluding
+    cookies, passwords, tokens, and history) with side-effect-free Dry-Run
+    Preview and transactional Rollback-Safe Restore (refused in OTR).
   - `components/boring/sync/` (`self_host_sync_config.*`,
-    `self_host_sync_client.*`) provides an opt-in, DPAPI-protected client
-    for the repository's self-hosted Go `sync-server/` (`/healthz` and
-    `/v1/command/`), carrying only `BSYNC01` encrypted vaults, strictly off
-    by default, blocked in private windows, and declared under
-    `self_host_sync` in `connections.json`.
+    `self_host_sync_client.*`, `self_host_sync_scheduler.*`, `pairing_qr.*`)
+    provides an opt-in, DPAPI-protected client for the repository's
+    self-hosted Go `sync-server/` (`/healthz` and `/v1/command/`), carrying
+    only `BSYNC01` encrypted vaults, strictly off by default, blocked in
+    private windows, and declared under `self_host_sync` in
+    `connections.json`. Includes an opt-in background auto-sync scheduler
+    (default OFF, `5..1440` min interval, `5m -> 15m -> 60m -> 240m` backoff,
+    immediate pause on `birthday_mismatch`/conflict/wipe-guard/auth/GPO/OTR,
+    serialized on `FolderSyncService::io_task_runner()`) and zero-network
+    `BORING-PAIR-V1` offline pairing QR SVG generation (ISO/IEC 18004 V1-10,
+    strictly numeric `<rect>` output, zero embedded auth tokens by default).
   - `sync-server/cmd/boring-vault-cli/` is a pure-Go, zero-dependency,
     cross-platform, read-only CLI (`inspect`, `verify`, `list-bookmarks`,
     `list-tabs`, `export-bookmarks`, `export-tabs`) that decrypts and
@@ -337,8 +371,11 @@ capabilities:
     deterministic tab hygiene power actions (`tab_cleanup_planner.{h,cc}`:
     Close duplicate tabs, Sleep background tabs, Sleep heavy tabs `>400 MB`,
     and Mute other tabs, respecting `Never sleep` sites and active/pinned/
-    audible/media/form guards) alongside custom Memory Saver idle discard
-    timeout tuning (`5..720` min backed by Local State
+    audible/media/form guards), domain auto-grouping
+    (`tab_group_planner.{h,cc}`, `Alt+Shift+G`), keyboard split-view pane
+    controls (`Alt+Shift+X/L/E/U` swap/layout/ratio cycle/unsplit), and
+    `Ctrl+Shift+A` instant `@` Tab Search mode alongside custom Memory Saver
+    idle discard timeout tuning (`5..720` min backed by Local State
     `kMemorySaverModeTimeBeforeDiscardInMinutes` in
     `boring_memory_saver_bridge.cc` and `chrome://boring-protection`).
   - `privacy/doh_providers.{h,cc}` and `webstore/extension_auditor.{h,cc}` add
@@ -355,8 +392,9 @@ capabilities:
     restore, and Undo last blocked element, paired with right-click "Block
     element" and OTR-safe "Copy clean link" (`StripTrackingParamsForCopy`) in
     both the link context menu and Omnibox context menu.
-  - `downloads/binary_inspector.{h,cc}` (covered by 8/8 standalone +
-    libFuzzer C++ harnesses in `tools/fuzz/run_fuzz.py`) adds offline static
+  - `downloads/binary_inspector.{h,cc}` (covered alongside 9 other parsers by
+    10/10 standalone + libFuzzer C++ harnesses in `tools/fuzz/run_fuzz.py`)
+    adds offline static
     analysis for Windows `.lnk` ShellLinks, bounded ISO-9660/Joliet disc
     images (`<= 256` root entries), PE32/PE32+ Authenticode signature-table
     presence and disguised-extension mismatches, and bounded streaming FIPS
@@ -420,8 +458,12 @@ capabilities:
   - Supports visible-viewport capture, interactive region selection
     (zero-dependency isolated-world accessible `region_selector.js` with
     mouse/pointer and keyboard controls and full DOM/listener teardown
-    before capture), and bounded full-page scrolling capture (capped at
-    16,384 px, 128 MiB, and 128 tiles).
+    before capture), offline quick annotation and privacy redaction
+    (`annotation_editor.js` closed Shadow DOM drag blur/blackout/highlight +
+    `pii_redactor.{h,cc}` linear non-backtracking PII detection and
+    irreversible RGBA mosaic/blackout applied prior to PNG encoding and
+    OTR-aware clipboard writes), and bounded full-page scrolling capture
+    (capped at 16,384 px, 128 MiB, and 128 tiles).
   - Encodes PNGs off-network, sanitizes default filenames, writes files off
     the UI thread via atomic sibling temp files, and marks clipboard writes
     off-the-record in Incognito windows.

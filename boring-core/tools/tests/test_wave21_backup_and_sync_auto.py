@@ -1332,7 +1332,7 @@ class Wave21CHygieneBudgetAndBuildGnTest(unittest.TestCase):
         report = patch_budget.analyze_patch_tree(PATCHES_DIR)
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
         self.assertEqual(report["summary"]["active_patches"], 74)
-        self.assertEqual(report["summary"]["total_hunks"], 1051)
+        self.assertEqual(report["summary"]["total_hunks"], 1052)
 
         # connections.json clean.
         self.assertEqual(check_connections.check(CORE), [])

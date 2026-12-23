@@ -37,6 +37,7 @@
 #include "components/boring/folder_copy/folder_picker.h"
 #include "components/boring/folder_copy/folder_sync_crypto.h"
 #include "components/boring/folder_copy/folder_sync_service.h"
+#include "components/boring/folder_copy/profile_backup.h"
 #include "components/boring/i18n/i18n.h"
 #include "components/boring/lists/list_paths.h"
 #include "components/boring/lists/list_updater.h"
@@ -57,6 +58,8 @@
 #include "components/boring/scam/safety_log.h"
 #include "components/boring/scam/scam_service.h"
 #include "components/boring/shortcuts/shortcut_registry.h"
+#include "components/boring/sync/self_host_sync_client.h"
+#include "components/boring/sync/self_host_sync_scheduler.h"
 #include "components/boring/update/browser_updater.h"
 #include "components/boring/webstore/extension_auditor.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
@@ -909,6 +912,11 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   <p class="muted" data-i18n="protection.shortcuts_subtitle">Customize Boring Browser shortcuts. Windows AltGr (Ctrl+Alt), bare keys, and reserved browser shortcuts are blocked for safety.</p>
   <div id="shortcuts-box" role="region"
       aria-labelledby="shortcuts-title"></div>
+
+  <h2 class="section" id="backup-sync-title">Portable backup and self-hosted auto-sync</h2>
+  <p class="muted">Create an encrypted .bbackup file (never cookies, passwords, or history), opt into scheduled self-hosted sync, or show an offline device-pairing QR code.</p>
+  <div id="backup-sync-auto-box" role="region"
+      aria-labelledby="backup-sync-title"></div>
 
   <div id="status" class="sr-only" role="status"></div>
 </div>
@@ -4728,6 +4736,272 @@ function showSafetyLogExport(reply) {
   say('Sanitized safety log exported.');
 }
 
+function renderQrModulesSvg(container, size, bits) {
+  if (!container) { return; }
+  container.textContent = '';
+  if (!size || typeof bits !== 'string' || bits.length !== size * size) {
+    return;
+  }
+  var ns = 'http://www.w3.org/2000/svg';
+  var px = 4;
+  var qz = 4;
+  var total = (size + 2 * qz) * px;
+  var svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 ' + total + ' ' + total);
+  svg.setAttribute('width', String(total));
+  svg.setAttribute('height', String(total));
+  svg.setAttribute('shape-rendering', 'crispEdges');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'Offline device pairing QR code');
+  var bg = document.createElementNS(ns, 'rect');
+  bg.setAttribute('x', '0');
+  bg.setAttribute('y', '0');
+  bg.setAttribute('width', String(total));
+  bg.setAttribute('height', String(total));
+  bg.setAttribute('fill', '#ffffff');
+  svg.appendChild(bg);
+  for (var r = 0; r < size; r++) {
+    var c = 0;
+    while (c < size) {
+      if (bits.charAt(r * size + c) !== '1') { c++; continue; }
+      var start = c;
+      while (c < size && bits.charAt(r * size + c) === '1') { c++; }
+      var rect = document.createElementNS(ns, 'rect');
+      rect.setAttribute('x', String((start + qz) * px));
+      rect.setAttribute('y', String((r + qz) * px));
+      rect.setAttribute('width', String((c - start) * px));
+      rect.setAttribute('height', String(px));
+      rect.setAttribute('fill', '#000000');
+      svg.appendChild(rect);
+    }
+  }
+  container.appendChild(svg);
+}
+
+function buildBackupSyncAuto(box) {
+  var card = document.createElement('div');
+  card.id = 'backup-sync-card';
+  card.className = 'privacy-card';
+
+  var head = document.createElement('div');
+  head.className = 'privacy-card-head';
+  var title = document.createElement('strong');
+  title.textContent = 'Encrypted .bbackup profile backup';
+  var badge = document.createElement('span');
+  badge.id = 'backup-auto-sync-badge';
+  badge.className = 'state-value loading';
+  badge.textContent = 'Auto-sync off';
+  head.append(title, badge);
+
+  var passRow = document.createElement('div');
+  passRow.className = 'actions';
+  var passInput = document.createElement('input');
+  passInput.type = 'password';
+  passInput.id = 'backup-passphrase';
+  passInput.autocomplete = 'off';
+  passInput.placeholder = 'Backup passphrase (10+ characters)';
+  passInput.setAttribute('aria-label', 'Profile backup passphrase');
+  passRow.append(passInput);
+
+  var backupActions = document.createElement('div');
+  backupActions.className = 'actions';
+  var exportBtn = document.createElement('button');
+  exportBtn.type = 'button';
+  exportBtn.id = 'backup-export-btn';
+  exportBtn.className = 'secondary';
+  exportBtn.textContent = 'Export .bbackup';
+  exportBtn.addEventListener('click', function() {
+    var p = el('backup-passphrase');
+    var v = p ? p.value : '';
+    if (p) { p.value = ''; }
+    chrome.send('exportProfileBackup', [v]);
+  });
+
+  var previewBtn = document.createElement('button');
+  previewBtn.type = 'button';
+  previewBtn.id = 'backup-preview-btn';
+  previewBtn.className = 'secondary';
+  previewBtn.textContent = 'Preview .bbackup';
+  previewBtn.addEventListener('click', function() {
+    var p = el('backup-passphrase');
+    var v = p ? p.value : '';
+    if (p) { p.value = ''; }
+    chrome.send('previewProfileBackup', [v]);
+  });
+
+  var restoreBtn = document.createElement('button');
+  restoreBtn.type = 'button';
+  restoreBtn.id = 'backup-restore-btn';
+  restoreBtn.className = 'secondary';
+  restoreBtn.textContent = 'Restore .bbackup';
+  restoreBtn.addEventListener('click', function() {
+    var p = el('backup-passphrase');
+    var v = p ? p.value : '';
+    if (p) { p.value = ''; }
+    chrome.send('restoreProfileBackup', [v]);
+  });
+  backupActions.append(exportBtn, previewBtn, restoreBtn);
+
+  var backupStatus = document.createElement('p');
+  backupStatus.id = 'backup-status';
+  backupStatus.className = 'shortcut-status';
+  backupStatus.setAttribute('role', 'status');
+
+  var autoRow = document.createElement('div');
+  autoRow.className = 'actions';
+  var autoToggle = document.createElement('input');
+  autoToggle.type = 'checkbox';
+  autoToggle.id = 'self-host-auto-enabled';
+  autoToggle.setAttribute('aria-label', 'Enable background self-hosted auto-sync');
+  var autoLabel = document.createElement('label');
+  autoLabel.htmlFor = 'self-host-auto-enabled';
+  autoLabel.textContent = 'Auto-sync interval (min):';
+  var autoInterval = document.createElement('input');
+  autoInterval.type = 'number';
+  autoInterval.id = 'self-host-auto-interval';
+  autoInterval.min = '5';
+  autoInterval.max = '1440';
+  autoInterval.value = '30';
+  autoInterval.setAttribute('aria-label', 'Auto-sync interval in minutes');
+  var autoSaveBtn = document.createElement('button');
+  autoSaveBtn.type = 'button';
+  autoSaveBtn.id = 'self-host-auto-save';
+  autoSaveBtn.className = 'secondary';
+  autoSaveBtn.textContent = 'Apply schedule';
+  autoSaveBtn.addEventListener('click', function() {
+    var en = el('self-host-auto-enabled');
+    var iv = el('self-host-auto-interval');
+    var p = el('backup-passphrase');
+    var v = p ? p.value : '';
+    if (p) { p.value = ''; }
+    chrome.send('configureSelfHostAutoSync',
+        [!!(en && en.checked), parseInt(iv ? iv.value : '30', 10) || 30, v]);
+  });
+  var autoResumeBtn = document.createElement('button');
+  autoResumeBtn.type = 'button';
+  autoResumeBtn.id = 'self-host-auto-resume';
+  autoResumeBtn.className = 'secondary';
+  autoResumeBtn.textContent = 'Resume auto-sync';
+  autoResumeBtn.hidden = true;
+  autoResumeBtn.addEventListener('click', function() {
+    chrome.send('resumeSelfHostAutoSync');
+  });
+  var qrBtn = document.createElement('button');
+  qrBtn.type = 'button';
+  qrBtn.id = 'pairing-qr-btn';
+  qrBtn.className = 'secondary';
+  qrBtn.textContent = 'Show pairing QR';
+  qrBtn.addEventListener('click', function() {
+    chrome.send('generatePairingQr', ['', '', '']);
+  });
+  autoRow.append(autoToggle, autoLabel, autoInterval, autoSaveBtn,
+                 autoResumeBtn, qrBtn);
+
+  var autoStatus = document.createElement('p');
+  autoStatus.id = 'self-host-auto-status';
+  autoStatus.className = 'shortcut-status';
+  autoStatus.setAttribute('role', 'status');
+
+  var qrWrap = document.createElement('div');
+  qrWrap.id = 'pairing-qr-wrap';
+  qrWrap.hidden = true;
+  var qrCanvas = document.createElement('div');
+  qrCanvas.id = 'pairing-qr-svg';
+  var qrCodeText = document.createElement('p');
+  qrCodeText.id = 'pairing-qr-bundle';
+  qrCodeText.className = 'privacy-meta';
+  qrWrap.append(qrCanvas, qrCodeText);
+
+  card.append(head, passRow, backupActions, backupStatus, autoRow, autoStatus,
+              qrWrap);
+  box.append(card);
+}
+
+function showBackupSyncAutoState(st) {
+  var box = el('backup-sync-auto-box');
+  if (!box || !st) { return; }
+  if (!box.firstChild) { buildBackupSyncAuto(box); }
+  var isOtr = !!st.isOffTheRecord;
+  var managed = !!st.managedDisabled;
+  var badge = el('backup-auto-sync-badge');
+  var toggle = el('self-host-auto-enabled');
+  var interval = el('self-host-auto-interval');
+  var saveBtn = el('self-host-auto-save');
+  var resumeBtn = el('self-host-auto-resume');
+  var qrBtn = el('pairing-qr-btn');
+  var exportBtn = el('backup-export-btn');
+  var restoreBtn = el('backup-restore-btn');
+  var status = el('self-host-auto-status');
+
+  if (badge) {
+    badge.className = 'state-value' +
+        (st.state === 'paused' ? ' warn' :
+         st.enabled ? '' : ' loading');
+    badge.textContent = isOtr ? 'Private window' :
+        managed ? 'Managed off' :
+        st.state === 'paused' ? 'Paused' :
+        st.enabled ? 'Auto-sync on' : 'Auto-sync off';
+  }
+  if (toggle) {
+    toggle.checked = !!st.enabled;
+    toggle.disabled = isOtr || managed;
+  }
+  if (interval) {
+    interval.value = String(st.intervalMinutes || 30);
+    interval.disabled = isOtr || managed;
+  }
+  if (saveBtn) { saveBtn.disabled = isOtr || managed; }
+  if (resumeBtn) {
+    resumeBtn.hidden = st.state !== 'paused' || isOtr || managed;
+  }
+  if (qrBtn) { qrBtn.disabled = isOtr || managed; }
+  if (exportBtn) { exportBtn.disabled = isOtr; }
+  if (restoreBtn) { restoreBtn.disabled = isOtr; }
+  if (status) { status.textContent = st.message || ''; }
+}
+
+function showProfileBackupResult(reply) {
+  var st = el('backup-status');
+  if (!st || !reply) { return; }
+  st.className = reply.ok ? 'shortcut-status' : 'shortcut-status warn';
+  var msg = reply.message || '';
+  if (reply.ok && reply.counts) {
+    msg += ' (' + (reply.counts.settings || 0) + ' settings, ' +
+        (reply.counts.customRules || 0) + ' rules, ' +
+        (reply.counts.perSiteEntries || 0) + ' site rules, ' +
+        (reply.counts.localFiles || 0) + ' profile files)';
+  }
+  st.textContent = msg;
+}
+
+function showAutoSyncResult(reply) {
+  if (!reply) { return; }
+  if (reply.state) { showBackupSyncAutoState(reply.state); }
+}
+
+function showPairingQrResult(reply) {
+  var st = el('self-host-auto-status');
+  var wrap = el('pairing-qr-wrap');
+  var svgBox = el('pairing-qr-svg');
+  var bundle = el('pairing-qr-bundle');
+  if (!reply) { return; }
+  if (!reply.ok) {
+    if (wrap) { wrap.hidden = true; }
+    if (st) {
+      st.className = 'shortcut-status warn';
+      st.textContent = reply.error || 'Could not generate pairing QR code.';
+    }
+    return;
+  }
+  renderQrModulesSvg(svgBox, Number(reply.qrSize) || 0, reply.qrModules || '');
+  if (bundle) { bundle.textContent = reply.bundleText || ''; }
+  if (wrap) { wrap.hidden = false; }
+  if (st) {
+    st.className = 'shortcut-status';
+    st.textContent = 'Offline pairing QR ready (no server auth token embedded).';
+  }
+}
+
 var pollTimer = null;
 
 function load(s) {
@@ -4796,6 +5070,9 @@ function load(s) {
   }
   if (s.safetyLog) {
     showSafetyLog(s.safetyLog);
+  }
+  if (s.backupSyncAuto) {
+    showBackupSyncAutoState(s.backupSyncAuto);
   }
 
   el('stop-takeovers').checked = s.stopTakeovers;
@@ -5454,6 +5731,40 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         "exportSafetyLog",
         base::BindRepeating(&ProtectionMessageHandler::HandleExportSafetyLog,
                             base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "getBackupAndSyncAutoState",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleGetBackupAndSyncAutoState,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "exportProfileBackup",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleExportProfileBackup,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "previewProfileBackup",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandlePreviewProfileBackup,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "restoreProfileBackup",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleRestoreProfileBackup,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "configureSelfHostAutoSync",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleConfigureSelfHostAutoSync,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "resumeSelfHostAutoSync",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleResumeSelfHostAutoSync,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "generatePairingQr",
+        base::BindRepeating(&ProtectionMessageHandler::HandleGeneratePairingQr,
+                            base::Unretained(this)));
   }
 
   // The list of sites can change from the shield while this page is
@@ -5598,6 +5909,9 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     extensions_observation_.Reset();
     permissions_observation_.Reset();
     family_safe_busy_ = false;
+    if (self_host_sync_client_) {
+      self_host_sync_client_->Cancel();
+    }
     weak_factory_.InvalidateWeakPtrs();
   }
 
@@ -6763,6 +7077,9 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     out.Set("privacyControls", PrivacyControlsValue());
     out.Set("scriptletStatus", ScriptletStatusBaseValue(prefs));
     out.Set("ephemeralStorage", EphemeralStorageValue());
+    out.Set("backupSyncAuto",
+            BuildAutoSyncStatusDict(context, prefs,
+                                    self_host_sync_client_.get()));
     AllowJavascript();
     web_ui()->CallJavascriptFunctionUnsafe("loadProtection", out);
     LoadRegionalIndex();
@@ -8216,6 +8533,160 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     }
   }
 
+  sync::SelfHostSyncClient* GetSelfHostSyncClient() {
+    if (!self_host_sync_client_) {
+      self_host_sync_client_ = std::make_unique<sync::SelfHostSyncClient>();
+    }
+    return self_host_sync_client_.get();
+  }
+
+  void SendBackupAndSyncAutoState() {
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    web_ui()->CallJavascriptFunctionUnsafe(
+        "showBackupSyncAutoState",
+        BuildAutoSyncStatusDict(context, GetPrefs(),
+                                self_host_sync_client_.get()));
+  }
+
+  void HandleGetBackupAndSyncAutoState(const base::ListValue& args) {
+    AllowJavascript();
+    SendBackupAndSyncAutoState();
+  }
+
+  void HandleExportProfileBackup(const base::ListValue& args) {
+    AllowJavascript();
+    std::string secret =
+        (!args.empty() && args[0].is_string()) ? args[0].GetString() : "";
+    sync::ScopedSyncSecret scoped_pass(secret);
+    CleanseSecretBuffer(&secret);
+
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    folder_copy::ProfileBackupManifest manifest =
+        BuildProfileBackupManifestOnUi(GetPrefs());
+    GetProfileBackupTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&ExportProfileBackupOnWorker, profile_path, is_otr,
+                           std::move(manifest), std::move(scoped_pass)),
+            base::BindOnce(&ProtectionMessageHandler::OnProfileBackupDone,
+                           weak_factory_.GetWeakPtr()));
+  }
+
+  void HandlePreviewProfileBackup(const base::ListValue& args) {
+    AllowJavascript();
+    std::string secret =
+        (!args.empty() && args[0].is_string()) ? args[0].GetString() : "";
+    sync::ScopedSyncSecret scoped_pass(secret);
+    CleanseSecretBuffer(&secret);
+
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    GetProfileBackupTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&PreviewProfileBackupOnWorker, profile_path,
+                           std::move(scoped_pass)),
+            base::BindOnce(&ProtectionMessageHandler::OnProfileBackupDone,
+                           weak_factory_.GetWeakPtr()));
+  }
+
+  void HandleRestoreProfileBackup(const base::ListValue& args) {
+    AllowJavascript();
+    std::string secret =
+        (!args.empty() && args[0].is_string()) ? args[0].GetString() : "";
+    sync::ScopedSyncSecret scoped_pass(secret);
+    CleanseSecretBuffer(&secret);
+
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    GetProfileBackupTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&RestoreProfileBackupOnWorker, profile_path, is_otr,
+                           std::move(scoped_pass)),
+            base::BindOnce(&ProtectionMessageHandler::OnProfileBackupDone,
+                           weak_factory_.GetWeakPtr()));
+  }
+
+  void OnProfileBackupDone(base::DictValue reply) {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showProfileBackupResult", reply);
+    }
+  }
+
+  void HandleConfigureSelfHostAutoSync(const base::ListValue& args) {
+    AllowJavascript();
+    if (args.size() < 2 || !args[0].is_bool() || !args[1].is_int()) {
+      SendBackupAndSyncAutoState();
+      return;
+    }
+    std::string secret =
+        (args.size() >= 3 && args[2].is_string()) ? args[2].GetString() : "";
+    sync::ScopedSyncSecret scoped_pass(secret);
+    CleanseSecretBuffer(&secret);
+
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    PrefService* prefs = GetPrefs();
+    sync::AutoSyncScheduleConfig cfg;
+    cfg.enabled = args[0].GetBool();
+    cfg.interval_minutes = args[1].GetInt();
+    const std::string endpoint =
+        (prefs && prefs->FindPreference(prefs::kBoringSelfHostSyncUrl))
+            ? prefs->GetString(prefs::kBoringSelfHostSyncUrl)
+            : std::string();
+    GetSelfHostSyncClient()->ConfigureAutoSync(
+        context, cfg, endpoint, std::move(scoped_pass),
+        /*explicit_user_click=*/true);
+
+    base::DictValue reply;
+    reply.Set("ok", !cfg.enabled || GetSelfHostSyncClient()->IsAutoSyncEnabled());
+    reply.Set("state",
+              BuildAutoSyncStatusDict(context, prefs, GetSelfHostSyncClient()));
+    web_ui()->CallJavascriptFunctionUnsafe("showAutoSyncResult", reply);
+  }
+
+  void HandleResumeSelfHostAutoSync(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const bool resumed = GetSelfHostSyncClient()->ResumeAutoSync(
+        context, /*explicit_user_click=*/true);
+    base::DictValue reply;
+    reply.Set("ok", resumed);
+    reply.Set("state", BuildAutoSyncStatusDict(context, GetPrefs(),
+                                               GetSelfHostSyncClient()));
+    web_ui()->CallJavascriptFunctionUnsafe("showAutoSyncResult", reply);
+  }
+
+  void HandleGeneratePairingQr(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const std::string url =
+        (args.size() >= 1 && args[0].is_string()) ? args[0].GetString() : "";
+    const std::string vid =
+        (args.size() >= 2 && args[1].is_string()) ? args[1].GetString() : "";
+    const std::string fp =
+        (args.size() >= 3 && args[2].is_string()) ? args[2].GetString() : "";
+    web_ui()->CallJavascriptFunctionUnsafe(
+        "showPairingQrResult",
+        BuildPairingQrDict(context, GetPrefs(), url, vid, fp));
+  }
+
   PrefChangeRegistrar registrar_;
   PrefChangeRegistrar local_state_registrar_;
   base::ScopedObservation<extensions::ExtensionRegistry,
@@ -8240,6 +8711,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   bool hosts_scanning_ = false;
   bool hosts_scanned_ = false;
   bool family_safe_busy_ = false;
+  std::unique_ptr<sync::SelfHostSyncClient> self_host_sync_client_;
   base::WeakPtrFactory<ProtectionMessageHandler> weak_factory_{this};
 };
 

@@ -51,16 +51,16 @@ Release 5 is the latest compiled, packaged, and gated Windows x64 binary.
 ### 2. Staged in the Release 6 branch (NOT shipped yet)
 
 The Release 6 staging branch consolidates our Chromium 159 patch set from
-`110` down to `74` active patches (`1,051 / 1,100` hunks) and adds modular
-features and tooling in source, verified offline through `2,400+` Python
-`pytest` unit tests,
+`110` down to `74` active patches (`1,052 / 1,100` hunks) and adds modular
+features and tooling in source, verified offline through `2,600+` Python
+`pytest` unit tests (expanding on the `2,400+` pre-Wave-21 suite),
 standalone C++20 probes, Chromium 159 `clang-cl /Zs /WX` syntax checks,
-isolated-world Node.js `node --test` suites, Rust `cargo test --locked`, Go
-`go test -race`, 8 standalone C++ fuzzers, and `validate_admx.py` /
-`perf_regression_gate.py --self-check` gates (plus the new native Chromium
-`boring_unittests` GN target). **None of the items below has been compiled
-into a Chromium `159.0.8154.112` release binary yet, nor run through a
-headful real-window pass, a full 9-scenario network audit on the new
+**15** isolated-world Node.js `node --test` suites, Rust `cargo test --locked`,
+Go `go test -race`, **10/10** standalone + libFuzzer C++ fuzzers, and
+`validate_admx.py` / `perf_regression_gate.py --self-check` gates (plus the
+native Chromium `boring_unittests` GN target). **None of the items below has
+been compiled into a Chromium `159.0.8154.112` release binary yet, nor run
+through a headful real-window pass, a full 9-scenario network audit on the new
 binary, or a clean Windows Sandbox install/upgrade test:**
 
 - Warm startup engine cache v2, multi-engine Rust adblock FFI
@@ -153,7 +153,38 @@ binary, or a clean Windows Sandbox install/upgrade test:**
   `<= 256` root entries, PE32/PE32+ Authenticode signature-table presence vs
   OS chain verification and disguised PE mismatch, streaming FIPS 180-4
   SHA-256 `<= 256 MiB`, MotW `ZoneId=3/4` status, and 1-click Quarantine in
-  Boring Shelf, covered by 8/8 C++ fuzzers).
+  Boring Shelf).
+- Wave 21 staged capabilities (covered by **10/10** C++ fuzzers, **15**
+  isolated-world JS suites, and native `boring_unittests`):
+  - Live on-page offline QR code destination inspector (`guards/qr_decoder.js`,
+    `guards/qr_inspector.*`, `boring_qr_preview_bubble.*`, right-click "Inspect
+    QR code safely" with cross-origin `CopyFromSurface` fallback).
+  - 1-click Extra Protection / Family Safe Mode preset (`scam/family_safe_mode.*`
+    with atomic revert and GPO/OTR guards), bounded 250-entry non-OTR local
+    safety event log (`scam/safety_log.*`, origin hostnames only, zero PII,
+    JSON/Markdown export), and isolated-world ClearFake fake browser update
+    lure detection (`scam/phone/fake_update_detect.js`).
+  - Portable encrypted `.bbackup` profile backup/restore
+    (`folder_copy/profile_backup.*`, `BSYNC01` scrypt/AES-256-GCM, distinct AAD,
+    `<= 32 MiB` cap, Dry-Run Preview, transactional Rollback-Safe Restore,
+    excluding cookies/passwords/tokens/history, fuzzed by
+    `fuzz_profile_backup.cc`), opt-in background self-host sync auto-scheduler
+    (`sync/self_host_sync_scheduler.*`, default OFF, `5..1440` min interval,
+    exponential backoff, immediate pause on conflict/birthday/wipe/auth/GPO/OTR),
+    and zero-network offline `BORING-PAIR-V1` pairing QR SVG generator
+    (`sync/pairing_qr.*`, ISO/IEC 18004 V1-10, numeric `<rect>` output only).
+  - Auto-group tabs by domain (`command_palette/tab_group_planner.*`,
+    `Alt+Shift+G`), split-view keyboard ergonomics (`Alt+Shift+X/L/E/U`), and
+    `Ctrl+Shift+A` instant `@` Tab Search mode.
+  - Offline screenshot quick annotation and privacy redaction
+    (`screenshot/annotation_editor.js` closed Shadow DOM overlay +
+    `screenshot/pii_redactor.*` linear non-backtracking PII scanner and
+    irreversible RGBA mosaic/blackout prior to PNG/clipboard output).
+  - Non-recursive Netscape `bookmarks.html` and Reading List importer
+    (`importer/bookmarks_html_importer.*`, 8 MiB / depth 32 / 10,000 cap,
+    HTTP(S)-only, fuzzed by `fuzz_bookmarks_html.cc`) plus a guided Welcome
+    Wizard password CSV deep-link to `chrome://password-manager/settings`
+    (never decrypting external browser password databases).
 
 Until Chromium `159.0.8154.112` compiles with these modules linked and
 passes the full headless, headful real-window, network audit, performance

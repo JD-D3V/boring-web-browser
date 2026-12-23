@@ -9,17 +9,25 @@
 #include "components/boring/accessibility/a11y_prefs.h"
 #include "components/boring/command_palette/command_palette_model.h"
 #include "components/boring/command_palette/tab_cleanup_planner.h"
+#include "components/boring/command_palette/tab_group_planner.h"
 #include "components/boring/downloads/binary_inspector.h"
 #include "components/boring/downloads/download_hygiene.h"
+#include "components/boring/folder_copy/profile_backup.h"
+#include "components/boring/guards/qr_inspector.h"
 #include "components/boring/i18n/i18n.h"
+#include "components/boring/importer/bookmarks_html_importer.h"
 #include "components/boring/password_hygiene/password_strength.h"
 #include "components/boring/performance/memory_summary.h"
 #include "components/boring/privacy/doh_providers.h"
 #include "components/boring/privacy/tracking_params.h"
 #include "components/boring/reader/reader_prefs.h"
+#include "components/boring/scam/family_safe_mode.h"
+#include "components/boring/scam/safety_log.h"
+#include "components/boring/screenshot/pii_redactor.h"
 #include "components/boring/session_guard/session_snapshot.h"
 #include "components/boring/shortcuts/shortcut_model.h"
 #include "components/boring/shortcuts/shortcut_store.h"
+#include "components/boring/sync/pairing_qr.h"
 #include "components/boring/webstore/extension_auditor.h"
 #include "components/boring/webstore/webstore_integrity.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -557,6 +565,188 @@ TEST(BoringDownloadBinaryInspectorTest, LnkIsoPeAndSha256) {
   EXPECT_EQ(unsigned_exe.kind, dl::BinaryFileKind::kPeBinary);
   EXPECT_FALSE(unsigned_exe.has_authenticode_table);
   EXPECT_EQ(unsigned_exe.risk_level, dl::BinaryRiskLevel::kCaution);
+}
+
+TEST(BoringQrInspectorTest, SafeDangerousSchemesAndDisplaySanitization) {
+  namespace guards = boring::guards;
+
+  const guards::QrInspectionResult safe_res =
+      guards::InspectDecodedQrPayload("https://example.invalid/docs");
+  EXPECT_EQ(safe_res.verdict, guards::QrRiskVerdict::kSafe);
+  EXPECT_EQ(safe_res.payload_kind, guards::QrPayloadKind::kWebUrl);
+  EXPECT_TRUE(safe_res.open_allowed);
+  EXPECT_FALSE(safe_res.open_blocked);
+
+  const guards::QrInspectionResult js_res =
+      guards::InspectDecodedQrPayload("javascript:alert(1)");
+  EXPECT_EQ(js_res.verdict, guards::QrRiskVerdict::kDangerous);
+  EXPECT_EQ(js_res.payload_kind, guards::QrPayloadKind::kDangerousScheme);
+  EXPECT_TRUE(js_res.open_blocked);
+  EXPECT_FALSE(js_res.open_allowed);
+
+  const std::string clean =
+      guards::FormatQrPayloadForDisplay("https://example.invalid/\x07test", 64);
+  EXPECT_EQ(clean.find('\x07'), std::string::npos);
+}
+
+TEST(BoringFamilySafetyTest, SnapshotRoundTripAndSafetyLogSanitization) {
+  EXPECT_FALSE(boring::GetFamilySafePrefSpecs().empty());
+
+  boring::FamilySafeModeSnapshot snap;
+  snap.active = true;
+  snap.enabled_at_epoch_sec = 1766500000;
+  boring::FamilySafePrefSnapshotEntry entry;
+  entry.pref_name =
+      std::string(boring::GetFamilySafePrefSpecs()[0].pref_name);
+  entry.had_user_value = true;
+  entry.previous_value = false;
+  snap.entries.push_back(entry);
+
+  const std::string serialized = boring::SerializeFamilySafeSnapshot(snap);
+  const boring::FamilySafeParseResult parsed =
+      boring::ParseFamilySafeSnapshot(serialized);
+  EXPECT_TRUE(parsed.ok());
+  EXPECT_TRUE(parsed.snapshot.active);
+
+  EXPECT_EQ(boring::SanitizeSafetyLogHost(
+                "https://alice:secret@phish.example.invalid:8443/login?k=1"),
+            "phish.example.invalid");
+  EXPECT_TRUE(boring::SanitizeSafetyLogHost("javascript:alert(1)").empty());
+
+  boring::SafetyLogEntry ev;
+  ev.id = 1;
+  ev.category = boring::SafetyEventCategory::kFakeUpdate;
+  ev.origin_host = "fake-update.example.invalid";
+  ev.action = "Blocked lure";
+  ev.timestamp_utc_sec = 1766500100;
+  const std::string md = boring::ExportSafetyLogMarkdown({ev}, 1766500200);
+  EXPECT_NE(md.find("fake-update.example.invalid"), std::string::npos);
+  EXPECT_EQ(md.find("<script"), std::string::npos);
+}
+
+TEST(BoringProfileBackupAndPairingQrTest, EncryptedPreviewAndNumericQrSvg) {
+  namespace fc = boring::folder_copy;
+  namespace sync = boring::sync;
+
+  const fc::EncryptOptions def_opts = fc::DefaultProfileBackupEncryptOptions();
+  EXPECT_EQ(def_opts.kdf, fc::KdfAlgorithm::kScrypt);
+  EXPECT_EQ(def_opts.cipher, fc::AeadAlgorithm::kAes256Gcm);
+
+  fc::ProfileBackupManifest manifest;
+  manifest.bookmarks.push_back(
+      {"bm-1", "https://example.invalid/", "Home", "bar", 0});
+  manifest.settings["boring.adblock.level"] = "1";
+  manifest.filters.custom_rules.push_back("||ads.example.invalid^");
+
+  fc::EncryptOptions fast_opts;
+  fast_opts.kdf = fc::KdfAlgorithm::kPbkdf2HmacSha256;
+  fast_opts.cipher = fc::AeadAlgorithm::kAes256Gcm;
+  fast_opts.pbkdf2_iterations = fc::kMinPbkdf2Iterations;
+
+  const fc::BackupCreateResult created = fc::CreateProfileBackup(
+      manifest, "unit-test-backup-pass-21", fast_opts,
+      /*is_off_the_record=*/false);
+  ASSERT_TRUE(created.ok());
+  const fc::BackupPreviewResult preview = fc::PreviewProfileBackup(
+      created.archive_bytes, "unit-test-backup-pass-21");
+  ASSERT_TRUE(preview.ok());
+  EXPECT_EQ(preview.counts.bookmarks, 1u);
+  EXPECT_EQ(preview.counts.settings, 1u);
+  EXPECT_EQ(preview.counts.custom_rules, 1u);
+
+  EXPECT_EQ(
+      fc::ParseProfileBackupManifest(
+          "{\"schema_version\":1,\"cookies\":[{\"name\":\"sid\"}]}")
+          .error,
+      fc::BackupError::kForbiddenOrUnknownKey);
+
+  sync::PairingBundleInput pair_in;
+  pair_in.server_url = "https://example.invalid:8443";
+  pair_in.vault_id = "vault-gtest-01";
+  pair_in.key_fingerprint = sync::ComputeKeyFingerprintHex(
+      std::span<const uint8_t>(
+          reinterpret_cast<const uint8_t*>("gtest-key-fp"), 12u));
+  const sync::PairingQrSvgResult qr = sync::BuildPairingQrSvg(pair_in, 4, 4);
+  ASSERT_TRUE(qr.ok());
+  EXPECT_FALSE(qr.includes_ephemeral_token);
+  EXPECT_EQ(qr.svg.find("<script"), std::string::npos);
+  const sync::PairingDecodeResult decoded =
+      sync::DecodePairingBundle(qr.bundle_text);
+  ASSERT_TRUE(decoded.ok());
+  EXPECT_EQ(decoded.vault_id, "vault-gtest-01");
+}
+
+TEST(BoringTabGroupPlannerTest, AutoGroupAndSplitRatioCycle) {
+  namespace cp = boring::command_palette;
+
+  EXPECT_EQ(cp::ExtractRegistrableSiteForGrouping("docs.example.invalid"),
+            "example.invalid");
+  EXPECT_EQ(cp::ExtractRegistrableSiteForGrouping(
+                "https://example.invalid/en/get-started"),
+            "example.invalid");
+  EXPECT_TRUE(cp::ExtractRegistrableSiteForGrouping("chrome://settings").empty());
+
+  const std::vector<cp::TabGroupEntry> tabs = {
+      {0, "https://example.invalid/a", "docs.example.invalid", false, false,
+       false, false},
+      {1, "https://example.invalid/b", "blog.example.invalid", false, false,
+       false, false},
+      {2, "https://127.0.0.1/solo", "127.0.0.1", false, false, false, false},
+  };
+  const std::vector<cp::PlannedTabGroup> groups =
+      cp::PlanAutoGroupTabsBySite(tabs);
+  ASSERT_EQ(groups.size(), 1u);
+  EXPECT_EQ(groups[0].site_key, "example.invalid");
+  EXPECT_EQ(groups[0].tab_indices, std::vector<int>({0, 1}));
+
+  EXPECT_NEAR(cp::PlanNextSplitRatio(0.50), 0.65, 0.001);
+  EXPECT_NEAR(cp::PlanNextSplitRatio(0.65), 0.35, 0.001);
+  EXPECT_NEAR(cp::PlanNextSplitRatio(0.35), 0.50, 0.001);
+}
+
+TEST(BoringScreenshotPiiRedactorTest, DetectPiiAndIrreversibleBlackout) {
+  namespace sc = boring::screenshot;
+
+  const std::vector<sc::PiiSpan> spans = sc::DetectPiiSpans(
+      "Contact alice@example.invalid with token sk_live_1234567890abcdef");
+  EXPECT_GE(spans.size(), 2u);
+
+  std::vector<uint8_t> rgba(16u * 16u * 4u, 200u);
+  sc::RedactionRect rect;
+  rect.x = 2;
+  rect.y = 2;
+  rect.width = 4;
+  rect.height = 4;
+  rect.mode = sc::RedactionMode::kBlackout;
+  rect.color = {10, 20, 30, 255};
+  const sc::RedactionApplyStats stats =
+      sc::ApplyRedactionsToRgbaBuffer(rgba.data(), 16, 16, 16 * 4, {&rect, 1u});
+  EXPECT_TRUE(stats.ok);
+  EXPECT_EQ(stats.pixels_modified, 16u);
+  const size_t px = (2u * 16u + 2u) * 4u;
+  EXPECT_EQ(rgba[px], 10u);
+  EXPECT_EQ(rgba[px + 1u], 20u);
+  EXPECT_EQ(rgba[px + 2u], 30u);
+  EXPECT_EQ(rgba[px + 3u], 255u);
+}
+
+TEST(BoringBookmarksHtmlImporterTest, StrictSchemeAndEntityDecoding) {
+  EXPECT_EQ(boring::DecodeHtmlEntities("A &amp; B &lt;3"), "A & B <3");
+  EXPECT_TRUE(boring::IsAllowedBookmarkUrl("https://example.invalid/page"));
+  EXPECT_FALSE(boring::IsAllowedBookmarkUrl("javascript:alert(1)"));
+
+  const char kHtml[] =
+      "<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>"
+      "<DT><H3>Work</H3><DL><p>"
+      "<DT><A HREF=\"https://example.invalid/one\">One</A>"
+      "<DT><A HREF=\"javascript:evil()\">Bad</A>"
+      "</DL><p></DL><p>";
+  const boring::BookmarksHtmlParseResult parsed =
+      boring::ParseBookmarksHtml(kHtml);
+  ASSERT_EQ(parsed.bookmarks.size(), 1u);
+  EXPECT_EQ(parsed.bookmarks[0].url, "https://example.invalid/one");
+  EXPECT_EQ(parsed.bookmarks[0].title, "One");
+  EXPECT_EQ(parsed.skipped_invalid_scheme, 1u);
 }
 
 }  // namespace

@@ -917,7 +917,7 @@ class ContextMenuAndOmniboxPatchContractTest(unittest.TestCase):
         report = patch_budget.analyze_patch_tree(CORE / "patches")
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
         self.assertEqual(report["summary"]["active_patches"], 74)
-        self.assertLessEqual(report["summary"]["total_hunks"], 1051)
+        self.assertLessEqual(report["summary"]["total_hunks"], 1052)
 
     def test_command_ids_are_unique_and_collision_free(self) -> None:
         ids_seen: dict[int, str] = {}
