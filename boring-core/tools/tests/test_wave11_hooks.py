@@ -66,7 +66,7 @@ CONSOLIDATED_OR_MODIFIED_PATCHES = (
     "chrome-ui-tab-helpers.patch",
     "ai-webui-config.patch",
     "protection-menu.patch",
-    "omnibox-shape.patch",
+    "bar.patch",
     "app-menu-icon.patch",
     "protection-icon.patch",
     "cui-look-3.patch",
@@ -179,7 +179,7 @@ class Wave11PatchDietTest(unittest.TestCase):
 
         # Spot-check merged payload symbols in every consolidated target patch.
         expected_symbols = {
-            "omnibox-shape.patch": (
+            "bar.patch": (
                 "kColorLocationBarBorder",
                 "SetHaloThickness(3.0f)",
                 "boring-focus-omnibox",

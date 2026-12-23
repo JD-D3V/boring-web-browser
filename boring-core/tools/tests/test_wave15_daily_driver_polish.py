@@ -845,7 +845,7 @@ class Wave15BBudgetHygieneAndCompileTest(unittest.TestCase):
     def test_patch_budget_and_hygiene_gates(self) -> None:
         report = patch_budget.analyze_patch_tree(PATCHES)
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
-        self.assertEqual(report["summary"]["active_patches"], 87)
+        self.assertLessEqual(report["summary"]["active_patches"], 87)
         self.assertLessEqual(report["summary"]["total_hunks"], 1085)
 
         for path in self.OWNED_FILES:

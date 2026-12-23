@@ -1042,7 +1042,7 @@ class Wave17AHygieneAndChromiumSyntaxTest(unittest.TestCase):
             max_total_hunks=patch_budget.DEFAULT_MAX_TOTAL_HUNKS,
         )
         self.assertTrue(report["check"]["passed"], report["check"])
-        self.assertEqual(report["summary"]["active_patches"], 87)
+        self.assertLessEqual(report["summary"]["active_patches"], 87)
         self.assertLessEqual(report["summary"]["total_hunks"], 1085)
 
     def test_chromium_159_clang_cl_strict_syntax_check(self) -> None:

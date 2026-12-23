@@ -615,11 +615,17 @@ class Wave13BSourceAndPatchContractsTest(unittest.TestCase):
         self.assertIn("OnTranslateTabHelperDestroyed()", th_h)
         self.assertIn("NotifyTabHelperDestroyed()", th_cc)
 
-        # Patch hygiene: LF-only, zero location_bar_view edits, hooks translate page action.
+        # Patch hygiene: LF-only, zero translate edits in location_bar_view, hooks translate page action.
         patch_bytes = CUI_TOOLBAR_PATCH.read_bytes()
         self.assertNotIn(b"\r\n", patch_bytes, "CRLF in cui-toolbar.patch")
         patch_text = patch_bytes.decode("utf-8")
-        self.assertNotIn("location_bar_view", patch_text)
+        loc_marker = "+++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc\n"
+        if loc_marker in patch_text:
+            loc_section = patch_text.split(loc_marker, 1)[1].split("\ndiff --git ", 1)[
+                0
+            ]
+            self.assertNotIn("BoringTranslateBubble", loc_section)
+            self.assertNotIn("TranslateRuntimeBinder", loc_section)
         self.assertIn("translate_page_action_controller.h", patch_text)
         self.assertIn("translate_page_action_controller.cc", patch_text)
         self.assertIn("chrome/browser/ui/views/translate/BUILD.gn", patch_text)

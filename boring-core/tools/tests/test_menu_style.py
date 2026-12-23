@@ -19,8 +19,8 @@ from newest_set import patch as patch_file
 
 CORE = Path(__file__).resolve().parents[2]
 REPO = CORE.parent
-PATCH = CORE / "patches" / "menu-style.patch"
-WIDTH_PATCH = CORE / "patches" / "menu-width.patch"
+PATCH = patch_file("app-menu-refresh.patch")
+WIDTH_PATCH = PATCH
 MENU_VIEWS = (
     CORE
     / "chromium_src"
@@ -68,7 +68,7 @@ def patch_value(name):
     text = PATCH.read_text(encoding="utf-8")
     # The value after the patch: an added line, or one the patch leaves as is.
     m = re.search(rf"^[+ ]\s*{re.escape(name)}\s*=\s*(\d+);", text, re.M)
-    assert m, f"{name} not set in menu-style.patch"
+    assert m, f"{name} not set in {PATCH.name}"
     return int(m.group(1))
 
 
@@ -77,7 +77,8 @@ class MenuStyleTest(unittest.TestCase):
         text = PATCH.read_text(encoding="utf-8")
         self.assertIn("ui/views/controls/menu/menu_config_win.cc", text)
         names = [ln.strip() for ln in SERIES.read_text().splitlines()]
-        self.assertIn("menu-style.patch", names)
+        self.assertNotIn("menu-style.patch", names)
+        self.assertIn("app-menu-refresh.patch", names)
 
     def test_corner_radius_is_the_other_popups(self):
         self.assertEqual(patch_value("corner_radius"), POPUP_CORNER)
@@ -121,7 +122,9 @@ class MenuStyleTest(unittest.TestCase):
         # The dark menu came out 22 px narrower than the light one, and
         # "Delete browsing data..." sat 12 px from its shortcut.
         text = WIDTH_PATCH.read_text(encoding="utf-8")
-        self.assertIn("menu-width.patch", SERIES.read_text().split())
+        names = SERIES.read_text().split()
+        self.assertNotIn("menu-width.patch", names)
+        self.assertIn("app-menu-refresh.patch", names)
         self.assertIn("set_minimum_preferred_width(360)", text)
         # The main menu then narrows it to the compiled design's 320 and 1
         # more, so that its three top buttons divide it evenly

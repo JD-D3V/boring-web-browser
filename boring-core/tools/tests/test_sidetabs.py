@@ -109,9 +109,9 @@ class HeadingPlaceTests(unittest.TestCase):
 
 
 class SheetTests(unittest.TestCase):
-    """cui-look-4: the page in a rounded sheet, in its own last patch."""
+    """cui-look-4: the page in a rounded sheet (folded into cui-glass-native.patch)."""
 
-    SHEET = patch_file("cui-sheet.patch")
+    SHEET = patch_file("cui-glass-native.patch")
 
     def test_states(self):
         client = (0, 0, 1000, 800)
@@ -250,26 +250,29 @@ class SheetTests(unittest.TestCase):
         )
 
     def test_expected_follows_the_series(self):
-        self.assertEqual(smoke_sidetabs.sheet_expected(), "cui-sheet.patch" in series())
+        self.assertEqual(
+            smoke_sidetabs.sheet_expected(), "cui-glass-native.patch" in series()
+        )
 
     def test_own_patch_last_and_scoped_to_frame_files(self):
         names = series()
-        if "cui-sheet.patch" not in names:
-            self.skipTest("cui-sheet.patch taken out of the series")
-        # Only the glass round's patches may come after it.
+        self.assertNotIn("cui-sheet.patch", names)
+        if "cui-glass-native.patch" not in names:
+            self.skipTest("cui-glass-native.patch taken out of the series")
+        # Only cui-glass-webui.patch may come after cui-glass-native.patch.
         self.assertTrue(
-            set(names[names.index("cui-sheet.patch") + 1 :])
-            <= {"cui-glass-native.patch", "cui-glass-webui.patch"},
-            names[names.index("cui-sheet.patch") + 1 :],
+            set(names[names.index("cui-glass-native.patch") + 1 :])
+            <= {"cui-glass-webui.patch"},
+            names[names.index("cui-glass-native.patch") + 1 :],
         )
         text = self.SHEET.read_text()
-        files = re.findall(r"^\+\+\+ b/(\S+)", text, re.M)
-        self.assertEqual(
-            files,
-            [
+        files = set(re.findall(r"^\+\+\+ b/(\S+)", text, re.M))
+        self.assertTrue(
+            {
                 "chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc",
                 "chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc",
-            ],
+            }
+            <= files
         )
         added = "\n".join(added_lines(text))
         # Top tabs, app and pop-up windows untouched: every look change sits
@@ -560,7 +563,6 @@ class PatchTests(unittest.TestCase):
             <= {
                 "cui-look-3.patch",
                 "ui-polish.patch",
-                "cui-sheet.patch",
                 "cui-glass-native.patch",
                 "cui-glass-webui.patch",
             },

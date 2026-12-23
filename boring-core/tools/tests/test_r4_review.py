@@ -128,7 +128,7 @@ class PagesTest(unittest.TestCase):
 
     def test_a_drop_downs_arrow_keeps_clear_of_its_text(self):
         text = added(
-            "settings-restyle.patch", "ui/webui/resources/cr_elements/md_select_lit.css"
+            "cui-glass-webui.patch", "ui/webui/resources/cr_elements/md_select_lit.css"
         )
         self.assertIn("var(--md-arrow-width) + 8px);", text)
 

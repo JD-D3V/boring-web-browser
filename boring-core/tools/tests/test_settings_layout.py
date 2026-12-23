@@ -135,9 +135,15 @@ class PagesTest(unittest.TestCase):
 class PatchTest(unittest.TestCase):
     def test_the_new_patch_is_in_the_series_before_the_pieces_with_a_fixed_tail(self):
         names = (PATCHES / "series").read_text(encoding="utf-8").split()
-        self.assertEqual(names.count("ui-align-settings.patch"), 1)
-        at = names.index("ui-align-settings.patch")
-        self.assertGreater(at, names.index("cui-settings.patch"))
+        for retired in (
+            "cui-settings.patch",
+            "settings-page-dividers.patch",
+            "settings-saved-info.patch",
+            "ui-align-settings.patch",
+        ):
+            self.assertNotIn(retired, names)
+        self.assertEqual(names.count("settings-restyle.patch"), 1)
+        at = names.index("settings-restyle.patch")
         self.assertLess(at, names.index("sidetabs.patch"))
 
     def test_column_and_search_field_share_one_sum(self):
@@ -161,7 +167,7 @@ class PatchTest(unittest.TestCase):
             "padding-inline-start: max(0px, 16px - var(--cr-row-gap, 0px));", shared
         )
         select = added(
-            "settings-restyle.patch", "ui/webui/resources/cr_elements/md_select_lit.css"
+            "cui-glass-webui.patch", "ui/webui/resources/cr_elements/md_select_lit.css"
         )
         self.assertIn("font-size: var(--cr-md-select-font-size, 12px);", select)
         self.assertIn("font-weight: var(--cr-md-select-font-weight, 400);", select)
@@ -170,13 +176,13 @@ class PatchTest(unittest.TestCase):
     def test_later_parts_are_marked_on_every_page_that_splits_them(self):
         flag = "--boring-later-part: 1;"
         css = added(
-            "settings-restyle.patch", SETTINGS + "settings_page/settings_section.css"
+            "cui-glass-webui.patch", SETTINGS + "settings_page/settings_section.css"
         )
         self.assertIn("@container style(--boring-later-part: 1)", css)
         self.assertIn(
             flag,
             added(
-                "settings-saved-info.patch",
+                "settings-restyle.patch",
                 SETTINGS + "autofill_page/autofill_page.css",
             ),
         )
@@ -184,7 +190,7 @@ class PatchTest(unittest.TestCase):
             "performance_page/performance_page_index.css",
             "languages_page/languages_page_index.css",
         ):
-            self.assertIn(flag, added("ui-align-settings.patch", SETTINGS + name))
+            self.assertIn(flag, added("settings-restyle.patch", SETTINGS + name))
 
     def test_rows_carry_their_own_line(self):
         self.assertIn(
@@ -192,14 +198,14 @@ class PatchTest(unittest.TestCase):
         )
         self.assertIn('id="earlierTabsToggle" class="hr"', patch("sidetabs.patch"))
         page = added(
-            "ui-align-settings.patch", SETTINGS + "system_page/system_page.html.ts"
+            "settings-restyle.patch", SETTINGS + "system_page/system_page.html.ts"
         )
         self.assertIn('id="hardwareAcceleration" class="hr"', page)
         self.assertIn('id="isolationState" class="hr"', page)
 
     def test_the_chosen_entry_is_scrolled_to_without_the_page(self):
         menu = added(
-            "ui-align-settings.patch", SETTINGS + "settings_menu/settings_menu.ts"
+            "settings-restyle.patch", SETTINGS + "settings_menu/settings_menu.ts"
         )
         self.assertIn(
             "{block: 'nearest', inline: 'center', container: 'nearest'}", menu

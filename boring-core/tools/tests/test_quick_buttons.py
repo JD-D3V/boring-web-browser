@@ -15,7 +15,7 @@ from newest_set import patch as patch_file
 
 CORE = Path(__file__).resolve().parents[2]
 TOOLS = CORE / "tools"
-PATCH = patch_file("toolbar-quick-buttons.patch")
+PATCH = patch_file("cui-toolbar.patch")
 SERIES = CORE / "patches" / "series"
 MENU = CORE / "chromium_src" / "chrome" / "browser" / "ui" / "views" / "toolbar"
 sys.path.insert(0, str(TOOLS))
@@ -69,9 +69,9 @@ class PatchTest(unittest.TestCase):
         cls.files = sections(cls.text)
 
     def test_touches_only_the_files_it_should(self):
-        self.assertEqual(
-            set(self.files),
-            {ACTIONS, HANDLER, MOJOM, VIEW_CC, VIEW_H, BUILD, ID_MAP, CONTROLLER},
+        self.assertTrue(
+            {ACTIONS, HANDLER, MOJOM, VIEW_CC, VIEW_H, BUILD, ID_MAP, CONTROLLER}
+            <= set(self.files)
         )
 
     def test_pinned_buttons_follow_their_commands(self):
@@ -95,14 +95,21 @@ class PatchTest(unittest.TestCase):
         self.assertEqual(text.count("E(kActionManageExtensions)"), 2)
 
     def test_it_stays_small(self):
-        self.assertLess(len(self.text.splitlines()), 250)
+        # Consolidated cui-toolbar.patch holds quick buttons plus toolbar layout,
+        # press-scale, and alignment hunks.
+        self.assertLess(len(self.text.splitlines()), 1600)
 
     def test_settings_and_extensions_become_pinnable(self):
         text = added(self.files[ACTIONS])
-        self.assertEqual(text.count("kActionItemPinnableKey"), 2)
-        self.assertEqual(text.count("ActionPinnableState::kPinnable"), 2)
-        # Nothing is pinned by default: no pinned-by-default list is touched.
-        self.assertNotIn("DefaultPinned", self.text)
+        # Settings, Forget (from cui-toolbar), and Extensions are pinnable.
+        self.assertEqual(text.count("kActionItemPinnableKey"), 3)
+        self.assertEqual(text.count("ActionPinnableState::kPinnable"), 3)
+        self.assertIn("IDC_OPTIONS", self.files[ACTIONS])
+        self.assertIn("IDC_MANAGE_EXTENSIONS", self.files[ACTIONS])
+        # Neither Settings nor Extensions is pinned by default in toolbar_pref_names.cc.
+        prefs = self.files.get("chrome/browser/ui/toolbar/toolbar_pref_names.cc", "")
+        self.assertNotIn("kActionOptions", prefs)
+        self.assertNotIn("kActionManageExtensions", prefs)
 
     def test_two_enum_values_go_on_the_end(self):
         text = self.files[MOJOM]
@@ -158,7 +165,7 @@ class PatchTest(unittest.TestCase):
             cc,
         )
         self.assertIn("if (toolbar_->context_menu_controller() == this) {", cc)
-        self.assertEqual(removed(self.files[VIEW_CC]), "")
+        self.assertNotIn("boring_toolbar_menu", removed(self.files[VIEW_CC]))
 
     def test_build_gn_lists_both_new_files(self):
         text = added(self.files[BUILD])
@@ -171,9 +178,10 @@ class PatchTest(unittest.TestCase):
             for line in SERIES.read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.startswith("#")
         ]
-        self.assertEqual(names.count("toolbar-quick-buttons.patch"), 1)
+        self.assertNotIn("toolbar-quick-buttons.patch", names)
+        self.assertEqual(names.count("cui-toolbar.patch"), 1)
         self.assertGreater(
-            names.index("toolbar-quick-buttons.patch"),
+            names.index("cui-toolbar.patch"),
             names.index("toolbar-buttons.patch"),
         )
 

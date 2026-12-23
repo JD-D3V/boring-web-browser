@@ -1,34 +1,7 @@
-diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
---- a/chrome/app/chrome_command_ids.h
-+++ b/chrome/app/chrome_command_ids.h
-@@ -289,6 +289,10 @@
- #define IDC_BORING_PROTECTION 40308
- // boring: close every window and clear this session's data.
- #define IDC_BORING_FORGET_SESSION 40309
-+// boring: the main menu's tile row (new tab, window, Incognito) and its
-+// bottom bar (Settings, Exit). Placeholders, like IDC_ZOOM_MENU.
-+#define IDC_BORING_APP_MENU_TILES 40310
-+#define IDC_BORING_APP_MENU_BAR 40311
- 
- // Spell-check
- #define IDC_SPELLCHECK_SUGGESTION_0     41000
-diff --git a/chrome/browser/ui/toolbar/app_menu_model.h b/chrome/browser/ui/toolbar/app_menu_model.h
---- a/chrome/browser/ui/toolbar/app_menu_model.h
-+++ b/chrome/browser/ui/toolbar/app_menu_model.h
-@@ -417,6 +417,9 @@ class AppMenuModel : public ui::SimpleMenuModel,
-   // Models for the special menu items with buttons.
-   std::unique_ptr<ui::ButtonMenuItemModel> edit_menu_item_model_;
-   std::unique_ptr<ui::ButtonMenuItemModel> zoom_menu_item_model_;
-+  // boring: the tile row at the top and the bar at the bottom.
-+  std::unique_ptr<ui::ButtonMenuItemModel> boring_tiles_model_;
-+  std::unique_ptr<ui::ButtonMenuItemModel> boring_bar_model_;
- 
-   // Bookmark submenu.
-   std::unique_ptr<BookmarkSubMenuModel> bookmark_sub_menu_model_;
 diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/toolbar/app_menu_model.cc
 --- a/chrome/browser/ui/toolbar/app_menu_model.cc
 +++ b/chrome/browser/ui/toolbar/app_menu_model.cc
-@@ -969,8 +969,9 @@ void ToolsMenuModel::Build(BrowserWindowInterface* browser) {
+@@ -968,8 +968,9 @@ void ToolsMenuModel::Build(BrowserWindowInterface* browser) {
            NtpCustomBackgroundServiceFactory::GetForProfile(
                browser->GetProfile()),
            browser->GetProfile())) {
@@ -39,7 +12,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
                                       features::IsRoundedIconsEnabled()
                                           ? kEditIcon
                                           : kEditChromeRefreshOldIcon);
-@@ -2016,25 +2017,24 @@ void AppMenuModel::Build() {
+@@ -2036,25 +2037,24 @@ void AppMenuModel::Build() {
               !browser_->GetProfile()->IsGuestSession()) {
      new_tab_string_id = IDS_NEW_INCOGNITO_TAB;
    }
@@ -78,17 +51,54 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
      bool isolated_mode_enabled =
          enterprise_isolated_mode::IsolatedModeReplacesIncognito(
              browser_->GetProfile());
-@@ -2048,7 +2048,8 @@ void AppMenuModel::Build() {
+@@ -2068,24 +2068,8 @@ void AppMenuModel::Build() {
      }
    }
  
 -  AddSeparator(ui::NORMAL_SEPARATOR);
+-
+-#if !BUILDFLAG(IS_CHROMEOS)
+-  sub_menus_.push_back(std::make_unique<ProfileSubMenuModel>(
+-      this, browser()->GetProfile(),
+-      BrowserWindow::FromBrowser(browser())->GetColorProvider()));
+-  auto* const profile_submenu_model =
+-      static_cast<ProfileSubMenuModel*>(sub_menus_.back().get());
+-  AddSubMenu(kProfileMenuPlaceholder, profile_submenu_model->profile_name(),
+-             profile_submenu_model);
+-  SetIconForCommandId(kProfileMenuPlaceholder,
+-                      profile_submenu_model->avatar_image_model());
+-  SetElementIdentifierAt(GetIndexOfCommandId(kProfileMenuPlaceholder).value(),
+-                         kProfileMenuItem);
+-  SetAccessibleNameAt(GetIndexOfCommandId(kProfileMenuPlaceholder).value(),
+-                      profile_submenu_model->accessible_name());
+-  AddSeparator(ui::SPACING_SEPARATOR);
+-#endif
 +  // boring: the rows below sit in cards under three plain headings.
 +  AddTitle(u"Browse");
  
    if (!browser_->GetProfile()->IsGuestSession()) {
      sub_menus_.push_back(
-@@ -2160,14 +2161,18 @@ void AppMenuModel::Build() {
+@@ -2148,19 +2132,6 @@ void AppMenuModel::Build() {
+         kBookmarksMenuItem);
+   }
+ 
+-  if (browser_->GetProfile()->IsRegularProfile()) {
+-    auto saved_tab_groups_model = std::make_unique<ui::SimpleMenuModel>(this);
+-    sub_menus_.push_back(std::move(saved_tab_groups_model));
+-    AddSubMenuWithStringIdAndVectorIcon(
+-        this, kSavedTabGroupsMenuPlaceholder, IDS_SAVED_TAB_GROUPS_MENU,
+-        sub_menus_.back().get(),
+-        features::IsRoundedIconsEnabled() ? kGridViewIcon
+-                                          : kSavedTabGroupBarEverythingOldIcon);
+-    SetElementIdentifierAt(
+-        GetIndexOfCommandId(kSavedTabGroupsMenuPlaceholder).value(),
+-        kTabGroupsMenuItem);
+-  }
+-
+   // Extensions and Skills sub menu.
+   auto* skills_and_extensions_action = actions::ActionManager::Get().FindAction(
+       kActionSkillsAndExtensionsSubmenu,
+@@ -2212,14 +2183,18 @@ void AppMenuModel::Build() {
                                          : kTrashCanRefreshOldIcon);
    SetElementIdentifierAt(GetIndexOfCommandId(IDC_CLEAR_BROWSING_DATA).value(),
                           kClearBrowsingDataMenuItem);
@@ -109,7 +119,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
  
    if (glic::GlicEnabling::IsEnabledForProfile(browser_->GetProfile())) {
      AddItemWithStringIdAndVectorIcon(this, IDC_OPEN_GLIC,
-@@ -2259,6 +2264,8 @@ void AppMenuModel::Build() {
+@@ -2311,14 +2286,15 @@ void AppMenuModel::Build() {
  
    AddItemWithStringIdAndVectorIcon(this, IDC_SHOW_TRANSLATE, IDS_SHOW_TRANSLATE,
                                     vector_icons::kGTranslateIcon);
@@ -118,7 +128,17 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
  
    CreateFindAndEditSubMenu();
  
-@@ -2298,7 +2305,23 @@ void AppMenuModel::Build() {
+   sub_menus_.push_back(
+       std::make_unique<SaveAndShareSubMenuModel>(this, browser_));
+-  int string_id = media_router::MediaRouterEnabled(browser()->GetProfile())
+-                      ? IDS_CAST_SAVE_AND_SHARE_MENU
+-                      : IDS_SAVE_AND_SHARE_MENU;
++  // boring: no Cast in the name; the approved menu has no such row.
++  int string_id = IDS_SAVE_AND_SHARE_MENU;
+   AddSubMenuWithStringIdAndVectorIcon(
+       this, kSaveAndShareMenuPlaceholder, string_id, sub_menus_.back().get(),
+       features::IsRoundedIconsEnabled() ? kFileSaveIcon
+@@ -2351,7 +2327,23 @@ void AppMenuModel::Build() {
    SetElementIdentifierAt(GetIndexOfCommandId(kMoreToolsMenuPlaceholder).value(),
                           kMoreToolsMenuItem);
  
@@ -143,7 +163,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
  // The help submenu is only displayed on official Chrome builds. As the
  // 'About' item has been moved to this submenu, it's reinstated here for
  // Chromium builds.
-@@ -2320,35 +2343,12 @@ void AppMenuModel::Build() {
+@@ -2373,35 +2365,12 @@ void AppMenuModel::Build() {
  #endif
  #endif
  
@@ -181,7 +201,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
      AddItemWithIcon(
          IDC_SHOW_MANAGEMENT_PAGE,
          GetManagedUiMenuItemLabel(browser_->GetProfile()),
-@@ -2368,6 +2368,16 @@ void AppMenuModel::Build() {
+@@ -2420,6 +2389,16 @@ void AppMenuModel::Build() {
    }
  #endif  // !BUILDFLAG(IS_CHROMEOS)
  
@@ -198,19 +218,44 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
    uma_action_recorded_ = false;
  }
  
-diff --git a/chrome/browser/ui/views/toolbar/app_menu.h b/chrome/browser/ui/views/toolbar/app_menu.h
---- a/chrome/browser/ui/views/toolbar/app_menu.h
-+++ b/chrome/browser/ui/views/toolbar/app_menu.h
-@@ -117,6 +117,9 @@ class AppMenu final : public views::MenuDelegate,
-   bool ShouldExecuteCommandWithoutClosingMenu(int command_id,
-                                               const ui::Event& event) override;
-   bool ShouldTryPositioningBesideAnchor() const override;
-+  // boring: the mouse held, taken to a tile, Settings, Exit or a zoom or
-+  // edit button and let go there runs it, as it does on a row.
-+  bool ShouldDragActivateChildButtons() const override;
+diff --git a/ui/views/controls/menu/menu_config_win.cc b/ui/views/controls/menu/menu_config_win.cc
+--- a/ui/views/controls/menu/menu_config_win.cc
++++ b/ui/views/controls/menu/menu_config_win.cc
+@@ -22,8 +22,19 @@ void MenuConfig::InitPlatform() {
+        show_cues == TRUE);
  
-   // BookmarkMergedSurfaceServiceObserver overrides:
-   void BookmarkMergedSurfaceServiceLoaded() override;
+   SystemParametersInfo(SPI_GETMENUSHOWDELAY, 0, &show_delay, 0);
++  // boring: the menu we drew in design/v7/icons-dotted. Every number is
++  // read back from that mock's CSS by tests/test_menu_style.py, but for the
++  // corners: the compiled design's 12, as on our other pop-ups.
++  corner_radius = 12;
++  item_corner_radius = 10;
++  rounded_menu_vertical_border_size = 6;
++  item_vertical_margin = 7;
++  item_horizontal_padding = 12;
+   separator_upper_height = 5;
+-  separator_lower_height = 7;
++  separator_lower_height = 5;
++  // One pixel above the system menu font; the mock's 13.5 px rounds to 13.
++  font_list = font_list.DeriveWithSizeDelta(1);
++  context_menu_font_list = font_list;
+ 
+   use_bubble_border = corner_radius > 0;
+ }
+diff --git a/ui/views/controls/menu/submenu_view.cc b/ui/views/controls/menu/submenu_view.cc
+--- a/ui/views/controls/menu/submenu_view.cc
++++ b/ui/views/controls/menu/submenu_view.cc
+@@ -321,7 +321,9 @@ gfx::Size SubmenuView::CalculatePreferredSize(
+   }
+   const auto& config = MenuConfig::instance();
+   if (max_minor_text_width_ > 0) {
+-    max_minor_text_width_ += config.item_horizontal_padding;
++    // boring: 24 DIP between a label and its shortcut, not the 12 of the
++    // icon gap, so "Delete browsing data..." does not touch "Ctrl+Shift+Del".
++    max_minor_text_width_ += 2 * config.item_horizontal_padding;
+   }
+ 
+   // Finish calculating our optimum width.
 diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/views/toolbar/app_menu.cc
 --- a/chrome/browser/ui/views/toolbar/app_menu.cc
 +++ b/chrome/browser/ui/views/toolbar/app_menu.cc
@@ -222,7 +267,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
  #include "chrome/browser/ui/views/chrome_layout_provider.h"
  #include "chrome/browser/ui/views/frame/app_menu_button.h"
  #include "chrome/browser/ui/views/frame/browser_view.h"
-@@ -295,18 +296,20 @@
+@@ -307,18 +308,20 @@ class InMenuButtonBackground : public views::Background {
  
      gfx::Rect bounds_rect = bounds;
      ui::NativeTheme::MenuItemExtraParams menu_item;
@@ -248,16 +293,19 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
      flags.setColor(
          color_provider->GetColor(state == views::Button::STATE_NORMAL
                                       ? ui::kColorMenuButtonBackground
-@@ -1021,6 +1024,8 @@ AppMenu::AppMenu(BrowserWindowInterface* browser,
-   // boring: one width for every colour scheme, so the menu does not shrink
-   // to its widest row.
-   root_->GetSubmenu()->set_minimum_preferred_width(360);
+@@ -1034,6 +1037,11 @@ AppMenu::AppMenu(BrowserWindowInterface* browser,
+   auto root = std::make_unique<MenuItemView>(/*delegate=*/this);
+   root_ = root.get();
+   PopulateMenu(root_, model);
++  // boring: one width for every colour scheme, so the menu does not shrink
++  // to its widest row.
++  root_->GetSubmenu()->set_minimum_preferred_width(360);
 +  // boring: rows in cards under headings, as in design/v9-menu (mockup A).
 +  boring::StyleAppMenu(root_);
  
    int32_t types = views::MenuRunner::HAS_MNEMONICS;
    if (for_drop()) {
-@@ -1085,17 +1088,23 @@ bool AppMenu::IsShowing() const {
+@@ -1098,17 +1106,23 @@ bool AppMenu::IsShowing() const {
  }
  
  const gfx::FontList* AppMenu::GetLabelFontList(int command_id) const {
@@ -283,7 +331,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
    // Only return a color if there's a font list - otherwise this method will
    // return a color for every recent tab item, not just the header.
    // Ensure that we call GetColor() using the `root_`'s SubmenuView as this is
-@@ -1106,9 +1115,7 @@ std::optional<SkColor> AppMenu::GetLabelColor(int command_id) const {
+@@ -1119,9 +1133,7 @@ std::optional<SkColor> AppMenu::GetLabelColor(int command_id) const {
    return GetLabelFontList(command_id)
               ? std::make_optional(
                     root_->GetSubmenu()->GetColorProvider()->GetColor(
@@ -294,7 +342,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
               : std::nullopt;
  }
  
-@@ -1248,7 +1255,9 @@ bool AppMenu::IsCommandEnabled(int command_id) const {
+@@ -1261,7 +1273,9 @@ bool AppMenu::IsCommandEnabled(int command_id) const {
    // (increment/decrement/reset) and extension toolbar view are always enabled.
    // The child views of these items enabled state updates appropriately.
    if (command_id == AppMenuModel::kEditMenuPlaceholder ||
@@ -305,7 +353,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
      return true;
    }
  
-@@ -1286,7 +1295,9 @@ void AppMenu::ExecuteCommand(int command_id, int mouse_event_flags) {
+@@ -1299,7 +1313,9 @@ void AppMenu::ExecuteCommand(int command_id, int mouse_event_flags) {
    }
  
    if (command_id == AppMenuModel::kEditMenuPlaceholder ||
@@ -316,7 +364,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
      // These items are represented by child views. If ExecuteCommand is invoked
      // it means the user clicked on the area around the buttons and we should
      // not do anyting.
-@@ -1322,7 +1333,9 @@ bool AppMenu::GetAccelerator(int command_id,
+@@ -1335,7 +1351,9 @@ bool AppMenu::GetAccelerator(int command_id,
    }
  
    if (command_id == AppMenuModel::kEditMenuPlaceholder ||
@@ -327,7 +375,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
      // These have special child views; don't show the accelerator for them.
      return false;
    }
-@@ -1448,6 +1461,11 @@ bool AppMenu::ShouldTryPositioningBesideAnchor() const {
+@@ -1463,6 +1481,11 @@ bool AppMenu::ShouldTryPositioningBesideAnchor() const {
    return false;
  }
  
@@ -339,7 +387,7 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
  void AppMenu::BookmarkMergedSurfaceServiceChanged() {
    CHECK(bookmark_menu_delegate_.get(), base::NotFatalUntil::M162);
    if (!bookmark_menu_delegate_->is_mutating_model()) {
-@@ -1627,6 +1645,16 @@ void AppMenu::PopulateMenu(MenuItemView* parent, MenuModel* model) {
+@@ -1642,6 +1665,16 @@ void AppMenu::PopulateMenu(MenuItemView* parent, MenuModel* model) {
          break;
        }
  
@@ -356,10 +404,50 @@ diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/vie
        case AppMenuModel::kBookmarksMenuPlaceholder:
          CHECK(!bookmark_menu_, base::NotFatalUntil::M162);
          bookmark_menu_ = item;
+diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
+--- a/chrome/app/chrome_command_ids.h
++++ b/chrome/app/chrome_command_ids.h
+@@ -289,6 +289,10 @@
+ #define IDC_BORING_PROTECTION 40308
+ // boring: close every window and clear this session's data.
+ #define IDC_BORING_FORGET_SESSION 40309
++// boring: the main menu's tile row (new tab, window, Incognito) and its
++// bottom bar (Settings, Exit). Placeholders, like IDC_ZOOM_MENU.
++#define IDC_BORING_APP_MENU_TILES 40310
++#define IDC_BORING_APP_MENU_BAR 40311
+ 
+ // Spell-check
+ #define IDC_SPELLCHECK_SUGGESTION_0     41000
+diff --git a/chrome/browser/ui/toolbar/app_menu_model.h b/chrome/browser/ui/toolbar/app_menu_model.h
+--- a/chrome/browser/ui/toolbar/app_menu_model.h
++++ b/chrome/browser/ui/toolbar/app_menu_model.h
+@@ -419,6 +419,9 @@ class AppMenuModel : public ui::SimpleMenuModel,
+   // Models for the special menu items with buttons.
+   std::unique_ptr<ui::ButtonMenuItemModel> edit_menu_item_model_;
+   std::unique_ptr<ui::ButtonMenuItemModel> zoom_menu_item_model_;
++  // boring: the tile row at the top and the bar at the bottom.
++  std::unique_ptr<ui::ButtonMenuItemModel> boring_tiles_model_;
++  std::unique_ptr<ui::ButtonMenuItemModel> boring_bar_model_;
+ 
+   // Bookmark submenu.
+   std::unique_ptr<BookmarkSubMenuModel> bookmark_sub_menu_model_;
+diff --git a/chrome/browser/ui/views/toolbar/app_menu.h b/chrome/browser/ui/views/toolbar/app_menu.h
+--- a/chrome/browser/ui/views/toolbar/app_menu.h
++++ b/chrome/browser/ui/views/toolbar/app_menu.h
+@@ -117,6 +117,9 @@ class AppMenu final : public views::MenuDelegate,
+   bool ShouldExecuteCommandWithoutClosingMenu(int command_id,
+                                               const ui::Event& event) override;
+   bool ShouldTryPositioningBesideAnchor() const override;
++  // boring: the mouse held, taken to a tile, Settings, Exit or a zoom or
++  // edit button and let go there runs it, as it does on a row.
++  bool ShouldDragActivateChildButtons() const override;
+ 
+   // BookmarkMergedSurfaceServiceObserver overrides:
+   void BookmarkMergedSurfaceServiceLoaded() override;
 diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
 --- a/chrome/browser/ui/views/toolbar/BUILD.gn
 +++ b/chrome/browser/ui/views/toolbar/BUILD.gn
-@@ -170,6 +170,8 @@ source_set("toolbar_button") {
+@@ -182,6 +182,8 @@ source_set("toolbar_button") {
  
  source_set("impl") {
    sources = [
@@ -386,7 +474,7 @@ diff --git a/ui/views/controls/menu/menu_item_view.h b/ui/views/controls/menu/me
 diff --git a/ui/views/controls/menu/menu_item_view.cc b/ui/views/controls/menu/menu_item_view.cc
 --- a/ui/views/controls/menu/menu_item_view.cc
 +++ b/ui/views/controls/menu/menu_item_view.cc
-@@ -1108,6 +1108,11 @@ void MenuItemView::SetAlerted() {
+@@ -1110,6 +1110,11 @@ void MenuItemView::SetAlerted() {
  }
  
  bool MenuItemView::IsTraversableByKeyboard() const {
@@ -398,7 +486,7 @@ diff --git a/ui/views/controls/menu/menu_item_view.cc b/ui/views/controls/menu/m
    const ui::AXMode mode = ui::AXPlatform::GetInstance().GetMode();
    // Disabled items are traversable with assistive technology so they can be
    // discovered. Titles (section headers) aren't actionable, so they require
-@@ -1477,6 +1482,17 @@ void MenuItemView::PaintBackground(gfx::Canvas* canvas,
+@@ -1482,6 +1487,17 @@ void MenuItemView::PaintBackground(gfx::Canvas* canvas,
        clip_to_background =
            (menu_item_background_->top_padding > 0 && top_r > 0) ||
            (menu_item_background_->bottom_padding > 0 && bot_r > 0);
@@ -419,7 +507,7 @@ diff --git a/ui/views/controls/menu/menu_item_view.cc b/ui/views/controls/menu/m
 diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/menu_controller.cc
 --- a/ui/views/controls/menu/menu_controller.cc
 +++ b/ui/views/controls/menu/menu_controller.cc
-@@ -2121,6 +2121,22 @@ bool MenuController::OnKeyPressed(const ui::KeyEvent& event) {
+@@ -2372,6 +2372,22 @@ bool MenuController::OnKeyPressed(const ui::KeyEvent& event) {
    bool handled_key_code = false;
  
    const ui::KeyboardCode key_code = event.key_code();

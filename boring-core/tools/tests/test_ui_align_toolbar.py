@@ -1,4 +1,5 @@
-"""The toolbar row's sums (ui-align-toolbar.patch and the files round it).
+"""The toolbar row's sums (cui-toolbar.patch, including folded ui-align-toolbar,
+and the files round it).
 
 The smokes measure the row in a window. These read the numbers where they are
 written and do the sums the comments there give, so a change to one of them
@@ -34,7 +35,7 @@ def number(source, name):
     return int(m.group(1))
 
 
-ALIGN = added("ui-align-toolbar.patch")
+ALIGN = added("cui-toolbar.patch")
 BAR = added("bar.patch")
 CHIP = (VIEWS / "boring" / "boring_passport_chip.cc").read_text(encoding="utf-8")
 SHIELD = (VIEWS / "toolbar" / "boring_protection_button.cc").read_text(encoding="utf-8")
@@ -48,16 +49,27 @@ ICON_BOX = 24
 class PatchTests(unittest.TestCase):
     def test_in_the_series_after_the_patches_it_builds_on(self):
         names = text("patches", "series").split()
-        at = names.index("ui-align-toolbar.patch")
-        for older in ("cui-toolbar.patch", "bar.patch", "passport.patch"):
-            self.assertLess(names.index(older), at)
+        self.assertNotIn("ui-align-toolbar.patch", names)
+        at = names.index("cui-toolbar.patch")
         self.assertLess(at, names.index("sidetabs.patch"))
 
     def test_every_changed_file_is_marked(self):
-        patch = patch_file("ui-align-toolbar.patch").read_text(encoding="utf-8")
+        patch = patch_file("cui-toolbar.patch").read_text(encoding="utf-8")
+        aligned_files = {
+            "chrome/browser/ui/layout_constants.cc",
+            "chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc",
+            "chrome/browser/ui/views/location_bar/location_bar_view.cc",
+            "chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc",
+            "chrome/browser/ui/views/toolbar/toolbar_view.cc",
+        }
+        seen = set()
         for chunk in patch.split("diff --git ")[1:]:
-            lines = [ln for ln in chunk.splitlines() if ln.startswith("+")]
-            self.assertIn("boring:", "\n".join(lines[1:]), chunk.split(" ", 1)[0])
+            path = chunk.split(" ", 1)[0].removeprefix("a/")
+            if path in aligned_files:
+                seen.add(path)
+                lines = [ln for ln in chunk.splitlines() if ln.startswith("+")]
+                self.assertIn("boring:", "\n".join(lines[1:]), path)
+        self.assertEqual(seen, aligned_files)
 
 
 class RowTests(unittest.TestCase):
@@ -151,7 +163,7 @@ class FieldTests(unittest.TestCase):
             int(n)
             for n in re.search(
                 r"over the Bar's open results.*?return (\d+);.*?return (\d+);",
-                patch_file("ui-align-toolbar.patch")
+                patch_file("cui-toolbar.patch")
                 .read_text(encoding="utf-8")
                 .replace("-      return 7;\n", "")
                 .replace("-      return 6;\n", ""),

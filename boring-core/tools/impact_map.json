@@ -356,15 +356,9 @@
       "smokes": [
         "smoke_bar.py",
         "smoke_toolbar.py",
-        "smoke_passport.py"
-      ]
-    },
-    {
-      "glob": "boring-core/patches/*omnibox-shape*.patch",
-      "smokes": [
-        "smoke_bar.py",
-        "smoke_toolbar.py",
-        "smoke_ui_polish.py"
+        "smoke_passport.py",
+        "smoke_ui_polish.py",
+        "smoke_search_menu.py"
       ]
     },
     {
@@ -510,12 +504,13 @@
       ]
     },
     {
-      "glob": "boring-core/patches/*cui-sheet*.patch",
+      "glob": "boring-core/patches/*cui-glass-native*.patch",
       "smokes": [
         "smoke_passport.py",
         "smoke_site_panel.py",
         "smoke_accounts.py",
-        "smoke_app_menu.py"
+        "smoke_app_menu.py",
+        "smoke_sidetabs.py"
       ]
     },
     {
@@ -551,12 +546,6 @@
         "smoke_privacy.py",
         "smoke_app_menu.py",
         "smoke_bar.py"
-      ]
-    },
-    {
-      "glob": "boring-core/patches/*search-engine-menu*.patch",
-      "smokes": [
-        "smoke_search_menu.py"
       ]
     },
     {

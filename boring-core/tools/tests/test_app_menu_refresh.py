@@ -61,9 +61,18 @@ PATCHED_FILES = {
     "chrome/browser/ui/views/toolbar/app_menu.h",
     "chrome/browser/ui/views/toolbar/app_menu.cc",
     "chrome/browser/ui/views/toolbar/BUILD.gn",
+    "ui/views/controls/menu/menu_config_win.cc",
     "ui/views/controls/menu/menu_item_view.h",
     "ui/views/controls/menu/menu_item_view.cc",
     "ui/views/controls/menu/menu_controller.cc",
+    "ui/views/controls/menu/submenu_view.cc",
+}
+
+# Upstream menu placeholders intentionally removed by the folded app-menu-rows
+# hunks (checked by test_native_gaps.py).
+DROPPED_BY_APP_MENU_ROWS = {
+    "kProfileMenuPlaceholder",
+    "kSavedTabGroupsMenuPlaceholder",
 }
 
 # Every command AppMenuModel::Build() put in the menu before the refresh
@@ -266,21 +275,20 @@ def constant(name):
 class PatchTest(unittest.TestCase):
     def test_patch_comes_after_every_patch_on_its_files(self):
         # It is made against the tree with every patch before it applied, so
-        # no patch after it may touch its files. The quick buttons patch also
-        # edits views/toolbar/BUILD.gn, so it must come first.
+        # no patch after it may touch its files (except additive-only lines in
+        # views/toolbar/BUILD.gn and chrome_command_ids.h).
         names = [n.strip() for n in SERIES.read_text().splitlines() if n.strip()]
         self.assertEqual(names.count("app-menu-refresh.patch"), 1)
         at = names.index("app-menu-refresh.patch")
-        self.assertLess(names.index("toolbar-quick-buttons.patch"), at)
         for name in names[at + 1 :]:
             path = patch_file(name)
             if not path.exists():
                 path = CORE / "patches" / name
             text = path.read_text(encoding="utf-8", errors="replace")
             touched = set(re.findall(r"^\+\+\+ b/(\S+)", text, re.M))
-            # A later piece (cui-accounts) lists its own toolbar sources in
-            # views/toolbar/BUILD.gn. Lines added there leave this patch's
-            # lines as they are; removing or changing any is still refused.
+            # Later toolbar patches (cui-toolbar, accounts, passport) list their
+            # own toolbar sources in views/toolbar/BUILD.gn; lines added there
+            # leave this patch's lines as they are.
             build = "chrome/browser/ui/views/toolbar/BUILD.gn"
             if build in touched:
                 section = text.split(f"+++ b/{build}\n", 1)[1].split(
@@ -289,6 +297,11 @@ class PatchTest(unittest.TestCase):
                 changed = [ln for ln in section.splitlines() if ln.startswith("-")]
                 self.assertEqual(changed, [], f"{name} changes lines in {build}")
                 touched.discard(build)
+            # ui-polish.patch overrides MenuConfigWin::Init corner radii after
+            # menu-style hunks folded into app-menu-refresh.patch.
+            menu_cfg = "ui/views/controls/menu/menu_config_win.cc"
+            if name == "ui-polish.patch" and menu_cfg in touched:
+                touched.discard(menu_cfg)
             # A later piece (cui-shelf) takes its command id from the block the
             # chair handed out, in the same header. Lines added there leave
             # this patch's lines as they are; changing any is still refused.
@@ -306,7 +319,7 @@ class PatchTest(unittest.TestCase):
         removed, added = file_hunks("chrome/browser/ui/toolbar/app_menu_model.cc")
         gone = set(TOKEN.findall("\n".join(removed)))
         kept = set(TOKEN.findall("\n".join(added)))
-        self.assertEqual(sorted(gone - kept), [])
+        self.assertEqual(sorted(gone - kept), sorted(DROPPED_BY_APP_MENU_ROWS))
 
     def test_app_menu_treats_both_rows_like_the_zoom_row(self):
         _, added = file_hunks("chrome/browser/ui/views/toolbar/app_menu.cc")
@@ -443,7 +456,8 @@ class ParityTest(unittest.TestCase):
 
     def test_checked_in_list_is_the_menu_before_the_patch(self):
         self.assertEqual(
-            sorted(set(TOKEN.findall(build_body(self.before)))), sorted(BEFORE)
+            sorted(set(TOKEN.findall(build_body(self.before)))),
+            sorted(BEFORE | DROPPED_BY_APP_MENU_ROWS),
         )
 
     def test_every_command_is_still_in_the_menu(self):

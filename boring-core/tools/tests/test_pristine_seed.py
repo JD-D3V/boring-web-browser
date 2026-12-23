@@ -220,7 +220,7 @@ class SeedPristine(unittest.TestCase):
 
 NINE = "".join(f"{n}\n" for n in range(1, 10))
 XYZ = "x\ny\nz\n"
-# Changes both files, like menu-width.patch (app_menu.cc, submenu_view.cc).
+# Changes both files, like app-menu-refresh.patch (app_menu.cc, submenu_view.cc).
 BOTH = (
     "--- a/a/f.cc\n+++ b/a/f.cc\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n"
     "--- a/b/g.cc\n+++ b/b/g.cc\n@@ -1,3 +1,3 @@\n x\n-y\n+Y\n z\n"

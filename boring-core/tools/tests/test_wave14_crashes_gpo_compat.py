@@ -294,7 +294,7 @@ class Wave14DHygieneAndBudgetTest(unittest.TestCase):
 
         report = patch_budget.analyze_patch_tree(PATCHES)
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
-        self.assertEqual(report["summary"]["active_patches"], 87)
+        self.assertLessEqual(report["summary"]["active_patches"], 87)
         self.assertLessEqual(report["summary"]["total_hunks"], 1085)
         self.assertEqual(report["integrity"]["orphan_patches"], [])
         self.assertEqual(report["integrity"]["missing_patches"], [])

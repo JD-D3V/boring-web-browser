@@ -37,7 +37,7 @@ SERIES = CORE / "patches" / "series"
 OLD_PATCH = "colour-picker-schemes.patch"
 NEW_PATCH = patch_file("cui-old-colours.patch")
 COLOURS_PATCH = patch_file("cui-colours.patch")
-SETTINGS_PATCH = patch_file("cui-settings.patch")
+SETTINGS_PATCH = patch_file("cui-glass-webui.patch")
 FRAME_PATCH = patch_file("frame-color.patch")
 MIXER = (
     CORE
@@ -229,8 +229,9 @@ class D2NoSwatchesInTheSidePanel(unittest.TestCase):
 
     def test_the_new_patch_sits_before_the_tail_other_tests_pin(self):
         names = series()
+        self.assertNotIn("cui-settings.patch", names)
         self.assertLess(
-            names.index("cui-settings.patch"), names.index("cui-old-colours.patch")
+            names.index("settings-restyle.patch"), names.index("cui-old-colours.patch")
         )
         self.assertLess(
             names.index("cui-old-colours.patch"), names.index("sidetabs.patch")

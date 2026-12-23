@@ -61,7 +61,7 @@ class LookResetsThemeTest(unittest.TestCase):
     def test_picking_the_look_already_chosen_resets_too(self):
         # Ledger 49 (S-B2): an unchanged pref notifies no observer, so the
         # page's click handler resets the theme itself in that case.
-        text = (PATCH.parent / "cui-settings.patch").read_text(encoding="utf-8")
+        text = (PATCH.parent / "cui-glass-webui.patch").read_text(encoding="utf-8")
         start = text.index("+  protected onBoringLookClick_(e: Event): void {")
         click = text[start : text.index("\n   }\n", start)]
         self.assertIn("if (value === this.boringLookPref_?.value) {", click)

@@ -47,7 +47,7 @@ diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resourc
 diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/browser/resources/settings/page_visibility.ts
 --- a/chrome/browser/resources/settings/page_visibility.ts
 +++ b/chrome/browser/resources/settings/page_visibility.ts
-@@ -20,6 +20,12 @@ export interface PageVisibility {
+@@ -22,6 +22,12 @@ export interface PageVisibility {
    people?: boolean;
    performance?: boolean;
    privacy?: boolean|PrivacyPageVisibility;
@@ -110,7 +110,7 @@ diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resourc
 diff --git a/chrome/browser/resources/settings/router.ts b/chrome/browser/resources/settings/router.ts
 --- a/chrome/browser/resources/settings/router.ts
 +++ b/chrome/browser/resources/settings/router.ts
-@@ -52,6 +52,8 @@ export interface SettingsRoutes {
+@@ -55,6 +55,8 @@ export interface SettingsRoutes {
    PRELOADING: Route;
    PRIVACY: Route;
    PRIVACY_GUIDE: Route;
@@ -119,7 +119,7 @@ diff --git a/chrome/browser/resources/settings/router.ts b/chrome/browser/resour
    RESET: Route;
    RESET_DIALOG: Route;
    SAFETY_HUB: Route;
-@@ -115,6 +117,7 @@ export interface SettingsRoutes {
+@@ -118,6 +120,7 @@ export interface SettingsRoutes {
    SITE_SETTINGS_WEB_PRINTING: Route;
    SKILLS: Route;
    SUGGESTIONS_FROM_GEMINI: Route;
@@ -335,7 +335,7 @@ diff --git a/chrome/browser/resources/settings/boring_page/boring_reading_page.h
 new file mode 100644
 --- /dev/null
 +++ b/chrome/browser/resources/settings/boring_page/boring_reading_page.html
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,73 @@
 +    <style include="cr-shared-style settings-shared">
 +      :host {
 +        display: block;
@@ -352,6 +352,16 @@ new file mode 100644
 +        }
 +      }
 +
++      settings-section {
++        --cr-card-backdrop-filter: var(--boring-glass-backdrop);
++        --cr-card-background-color: var(--boring-glass-surface);
++        --cr-card-background-image: var(--boring-glass-sheen);
++        --cr-card-border-radius: 10px;
++        --cr-card-shadow: inset 0 1px 0 var(--boring-glass-specular),
++                          0 0 0 1px var(--boring-glass-line),
++                          var(--boring-glass-shadow);
++      }
++
 +      /* These are plain slotted elements inside settings-section, so each
 +         one needs the same --cr-section-padding inset that the heading and
 +         a real row control (settings-toggle-button, cr-link-row) already
@@ -366,7 +376,7 @@ new file mode 100644
 +        color: var(--boring-muted);
 +        font-size: 13px;
 +        margin: 0 0 12px;
-+        padding-block-start: 4px;
++        padding-block-start: 14px;
 +        padding-inline: var(--cr-section-padding);
 +      }
 +
@@ -379,12 +389,14 @@ new file mode 100644
 +      }
 +
 +      .boring-information {
-+        background: var(--boring-soft);
++        background: var(--boring-glass-soft);
++        border: 1px solid var(--boring-glass-line);
 +        border-radius: 8px;
++        box-shadow: inset 0 1px 0 var(--boring-glass-specular);
 +        color: var(--boring-ink);
 +        font-size: 13px;
 +        line-height: 1.6;
-+        margin-block-start: 24px;
++        margin-block: 24px 20px;
 +        margin-inline: var(--cr-section-padding);
 +        padding: 16px 18px;
 +      }

@@ -31,7 +31,7 @@ sys.path.insert(0, str(TOOLS))
 from newest_set import NEWEST  # noqa: E402
 from newest_set import patch as patch_file  # noqa: E402
 
-HOOK = patch_file("omnibox-shape.patch")
+HOOK = patch_file("bar.patch")
 
 
 def added(text):
@@ -123,7 +123,8 @@ class FocusHookTest(unittest.TestCase):
 
     def test_in_series_with_the_glow(self):
         names = [ln.strip() for ln in SERIES.read_text().splitlines()]
-        self.assertIn("omnibox-shape.patch", names)
+        self.assertNotIn("omnibox-shape.patch", names)
+        self.assertIn("bar.patch", names)
         self.assertIn("SetHaloThickness(3.0f)", self.text)
 
     def test_only_runs_with_the_switch(self):
@@ -134,17 +135,24 @@ class FocusHookTest(unittest.TestCase):
     def test_hunk_counts_are_consistent(self):
         # git apply rejects a hunk whose header disagrees with its body.
         hunks = []
+        in_hunk = False
         for ln in self.text.splitlines():
+            if ln.startswith(("diff --git ", "--- ", "+++ ")):
+                in_hunk = False
+                continue
             if ln.startswith("@@"):
                 hunks.append((ln, []))
-            elif hunks:
+                in_hunk = True
+            elif in_hunk and not ln.startswith("\\"):
                 hunks[-1][1].append(ln)
         self.assertTrue(hunks)
         for head, lines in hunks:
-            m = re.match(r"@@ -\d+,(\d+) \+\d+,(\d+) @@", head)
+            m = re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", head)
+            exp_old = 1 if m.group(1) is None else int(m.group(1))
+            exp_new = 1 if m.group(2) is None else int(m.group(2))
             old = sum(1 for ln in lines if ln[:1] in (" ", "-") or ln == "")
             new = sum(1 for ln in lines if ln[:1] in (" ", "+") or ln == "")
-            self.assertEqual((old, new), (int(m.group(1)), int(m.group(2))), head)
+            self.assertEqual((old, new), (exp_old, exp_new), head)
 
     def test_capture_tool_passes_the_switch(self):
         import capture_native

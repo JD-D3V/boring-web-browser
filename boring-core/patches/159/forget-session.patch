@@ -142,11 +142,12 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "//chrome/browser/reader_mode",
      "//chrome/browser/extensions",
      "//chrome/browser/external_protocol",
-@@ -271,11 +289,16 @@ source_set("impl") {
+@@ -271,11 +289,17 @@ source_set("impl") {
      "//chrome/browser/profiles:profile",
      "//chrome/browser/profiles:profile_manager",
      "//chrome/browser/profiles:profile_util",
 +    ":boring_session_recovery_headers",
++    "//chrome/browser/lifetime:termination_notification",
 +    "//chrome/browser/password_manager/factories",
 +    "//chrome/browser/profiles/keep_alive",
      "//chrome/browser/search",

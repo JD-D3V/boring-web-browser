@@ -1,10 +1,15 @@
 diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
 --- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
 +++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
-@@ -262,6 +262,19 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
-   // kAppearanceGlass); the literal must stay in sync.
-   (*s_allowlist)["boring.appearance.glass"] =
-       settings_api::PrefType::kBoolean;
+@@ -257,6 +257,24 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+   // the Accent work on feat/cui-colours; the literal must match it.
+   (*s_allowlist)["boring.appearance.accent"] =
+       settings_api::PrefType::kString;
++  // boring: cui-glass, Translucent surfaces toggle in Settings, Appearance.
++  // Registered by boring::RegisterProfilePrefs (boring_prefs.h,
++  // kAppearanceGlass); the literal must stay in sync.
++  (*s_allowlist)["boring.appearance.glass"] =
++      settings_api::PrefType::kBoolean;
 +  // boring: cui-settings-sync. Mirror Chrome theme picker prefs into
 +  // Settings -> Appearance so Look, Light or dark, Accent, and Theme color
 +  // stay live-synced with Customize profile.
@@ -487,10 +492,24 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.t
  import 'chrome://resources/cr_elements/cr_button/cr_button.js';
  import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
  import '../controls/controlled_radio_button.js';
-@@ -157,6 +158,14 @@ export class SettingsAppearancePageElement extends
-       boringBookmarksOptions_: {type: Array},
-       boringAccentPref_: {type: Object},
-       boringAccents_: {type: Array},
+@@ -71,7 +72,6 @@ type PrefObject<T> = chrome.settingsPrivate.PrefObject<T>;
+ export interface SettingsAppearancePageElement {
+   $: {
+     colorSchemeModeRow: HTMLElement,
+-    colorSchemeModeSelect: HTMLSelectElement,
+     defaultFontSize: SettingsDropdownMenuElement,
+     zoomLevel: HTMLSelectElement,
+   };
+@@ -152,6 +152,20 @@ export class SettingsAppearancePageElement extends
+       themeIdPref_: {type: Object},
+       themePolicyColorPref_: {type: Object},
+       verticalTabsEnabledPref_: {type: Object},
++      // boring: cui-settings, the Look, Accent and Bookmarks choices.
++      boringLookPref_: {type: Object},
++      boringLooks_: {type: Array},
++      boringBookmarksOptions_: {type: Array},
++      boringAccentPref_: {type: Object},
++      boringAccents_: {type: Array},
 +      // boring: cui-settings-sync. Chrome theme picker prefs and picker layout.
 +      themeUserColorPref_: {type: Object},
 +      themeIsGrayscalePref_: {type: Object},
@@ -502,10 +521,38 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.t
  
        // <if expr="is_linux">
        themeSystemThemePref_: {type: Object},
-@@ -258,6 +267,33 @@ export class SettingsAppearancePageElement extends
-     {value: 'true', name: 'Bar on top'},
-     {value: 'false', name: 'Off'},
-   ];
+@@ -225,6 +239,61 @@ export class SettingsAppearancePageElement extends
+       undefined;
+   protected accessor verticalTabsEnabledPref_: PrefObject<boolean>|undefined =
+       undefined;
++  // boring: cui-settings. undefined until the pref arrives, which hides Look.
++  protected accessor boringLookPref_: PrefObject<string>|undefined = undefined;
++  protected accessor boringLooks_:
++      Array<{value: string, name: string, about: string}> = [
++        {value: 'soft_white', name: 'Soft white', about: 'The default'},
++        {value: 'slate', name: 'Slate', about: 'Cool grey'},
++        {value: 'dusk', name: 'Dusk', about: 'Deep blue grey'},
++      ];
++  // boring: cui-settings, Accent writes "#rrggbb" to boring.appearance.accent.
++  // low: under 3 to 1 on a dark card (charcoal, or Dusk's for Blue and Rose),
++  // so it gets an edge ring in dark.
++  protected accessor boringAccentPref_: PrefObject<string>|undefined =
++      undefined;
++  protected accessor boringAccents_:
++      Array<{value: string, name: string, low: boolean}> = [
++        {value: '#4f46e5', name: 'Indigo', low: true},
++        {value: '#2563c9', name: 'Blue', low: true},
++        {value: '#0f766e', name: 'Teal', low: false},
++        {value: '#1a7f55', name: 'Green', low: false},
++        {value: '#a16207', name: 'Amber', low: false},
++        {value: '#be2d5a', name: 'Rose', low: true},
++        {value: '#7c3aed', name: 'Violet', low: true},
++        {value: '#4b5160', name: 'Graphite', low: true},
++      ];
++  protected accessor boringBookmarksOptions_: DropdownMenuOptionList = [
++    {value: 'true', name: 'Bar on top'},
++    {value: 'false', name: 'Off'},
++  ];
 +  // boring: cui-settings-sync. Mirrored Chrome theme picker prefs.
 +  protected accessor themeUserColorPref_: PrefObject<number>|undefined =
 +      undefined;
@@ -536,13 +583,47 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.t
  
    // <if expr="is_linux">
    private accessor themeSystemThemePref_: PrefObject<number>|undefined =
-@@ -377,11 +413,16 @@ export class SettingsAppearancePageElement extends
+@@ -235,15 +304,15 @@ export class SettingsAppearancePageElement extends
+       Array<{value: ColorSchemeMode, name: string}> = [
+         {
+           value: ColorSchemeMode.kLight,
+-          name: loadTimeData.getString('lightMode'),
++          name: 'Light',  // boring: cui-settings
+         },
+         {
+           value: ColorSchemeMode.kDark,
+-          name: loadTimeData.getString('darkMode'),
++          name: 'Dark',  // boring: cui-settings
+         },
+         {
+           value: ColorSchemeMode.kSystem,
+-          name: loadTimeData.getString('systemMode'),
++          name: 'Match system',  // boring: cui-settings
+         },
+       ];
+ 
+@@ -268,9 +337,10 @@ export class SettingsAppearancePageElement extends
+   ];
+   // </if>
+ 
++  // boring: cui-settings, Top first, in the words of the design.
+   protected accessor tabStripOptions_: DropdownMenuOptionList = [
+-    {value: 'true', name: loadTimeData.getString('uiFeatureAlignSide')},
+-    {value: 'false', name: loadTimeData.getString('uiFeatureAlignTop')},
++    {value: 'false', name: 'Top'},
++    {value: 'true', name: 'Side'},
+   ];
+ 
+   // The values in this array must match the BookmarkBarVisibilityState enum
+@@ -341,10 +411,18 @@ export class SettingsAppearancePageElement extends
+ 
+     this.mirrorPrefs({
        'autogenerated.theme.policy.color': 'themePolicyColorPref_',
-       // boring: cui-settings
-       'boring.appearance.accent': 'boringAccentPref_',
++      // boring: cui-settings
++      'boring.appearance.accent': 'boringAccentPref_',
 +      'boring.appearance.gradient': 'boringGradientPref_',
 +      'boring.appearance.gradient_colors': 'boringGradientColorsPref_',
-       'boring.appearance.look': 'boringLookPref_',
++      'boring.appearance.look': 'boringLookPref_',
        'browser.pin_contextual_task_button': 'pinContextualTaskButtonPref_',
        'browser.pin_split_tab_button': 'pinSplitTabButtonPref_',
        'browser.show_forward_button': 'showForwardButtonPref_',
@@ -553,7 +634,7 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.t
        'extensions.theme.id': 'themeIdPref_',
        // <if expr="is_linux">
        'extensions.theme.system_theme': 'themeSystemThemePref_',
-@@ -410,10 +451,20 @@ export class SettingsAppearancePageElement extends
+@@ -373,10 +451,20 @@ export class SettingsAppearancePageElement extends
                        ?.value;
              });
      this.colorSchemeModeBrowserProxy_.handler.initializeColorSchemeMode();
@@ -574,10 +655,22 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.t
      assert(this.setColorSchemeModeListenerId_);
      this.colorSchemeModeBrowserProxy_.callbackRouter.removeListener(
          this.setColorSchemeModeListenerId_);
-@@ -668,10 +719,116 @@ export class SettingsAppearancePageElement extends
-     this.colorSchemeModeBrowserProxy_.handler.setColorSchemeMode(value);
+@@ -622,9 +710,166 @@ export class SettingsAppearancePageElement extends
+     return colorSchemeMode === this.selectedColorSchemeMode_;
    }
  
+-  protected onColorSchemeModeChange_(): void {
+-    this.colorSchemeModeBrowserProxy_.handler.setColorSchemeMode(
+-        parseInt(this.$.colorSchemeModeSelect.value, 10) as ColorSchemeMode);
++  // boring: cui-settings, Light or dark is a row of three buttons.
++  protected onColorSchemeModeClick_(e: Event): void {
++    const value =
++        Number((e.currentTarget as HTMLElement).dataset['value']) as
++        ColorSchemeMode;
++    this.selectedColorSchemeMode_ = value;
++    this.colorSchemeModeBrowserProxy_.handler.setColorSchemeMode(value);
++  }
++
 +  // boring: cui-settings-sync. True when a Chrome profile theme color or
 +  // grayscale is active instead of one of Boring's three Looks.
 +  protected isPickedThemeActive_(): boolean {
@@ -593,11 +686,10 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.t
 +    return argb !== 0 && argb !== 0xff4f46e5;
 +  }
 +
-   // boring: cui-settings, Dusk is always dark, so Light or dark does not
-   // apply while it is picked (theme_service.cc, cui-colours.patch).
++  // boring: cui-settings, Dusk is always dark, so Light or dark does not
++  // apply while it is picked (theme_service.cc, cui-colours.patch).
 +  // When a profile theme color or grayscale is active, Light or dark applies.
-   protected isDuskLook_(): boolean {
--    return this.boringLookPref_?.value === 'dusk';
++  protected isDuskLook_(): boolean {
 +    return this.boringLookPref_?.value === 'dusk' &&
 +        !this.isPickedThemeActive_();
 +  }
@@ -689,9 +781,50 @@ diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.t
 +        stops.length >= 3 ? stops.slice(0, 2) : [...stops, '#fbbf24'];
 +    PrefService.getInstance().setPrefValue(
 +        'boring.appearance.gradient_colors', next.join(','));
++  }
++
++  // boring: cui-settings, the accent only as "#" and six hex digits before
++  // it goes in a style attribute; anything else is the default accent.
++  protected safeAccent_(): string {
++    const value = this.boringAccentPref_?.value;
++    return value && /^#[0-9a-fA-F]{6}$/.test(value) ? value : '#4f46e5';
++  }
++
++  // boring: cui-settings, Accent: a preset dot, or Custom's own colour.
++  protected isCustomAccent_(): boolean {
++    const value = this.boringAccentPref_?.value;
++    return !!value && !this.boringAccents_.some(a => a.value === value);
++  }
++
++  protected onBoringAccentClick_(e: Event): void {
++    const value = (e.currentTarget as HTMLElement).dataset['value'];
++    if (value) {
++      PrefService.getInstance().setPrefValue('boring.appearance.accent', value);
++    }
++  }
++
++  protected onBoringAccentCustomChange_(e: Event): void {
++    const value = (e.target as HTMLInputElement).value.toLowerCase();
++    if (/^#[0-9a-f]{6}$/.test(value)) {
++      PrefService.getInstance().setPrefValue('boring.appearance.accent', value);
++    }
++  }
++
++  // boring: cui-settings, the Look writes boring.appearance.look.
++  protected onBoringLookClick_(e: Event): void {
++    const value = (e.currentTarget as HTMLElement).dataset['value'];
++    if (value) {
++      // The Look already picked writes nothing new, so the pref observer
++      // that resets a store theme (cui-colours.patch) does not run: picking
++      // any Look resets it, so do that here.
++      if (value === this.boringLookPref_?.value) {
++        this.appearanceBrowserProxy_.useDefaultTheme();
++      }
++      PrefService.getInstance().setPrefValue('boring.appearance.look', value);
++    }
    }
  
-   // boring: cui-settings, the accent only as "#" and six hex digits before
+   protected onZoomLevelChange_() {
 diff --git a/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts b/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts
 --- a/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts
 +++ b/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts
@@ -882,52 +1015,6 @@ diff --git a/chrome/browser/resources/settings/boring_page/boring_protection_pag
    // SettingsPlugin implementation
    async searchContents(query: string) {
      const searchRequest = await getSearchManager().search(query, this);
-diff --git a/chrome/browser/resources/settings/boring_page/boring_reading_page.html b/chrome/browser/resources/settings/boring_page/boring_reading_page.html
---- a/chrome/browser/resources/settings/boring_page/boring_reading_page.html
-+++ b/chrome/browser/resources/settings/boring_page/boring_reading_page.html
-@@ -14,6 +14,16 @@
-         }
-       }
- 
-+      settings-section {
-+        --cr-card-backdrop-filter: var(--boring-glass-backdrop);
-+        --cr-card-background-color: var(--boring-glass-surface);
-+        --cr-card-background-image: var(--boring-glass-sheen);
-+        --cr-card-border-radius: 10px;
-+        --cr-card-shadow: inset 0 1px 0 var(--boring-glass-specular),
-+                          0 0 0 1px var(--boring-glass-line),
-+                          var(--boring-glass-shadow);
-+      }
-+
-       /* These are plain slotted elements inside settings-section, so each
-          one needs the same --cr-section-padding inset that the heading and
-          a real row control (settings-toggle-button, cr-link-row) already
-@@ -28,7 +38,7 @@
-         color: var(--boring-muted);
-         font-size: 13px;
-         margin: 0 0 12px;
--        padding-block-start: 4px;
-+        padding-block-start: 14px;
-         padding-inline: var(--cr-section-padding);
-       }
- 
-@@ -41,12 +51,14 @@
-       }
- 
-       .boring-information {
--        background: var(--boring-soft);
-+        background: var(--boring-glass-soft);
-+        border: 1px solid var(--boring-glass-line);
-         border-radius: 8px;
-+        box-shadow: inset 0 1px 0 var(--boring-glass-specular);
-         color: var(--boring-ink);
-         font-size: 13px;
-         line-height: 1.6;
--        margin-block-start: 24px;
-+        margin-block: 24px 20px;
-         margin-inline: var(--cr-section-padding);
-         padding: 16px 18px;
-       }
 diff --git a/chrome/browser/resources/settings/boring_page/boring_summaries_page.html b/chrome/browser/resources/settings/boring_page/boring_summaries_page.html
 --- a/chrome/browser/resources/settings/boring_page/boring_summaries_page.html
 +++ b/chrome/browser/resources/settings/boring_page/boring_summaries_page.html
@@ -1022,15 +1109,20 @@ diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/brows
 diff --git a/chrome/browser/resources/settings/people_page/people_page.html.ts b/chrome/browser/resources/settings/people_page/people_page.html.ts
 --- a/chrome/browser/resources/settings/people_page/people_page.html.ts
 +++ b/chrome/browser/resources/settings/people_page/people_page.html.ts
-@@ -34,6 +34,7 @@ export function getHtml(this: SettingsPeoplePageElement) {
+@@ -34,8 +34,11 @@ export function getHtml(this: SettingsPeoplePageElement) {
            </div>
            <div class="flex cr-row-gap cr-padded-text text-elide">
              <span id="profile-name">${this.profileName_}</span>
 +            <div class="secondary">Customize profile and theme color</div>
            </div>
-           <!-- boring: the link rows' arrow, not the filled one. -->
-           <cr-icon-button class="subpage-arrow" iron-icon="cr:chevron-right"
-@@ -73,7 +74,7 @@ export function getHtml(this: SettingsPeoplePageElement) {
+-          <cr-icon-button class="subpage-arrow" aria-label="$i18n{editPerson}"
++          <!-- boring: the link rows' arrow, not the filled one. -->
++          <cr-icon-button class="subpage-arrow" iron-icon="cr:chevron-right"
++              aria-label="$i18n{editPerson}"
+               aria-describedby="profile-name"
+               aria-roledescription="$i18n{subpageArrowRoleDescription}">
+           </cr-icon-button>
+@@ -71,7 +74,7 @@ export function getHtml(this: SettingsPeoplePageElement) {
  </if>
  
      <!-- Shared Elements -->
@@ -1039,7 +1131,7 @@ diff --git a/chrome/browser/resources/settings/people_page/people_page.html.ts b
          @click="${this.onAccountClick_}" .label="${this.primaryAccountName_}"
          .subLabel="${this.getAccountRowSubtitle_()}"
          role-description="$i18n{subpageArrowRoleDescription}"
-@@ -85,26 +86,8 @@ export function getHtml(this: SettingsPeoplePageElement) {
+@@ -83,26 +86,8 @@ export function getHtml(this: SettingsPeoplePageElement) {
        </div>
      </cr-link-row>
  
@@ -1506,34 +1598,98 @@ diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.html.
 diff --git a/chrome/browser/resources/settings/settings_page/settings_section.css b/chrome/browser/resources/settings/settings_page/settings_section.css
 --- a/chrome/browser/resources/settings/settings_page/settings_section.css
 +++ b/chrome/browser/resources/settings/settings_page/settings_section.css
-@@ -77,12 +77,13 @@
-  * UI_V1_DEMO_CONTRACT.md. */
+@@ -6,11 +6,30 @@
+  * #type=style-lit
+  * #css_wrapper_metadata_end */
+ 
++/* .cr-row/.settings-box/.hr (slotted into #card below - directly, or
++ * on settings-toggle-button/cr-link-row/etc. hosts used as row
++ * wrappers) normally draw their divider as a border-top flush with
++ * their own edge, 20px left of the text. These two vars
++ * (cr_shared_style_lit.css / settings_shared_lit.css) swap that off
++ * and turn on an inset, content-box-painted background line instead,
++ * which lands at the row's own padding edge - i.e. the text -
++ * whatever that padding happens to be. Turned on here, on
++ * settings-section's own :host, rather than globally on settings-ui,
++ * because those same classes are also used inside cr-dialogs - which
++ * never go through a <settings-section> - and those need to keep
++ * their original flush divider unchanged. Custom properties set here
++ * still reach the slotted rows: shadow DOM inheritance follows the
++ * flat (post-slotting) tree, not the light DOM, so a :host
++ * declaration cascades through #card's <slot> into whatever's
++ * actually assigned there. */
+ :host {
+   display: flex;
+   flex-direction: column;
+   outline: none;
+   position: relative;
++  --cr-row-divider-border: none;
++  --cr-row-divider-background: linear-gradient(
++      var(--cr-separator-color), var(--cr-separator-color));
+ }
+ 
+ :host-context([settings-refresh-2026]) {
+@@ -41,30 +60,62 @@
+   }
+ }
+ 
++/* .cr-row/.settings-box rows carry their own --cr-section-padding
++ * inline inset; #header has none of its own by default, so it needs
++ * a matching inset to keep the heading flush with the row text below
++ * it. The shared inset that puts both at 48px from the sidebar
++ * border comes from #main's own padding, see settings_ui.css. */
+ #header {
++  align-items: center;
+   display: flex;
+   justify-content: space-between;
+-  padding-inline-end: var(--cr-section-padding);
++  padding-inline: var(--cr-section-padding);
+ }
+ 
++/* The first settings-section on a page is the boring browser page
++ * heading; any section after it is a secondary grouping heading. See
++ * UI_V1_DEMO_CONTRACT.md. */
  #header .title {
    color: var(--cr-primary-text-color);
--  font-size: 32px;
--  font-weight: 550;
--  letter-spacing: -0.045em;
--  line-height: 1.1;
+-  font-size: 108%;
 +  font-family: var(--boring-font-display);
 +  font-size: 38px;
-+  font-weight: 400;
+   font-weight: 400;
+-  letter-spacing: .25px;
 +  letter-spacing: -0.02em;
 +  line-height: 1.08;
    margin-bottom: 12px;
--  margin-top: 0;
+-  margin-top: var(--cr-section-vertical-margin);
 +  margin-top: -3px;
    outline: none;
-   padding-bottom: 0;
-   padding-top: 0;
-@@ -97,6 +98,7 @@
- 
- @container style(--boring-later-part: 1) {
-   #header .title {
+-  padding-bottom: 4px;
+-  padding-top: 8px;
++  padding-bottom: 0;
++  padding-top: 0;
++}
++
++/* A section after the first one in its page. A page that puts each part in
++ * an element of its own (Performance, Languages) sets the same flag on its
++ * later parts, since every section there is the first in its own root. */
++:host(:not(:first-of-type)) {
++  --boring-later-part: 1;
++}
++
++@container style(--boring-later-part: 1) {
++  #header .title {
 +    font-family: inherit;
-     font-size: 1.2rem;
-     font-weight: 600;
-     letter-spacing: -0.02em;
-@@ -111,7 +113,9 @@
++    font-size: 1.2rem;
++    font-weight: 600;
++    letter-spacing: -0.02em;
++    line-height: 1.3;
++    margin-bottom: 12px;
++    margin-top: 28px;
++  }
+ }
+ 
+ #feedback {
+-  margin-top: var(--cr-section-vertical-margin);
++  margin-top: 0;
  }
  
  #card {
@@ -1664,16 +1820,27 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 diff --git a/chrome/browser/resources/settings/settings_vars.css b/chrome/browser/resources/settings/settings_vars.css
 --- a/chrome/browser/resources/settings/settings_vars.css
 +++ b/chrome/browser/resources/settings/settings_vars.css
-@@ -24,11 +24,64 @@ html {
-   --boring-line: var(--color-bubble-border, #d8ddd7);
-   /* Field and control edges: 3.45:1 on surface, 3.63:1 on paper. */
-   --boring-field: color-mix(in srgb, var(--boring-ink) 52%, var(--boring-surface, #7d8985));
--  --boring-accent: var(--color-sys-primary, #176b5b);
+@@ -12,22 +12,161 @@
+  * and --iron-* vars.
+  */
+ html {
++  /* boring browser design tokens (light). Kept in sync with
++   * design/styles.css / UI_V1_DEMO_CONTRACT.md. These are the raw palette;
++   * the actual --cr-* and --color-* remapping lives on settings-ui's :host in
++   * settings_ui.html so the tokens never leak outside chrome://settings. */
++  --boring-chrome: #eeede8;
++  --boring-surface: var(--color-location-bar-background, #faf9f6);
++  --boring-paper: var(--color-dialog-background, #fff);
++  --boring-ink: var(--color-dialog-foreground, #242e2d);
++  --boring-muted: var(--color-label-foreground-secondary, #5d6966);
++  --boring-line: var(--color-bubble-border, #d8ddd7);
++  /* Field and control edges: 3.45:1 on surface, 3.63:1 on paper. */
++  --boring-field: color-mix(in srgb, var(--boring-ink) 52%, var(--boring-surface, #7d8985));
 +  --boring-accent: var(--color-sys-primary, #4f46e5);
-   --boring-accent-on: var(--color-sys-on-primary, #faf9f6);
-   --boring-soft: var(--color-sys-primary-container, #e5f1eb);
-   --boring-warning: #9e3e24;
-   --boring-warning-soft: #fbebe4;
++  --boring-accent-on: var(--color-sys-on-primary, #faf9f6);
++  --boring-soft: var(--color-sys-primary-container, #e5f1eb);
++  --boring-warning: #9e3e24;
++  --boring-warning-soft: #fbebe4;
 +  /* boring: editorial-font-webui display serif token. */
 +  --boring-font-display: 'Boring Display', 'Sitka Display', Georgia, serif;
 +  /* boring: cui-glass-webui frosted glass material tokens (light). */
@@ -1727,10 +1894,14 @@ diff --git a/chrome/browser/resources/settings/settings_vars.css b/chrome/browse
 +      var(--color-boring-glass-specular, rgba(255, 255, 255, 0.88));
 +  --boring-glass-surface:
 +      var(--color-boring-glass-surface, rgba(255, 255, 255, 0.55));
- 
++
    /* Some colors use non-MD colors.  These custom colors are specified by
     * UX design (bettes@). */
-@@ -39,6 +92,11 @@ html {
+ 
+-  --settings-error-color: var(--google-red-700);
++  --settings-error-color: var(--boring-warning);
+ 
+   --iron-icon-fill-color: var(--google-grey-700);
    --iron-icon-height: var(--cr-icon-size);
    --iron-icon-width: var(--cr-icon-size);
  
@@ -1742,16 +1913,22 @@ diff --git a/chrome/browser/resources/settings/settings_vars.css b/chrome/browse
    --cr-radio-group-item-padding: 0;
  }
  
-@@ -53,11 +111,59 @@ html {
-     --boring-line: var(--color-bubble-border, #414e47);
-     /* 5.28:1 on surface, 4.65:1 on paper. */
-     --boring-field: color-mix(in srgb, var(--boring-ink) 52%, var(--boring-surface, #8b9891));
--    --boring-accent: var(--color-sys-primary, #92d4bb);
+ @media (prefers-color-scheme: dark) {
+   html {
++    /* boring browser design tokens (dark). */
++    --boring-chrome: #171f1d;
++    --boring-surface: var(--color-location-bar-background, #1c2422);
++    --boring-paper: var(--color-dialog-background, #252e2b);
++    --boring-ink: var(--color-dialog-foreground, #e8ede7);
++    --boring-muted: var(--color-label-foreground-secondary, #adb9b2);
++    --boring-line: var(--color-bubble-border, #414e47);
++    /* 5.28:1 on surface, 4.65:1 on paper. */
++    --boring-field: color-mix(in srgb, var(--boring-ink) 52%, var(--boring-surface, #8b9891));
 +    --boring-accent: var(--color-sys-primary, #9b98ff);
-     --boring-accent-on: var(--color-sys-on-primary, #092b25);
-     --boring-soft: var(--color-sys-primary-container, #273f35);
-     --boring-warning: #ffb69c;
-     --boring-warning-soft: #412f28;
++    --boring-accent-on: var(--color-sys-on-primary, #092b25);
++    --boring-soft: var(--color-sys-primary-container, #273f35);
++    --boring-warning: #ffb69c;
++    --boring-warning-soft: #412f28;
 +    /* boring: cui-glass-webui frosted glass material tokens (dark). */
 +    --boring-glass-bar-shadow:
 +        0 1px 0 rgba(0, 0, 0, 0.34),
@@ -1800,10 +1977,14 @@ diff --git a/chrome/browser/resources/settings/settings_vars.css b/chrome/browse
 +        var(--color-boring-glass-specular, rgba(255, 255, 255, 0.25));
 +    --boring-glass-surface:
 +        var(--color-boring-glass-surface, rgba(28, 28, 26, 0.52));
- 
++
      --iron-icon-fill-color: var(--google-grey-500);
-     --settings-error-color: var(--boring-warning);
-@@ -84,3 +190,39 @@ html[settings-refresh-2026] {
+-    --settings-error-color: var(--google-red-300);
++    --settings-error-color: var(--boring-warning);
+   }
+ }
+ 
+@@ -51,3 +190,39 @@ html[settings-refresh-2026] {
      --color-settings-radio-card-selected: Highlight;
    }
  }
@@ -2847,18 +3028,47 @@ diff --git a/ui/webui/resources/cr_elements/cr_dialog/cr_dialog.css b/ui/webui/r
 diff --git a/ui/webui/resources/cr_elements/md_select_lit.css b/ui/webui/resources/cr_elements/md_select_lit.css
 --- a/ui/webui/resources/cr_elements/md_select_lit.css
 +++ b/ui/webui/resources/cr_elements/md_select_lit.css
-@@ -11,7 +11,9 @@
+@@ -10,8 +10,10 @@
+ 
  .md-select {
    --md-arrow-width: 7px;
-   --md-select-bg-color: var(--cr-md-select-background-color, transparent);
+-  --md-select-bg-color: transparent;
 -  --md-select-option-bg-color: white;
++  --md-select-bg-color: var(--cr-md-select-background-color, transparent);
 +  --md-select-option-bg-color: var(
 +      --cr-md-select-option-background-color,
 +      var(--color-menu-background, white));
    --md-select-side-padding: 10px;
    --md-select-text-color: inherit;
  
-@@ -44,19 +46,23 @@
+@@ -23,39 +25,44 @@
+   background-size: var(--md-arrow-width);
+   border: solid 1px var(--color-combobox-container-outline,
+       var(--cr-fallback-color-neutral-outline));
+-  border-radius: 8px;
++  border-radius: var(--cr-md-select-border-radius, 8px);
+   box-sizing: border-box;
+   color: var(--md-select-text-color);
+   cursor: pointer;
+   font-family: inherit;
+-  font-size: 12px;
+-  height: 36px;
+-  max-width: 100%;
++  font-size: var(--cr-md-select-font-size, 12px);
++  font-weight: var(--cr-md-select-font-weight, 400);
++  height: var(--cr-md-select-height, 36px);
++  max-width: var(--cr-md-select-max-width, 100%);
+   outline: none;
+   padding-block-end: 0;
+   padding-block-start: 0;
+-  /* Ensures 3px space between text and arrow */
++  /* boring: 8px between text and arrow, not 3, for the 10px outside them. */
+   padding-inline-end: calc(var(--md-select-side-padding) +
+-      var(--md-arrow-width) + 3px);
++      var(--md-arrow-width) + 8px);
+   padding-inline-start: var(--md-select-side-padding);
+   width: var(--md-select-width, 200px);
+ }
  
  @media (prefers-color-scheme: dark) {
    .md-select {

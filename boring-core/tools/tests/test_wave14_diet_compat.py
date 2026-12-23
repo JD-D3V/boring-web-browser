@@ -70,8 +70,7 @@ RETIRED_TAB_PATCHES = (
 OWNED_PATCHES = (
     "tab-center-content.patch",
     "feature-defaults.patch",
-    "cui-settings.patch",
-    "cui-sheet.patch",
+    "settings-restyle.patch",
     "cui-glass-native.patch",
 )
 
@@ -219,7 +218,7 @@ class Wave14OptInWebAppInstallTest(unittest.TestCase):
         self.assertNotIn("std::erase_if(disabled, web_app", cc_diff)
 
     def test_cui_settings_allowlists_pref_and_adds_restart_toggle(self) -> None:
-        text = patch_file("cui-settings.patch").read_text(encoding="utf-8")
+        text = patch_file("settings-restyle.patch").read_text(encoding="utf-8")
         prefs_diff = extract_file_diff(
             text, "chrome/browser/extensions/api/settings_private/prefs_util.cc"
         )
@@ -296,7 +295,7 @@ class Wave14PdfInk2AndXfaTest(unittest.TestCase):
 
 class Wave14SplitViewSideTabFixTest(unittest.TestCase):
     def test_cui_sheet_matches_mini_toolbar_to_side_tab_frame_surface(self) -> None:
-        text = patch_file("cui-sheet.patch").read_text(encoding="utf-8")
+        text = patch_file("cui-glass-native.patch").read_text(encoding="utf-8")
         mini = extract_file_diff(
             text, "chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc"
         )
@@ -323,7 +322,7 @@ class Wave14SplitViewSideTabFixTest(unittest.TestCase):
         self.assertTrue(layout)
         self.assertIn(
             "+          (layout_data_->boring_frame_row || boring_mica) &&\n"
-            "                   layout_data_->horizontal_layout.is_split_view",
+            "+                  layout_data_->horizontal_layout.is_split_view",
             layout,
         )
         self.assertIn(

@@ -108,7 +108,7 @@ class CssLintTest(unittest.TestCase):
 
     def test_the_check_sees_a_second_rule_for_the_same_selector(self):
         # One rule in an <if expr> block and one outside it: what stopped the
-        # Languages page (ui-align-settings.patch).
+        # Languages page (settings-restyle.patch).
         (self.folder / "a.css").write_text(
             '.a {\n  color: red;\n}\n\n<if expr="is_win">\n.a {\n  top: 0;\n}\n</if>\n',
             encoding="utf-8",

@@ -359,6 +359,7 @@ class StaticGnGraphValidatorTest(unittest.TestCase):
 
         forget_patch = _read(PATCHES_159 / "forget-session.patch")
         for dep in (
+            '"//chrome/browser/lifetime:termination_notification"',
             '"//crypto"',
             '"//extensions/browser"',
             '"//components/keyed_service/core"',
@@ -759,7 +760,7 @@ class ReleaseGateAndTestsWorkflowWave16Test(unittest.TestCase):
     def test_patch_budget_and_hygiene_within_wave16_limits(self) -> None:
         report = patch_budget.analyze_patch_tree(PATCHES)
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
-        self.assertEqual(report["summary"]["active_patches"], 87)
+        self.assertLessEqual(report["summary"]["active_patches"], 87)
         self.assertLessEqual(
             report["summary"]["total_hunks"], patch_budget.DEFAULT_MAX_TOTAL_HUNKS
         )

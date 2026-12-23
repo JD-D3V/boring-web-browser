@@ -26,7 +26,7 @@ What it asserts (nothing is asserted that was not looked at):
      with one group and two loose tabs (made by smoke_tabgroups.py's test
      extension) its top is below the group's last tab and its bottom above
      the first loose tab (UI Automation bounds).
- 10. The page in a rounded sheet: with cui-sheet.patch in the series the
+ 10. The page in a rounded sheet: with cui-glass-native.patch in the series the
      page stops 8 DIP (6 to 10) short of the client area's right and bottom
      edges; without it, it runs to both. The page's edges come from its own
      pixels (painted magenta after the photograph, read with PrintWindow).
@@ -210,13 +210,14 @@ SERIES = Path(__file__).resolve().parents[1] / "patches" / "series"
 
 
 def sheet_expected():
-    """The page sits in a rounded sheet with side tabs only while
-    cui-sheet.patch is in the series (the builder can take it out)."""
+    """The page sits in a rounded sheet with side tabs while
+    cui-glass-native.patch (which holds the folded cui-sheet hunks) is in the
+    series."""
     try:
         names = [ln.strip() for ln in SERIES.read_text(encoding="utf-8").splitlines()]
     except OSError:
         return False
-    return "cui-sheet.patch" in names
+    return "cui-glass-native.patch" in names or "cui-sheet.patch" in names
 
 
 def sheet_state(page, client, scale):
@@ -706,7 +707,7 @@ def run_main(port, out, captures, dark, checks, full):
             taken = width_taken(b)
             checks(f"{theme}: the page gives up about {LIST_WIDTH} DIP",
                    LIST_WIDTH <= taken <= LIST_WIDTH + 24, str(taken))
-            # The page in a rounded sheet (cui-sheet.patch): 8 DIP of frame
+            # The page in a rounded sheet (cui-glass-native.patch): 8 DIP of frame
             # to its right and below; without the patch it runs to the edges.
             # The page's own pixels (painted magenta for the measure, after
             # the photograph) give its edges; UI Automation has no page box.
@@ -717,7 +718,7 @@ def run_main(port, out, captures, dark, checks, full):
             page, client, scale, corners = page_from_pixels(under, b)
             got, gaps = sheet_state(page, client, scale)
             checks(f"{theme}: the page is {'in a sheet' if want == 'sheet' else 'flush'}"
-                   " (series has cui-sheet.patch: " + str(want == "sheet") + ")",
+                   " (series has cui-glass-native.patch: " + str(want == "sheet") + ")",
                    got == want, f"right, bottom gap DIP {gaps}; page {page}; client {client}")
             if want == "sheet":
                 check_sheet(checks, f"{theme}, info bar", look_of(under, b, paint=False), infobar=True, bar=True)

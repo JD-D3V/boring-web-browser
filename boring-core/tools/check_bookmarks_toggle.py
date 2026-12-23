@@ -22,7 +22,7 @@ from smoke_site_panel import Window, browser_windows
 
 HINT = "Bookmarks you add show here"
 
-# Settings, Appearance, Bookmarks (cui-settings.patch): a menu of
+# Settings, Appearance, Bookmarks (settings-restyle.patch): a menu of
 # Bar on top ('true') or Off ('false') on bookmark_bar.show_on_all_tabs.
 FIND_MENU = FIND + "var t = find(document, 'settings-dropdown-menu#showBookmarksBar');"
 READ = (

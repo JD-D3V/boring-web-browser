@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Smoke test for Settings, Appearance as drawn (ledger items 9 and 17,
-cui-settings.patch; screen C10 of design/v12-compiled).
+settings-restyle.patch / cui-glass-webui.patch; screen C10 of design/v12-compiled).
 
 Checks, on chrome://settings/appearance in a fresh profile:
 - each control is there, in the drawn order: Light or dark (Light, Dark,

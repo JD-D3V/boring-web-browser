@@ -1,433 +1,22 @@
-diff --git a/third_party/omnibox_proto/groups.proto b/third_party/omnibox_proto/groups.proto
---- a/third_party/omnibox_proto/groups.proto
-+++ b/third_party/omnibox_proto/groups.proto
-@@ -130,6 +130,12 @@ enum GroupId {
-   // have a unique group in order to have its own header.
-   GROUP_UNSCOPED_EXTENSION_1 = 70000;
-   GROUP_UNSCOPED_EXTENSION_2 = 70001;
-+
-+  // boring: the Bar's own groups (BoringBarProvider), headed "Do", "Open
-+  // tabs" and "Settings".
-+  GROUP_BORING_DO = 80000;
-+  GROUP_BORING_OPEN_TABS = 80001;
-+  GROUP_BORING_SETTINGS = 80002;
- }
- 
- // Suggestion group sections determine the order in which suggestion groups
-diff --git a/components/omnibox/browser/suggestion_group_util.cc b/components/omnibox/browser/suggestion_group_util.cc
---- a/components/omnibox/browser/suggestion_group_util.cc
-+++ b/components/omnibox/browser/suggestion_group_util.cc
-@@ -32,6 +32,14 @@ GroupConfig CreateGroup(GroupSection section,
-   return group;
- }
- 
-+// boring: the Bar's headed groups. Plain English headers, as our own pages
-+// use plain titles.
-+GroupConfig CreateBoringGroup(const char* header) {
-+  GroupConfig group = CreateGroup(SECTION_SEARCH);
-+  group.set_header_text(header);
-+  return group;
-+}
-+
- base::LazyInstance<GroupConfigMap>::DestructorAtExit g_default_groups =
-     LAZY_INSTANCE_INITIALIZER;
- base::LazyInstance<GroupConfigMap>::DestructorAtExit g_default_hub_zps_groups =
-@@ -68,8 +76,13 @@ const GroupConfigMap& BuildDefaultGroups() {
- 
-         {GROUP_MOBILE_RICH_ANSWER,
-          CreateGroup(SECTION_SEARCH)},
--        {GROUP_SEARCH, CreateGroup(SECTION_SEARCH)},
-+        // boring: the Bar heads its search rows "Search".
-+        {GROUP_SEARCH, CreateBoringGroup("Search")},
-         {GROUP_OTHER_NAVS, CreateGroup(SECTION_SEARCH)},
-+        // boring: the Bar's own groups (BoringBarProvider).
-+        {GROUP_BORING_DO, CreateBoringGroup("Do")},
-+        {GROUP_BORING_OPEN_TABS, CreateBoringGroup("Open tabs")},
-+        {GROUP_BORING_SETTINGS, CreateBoringGroup("Settings")},
-         // clang-format on
-     };
-   }
-diff --git a/components/omnibox/browser/autocomplete_grouper_sections.cc b/components/omnibox/browser/autocomplete_grouper_sections.cc
---- a/components/omnibox/browser/autocomplete_grouper_sections.cc
-+++ b/components/omnibox/browser/autocomplete_grouper_sections.cc
-@@ -777,6 +777,9 @@ DesktopNonZpsSection::DesktopNonZpsSection(
-                             {omnibox::GROUP_STARTER_PACK, 1},
-                             {omnibox::GROUP_SEARCH, 1},
-                             {omnibox::GROUP_OTHER_NAVS, 1},
-+                            // boring: a Do row (dark or light) may take
-+                            // Enter.
-+                            {omnibox::GROUP_BORING_DO, 1},
-                         },
-                         /*is_zps=*/false,
-                         /*is_default=*/true),
-@@ -785,6 +788,23 @@ DesktopNonZpsSection::DesktopNonZpsSection(
-                             {omnibox::GROUP_STARTER_PACK, 9},
-                         },
-                         /*is_zps=*/false),
-+                  // boring: the Bar's groups in the screen's order, Do,
-+                  // Open tabs, Settings, then Search.
-+                  Group(2,
-+                        {
-+                            {omnibox::GROUP_BORING_DO, 2},
-+                        },
-+                        /*is_zps=*/false),
-+                  Group(3,
-+                        {
-+                            {omnibox::GROUP_BORING_OPEN_TABS, 3},
-+                        },
-+                        /*is_zps=*/false),
-+                  Group(2,
-+                        {
-+                            {omnibox::GROUP_BORING_SETTINGS, 2},
-+                        },
-+                        /*is_zps=*/false),
-                   Group(9,
-                         {
-                             {omnibox::GROUP_SEARCH, 9},
-@@ -801,8 +821,9 @@ DesktopNonZpsSection::DesktopNonZpsSection(
- 
- void DesktopNonZpsSection::InitFromMatches(ACMatches& matches) {
-   auto& default_group = groups_[0];
--  auto& search_group = groups_[2];
--  auto& nav_group = groups_[3];
-+  // boring: the Bar's three groups sit before the search group.
-+  auto& search_group = groups_[5];
-+  auto& nav_group = groups_[6];
- 
-   // Determine if `matches` contains any searches.
-   bool has_search = std::ranges::any_of(
-diff --git a/components/omnibox/common/omnibox_features.cc b/components/omnibox/common/omnibox_features.cc
---- a/components/omnibox/common/omnibox_features.cc
-+++ b/components/omnibox/common/omnibox_features.cc
-@@ -38,7 +38,9 @@ BASE_FEATURE(kOmniboxRemoveSuggestionsFromClipboard, enable_if(IS_ANDROID));
- // autocomplete_grouper_sections.h) to limit and group (but not sort) matches.
- BASE_FEATURE(kGroupingFrameworkForNonZPS,
-              "OmniboxGroupingFrameworkForNonZPS",
--             enable_if(IS_ANDROID));
-+             // boring: on for desktop too, so the Bar's results are grouped
-+             // under their headers (DesktopNonZpsSection).
-+             base::FEATURE_ENABLED_BY_DEFAULT);
- 
- // Feature used to cap max suggestions shown according to the params
- // UIMaxAutocompleteMatches and UIMaxAutocompleteMatchesByProvider.
-diff --git a/components/omnibox/browser/autocomplete_provider.h b/components/omnibox/browser/autocomplete_provider.h
---- a/components/omnibox/browser/autocomplete_provider.h
-+++ b/components/omnibox/browser/autocomplete_provider.h
-@@ -185,6 +185,8 @@ class AutocompleteProvider
-     kContextualSearch = 1 << 25,
-     kTabGroup = 1 << 26,
-     kCrossDeviceTab = 1 << 27,
-+    // boring: the Bar's own rows (BoringBarProvider).
-+    kBoringBar = 1 << 28,
- 
-     // When adding a value here, also update:
-     // - omnibox_event.proto
-diff --git a/components/omnibox/browser/autocomplete_provider.cc b/components/omnibox/browser/autocomplete_provider.cc
---- a/components/omnibox/browser/autocomplete_provider.cc
-+++ b/components/omnibox/browser/autocomplete_provider.cc
-@@ -95,6 +95,9 @@ const char* AutocompleteProvider::TypeToString(Type type) {
-       return "TabGroup";
-     case AutocompleteProvider::Type::kCrossDeviceTab:
-       return "CrossDeviceTab";
-+    // boring: the Bar's own rows.
-+    case AutocompleteProvider::Type::kBoringBar:
-+      return "BoringBar";
-     default:
-       DUMP_WILL_BE_NOTREACHED()
-           << "Unhandled AutocompleteProvider::Type " << static_cast<int>(type);
-@@ -213,6 +216,9 @@ AutocompleteProvider::AsOmniboxEventProviderType() const {
-       return metrics::OmniboxEventProto::TAB_GROUP_PROVIDER;
-     case AutocompleteProvider::Type::kCrossDeviceTab:
-       return metrics::OmniboxEventProto::CROSS_DEVICE_TAB;
-+    // boring: the Bar's own rows have no type of their own here.
-+    case AutocompleteProvider::Type::kBoringBar:
-+      return metrics::OmniboxEventProto::UNKNOWN_PROVIDER;
-     default:
-       // TODO(crbug.com/40940012) This was a NOTREACHED that we converted to
-       //   help debug crbug.com/1499235 since NOTREACHED's don't log their
-diff --git a/components/omnibox/browser/autocomplete_provider_client.h b/components/omnibox/browser/autocomplete_provider_client.h
---- a/components/omnibox/browser/autocomplete_provider_client.h
-+++ b/components/omnibox/browser/autocomplete_provider_client.h
-@@ -20,6 +20,7 @@
- class AiModeButtonService;
- class AimEligibilityService;
- class AutocompleteClassifier;
-+class AutocompleteProvider;  // boring: CreateBoringBarProvider
- class AutocompleteSchemeClassifier;
- class AutocompleteScoringModelService;
- class DocumentSuggestionsService;
-@@ -232,6 +233,10 @@ class AutocompleteProviderClient : public OmniboxAction::Client {
-   // for a given set of AutocompleteMatches within the current profile.
-   virtual const TabMatcher& GetTabMatcher() const = 0;
- 
-+  // boring: the Bar's own provider (Do, Open tabs and Settings rows).
-+  // Only the browser's client makes one.
-+  virtual scoped_refptr<AutocompleteProvider> CreateBoringBarProvider();
-+
-   // Returns whether user is currently allowed to enter incognito mode.
-   virtual bool IsIncognitoModeAvailable() const;
- 
-diff --git a/components/omnibox/browser/autocomplete_provider_client.cc b/components/omnibox/browser/autocomplete_provider_client.cc
---- a/components/omnibox/browser/autocomplete_provider_client.cc
-+++ b/components/omnibox/browser/autocomplete_provider_client.cc
-@@ -5,6 +5,7 @@
- #include "components/omnibox/browser/autocomplete_provider_client.h"
- 
- #include "base/notreached.h"
-+#include "components/omnibox/browser/autocomplete_provider.h"  // boring
- #include "components/omnibox/browser/omnibox_field_trial.h"
- 
- history_clusters::HistoryClustersService*
-@@ -12,6 +13,12 @@ AutocompleteProviderClient::GetHistoryClustersService() {
-   return nullptr;
- }
- 
-+// boring: only ChromeAutocompleteProviderClient makes the Bar's provider.
-+scoped_refptr<AutocompleteProvider>
-+AutocompleteProviderClient::CreateBoringBarProvider() {
-+  return nullptr;
-+}
-+
- GeolocationHeaderService*
- AutocompleteProviderClient::GetGeolocationHeaderService() const {
-   return nullptr;
-diff --git a/components/omnibox/browser/autocomplete_controller.cc b/components/omnibox/browser/autocomplete_controller.cc
---- a/components/omnibox/browser/autocomplete_controller.cc
-+++ b/components/omnibox/browser/autocomplete_controller.cc
-@@ -1552,6 +1552,11 @@ void AutocompleteController::InitializeSyncProviders(int provider_types) {
-     providers_.push_back(
-         base::MakeRefCounted<CrossDeviceTabProvider>(provider_client_.get()));
-   }
-+  // boring: the Bar's own rows, worked out on the machine.
-+  if (scoped_refptr<AutocompleteProvider> boring_bar =
-+          provider_client_->CreateBoringBarProvider()) {
-+    providers_.push_back(std::move(boring_bar));
-+  }
- #if BUILDFLAG(IS_ANDROID)
-   if (provider_types &
-       static_cast<int>(AutocompleteProvider::Type::kTabGroup)) {
-diff --git a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.h b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.h
---- a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.h
-+++ b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.h
-@@ -133,6 +133,8 @@ class ChromeAutocompleteProviderClient : public AutocompleteProviderClient {
-   void PrefetchImage(const GURL& url) override;
-   void StartServiceWorker(const GURL& destination_url) override;
-   const TabMatcher& GetTabMatcher() const override;
-+  // boring: the Bar's own provider, desktop only.
-+  scoped_refptr<AutocompleteProvider> CreateBoringBarProvider() override;
-   bool IsIncognitoModeAvailable() const override;
-   bool IsSharingHubAvailable() const override;
-   bool IsLensEnabled() const override;
-diff --git a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
---- a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
-+++ b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
-@@ -20,6 +20,9 @@
- #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
- #include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
- #include "chrome/browser/autocomplete/autocomplete_scoring_model_service_factory.h"
-+#if !BUILDFLAG(IS_ANDROID)
-+#include "chrome/browser/autocomplete/boring_bar_provider.h"  // boring: the Bar
-+#endif
- #include "chrome/browser/autocomplete/document_suggestions_service_factory.h"
- #include "chrome/browser/autocomplete/in_memory_url_index_factory.h"
- #include "chrome/browser/autocomplete/on_device_tail_model_service_factory.h"
-@@ -385,8 +388,9 @@ ChromeAutocompleteProviderClient::GetZeroSuggestCacheService() const {
- 
- OmniboxPedalProvider* ChromeAutocompleteProviderClient::GetPedalProvider()
-     const {
--  // This may be null for systems that don't have Pedals (Android, e.g.).
--  return pedal_provider_.get();
-+  // boring: no pedals. Their rows name Chrome and Google pages; the Bar's
-+  // Do rows take their place.
-+  return nullptr;
- }
- 
- scoped_refptr<ShortcutsBackend>
-@@ -643,6 +647,16 @@ const TabMatcher& ChromeAutocompleteProviderClient::GetTabMatcher() const {
-   return tab_matcher_;
- }
- 
-+// boring: the Bar's own rows (Do, Open tabs, Settings).
-+scoped_refptr<AutocompleteProvider>
-+ChromeAutocompleteProviderClient::CreateBoringBarProvider() {
-+#if !BUILDFLAG(IS_ANDROID)
-+  return base::MakeRefCounted<BoringBarProvider>(this, profile_);
-+#else
-+  return nullptr;
-+#endif
-+}
-+
- bool ChromeAutocompleteProviderClient::IsIncognitoModeAvailable() const {
-   return IncognitoModePrefs::IsIncognitoAllowed(profile_);
- }
-diff --git a/chrome/browser/autocomplete/BUILD.gn b/chrome/browser/autocomplete/BUILD.gn
---- a/chrome/browser/autocomplete/BUILD.gn
-+++ b/chrome/browser/autocomplete/BUILD.gn
-@@ -33,6 +33,10 @@ source_set("autocomplete") {
-     public_deps += [ "//components/search_engines" ]
-   } else {
-     sources += [ "tab_matcher_desktop.h" ]
-+
-+    # boring: the Bar's provider.
-+    sources += [ "boring_bar_provider.h" ]
-+    # boring: end
-     public_deps += [
-       "//components/search_engines",
-       "//content/public/browser",
-@@ -132,6 +136,16 @@ source_set("impl") {
-     ]
-   } else {
-     sources += [ "tab_matcher_desktop.cc" ]
-+
-+    # boring: the Bar's provider.
-+    sources += [ "boring_bar_provider.cc" ]
-+    deps += [
-+      "//chrome/browser/themes",
-+      "//components/prefs",
-+      "//components/url_formatter",
-+      "//ui/native_theme",
-+    ]
-+    # boring: end
-     deps += [
-       "//chrome/browser/sharing_hub",
-       "//chrome/browser/ui:browser_command_controller",
-diff --git a/chrome/browser/ui/omnibox/omnibox_edit_model.cc b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
---- a/chrome/browser/ui/omnibox/omnibox_edit_model.cc
-+++ b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
-@@ -133,6 +133,7 @@
- #include "chrome/browser/ui/hats/hats_service_factory.h"
- #include "chrome/browser/ui/location_bar/location_bar.h"
- #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
-+#include "chrome/browser/ui/omnibox/boring_bar_run.h"  // boring: the Bar
- #include "chrome/browser/ui/tabs/tab_strip_model.h"
- #include "chrome/browser/ui/views/omnibox/omnibox_popup_closer.h"
- #include "components/omnibox/browser/searchbox.mojom.h"
-@@ -2610,6 +2611,25 @@ void OmniboxEditModel::OpenMatch(
-     action = match.actions[selection.action_index].get();
-   }
- 
-+#if !BUILDFLAG(IS_ANDROID)
-+  // boring: a Do row of the Bar runs its command in this window. Its
-+  // address is never opened, and returning here records no visit and no
-+  // shortcut. The field closes and shows the page's address again first.
-+  if (!action && BoringBarIsDoRow(match)) {
-+    if (view_ && view_->IsFullWebUIOmnibox()) {
-+      if (auto* state_manager = controller_->popup_state_manager()) {
-+        state_manager->SetPopupState(OmniboxPopupState::kNone);
-+      }
-+    }
-+    if (view_) {
-+      base::AutoReset<bool> tmp(&in_revert_, true);
-+      view_->RevertAll();
-+    }
-+    BoringBarRunRow(controller_->client(), match);
-+    return;
-+  }
-+#endif
-+
-   // Invalid URLs such as chrome://history can end up here, but that's okay
-   // if the user is executing an action instead of navigating to the URL.
-   if (!match.destination_url.is_valid() && !action) {
-diff --git a/chrome/browser/ui/omnibox/BUILD.gn b/chrome/browser/ui/omnibox/BUILD.gn
---- a/chrome/browser/ui/omnibox/BUILD.gn
-+++ b/chrome/browser/ui/omnibox/BUILD.gn
-@@ -148,6 +148,14 @@ source_set("impl") {
-       "omnibox_popup_view.cc",
-       "omnibox_tab_helper.cc",
-     ]
-+
-+    # boring: the Bar runs its Do rows.
-+    sources += [
-+      "boring_bar_run.cc",
-+      "boring_bar_run.h",
-+    ]
-+    deps += [ "//chrome/browser/themes" ]
-+    # boring: end
-     deps += [
-       "//chrome/app:command_ids",
-       "//chrome/app/vector_icons",
-diff --git a/chrome/browser/ui/accelerator_table.cc b/chrome/browser/ui/accelerator_table.cc
---- a/chrome/browser/ui/accelerator_table.cc
-+++ b/chrome/browser/ui/accelerator_table.cc
-@@ -138,7 +138,8 @@ constexpr AcceleratorMapping kAcceleratorMap[] = {
-     {ui::VKEY_B, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN, IDC_FOCUS_BOOKMARKS},
-     {ui::VKEY_D, ui::EF_ALT_DOWN, IDC_FOCUS_LOCATION},
-     {ui::VKEY_E, ui::EF_CONTROL_DOWN, IDC_FOCUS_SEARCH},
--    {ui::VKEY_K, ui::EF_CONTROL_DOWN, IDC_FOCUS_SEARCH},
-+    // boring: Ctrl+K opens the Bar as it is, without a search keyword.
-+    {ui::VKEY_K, ui::EF_CONTROL_DOWN, IDC_FOCUS_LOCATION},
-     {ui::VKEY_T, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN, IDC_FOCUS_TOOLBAR},
-     {ui::VKEY_RIGHT, ui::EF_ALT_DOWN, IDC_FORWARD},
-     {ui::VKEY_RIGHT, ui::EF_ALTGR_DOWN, IDC_FORWARD},
-diff --git a/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc b/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
---- a/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
-+++ b/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
-@@ -76,15 +76,10 @@ void ComputePlaceholderText(
-   } else if (ShouldInstallContextualTasksPlaceholderText(controller)) {
-     // For Contextual Tasks page, use the page title as placeholder text.
-     out_placeholder_text = client->GetTitle();
--  } else if (const auto* default_provider =
--                 client->GetTemplateURLService()->GetDefaultSearchProvider()) {
--    // Otherwise, if a DSE is set, use the DSE placeholder text.
--    out_placeholder_text = l10n_util::GetStringFUTF16(
--        ShouldUseAskPlaceholderText(client->IsAimPopupEnabled(),
--                                    client->GetTemplateURLService())
--            ? IDS_WEBUI_OMNIBOX_PLACEHOLDER_TEXT
--            : IDS_OMNIBOX_PLACEHOLDER_TEXT,
--        default_provider->short_name());
-+  } else {
-+    // boring: one plain line for the Bar, whatever the search engine.
-+    out_placeholder_text =
-+        u"Search, or type a site, a tab, or what you want to do";
-   }
- }
- 
-diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.h b/chrome/browser/ui/views/location_bar/location_bar_view.h
---- a/chrome/browser/ui/views/location_bar/location_bar_view.h
-+++ b/chrome/browser/ui/views/location_bar/location_bar_view.h
-@@ -52,6 +52,7 @@
- #include "services/device/public/cpp/geolocation/geolocation_system_permission_manager.h"
- #endif  // BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
- 
-+class BoringContainerBadge;
- class BrowserWindowInterface;
- class CommandUpdater;
- class ContentSettingBubbleModelDelegate;
-@@ -184,6 +185,16 @@ class LocationBarView
- 
-   OmniboxViewViews* omnibox_view() { return omnibox_view_; }
- 
-+  // boring: the Bar's shortcut hint, for its test hook.
-+  std::u16string boring_bar_hint_text() const;
-+
-+  // boring: refreshes the Cookie Container badge from the active tab's live
-+  // StoragePartitionConfig.
-+  void RefreshBoringContainerBadge(content::WebContents* contents);
-+  BoringContainerBadge* boring_container_badge() {
-+    return boring_container_badge_;
-+  }
-+
-   const OmniboxController* GetOmniboxController() const;
- 
-   PermissionDashboardView* permission_dashboard_view() {
-@@ -611,6 +614,13 @@ class LocationBarView
-   // A label to show the AI Mode hint text.
-   raw_ptr<views::Label> ai_mode_hint_label_ = nullptr;
- 
-+  // boring: the Bar's shortcut hint at the field's end, "Ctrl+K", and
-+  // "Esc to close" while the field has focus.
-+  raw_ptr<views::Label> boring_bar_hint_ = nullptr;
-+
-+  // boring: Cookie Container pill badge (hidden on default Personal).
-+  raw_ptr<BoringContainerBadge> boring_container_badge_ = nullptr;
-+
-   // Animation to change whole location bar background color on hover.
-   gfx::SlideAnimation hover_animation_{this};
- 
 diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
 --- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
 +++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
-@@ -40,6 +40,7 @@
+@@ -11,11 +11,14 @@
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/metrics/field_trial_params.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/time/time.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+@@ -38,6 +41,7 @@
  #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
  #include "chrome/browser/ui/color/chrome_color_id.h"
@@ -435,7 +24,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
  #include "chrome/browser/ui/layout_constants.h"
  #include "chrome/browser/ui/lens/lens_overlay_entry_point_controller.h"
-@@ -125,6 +126,17 @@
+@@ -122,6 +126,17 @@
  #include "content/public/browser/navigation_controller.h"
  #include "content/public/browser/navigation_entry.h"
  #include "content/public/browser/render_widget_host_view.h"
@@ -453,7 +42,25 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  #include "content/public/browser/web_contents.h"
  #include "content/public/browser/web_contents_observer.h"
  #include "services/device/public/cpp/device_features.h"
-@@ -526,6 +538,168 @@ void LocationBarView::Init() {
+@@ -272,7 +287,16 @@ LocationBarView::LocationBarView(BrowserWindowInterface* browser,
+                  !full_popup_completed_first_paint;
+         }));
+     views::FocusRing::Get(this)->SetOutsetFocusRingDisabled(true);
+-    views::InstallPillHighlightPathGenerator(this);
++    // boring: the glow of the approved mock, a 3 DIP soft accent ring just
++    // outside the edge. FocusRing insets its bounds by the halo inset and
++    // centres the stroke on the path, so the inset is the full thickness for
++    // the stroke to sit wholly outside the 1 DIP border (accent: mixer).
++    views::FocusRing::Get(this)->SetHaloThickness(3.0f);
++    views::FocusRing::Get(this)->SetHaloInset(-3.0f);
++    views::FocusRing::Get(this)->SetColorId(kColorLocationBarBorderOnMismatch);
++    // The field's own corners, so the glow keeps its 3 DIP all the way round.
++    views::InstallRoundRectHighlightPathGenerator(
++        this, gfx::Insets(), ComputeBorderRadius(gfx::Size()));
+ 
+ #if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
+     if (features::IsOsLevelGeolocationPermissionSupportEnabled()) {
+@@ -556,6 +580,168 @@ void LocationBarView::Init() {
    ai_mode_hint_label->SetVisible(false);
    ai_mode_hint_label_ = AddChildView(std::move(ai_mode_hint_label));
  
@@ -622,17 +229,35 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    // Initialize the location entry. We do this to avoid a black flash which is
    // visible when the location entry has just been initialized.
    Update(nullptr);
-@@ -551,6 +580,9 @@ void LocationBarView::Init() {
-             weak_factory_.GetWeakPtr()),
-         base::Seconds(4));
-   }
+@@ -563,6 +749,27 @@ void LocationBarView::Init() {
+   hover_animation_.SetSlideDuration(base::Milliseconds(200));
+ 
+   is_initialized_ = true;
++
++  // boring: test hook. Photographing the focused address bar and its
++  // glow means focusing it without sending input to the desktop, as
++  // --boring-open-app-menu does for the main menu. Does nothing unless
++  // the switch is given.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "boring-focus-omnibox")) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](base::WeakPtr<LocationBarView> bar) {
++              if (bar) {
++                bar->FocusLocation(true, false);
++              }
++            },
++            weak_factory_.GetWeakPtr()),
++        base::Seconds(4));
++  }
 +
 +  // boring: the Bar's test hook; nothing unless --boring-bar-test.
 +  BoringBarMaybeRunTest(this);
  }
  
  bool LocationBarView::IsInitialized() const {
-@@ -951,6 +983,34 @@ void LocationBarView::Layout(PassKey) {
+@@ -967,8 +1174,36 @@ void LocationBarView::Layout(PassKey) {
                    LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding)
              : trailing_decorations_edge_padding);
    }
@@ -667,7 +292,9 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
 +        boring_container_badge_);
 +  }
    for (ContentSettingImageView* view :
-@@ -1154,5 +1321,8 @@ void LocationBarView::Update(WebContents* contents) {
+        std::views::reverse(content_setting_views_)) {
+     int intra_item_padding = kContentSettingIntraItemPadding;
+@@ -1134,6 +1369,9 @@ void LocationBarView::Update(WebContents* contents) {
    RefreshPageActionContainerViewAndIconsVisibility(
        /*should_hide_page_actions=*/ShouldHidePageActionIcons());
  
@@ -676,9 +303,40 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
 +
    OnChangedImpl(/*suppress_animations=*/skip_redundant_updates &&
                  contents != nullptr);  // NOTE: Triggers layout.
-@@ -2350,8 +2399,11 @@ void LocationBarView::OnOmniboxFocused() {
-   if (OmniboxPopupView* popup_view = GetOmniboxPopupView()) {
-     if (OmniboxPopupHost* popup_host = popup_view->popup_host()) {
+ 
+@@ -1549,18 +1787,27 @@ void LocationBarView::RefreshBackground() {
+     background_color_ = gfx::Tween::ColorValueBetween(opacity, normal, hovered);
+   }
+ 
+-  SkColor border_color = SK_ColorTRANSPARENT;
++  // boring: the address bar is a field, and a field has an edge. Chromium
++  // leaves it borderless and relies on a fill that differs from the
++  // toolbar; ours is page white on a band that is nearly white, so
++  // without this line there is nothing to see.
++  SkColor border_color = color_provider->GetColor(kColorLocationBarBorder);
+   if (high_contrast) {
+     // High contrast schemes get a border stroke even on a rounded omnibox.
+     border_color =
+         is_caret_visible
+             ? color_provider->GetColor(kColorOmniboxResultsBackground)
+             : color_provider->GetColor(kColorLocationBarBorder);
+-  } else if (!is_caret_visible && input_in_progress) {
++  } else if (is_caret_visible) {
++    // boring: a focused field takes the accent on its edge, and the focus
++    // ring adds the soft glow around it.
++    border_color = color_provider->GetColor(ui::kColorSysPrimary);
++  } else if (input_in_progress) {
+     // Under CR23 guidelines, if the (regular contrast) Omnibox is unfocused,
+     // but still contains in-progress user input, a unique border color will be
+-    // applied.
+-    border_color = color_provider->GetColor(kColorLocationBarBorderOnMismatch);
++    // applied. boring: kColorLocationBarBorderOnMismatch is the focus glow's
++    // colour, so this reads the plain border like Chromium's own mapping.
++    border_color = color_provider->GetColor(kColorLocationBarBorder);
+   }
+ 
+   if (is_popup_mode_) {
+@@ -2327,6 +2574,9 @@ void LocationBarView::OnOmniboxFocused() {
        popup_host->OnOmniboxFocused();
      }
    }
@@ -688,7 +346,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  void LocationBarView::OpenOmniboxPopup(bool query_zps) {
-@@ -2213,6 +2265,51 @@ void LocationBarView::OnOmniboxBlurred() {
+@@ -2353,6 +2603,51 @@ void LocationBarView::OnOmniboxBlurred() {
    RefreshAiModePageAction();
  
    location_icon_view_->Update(false, false);
@@ -743,10 +401,12 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
 diff --git a/chrome/browser/ui/views/location_bar/BUILD.gn b/chrome/browser/ui/views/location_bar/BUILD.gn
 --- a/chrome/browser/ui/views/location_bar/BUILD.gn
 +++ b/chrome/browser/ui/views/location_bar/BUILD.gn
-@@ -87,6 +87,18 @@ source_set("impl") {
+@@ -85,6 +85,22 @@ source_set("impl") {
+   if (toolkit_views) {
+     public += [ "zoom_bubble_manager_views.h" ]
      sources += [
-       # boring: the search engine menu on the address bar's engine icon.
-       "../boring/boring_popup.h",
++      # boring: the search engine menu on the address bar's engine icon.
++      "../boring/boring_popup.h",
 +
 +      # boring: Cookie Container omnibox badge & menu (moved here from
 +      # frame/BUILD.gn to prevent any GN cycle with location_bar).
@@ -759,11 +419,20 @@ diff --git a/chrome/browser/ui/views/location_bar/BUILD.gn b/chrome/browser/ui/v
 +      "../boring/boring_bar_test.cc",
 +      "../boring/boring_bar_test.h",
 +
-       "../boring/boring_search_engine_menu.cc",
-       "../boring/boring_search_engine_menu.h",
++      "../boring/boring_search_engine_menu.cc",
++      "../boring/boring_search_engine_menu.h",
        "content_setting_image_view.cc",
-@@ -141,7 +152,11 @@ source_set("impl") {
-       "//chrome/browser/ui/color:color_headers",
+       "custom_tab_bar_view.cc",
+       "lens_overlay_homework_page_action_controller.cc",
+@@ -117,6 +133,7 @@ source_set("impl") {
+       "//chrome/browser/extensions",
+       "//chrome/browser/extensions/api/omnibox",
+       "//chrome/browser/glic",
++      "//chrome/browser/history",
+       "//chrome/browser/page_info",
+       "//chrome/browser/record_replay:impl",
+       "//chrome/browser/search_engines",
+@@ -137,6 +154,10 @@ source_set("impl") {
        "//chrome/browser/ui/contextual_search",
        "//chrome/browser/ui/find_bar",
        "//chrome/browser/ui/lens",
@@ -774,10 +443,525 @@ diff --git a/chrome/browser/ui/views/location_bar/BUILD.gn b/chrome/browser/ui/v
        "//chrome/browser/ui/omnibox",
        "//chrome/browser/ui/passwords",
        "//chrome/browser/ui/record_replay",
+@@ -147,6 +168,7 @@ source_set("impl") {
+       "//chrome/browser/ui/views:bubble_anchor_util_views",
+       "//chrome/browser/ui/views:content_setting_bubble_contents",
+       "//chrome/browser/ui/views:layout_provider",
++      "//chrome/browser/ui/views/controls",
+       "//chrome/browser/ui/views/frame:toolbar_button_provider",
+       "//chrome/browser/ui/views/interaction",
+       "//chrome/browser/ui/views/page_action",
+@@ -165,11 +187,14 @@ source_set("impl") {
+       "//chrome/browser/web_applications",
+       "//chrome/browser/web_applications:features",
+       "//components/autofill/core/common:features",
++      "//components/boring/newtab",
++      "//components/boring/search",
+       "//components/commerce/core:feature_list",
+       "//components/contextual_search:public",
+       "//components/contextual_tasks/public:feature_list",
+       "//components/favicon/content",
+       "//components/feature_engagement/public:feature_constants",
++      "//components/history/core/browser",
+       "//components/lens",
+       "//components/omnibox/browser",
+       "//components/omnibox/browser:vector_icons",
+@@ -180,12 +205,14 @@ source_set("impl") {
+       "//components/record_replay/core/common",
+       "//components/safe_browsing/core/common:features",
+       "//components/search",
++      "//components/search_engines",
+       "//components/security_interstitials/content:security_interstitial_page",
+       "//components/security_state/content",
+       "//components/security_state/core",
+       "//components/startup_metric_utils",
+       "//components/strings:components_strings",
+       "//components/user_education/common",
++      "//components/vector_icons",
+       "//components/web_distiller/core",
+       "//components/zoom",
+       "//extensions:extensions_browser_resources",
+diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome/browser/ui/views/location_bar/location_icon_view.cc
+--- a/chrome/browser/ui/views/location_bar/location_icon_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_icon_view.cc
+@@ -18,6 +18,7 @@
+ #include "chrome/browser/ui/page_info/page_info_dialog.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/view_ids.h"
++#include "chrome/browser/ui/views/boring/boring_search_engine_menu.h"
+ #include "chrome/browser/ui/views/location_bar/icon_label_bubble_view.h"
+ #include "chrome/browser/ui/views/location_bar/location_bar_util.h"
+ #include "chrome/browser/ui/views/location_bar/location_icon_state_helper.h"
+@@ -119,6 +120,12 @@ bool LocationIconView::ShouldShowLabelAfterAnimation() const {
+ }
+ 
+ bool LocationIconView::ShowBubble(const ui::Event& event) {
++  // boring: where the icon is the search engine (new tab page, typing a
++  // search), it opens the search engine menu. On a page it is page info,
++  // exactly as before.
++  if (delegate_->IsEditingOrEmpty()) {
++    return BoringSearchEngineMenu::ShowForLocationIcon(this);
++  }
+   const bool success = delegate_->ShowPageInfoDialog();
+   if (success) {
+     MaybeAnimateIcon(true);
+@@ -128,7 +135,8 @@ bool LocationIconView::ShowBubble(const ui::Event& event) {
+ 
+ bool LocationIconView::IsBubbleShowing() const {
+   content::WebContents* const web_contents = delegate_->GetWebContents();
+-  return web_contents && PageInfoBubbleViewBase::IsShowing(web_contents);
++  return (web_contents && PageInfoBubbleViewBase::IsShowing(web_contents)) ||
++         BoringSearchEngineMenu::IsShowingFor(this);
+ }
+ 
+ void LocationIconView::OnGestureEvent(ui::GestureEvent* event) {
+@@ -409,10 +417,15 @@ void LocationIconView::Update(bool suppress_animations,
+   }
+ 
+   was_editing_or_empty_ = is_editing_or_empty;
++
++  // boring: after Chromium's own settings, so the engine icon becomes a
++  // button only where the search engine menu is available.
++  BoringSearchEngineMenu::UpdateLocationIcon(this);
+ }
+ 
+ bool LocationIconView::IsTriggerableEvent(const ui::Event& event) {
+-  if (delegate_->IsEditingOrEmpty()) {
++  if (delegate_->IsEditingOrEmpty() &&
++      !BoringSearchEngineMenu::IsAvailableFor(this)) {
+     return false;
+   }
+ 
+diff --git a/third_party/omnibox_proto/groups.proto b/third_party/omnibox_proto/groups.proto
+--- a/third_party/omnibox_proto/groups.proto
++++ b/third_party/omnibox_proto/groups.proto
+@@ -130,6 +130,12 @@ enum GroupId {
+   // have a unique group in order to have its own header.
+   GROUP_UNSCOPED_EXTENSION_1 = 70000;
+   GROUP_UNSCOPED_EXTENSION_2 = 70001;
++
++  // boring: the Bar's own groups (BoringBarProvider), headed "Do", "Open
++  // tabs" and "Settings".
++  GROUP_BORING_DO = 80000;
++  GROUP_BORING_OPEN_TABS = 80001;
++  GROUP_BORING_SETTINGS = 80002;
+ }
+ 
+ // Suggestion group sections determine the order in which suggestion groups
+diff --git a/components/omnibox/browser/suggestion_group_util.cc b/components/omnibox/browser/suggestion_group_util.cc
+--- a/components/omnibox/browser/suggestion_group_util.cc
++++ b/components/omnibox/browser/suggestion_group_util.cc
+@@ -32,6 +32,14 @@ GroupConfig CreateGroup(GroupSection section,
+   return group;
+ }
+ 
++// boring: the Bar's headed groups. Plain English headers, as our own pages
++// use plain titles.
++GroupConfig CreateBoringGroup(const char* header) {
++  GroupConfig group = CreateGroup(SECTION_SEARCH);
++  group.set_header_text(header);
++  return group;
++}
++
+ base::LazyInstance<GroupConfigMap>::DestructorAtExit g_default_groups =
+     LAZY_INSTANCE_INITIALIZER;
+ base::LazyInstance<GroupConfigMap>::DestructorAtExit g_default_hub_zps_groups =
+@@ -68,8 +76,13 @@ const GroupConfigMap& BuildDefaultGroups() {
+ 
+         {GROUP_MOBILE_RICH_ANSWER,
+          CreateGroup(SECTION_SEARCH)},
+-        {GROUP_SEARCH, CreateGroup(SECTION_SEARCH)},
++        // boring: the Bar heads its search rows "Search".
++        {GROUP_SEARCH, CreateBoringGroup("Search")},
+         {GROUP_OTHER_NAVS, CreateGroup(SECTION_SEARCH)},
++        // boring: the Bar's own groups (BoringBarProvider).
++        {GROUP_BORING_DO, CreateBoringGroup("Do")},
++        {GROUP_BORING_OPEN_TABS, CreateBoringGroup("Open tabs")},
++        {GROUP_BORING_SETTINGS, CreateBoringGroup("Settings")},
+         // clang-format on
+     };
+   }
+diff --git a/components/omnibox/browser/autocomplete_grouper_sections.cc b/components/omnibox/browser/autocomplete_grouper_sections.cc
+--- a/components/omnibox/browser/autocomplete_grouper_sections.cc
++++ b/components/omnibox/browser/autocomplete_grouper_sections.cc
+@@ -782,6 +782,9 @@ DesktopNonZpsSection::DesktopNonZpsSection(
+                             {omnibox::GROUP_STARTER_PACK, 1},
+                             {omnibox::GROUP_SEARCH, 1},
+                             {omnibox::GROUP_OTHER_NAVS, 1},
++                            // boring: a Do row (dark or light) may take
++                            // Enter.
++                            {omnibox::GROUP_BORING_DO, 1},
+                         },
+                         /*is_zps=*/false,
+                         /*is_default=*/true),
+@@ -790,6 +793,23 @@ DesktopNonZpsSection::DesktopNonZpsSection(
+                             {omnibox::GROUP_STARTER_PACK, 9},
+                         },
+                         /*is_zps=*/false),
++                  // boring: the Bar's groups in the screen's order, Do,
++                  // Open tabs, Settings, then Search.
++                  Group(2,
++                        {
++                            {omnibox::GROUP_BORING_DO, 2},
++                        },
++                        /*is_zps=*/false),
++                  Group(3,
++                        {
++                            {omnibox::GROUP_BORING_OPEN_TABS, 3},
++                        },
++                        /*is_zps=*/false),
++                  Group(2,
++                        {
++                            {omnibox::GROUP_BORING_SETTINGS, 2},
++                        },
++                        /*is_zps=*/false),
+                   Group(9,
+                         {
+                             {omnibox::GROUP_SEARCH, 9},
+@@ -806,8 +826,9 @@ DesktopNonZpsSection::DesktopNonZpsSection(
+ 
+ void DesktopNonZpsSection::InitFromMatches(ACMatches& matches) {
+   auto& default_group = groups_[0];
+-  auto& search_group = groups_[2];
+-  auto& nav_group = groups_[3];
++  // boring: the Bar's three groups sit before the search group.
++  auto& search_group = groups_[5];
++  auto& nav_group = groups_[6];
+ 
+   // Determine if `matches` contains any searches.
+   bool has_search = std::ranges::any_of(
+diff --git a/components/omnibox/common/omnibox_features.cc b/components/omnibox/common/omnibox_features.cc
+--- a/components/omnibox/common/omnibox_features.cc
++++ b/components/omnibox/common/omnibox_features.cc
+@@ -39,7 +39,9 @@ BASE_FEATURE(kOmniboxRemoveSuggestionsFromClipboard, enable_if(IS_ANDROID));
+ // autocomplete_grouper_sections.h) to limit and group (but not sort) matches.
+ BASE_FEATURE(kGroupingFrameworkForNonZPS,
+              "OmniboxGroupingFrameworkForNonZPS",
+-             enable_if(IS_ANDROID));
++             // boring: on for desktop too, so the Bar's results are grouped
++             // under their headers (DesktopNonZpsSection).
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Feature used to cap max suggestions shown according to the params
+ // UIMaxAutocompleteMatches and UIMaxAutocompleteMatchesByProvider.
+diff --git a/components/omnibox/browser/autocomplete_provider.h b/components/omnibox/browser/autocomplete_provider.h
+--- a/components/omnibox/browser/autocomplete_provider.h
++++ b/components/omnibox/browser/autocomplete_provider.h
+@@ -185,6 +185,8 @@ class AutocompleteProvider
+     kContextualSearch = 1 << 25,
+     kTabGroup = 1 << 26,
+     kCrossDeviceTab = 1 << 27,
++    // boring: the Bar's own rows (BoringBarProvider).
++    kBoringBar = 1 << 28,
+ 
+     // When adding a value here, also update:
+     // - omnibox_event.proto
+diff --git a/components/omnibox/browser/autocomplete_provider.cc b/components/omnibox/browser/autocomplete_provider.cc
+--- a/components/omnibox/browser/autocomplete_provider.cc
++++ b/components/omnibox/browser/autocomplete_provider.cc
+@@ -95,6 +95,9 @@ const char* AutocompleteProvider::TypeToString(Type type) {
+       return "TabGroup";
+     case AutocompleteProvider::Type::kCrossDeviceTab:
+       return "CrossDeviceTab";
++    // boring: the Bar's own rows.
++    case AutocompleteProvider::Type::kBoringBar:
++      return "BoringBar";
+     default:
+       DUMP_WILL_BE_NOTREACHED()
+           << "Unhandled AutocompleteProvider::Type " << static_cast<int>(type);
+@@ -213,6 +216,9 @@ AutocompleteProvider::AsOmniboxEventProviderType() const {
+       return metrics::OmniboxEventProto::TAB_GROUP_PROVIDER;
+     case AutocompleteProvider::Type::kCrossDeviceTab:
+       return metrics::OmniboxEventProto::CROSS_DEVICE_TAB;
++    // boring: the Bar's own rows have no type of their own here.
++    case AutocompleteProvider::Type::kBoringBar:
++      return metrics::OmniboxEventProto::UNKNOWN_PROVIDER;
+     default:
+       // TODO(crbug.com/40940012) This was a NOTREACHED that we converted to
+       //   help debug crbug.com/1499235 since NOTREACHED's don't log their
+diff --git a/components/omnibox/browser/autocomplete_provider_client.h b/components/omnibox/browser/autocomplete_provider_client.h
+--- a/components/omnibox/browser/autocomplete_provider_client.h
++++ b/components/omnibox/browser/autocomplete_provider_client.h
+@@ -20,6 +20,7 @@
+ class AiModeButtonService;
+ class AimEligibilityService;
+ class AutocompleteClassifier;
++class AutocompleteProvider;  // boring: CreateBoringBarProvider
+ class AutocompleteSchemeClassifier;
+ class AutocompleteScoringModelService;
+ class DocumentSuggestionsService;
+@@ -226,6 +227,10 @@ class AutocompleteProviderClient : public OmniboxAction::Client {
+   // for a given set of AutocompleteMatches within the current profile.
+   virtual const TabMatcher& GetTabMatcher() const = 0;
+ 
++  // boring: the Bar's own provider (Do, Open tabs and Settings rows).
++  // Only the browser's client makes one.
++  virtual scoped_refptr<AutocompleteProvider> CreateBoringBarProvider();
++
+   // Returns whether user is currently allowed to enter incognito mode.
+   virtual bool IsIncognitoModeAvailable() const;
+ 
+diff --git a/components/omnibox/browser/autocomplete_provider_client.cc b/components/omnibox/browser/autocomplete_provider_client.cc
+--- a/components/omnibox/browser/autocomplete_provider_client.cc
++++ b/components/omnibox/browser/autocomplete_provider_client.cc
+@@ -5,6 +5,7 @@
+ #include "components/omnibox/browser/autocomplete_provider_client.h"
+ 
+ #include "base/notreached.h"
++#include "components/omnibox/browser/autocomplete_provider.h"  // boring
+ #include "components/omnibox/browser/omnibox_field_trial.h"
+ 
+ history_clusters::HistoryClustersService*
+@@ -12,6 +13,12 @@ AutocompleteProviderClient::GetHistoryClustersService() {
+   return nullptr;
+ }
+ 
++// boring: only ChromeAutocompleteProviderClient makes the Bar's provider.
++scoped_refptr<AutocompleteProvider>
++AutocompleteProviderClient::CreateBoringBarProvider() {
++  return nullptr;
++}
++
+ GeolocationHeaderService*
+ AutocompleteProviderClient::GetGeolocationHeaderService() const {
+   return nullptr;
+diff --git a/components/omnibox/browser/autocomplete_controller.cc b/components/omnibox/browser/autocomplete_controller.cc
+--- a/components/omnibox/browser/autocomplete_controller.cc
++++ b/components/omnibox/browser/autocomplete_controller.cc
+@@ -1531,6 +1531,11 @@ void AutocompleteController::InitializeSyncProviders(int provider_types) {
+     providers_.push_back(
+         base::MakeRefCounted<CrossDeviceTabProvider>(provider_client_.get()));
+   }
++  // boring: the Bar's own rows, worked out on the machine.
++  if (scoped_refptr<AutocompleteProvider> boring_bar =
++          provider_client_->CreateBoringBarProvider()) {
++    providers_.push_back(std::move(boring_bar));
++  }
+ #if BUILDFLAG(IS_ANDROID)
+   if (provider_types &
+       static_cast<int>(AutocompleteProvider::Type::kTabGroup)) {
+diff --git a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.h b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.h
+--- a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.h
++++ b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.h
+@@ -133,6 +133,8 @@ class ChromeAutocompleteProviderClient : public AutocompleteProviderClient {
+   void PrefetchImage(const GURL& url) override;
+   void StartServiceWorker(const GURL& destination_url) override;
+   const TabMatcher& GetTabMatcher() const override;
++  // boring: the Bar's own provider, desktop only.
++  scoped_refptr<AutocompleteProvider> CreateBoringBarProvider() override;
+   bool IsIncognitoModeAvailable() const override;
+   bool IsSharingHubAvailable() const override;
+   bool IsLensEnabled() const override;
+diff --git a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
+--- a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
++++ b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
+@@ -20,6 +20,9 @@
+ #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
+ #include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
+ #include "chrome/browser/autocomplete/autocomplete_scoring_model_service_factory.h"
++#if !BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/autocomplete/boring_bar_provider.h"  // boring: the Bar
++#endif
+ #include "chrome/browser/autocomplete/document_suggestions_service_factory.h"
+ #include "chrome/browser/autocomplete/in_memory_url_index_factory.h"
+ #include "chrome/browser/autocomplete/on_device_tail_model_service_factory.h"
+@@ -379,8 +382,9 @@ ChromeAutocompleteProviderClient::GetZeroSuggestCacheService() const {
+ 
+ OmniboxPedalProvider* ChromeAutocompleteProviderClient::GetPedalProvider()
+     const {
+-  // This may be null for systems that don't have Pedals (Android, e.g.).
+-  return pedal_provider_.get();
++  // boring: no pedals. Their rows name Chrome and Google pages; the Bar's
++  // Do rows take their place.
++  return nullptr;
+ }
+ 
+ scoped_refptr<ShortcutsBackend>
+@@ -637,6 +641,16 @@ const TabMatcher& ChromeAutocompleteProviderClient::GetTabMatcher() const {
+   return tab_matcher_;
+ }
+ 
++// boring: the Bar's own rows (Do, Open tabs, Settings).
++scoped_refptr<AutocompleteProvider>
++ChromeAutocompleteProviderClient::CreateBoringBarProvider() {
++#if !BUILDFLAG(IS_ANDROID)
++  return base::MakeRefCounted<BoringBarProvider>(this, profile_);
++#else
++  return nullptr;
++#endif
++}
++
+ bool ChromeAutocompleteProviderClient::IsIncognitoModeAvailable() const {
+   return IncognitoModePrefs::IsIncognitoAllowed(profile_);
+ }
+diff --git a/chrome/browser/autocomplete/BUILD.gn b/chrome/browser/autocomplete/BUILD.gn
+--- a/chrome/browser/autocomplete/BUILD.gn
++++ b/chrome/browser/autocomplete/BUILD.gn
+@@ -33,6 +33,10 @@ source_set("autocomplete") {
+     public_deps += [ "//components/search_engines" ]
+   } else {
+     sources += [ "tab_matcher_desktop.h" ]
++
++    # boring: the Bar's provider.
++    sources += [ "boring_bar_provider.h" ]
++    # boring: end
+     public_deps += [
+       "//components/search_engines",
+       "//content/public/browser",
+@@ -129,6 +133,16 @@ source_set("impl") {
+     ]
+   } else {
+     sources += [ "tab_matcher_desktop.cc" ]
++
++    # boring: the Bar's provider.
++    sources += [ "boring_bar_provider.cc" ]
++    deps += [
++      "//chrome/browser/themes",
++      "//components/prefs",
++      "//components/url_formatter",
++      "//ui/native_theme",
++    ]
++    # boring: end
+     deps += [
+       "//chrome/browser/sharing_hub",
+       "//chrome/browser/ui:browser_command_controller",
+diff --git a/chrome/browser/ui/omnibox/omnibox_edit_model.cc b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
+--- a/chrome/browser/ui/omnibox/omnibox_edit_model.cc
++++ b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
+@@ -133,6 +133,7 @@
+ #include "chrome/browser/ui/hats/hats_service_factory.h"
+ #include "chrome/browser/ui/location_bar/location_bar.h"
+ #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
++#include "chrome/browser/ui/omnibox/boring_bar_run.h"  // boring: the Bar
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_popup_closer.h"
+ #include "components/omnibox/browser/searchbox.mojom.h"
+@@ -2656,6 +2657,25 @@ void OmniboxEditModel::OpenMatch(
+     action = match.actions[selection.action_index].get();
+   }
+ 
++#if !BUILDFLAG(IS_ANDROID)
++  // boring: a Do row of the Bar runs its command in this window. Its
++  // address is never opened, and returning here records no visit and no
++  // shortcut. The field closes and shows the page's address again first.
++  if (!action && BoringBarIsDoRow(match)) {
++    if (view_ && view_->IsFullWebUIOmnibox()) {
++      if (auto* state_manager = controller_->popup_state_manager()) {
++        state_manager->SetPopupState(OmniboxPopupState::kNone);
++      }
++    }
++    if (view_) {
++      base::AutoReset<bool> tmp(&in_revert_, true);
++      view_->RevertAll();
++    }
++    BoringBarRunRow(controller_->client(), match);
++    return;
++  }
++#endif
++
+   // Invalid URLs such as chrome://history can end up here, but that's okay
+   // if the user is executing an action instead of navigating to the URL.
+   if (!match.destination_url.is_valid() && !action) {
+diff --git a/chrome/browser/ui/omnibox/BUILD.gn b/chrome/browser/ui/omnibox/BUILD.gn
+--- a/chrome/browser/ui/omnibox/BUILD.gn
++++ b/chrome/browser/ui/omnibox/BUILD.gn
+@@ -149,6 +149,14 @@ source_set("impl") {
+       "omnibox_popup_view.cc",
+       "omnibox_tab_helper.cc",
+     ]
++
++    # boring: the Bar runs its Do rows.
++    sources += [
++      "boring_bar_run.cc",
++      "boring_bar_run.h",
++    ]
++    deps += [ "//chrome/browser/themes" ]
++    # boring: end
+     deps += [
+       "//chrome/app:command_ids",
+       "//chrome/app/vector_icons",
+diff --git a/chrome/browser/ui/accelerator_table.cc b/chrome/browser/ui/accelerator_table.cc
+--- a/chrome/browser/ui/accelerator_table.cc
++++ b/chrome/browser/ui/accelerator_table.cc
+@@ -138,7 +138,8 @@ constexpr AcceleratorMapping kAcceleratorMap[] = {
+     {ui::VKEY_B, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN, IDC_FOCUS_BOOKMARKS},
+     {ui::VKEY_D, ui::EF_ALT_DOWN, IDC_FOCUS_LOCATION},
+     {ui::VKEY_E, ui::EF_CONTROL_DOWN, IDC_FOCUS_SEARCH},
+-    {ui::VKEY_K, ui::EF_CONTROL_DOWN, IDC_FOCUS_SEARCH},
++    // boring: Ctrl+K opens the Bar as it is, without a search keyword.
++    {ui::VKEY_K, ui::EF_CONTROL_DOWN, IDC_FOCUS_LOCATION},
+     {ui::VKEY_T, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN, IDC_FOCUS_TOOLBAR},
+     {ui::VKEY_RIGHT, ui::EF_ALT_DOWN, IDC_FORWARD},
+     {ui::VKEY_RIGHT, ui::EF_ALTGR_DOWN, IDC_FORWARD},
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc b/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
+--- a/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
+@@ -76,15 +76,10 @@ void ComputePlaceholderText(
+   } else if (ShouldInstallContextualTasksPlaceholderText(controller)) {
+     // For Contextual Tasks page, use the page title as placeholder text.
+     out_placeholder_text = client->GetTitle();
+-  } else if (const auto* default_provider =
+-                 client->GetTemplateURLService()->GetDefaultSearchProvider()) {
+-    // Otherwise, if a DSE is set, use the DSE placeholder text.
+-    out_placeholder_text = l10n_util::GetStringFUTF16(
+-        ShouldUseAskPlaceholderText(client->IsAimPopupEnabled(),
+-                                    client->GetTemplateURLService())
+-            ? IDS_WEBUI_OMNIBOX_PLACEHOLDER_TEXT
+-            : IDS_OMNIBOX_PLACEHOLDER_TEXT,
+-        default_provider->short_name());
++  } else {
++    // boring: one plain line for the Bar, whatever the search engine.
++    out_placeholder_text =
++        u"Search, or type a site, a tab, or what you want to do";
+   }
+ }
+ 
+diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.h b/chrome/browser/ui/views/location_bar/location_bar_view.h
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.h
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.h
+@@ -52,6 +52,7 @@
+ #include "services/device/public/cpp/geolocation/geolocation_system_permission_manager.h"
+ #endif  // BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
+ 
++class BoringContainerBadge;
+ class BrowserWindowInterface;
+ class CommandUpdater;
+ class ContentSettingBubbleModelDelegate;
+@@ -185,6 +186,16 @@ class LocationBarView
+ 
+   OmniboxViewViews* omnibox_view() { return omnibox_view_; }
+ 
++  // boring: the Bar's shortcut hint, for its test hook.
++  std::u16string boring_bar_hint_text() const;
++
++  // boring: refreshes the Cookie Container badge from the active tab's live
++  // StoragePartitionConfig.
++  void RefreshBoringContainerBadge(content::WebContents* contents);
++  BoringContainerBadge* boring_container_badge() {
++    return boring_container_badge_;
++  }
++
+   const OmniboxController* GetOmniboxController() const;
+ 
+   PermissionDashboardView* permission_dashboard_view() {
+@@ -639,6 +650,13 @@ class LocationBarView
+   // A label to show the AI Mode hint text.
+   raw_ptr<views::Label> ai_mode_hint_label_ = nullptr;
+ 
++  // boring: the Bar's shortcut hint at the field's end, "Ctrl+K", and
++  // "Esc to close" while the field has focus.
++  raw_ptr<views::Label> boring_bar_hint_ = nullptr;
++
++  // boring: Cookie Container pill badge (hidden on default Personal).
++  raw_ptr<BoringContainerBadge> boring_container_badge_ = nullptr;
++
+   // Animation to change whole location bar background color on hover.
+   gfx::SlideAnimation hover_animation_{this};
+ 
 diff --git a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
 --- a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
 +++ b/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
-@@ -60,6 +60,7 @@
+@@ -59,6 +59,7 @@
  #include "components/omnibox/browser/autocomplete_controller_emitter.h"
  #include "components/omnibox/browser/autocomplete_input.h"
  #include "components/omnibox/browser/autocomplete_match.h"
@@ -785,7 +969,7 @@ diff --git a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.c
  #include "components/omnibox/browser/autocomplete_result.h"
  #include "components/omnibox/browser/contextual_search_provider.h"
  #include "components/omnibox/browser/omnibox_client.h"
-@@ -1030,6 +1031,34 @@ bool SearchboxHandler::SupportsKeywordMode() const {
+@@ -1041,6 +1042,34 @@ bool SearchboxHandler::SupportsKeywordMode() const {
    return false;
  }
  
@@ -820,7 +1004,7 @@ diff --git a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.c
  void SearchboxHandler::OverrideIconPaths(
      const AutocompleteMatch& match,
      searchbox::mojom::AutocompleteMatch* mojom_match) const {
-@@ -1092,6 +1121,10 @@ SearchboxHandler::CreateAutocompleteMatch(
+@@ -1103,6 +1132,10 @@ SearchboxHandler::CreateAutocompleteMatch(
    mojom_match->icon_path = AutocompleteIconToResourceName(
        match.GetVectorIcon(is_bookmarked, associated_keyword_turl));
    OverrideIconPaths(match, mojom_match.get());
@@ -831,7 +1015,7 @@ diff --git a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.c
    mojom_match->icon_url = match.icon_url;
    // For featured enterprise search suggestions, use template url to generate
    // the proper icon url.
-@@ -1114,6 +1147,22 @@ SearchboxHandler::CreateAutocompleteMatch(
+@@ -1127,6 +1160,22 @@ SearchboxHandler::CreateAutocompleteMatch(
    mojom_match->suggest_template =
        suggest_template_info::CreateSuggestTemplateInfo(match);
    mojom_match->secondary_text_is_url = SecondaryTextIsUrl(match);
@@ -857,7 +1041,7 @@ diff --git a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.c
 diff --git a/chrome/browser/resources/omnibox_popup/app.html.ts b/chrome/browser/resources/omnibox_popup/app.html.ts
 --- a/chrome/browser/resources/omnibox_popup/app.html.ts
 +++ b/chrome/browser/resources/omnibox_popup/app.html.ts
-@@ -19,6 +19,12 @@ export function getHtml(this: OmniboxPopupAppElement) {
+@@ -17,6 +17,12 @@ export function getHtml(this: OmniboxPopupAppElement) {
        @dom-change="${this.onDropdownDomChange_}"
        ?hidden="${!this.hasVisibleMatches_}">
    </cr-searchbox-dropdown>
@@ -960,7 +1144,7 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.html.ts 
 diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.ts b/ui/webui/resources/cr_components/searchbox/searchbox_match.ts
 --- a/ui/webui/resources/cr_components/searchbox/searchbox_match.ts
 +++ b/ui/webui/resources/cr_components/searchbox/searchbox_match.ts
-@@ -458,6 +458,20 @@ export class SearchboxMatchElement extends CrLitElement {
+@@ -459,6 +459,20 @@ export class SearchboxMatchElement extends CrLitElement {
      return this.match.removeButtonA11yLabel;
    }
  
@@ -1100,7 +1284,7 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.css b/ui
 diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_icon.ts b/ui/webui/resources/cr_components/searchbox/searchbox_icon.ts
 --- a/ui/webui/resources/cr_components/searchbox/searchbox_icon.ts
 +++ b/ui/webui/resources/cr_components/searchbox/searchbox_icon.ts
-@@ -355,6 +355,13 @@ export class SearchboxIconElement extends CrLitElement {
+@@ -372,6 +372,13 @@ export class SearchboxIconElement extends CrLitElement {
    }
  
    private computeFaviconImage_(): string {
@@ -1117,7 +1301,7 @@ diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_icon.ts b/ui/w
 diff --git a/ui/webui/resources/cr_components/searchbox/icons/BUILD.gn b/ui/webui/resources/cr_components/searchbox/icons/BUILD.gn
 --- a/ui/webui/resources/cr_components/searchbox/icons/BUILD.gn
 +++ b/ui/webui/resources/cr_components/searchbox/icons/BUILD.gn
-@@ -97,6 +97,22 @@ generate_grd("build_grdp") {
+@@ -100,6 +100,22 @@ generate_grd("build_grdp") {
      "trending_up_cr23_old.svg",
      "win_share_cr23.svg",
      "win_share_cr23_old.svg",
@@ -1143,7 +1327,7 @@ diff --git a/ui/webui/resources/cr_components/searchbox/icons/BUILD.gn b/ui/webu
 diff --git a/components/omnibox/browser/autocomplete_match.cc b/components/omnibox/browser/autocomplete_match.cc
 --- a/components/omnibox/browser/autocomplete_match.cc
 +++ b/components/omnibox/browser/autocomplete_match.cc
-@@ -546,6 +546,16 @@ const gfx::VectorIcon& AutocompleteMatch::GetVectorIcon(
+@@ -609,6 +609,16 @@ const gfx::VectorIcon& AutocompleteMatch::GetVectorIcon(
                 : omnibox::kBookmarkChromeRefreshOldIcon;
    }
  
@@ -1160,7 +1344,7 @@ diff --git a/components/omnibox/browser/autocomplete_match.cc b/components/omnib
    switch (type) {
      case Type::kUrlWhatYouTyped:
      case Type::kHistoryUrl:
-@@ -767,6 +777,27 @@ bool AutocompleteMatch::BetterDuplicate(const AutocompleteMatch& match1,
+@@ -824,6 +834,27 @@ bool AutocompleteMatch::BetterDuplicate(const AutocompleteMatch& match1,
      }
    }
  

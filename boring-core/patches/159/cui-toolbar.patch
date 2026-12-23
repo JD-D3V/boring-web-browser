@@ -1,30 +1,125 @@
-diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
-index 8efc130..fd18d17 100644
---- a/chrome/browser/ui/BUILD.gn
-+++ b/chrome/browser/ui/BUILD.gn
-@@ -380,6 +380,7 @@ if (!is_android) {
-       "//chrome/browser/ui/views/tabs/groups",
-       "//chrome/browser/ui/views/tabs/organizer",
-       "//chrome/browser/ui/views/toolbar",
-+      "//chrome/browser/ui/views/translate",
-       "//chrome/browser/ui/views/zoom",
-       "//chrome/browser/ui/web_applications:launch_utils",
-       "//chrome/browser/ui/webid",
-diff --git a/chrome/browser/ui/actions/chrome_action_id.h b/chrome/browser/ui/actions/chrome_action_id.h
-index 04e3111..13dc580 100644
---- a/chrome/browser/ui/actions/chrome_action_id.h
-+++ b/chrome/browser/ui/actions/chrome_action_id.h
-@@ -400,6 +400,8 @@
-   E(kActionWalletReminderNotice) \
-   E(kActionGmailOtpOptIn) \
-   E(kActionTtcToolbar) \
-+  /* boring: Forget this session, pinned from the start. */ \
-+  E(kActionBoringForgetSession, IDC_BORING_FORGET_SESSION) \
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_button.cc b/chrome/browser/ui/views/toolbar/toolbar_button.cc
+--- a/chrome/browser/ui/views/toolbar/toolbar_button.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_button.cc
+@@ -14,6 +14,7 @@
+ #include "base/location.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/time/time.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/themes/theme_properties.h"
+ #include "chrome/browser/themes/theme_service.h"
+@@ -39,13 +40,19 @@
+ #include "ui/base/mojom/menu_source_type.mojom-forward.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/color/color_provider.h"
++#include "ui/compositor/layer.h"
++#include "ui/compositor/layer_animator.h"
+ #include "ui/compositor/paint_recorder.h"
+ #include "ui/display/display.h"
+ #include "ui/display/screen.h"
++#include "ui/gfx/animation/animation.h"
++#include "ui/gfx/animation/tween.h"
+ #include "ui/gfx/color_utils.h"
+ #include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/transform_util.h"
+ #include "ui/gfx/paint_vector_icon.h"
+ #include "ui/gfx/text_utils.h"
++#include "ui/views/animation/animation_builder.h"
+ #include "ui/views/animation/ink_drop.h"
+ #include "ui/views/animation/ink_drop_highlight.h"
+ #include "ui/views/animation/ink_drop_mask.h"
+@@ -96,6 +103,37 @@ class ToolbarButtonHighlightPathGenerator
+   raw_ptr<ToolbarButton> toolbar_button_;
+ };
  
- #define SUBMENU_ACTION_IDS                                                     \
-   E(kActionAppMenuRoot)                                                        \
++// boring: a pressed toolbar button settles to 94% of its size, as in the
++// approved mock, and springs back on release. It only changes a layer
++// transform, so it never touches input: the click is dispatched on release
++// exactly as before. A new press or release retargets from wherever the
++// last one had got to, so it can be interrupted at any moment. It is
++// skipped when animation effects are off, and for buttons that show text,
++// whose text would lose its subpixel rendering on a layer.
++void AnimateToolbarButtonPress(ToolbarButton* button, bool pressed) {
++  if (!gfx::Animation::ShouldRenderRichAnimation() ||
++      gfx::Animation::PrefersReducedMotion() || !button->GetText().empty()) {
++    return;
++  }
++  if (!button->layer()) {
++    if (!pressed) {
++      return;
++    }
++    button->SetPaintToLayer();
++    button->layer()->SetFillsBoundsOpaquely(false);
++  }
++  const gfx::Transform target =
++      pressed ? gfx::GetScaleTransform(button->GetLocalBounds().CenterPoint(),
++                                       0.94f)
++              : gfx::Transform();
++  views::AnimationBuilder()
++      .SetPreemptionStrategy(
++          ui::LayerAnimator::IMMEDIATELY_ANIMATE_TO_NEW_TARGET)
++      .Once()
++      .SetDuration(base::Milliseconds(pressed ? 70 : 120))
++      .SetTransform(button->layer(), target, gfx::Tween::EASE_OUT);
++}
++
+ }  // namespace
+ 
+ ToolbarButton::ToolbarButton(PressedCallback callback)
+@@ -253,7 +291,9 @@ SkColor ToolbarButton::GetForegroundColor(ButtonState state) const {
+     case ButtonState::STATE_PRESSED:
+       return color_provider->GetColor(kColorToolbarButtonIconPressed);
+     case ButtonState::STATE_DISABLED:
+-      return color_provider->GetColor(kColorToolbarButtonIconInactive);
++      // boring: a disabled button in its own colour (the design's faint
++      // ink), not the inactive one, which also colours words.
++      return color_provider->GetColor(kColorToolbarButtonIconDisabled);
+     case ButtonState::STATE_NORMAL:
+       return color_provider->GetColor(kColorToolbarButtonIcon);
+     default:
+@@ -412,6 +452,11 @@ const gfx::Size ToolbarButton::GetTargetSize() const {
+ 
+ void ToolbarButton::StateChanged(ButtonState old_state) {
+   LabelButton::StateChanged(old_state);
++  if (GetState() == STATE_PRESSED) {
++    AnimateToolbarButtonPress(this, true);
++  } else if (old_state == STATE_PRESSED) {
++    AnimateToolbarButtonPress(this, false);
++  }
+   auto* const ink_drop = views::InkDrop::Get(this);
+ 
+   if (GetState() == STATE_DISABLED) {
+diff --git a/chrome/browser/ui/actions/chrome_actions.cc b/chrome/browser/ui/actions/chrome_actions.cc
+--- a/chrome/browser/ui/actions/chrome_actions.cc
++++ b/chrome/browser/ui/actions/chrome_actions.cc
+@@ -29,6 +29,13 @@ void InitializeActionIdStringMapping() {
+           std::vector<std::pair<actions::ActionId, std::string>>{
+               TOOLBAR_PINNABLE_ACTION_IDS}));
+ 
++  // Boring: Settings and Extensions can be pinned, and the pinned_actions
++  // pref stores them by name.
++  actions::ActionIdMap::AddActionIdToStringMappings(
++      base::flat_map<actions::ActionId, std::string>(
++          std::vector<std::pair<actions::ActionId, std::string>>{
++              E(kActionOptions) E(kActionManageExtensions)}));
++
+ #include "ui/actions/action_id_macros.inc"
+ #undef MAP_ACTION_IDS_TO_STRINGS
+ 
+@@ -45,6 +52,11 @@ void InitializeActionIdStringMapping() {
+           std::vector<std::pair<std::string, actions::ActionId>>{
+               TOOLBAR_PINNABLE_ACTION_IDS}));
+ 
++  actions::ActionIdMap::AddStringToActionIdMappings(
++      base::flat_map<std::string, actions::ActionId>(
++          std::vector<std::pair<std::string, actions::ActionId>>{
++              E(kActionOptions) E(kActionManageExtensions)}));
++
+ #include "ui/actions/action_id_macros.inc"
+ #undef MAP_STRING_TO_ACTION_IDS
+ }
 diff --git a/chrome/browser/ui/browser_actions.cc b/chrome/browser/ui/browser_actions.cc
-index 6d6cda5..8be332d 100644
 --- a/chrome/browser/ui/browser_actions.cc
 +++ b/chrome/browser/ui/browser_actions.cc
 @@ -168,6 +168,7 @@
@@ -47,10 +142,16 @@ index 6d6cda5..8be332d 100644
                  chrome::ShowTranslateBubble(bwi);
                },
                bwi),
-@@ -4187,6 +4193,26 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
-                            actions::ActionPinnableState::kPinnable))
-           .Build());
- 
+@@ -4181,6 +4187,30 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+                                                 : kSettingsMenuOldIcon,
+               ui::kColorIcon))
+           .SetAccelerator(GetAcceleratorForCommandId(IDC_OPTIONS))
++          // boring: Settings can be pinned to the toolbar.
++          .SetProperty(actions::kActionItemPinnableKey,
++                       std::underlying_type_t<actions::ActionPinnableState>(
++                           actions::ActionPinnableState::kPinnable))
++          .Build());
++
 +  // boring: Forget this session as a toolbar button, pinned from the start
 +  // (toolbar_pref_names.cc). It runs the menu row's command, so it asks the
 +  // same question first.
@@ -69,13 +170,301 @@ index 6d6cda5..8be332d 100644
 +          .SetProperty(actions::kActionItemPinnableKey,
 +                       std::underlying_type_t<actions::ActionPinnableState>(
 +                           actions::ActionPinnableState::kPinnable))
-+          .Build());
-+
+           .Build());
+ 
    root_action_item_->AddChild(
-       actions::ActionItem::Builder(
-           base::BindRepeating(
+@@ -4955,6 +4985,10 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+                   : vector_icons::kExtensionChromeRefreshOldIcon,
+               ui::kColorIcon))
+           .SetAccelerator(GetAcceleratorForCommandId(IDC_MANAGE_EXTENSIONS))
++          // boring: so can Extensions.
++          .SetProperty(actions::kActionItemPinnableKey,
++                       std::underlying_type_t<actions::ActionPinnableState>(
++                           actions::ActionPinnableState::kPinnable))
+           .Build());
+ 
+   root_action_item_->AddChild(
+diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -2306,6 +2306,17 @@ void BrowserCommandController::UpdateCommandsForIncognitoAvailability() {
+     command_updater_->UpdateCommandEnabled(IDC_IMPORT_SETTINGS, false);
+     command_updater_->UpdateCommandEnabled(IDC_OPTIONS, false);
+   }
++
++  // boring: the pinned Settings and Extensions buttons follow their
++  // commands, so they are off where policy or guest mode turns those off.
++  if (auto* const options_action = FindAction(kActionOptions, browser_)) {
++    options_action->SetEnabled(command_updater_->IsCommandEnabled(IDC_OPTIONS));
++  }
++  if (auto* const extensions_action =
++          FindAction(kActionManageExtensions, browser_)) {
++    extensions_action->SetEnabled(
++        command_updater_->IsCommandEnabled(IDC_MANAGE_EXTENSIONS));
++  }
+ }
+ 
+ void BrowserCommandController::UpdateCommandsForExtensionsMenu() {
+diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
+--- a/chrome/browser/ui/views/toolbar/BUILD.gn
++++ b/chrome/browser/ui/views/toolbar/BUILD.gn
+@@ -27,6 +27,7 @@ source_set("toolbar") {
+     "back_forward_button.h",
+     "boring_protection_button.h",
+     "boring_reader_button.h",
++    "boring_toolbar_menu.h",
+     "browser_app_menu_button.h",
+     "chrome_labs/chrome_labs_bubble_view.h",
+     "chrome_labs/chrome_labs_coordinator.h",
+@@ -197,6 +198,7 @@ source_set("impl") {
+     "back_forward_button.cc",
+     "boring_protection_button.cc",
+     "boring_reader_button.cc",
++    "boring_toolbar_menu.cc",
+     "browser_app_menu_button.cc",
+     "chrome_labs/chrome_labs_bubble_view.cc",
+     "chrome_labs/chrome_labs_coordinator.cc",
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -101,6 +101,7 @@
+ #include "chrome/browser/ui/views/toolbar/back_forward_button.h"
+ #include "chrome/browser/ui/views/toolbar/boring_protection_button.h"
+ #include "chrome/browser/ui/views/toolbar/boring_reader_button.h"
++#include "chrome/browser/ui/views/toolbar/boring_toolbar_menu.h"
+ #include "chrome/browser/ui/views/toolbar/browser_app_menu_button.h"
+ #include "chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_coordinator.h"
+ #include "chrome/browser/ui/views/toolbar/home_button.h"
+@@ -553,8 +554,15 @@ void ToolbarView::Init() {
+ 
+   // boring: the shield sits just right of the address bar, where the
+   // state of the page you are on belongs. It opens the Protection page.
++  // It lives in the pinned row, so it can sit between Forget and the
++  // downloads button, as drawn.
++  auto boring_protection = std::make_unique<BoringProtectionButton>(browser_);
+   boring_protection_ =
+-      AddChildView(std::make_unique<BoringProtectionButton>(browser_));
++      pinned_toolbar_actions_container_
++          ? static_cast<BoringProtectionButton*>(
++                pinned_toolbar_actions_container_->AddBoringProtection(
++                    std::move(boring_protection)))
++          : AddChildView(std::move(boring_protection));
+ 
+   // Only show the Battery Saver button when it is not controlled by the OS. On
+   // ChromeOS the battery icon in the shelf shows the same information.
+@@ -638,6 +646,11 @@ void ToolbarView::Init() {
+     avatar_->SetVisible(show_avatar_toolbar_button);
+   }
+ 
++  // boring: the Accounts button (ledger item 11) goes in this slot, after
++  // the pinned buttons and ahead of the menu. Nothing is drawn until then.
++  boring_accounts_slot_ = AddChildView(std::make_unique<views::View>());
++  boring_accounts_slot_->SetVisible(false);
++
+   // Only manage the overflow button when there are at least some views
+   // controls. If there aren't any, the WebUIToolbarWebView will handle all
+   // layout and overflow itself, in Javascript.
+@@ -646,6 +659,15 @@ void ToolbarView::Init() {
+     overflow_button_->SetVisible(false);
+   }
+ 
++  // boring: a hairline ahead of the menu button, 12 after the 24 circle of
++  // the Accounts button as drawn: 4 of that is inside the button. The pill of
++  // an Incognito or guest window has nothing inside it, so it gets it all.
++  boring_menu_divider_ = AddChildView(std::make_unique<ToolbarDivider>());
++  boring_menu_divider_->SetProperty(
++      views::kMarginsKey,
++      gfx::Insets::TLBR(0, browser_->GetProfile()->IsRegularProfile() ? 8 : 12,
++                        0, 4));
++
+   // WebUI app menu button handles these internally, so no need to set these
+   // properties here, and the control is added as part of the WebUI toolbar.
+   if (!features::IsWebUIAppMenuButtonEnabled()) {
+@@ -734,6 +756,12 @@ void ToolbarView::Init() {
+     toolbar_webview_->ToolbarInitialized();
+   }
+ 
++  // boring: right click on the toolbar offers "Customize toolbar" (in
++  // regular windows; the menu checks).
++  if (display_mode_ == DisplayMode::kNormal) {
++    boring_menu_ = std::make_unique<BoringToolbarMenu>(browser_, this);
++  }
++
+   initialized_ = true;
+ }
+ 
+@@ -1553,6 +1581,12 @@ void ToolbarView::Layout(PassKey) {
+   // Call super implementation to ensure layout manager and child layouts
+   // happen.
+   LayoutSuperclass<AccessiblePaneView>(this);
++
++  // boring: in a short row Protected gives up its word for the address. A
++  // minimized window lays the row out in no width at all: nothing to go by.
++  if (boring_protection_ && location_bar_view_ && width() > 0) {
++    boring_protection_->FitBesideField(location_bar_view_->width());
++  }
+ }
+ 
+ void ToolbarView::OnThemeChanged() {
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/views/toolbar/toolbar_view.h
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.h
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
+@@ -54,6 +54,7 @@ class AvatarToolbarButtonInterface;
+ class BatterySaverButton;
+ class BoringProtectionButton;
+ class BoringReaderButton;
++class BoringToolbarMenu;
+ class BrowserAppMenuButton;
+ class BrowserWindowInterface;
+ class ExtensionsToolbarButton;
+@@ -411,6 +412,10 @@ class ToolbarView : public views::AccessiblePaneView,
+   raw_ptr<BoringProtectionButton> boring_protection_ = nullptr;
+   // boring: shows itself only on pages with an article in them.
+   raw_ptr<BoringReaderButton> boring_reader_ = nullptr;
++  // boring: where the Accounts button will sit; empty and hidden for now.
++  raw_ptr<views::View> boring_accounts_slot_ = nullptr;
++  // boring: the hairline ahead of the menu button.
++  raw_ptr<ToolbarDivider> boring_menu_divider_ = nullptr;
+   raw_ptr<PerformanceInterventionButton> performance_intervention_button_ =
+       nullptr;
+   raw_ptr<PinnedToolbarActionsContainer> pinned_toolbar_actions_container_ =
+@@ -472,6 +477,9 @@ class ToolbarView : public views::AccessiblePaneView,
+ 
+   std::unique_ptr<ToolbarController> toolbar_controller_;
+ 
++  // boring: the right click menu of the toolbar.
++  std::unique_ptr<BoringToolbarMenu> boring_menu_;
++
+   base::CallbackListSubscription subscription_ =
+       ui::TouchUiController::Get()->RegisterCallback(
+           base::BindRepeating(&ToolbarView::OnTouchUiChanged,
+diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom
+--- a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom
++++ b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom
+@@ -36,6 +36,11 @@ enum ActionId {
+   kContextualTasks,
+   kTtc,
+   kShowTabsFromOtherDevices,
++  // boring: Settings and Extensions can be pinned too.
++  kShowSettings,
++  kShowExtensions,
++  // boring: and Forget this session, which starts pinned.
++  kForgetSession,
+ };
+ 
+ // Unique identifiers for categories the actions can belong to.
+diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar_handler.cc b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar_handler.cc
+--- a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar_handler.cc
++++ b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar_handler.cc
+@@ -141,6 +141,12 @@ MojoActionForChromeAction(actions::ActionId action_id) {
+     case kActionSidePanelShowTabsFromOtherDevices:
+       return side_panel::customize_chrome::mojom::ActionId::
+           kShowTabsFromOtherDevices;
++    case kActionOptions:
++      return side_panel::customize_chrome::mojom::ActionId::kShowSettings;
++    case kActionManageExtensions:
++      return side_panel::customize_chrome::mojom::ActionId::kShowExtensions;
++    case kActionBoringForgetSession:
++      return side_panel::customize_chrome::mojom::ActionId::kForgetSession;
+     default:
+       return std::nullopt;
+   }
+@@ -206,6 +212,12 @@ std::optional<actions::ActionId> ChromeActionForMojoAction(
+       return kActionSidePanelShowContextualTasks;
+     case side_panel::customize_chrome::mojom::ActionId::kTtc:
+       return kActionTtcToolbar;
++    case side_panel::customize_chrome::mojom::ActionId::kShowSettings:
++      return kActionOptions;
++    case side_panel::customize_chrome::mojom::ActionId::kShowExtensions:
++      return kActionManageExtensions;
++    case side_panel::customize_chrome::mojom::ActionId::kForgetSession:
++      return kActionBoringForgetSession;
+     default:
+       return std::nullopt;
+   }
+@@ -310,7 +322,8 @@ void CustomizeToolbarHandler::ListActions(ListActionsCallback callback) {
+   const auto add_action =
+       [&actions, this, &provider, scale_factor, bwi](
+           actions::ActionId id,
+-          side_panel::customize_chrome::mojom::CategoryId category) {
++          side_panel::customize_chrome::mojom::CategoryId category,
++          std::u16string name = std::u16string()) {
+         actions::ActionItem* const scope_action =
+             BrowserActions::From(bwi)->root_action_item();
+         actions::ActionItem* const action_item =
+@@ -361,7 +374,8 @@ void CustomizeToolbarHandler::ListActions(ListActionsCallback callback) {
+                 actions::ActionPinnableState::kEnterpriseControlled);
+         auto mojo_action = side_panel::customize_chrome::mojom::Action::New(
+             MojoActionForChromeAction(id).value(),
+-            base::UTF16ToUTF8(action_item->GetText()), model_->Contains(id),
++            base::UTF16ToUTF8(name.empty() ? action_item->GetText() : name),
++            model_->Contains(id),
+             has_enterprise_controlled_pinned_state, category,
+             GURL(webui::EncodePNGAndMakeDataURI(
+                 recolored_icon.Rasterize(&provider), scale_factor)));
+@@ -371,6 +385,16 @@ void CustomizeToolbarHandler::ListActions(ListActionsCallback callback) {
+   add_action(kActionNewIncognitoWindow,
+              side_panel::customize_chrome::mojom::CategoryId::kNavigation);
+ 
++  // boring: Settings and Extensions, with the icons the app menu uses.
++  add_action(kActionOptions,
++             side_panel::customize_chrome::mojom::CategoryId::kYourChrome);
++  add_action(kActionManageExtensions,
++             side_panel::customize_chrome::mojom::CategoryId::kYourChrome,
++             l10n_util::GetStringUTF16(IDS_EXTENSIONS_MENU_TITLE));
++  // boring: Forget, by the name its menu row has.
++  add_action(kActionBoringForgetSession,
++             side_panel::customize_chrome::mojom::CategoryId::kYourChrome,
++             u"Forget this session");
+   add_action(kActionShowPasswordsBubbleOrPage,
+              side_panel::customize_chrome::mojom::CategoryId::kYourChrome);
+   add_action(kActionShowPaymentsBubbleOrPage,
+@@ -403,18 +427,15 @@ void CustomizeToolbarHandler::ListActions(ListActionsCallback callback) {
+              side_panel::customize_chrome::mojom::CategoryId::kTools);
+   add_action(kActionSidePanelShowSearchCompanion,
+              side_panel::customize_chrome::mojom::CategoryId::kTools);
+-  add_action(kActionShowTranslate,
+-             side_panel::customize_chrome::mojom::CategoryId::kTools);
++  // boring: no Translate, Cast or Send to your device here. Each does
++  // nothing in this build: translation is off, device discovery is not
++  // built and there is no account to send to.
+   add_action(kActionQrCodeGenerator,
+              side_panel::customize_chrome::mojom::CategoryId::kTools);
+-  add_action(kActionRouteMedia,
+-             side_panel::customize_chrome::mojom::CategoryId::kTools);
+   add_action(kActionSidePanelShowReadAnything,
+              side_panel::customize_chrome::mojom::CategoryId::kTools);
+   add_action(kActionCopyUrl,
+              side_panel::customize_chrome::mojom::CategoryId::kTools);
+-  add_action(kActionSendTabToSelf,
+-             side_panel::customize_chrome::mojom::CategoryId::kTools);
+   add_action(kActionTaskManager,
+              side_panel::customize_chrome::mojom::CategoryId::kTools);
+   add_action(kActionDevTools,
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -380,6 +380,7 @@ if (!is_android) {
+       "//chrome/browser/ui/views/tabs/groups",
+       "//chrome/browser/ui/views/tabs/organizer",
+       "//chrome/browser/ui/views/toolbar",
++      "//chrome/browser/ui/views/translate",
+       "//chrome/browser/ui/views/zoom",
+       "//chrome/browser/ui/web_applications:launch_utils",
+       "//chrome/browser/ui/webid",
+diff --git a/chrome/browser/ui/actions/chrome_action_id.h b/chrome/browser/ui/actions/chrome_action_id.h
+--- a/chrome/browser/ui/actions/chrome_action_id.h
++++ b/chrome/browser/ui/actions/chrome_action_id.h
+@@ -400,6 +400,8 @@
+   E(kActionWalletReminderNotice) \
+   E(kActionGmailOtpOptIn) \
+   E(kActionTtcToolbar) \
++  /* boring: Forget this session, pinned from the start. */ \
++  E(kActionBoringForgetSession, IDC_BORING_FORGET_SESSION) \
+ 
+ #define SUBMENU_ACTION_IDS                                                     \
+   E(kActionAppMenuRoot)                                                        \
 diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_constants.cc
-index b79cb5c..cf8629e 100644
 --- a/chrome/browser/ui/layout_constants.cc
 +++ b/chrome/browser/ui/layout_constants.cc
 @@ -29,16 +29,18 @@ int GetLayoutConstant(LayoutConstant constant) {
@@ -101,7 +490,60 @@ index b79cb5c..cf8629e 100644
      case LayoutConstant::kWebAppMenuButtonSize:
        return 24;
      case LayoutConstant::kWebAppPageActionIconSize:
-@@ -256,7 +258,9 @@ gfx::Insets GetLayoutInsets(LayoutInset inset) {
+@@ -62,7 +64,9 @@ int GetLayoutConstant(LayoutConstant constant) {
+     case LayoutConstant::kLocationBarElementPadding:
+       return touch_ui ? 3 : 2;
+     case LayoutConstant::kLocationBarPageInfoIconVerticalPadding:
+-      return touch_ui ? 3 : 5;
++      // boring: the field is 36 high, so 6, and what is in it is 24 high as
++      // it is wide. 5 made ovals of the round highlights.
++      return touch_ui ? 3 : 6;
+     case LayoutConstant::kLocationBarPageInfoIconLabelExtraTrailingPadding:
+       return 4;
+     case LayoutConstant::kLocationBarPageInfoIconDangerousLeadingPadding:
+@@ -73,12 +77,16 @@ int GetLayoutConstant(LayoutConstant constant) {
+       return 5;
+     case LayoutConstant::kLocationBarLeadingDecorationInnerPadding:
+       return 8;
++    // boring: over the Bar's open results the field's icon and words stand
++    // on the rows' own (10 and 38 in): 5 + 1 + 4 in the icon's button, and
++    // 6 + the 24 button + 8 + 0.
+     case LayoutConstant::kLocationBarInputIconIndent:
+-      return 7;
++      return 1;
+     case LayoutConstant::kLocationBarInputTextIndent:
+-      return 6;
++      return 0;
++    // boring: 5 + 3 + 2 in the chip, over the rows' icons at 10.
+     case LayoutConstant::kLocationBarKeywordInputIconIndent:
+-      return 9;
++      return 3;
+     case LayoutConstant::kLocationBarKeywordInputTextIndent:
+       return -9;
+     case LayoutConstant::kLocationBarTrailingDecorationEdgePadding:
+@@ -140,12 +148,13 @@ int GetLayoutConstant(LayoutConstant constant) {
+                       : kDefaultIconSizeChromeRefresh;
+     case LayoutConstant::kToolbarDividerCornerRadius:
+       return 1;
++    // boring: the hairline ahead of the menu, 1 by 18 as drawn.
+     case LayoutConstant::kToolbarDividerHeight:
+-      return touch_ui ? 20 : 16;
++      return touch_ui ? 20 : 18;
+     case LayoutConstant::kToolbarDividerSpacing:
+       return 9;
+     case LayoutConstant::kToolbarDividerWidth:
+-      return 2;
++      return 1;
+     case LayoutConstant::kToolbarElementPadding:
+       return touch_ui ? 0 : 4;
+     case LayoutConstant::kToolbarIconDefaultMargin:
+@@ -252,11 +261,14 @@ gfx::Insets GetLayoutInsets(LayoutInset inset) {
+       if (touch_ui) {
+         return GetLayoutInsets(TOOLBAR_BUTTON);
+       } else {
+-        return gfx::Insets::TLBR(7, 10, 7, 4);
++        // boring: 6 + the 20 icon + 6, as high as the row's other buttons.
++        return gfx::Insets::TLBR(6, 10, 6, 4);
        }
  
      case TOOLBAR_INTERIOR_MARGIN:
@@ -113,7 +555,6 @@ index b79cb5c..cf8629e 100644
      case WEBUI_TAB_STRIP_TOOLBAR_INTERIOR_MARGIN:
        return gfx::Insets::VH(4, 0);
 diff --git a/chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.cc b/chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.cc
-index 89c0900..3619d48 100644
 --- a/chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.cc
 +++ b/chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.cc
 @@ -252,6 +252,16 @@ void PinnedToolbarActionsModel::MaybeMigrateExistingPinnedStates() {
@@ -134,7 +575,6 @@ index 89c0900..3619d48 100644
  
  const std::vector<actions::ActionId>&
 diff --git a/chrome/browser/ui/toolbar/toolbar_pref_names.cc b/chrome/browser/ui/toolbar/toolbar_pref_names.cc
-index 046abee..7eb7ccc 100644
 --- a/chrome/browser/ui/toolbar/toolbar_pref_names.cc
 +++ b/chrome/browser/ui/toolbar/toolbar_pref_names.cc
 @@ -29,6 +29,14 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
@@ -162,7 +602,6 @@ index 046abee..7eb7ccc 100644
  
  }  // namespace toolbar
 diff --git a/chrome/browser/ui/toolbar/toolbar_pref_names.h b/chrome/browser/ui/toolbar/toolbar_pref_names.h
-index 184c252..0b1c42c 100644
 --- a/chrome/browser/ui/toolbar/toolbar_pref_names.h
 +++ b/chrome/browser/ui/toolbar/toolbar_pref_names.h
 @@ -34,6 +34,11 @@ inline constexpr char kPinnedCastMigrationComplete[] =
@@ -178,9 +617,30 @@ index 184c252..0b1c42c 100644
  
  namespace toolbar {
 diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
-index cdd3b6c..4df449c 100644
 --- a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
 +++ b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
+@@ -163,7 +163,8 @@ using PermanentFolderType = BookmarkParentFolder::PermanentFolderType;
+ bool animations_enabled = true;
+ 
+ // Thickness of the separator (|) in dips (density-independent pixels).
+-constexpr int kBookmarkBarSeparatorThickness = 2;
++// boring: 1, the weight of the toolbar's and the tab strip's hairlines.
++constexpr int kBookmarkBarSeparatorThickness = 1;
+ 
+ gfx::ImageSkia* GetImageSkiaNamed(int id) {
+   return ui::ResourceBundle::GetSharedInstance().GetImageSkiaNamed(id);
+@@ -388,9 +389,8 @@ class BookmarkBarView::ButtonSeparatorView : public views::Separator {
+                                    border_insets.right(),
+                                gfx::kFaviconSize));
+ 
+-    SetBorder(views::CreateRoundedRectBorder(
+-        border_thickness, border_thickness, border_insets,
+-        kColorBookmarkBarSeparatorChromeRefresh));
++    // boring: Separator draws the 1 DIP line itself, on whole pixels.
++    SetBorder(views::CreateEmptyBorder(border_insets));
+   }
+ };
+ 
 @@ -593,8 +593,9 @@ void BookmarkBarView::GetAnchorPositionForButton(
  }
  
@@ -230,7 +690,6 @@ index cdd3b6c..4df449c 100644
  
    {
 diff --git a/chrome/browser/ui/views/bookmarks/bookmark_button.cc b/chrome/browser/ui/views/bookmarks/bookmark_button.cc
-index 902ec46..3792241 100644
 --- a/chrome/browser/ui/views/bookmarks/bookmark_button.cc
 +++ b/chrome/browser/ui/views/bookmarks/bookmark_button.cc
 @@ -65,7 +65,9 @@ BookmarkButtonBase::BookmarkButtonBase(PressedCallback callback,
@@ -245,7 +704,6 @@ index 902ec46..3792241 100644
    SetFocusBehavior(FocusBehavior::ACCESSIBLE_ONLY);
    views::FocusRing::Get(this)->SetOutsetFocusRingDisabled(true);
 diff --git a/chrome/browser/ui/views/bookmarks/bookmark_menu_button_base.cc b/chrome/browser/ui/views/bookmarks/bookmark_menu_button_base.cc
-index 7526d1f..c9c409d 100644
 --- a/chrome/browser/ui/views/bookmarks/bookmark_menu_button_base.cc
 +++ b/chrome/browser/ui/views/bookmarks/bookmark_menu_button_base.cc
 @@ -59,7 +59,9 @@ BookmarkMenuButtonBase::BookmarkMenuButtonBase(
@@ -260,7 +718,6 @@ index 7526d1f..c9c409d 100644
    SetMenuButtonController(std::make_unique<views::MenuButtonController>(
        this, std::move(callback),
 diff --git a/chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc b/chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc
-index 5d7ce61..d1db0eb 100644
 --- a/chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc
 +++ b/chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc
 @@ -43,6 +43,7 @@
@@ -295,8 +752,19 @@ index 5d7ce61..d1db0eb 100644
    if (web_app::AppBrowserController::IsWebApp(browser_)) {
      SetLayoutInsets(gfx::Insets());
      SetHorizontalAlignment(gfx::ALIGN_CENTER);
+@@ -327,7 +345,10 @@ void PinnedActionToolbarButton::UpdateStatusIndicator() {
+     SetDefaultBackgroundColorId(kChromeColorsStart);
+     UpdateColorsAndInsets();
+   }
+-  if (action_engaged_ && is_icon_visible_) {
++  // boring: not under Downloads. Our arrow stands on a line of its own, and
++  // the marker made it two; the accent colour and the ring say it.
++  if (action_engaged_ && is_icon_visible_ &&
++      action_id_ != kActionShowDownloads) {
+     status_indicator_->Show();
+   } else {
+     status_indicator_->Hide();
 diff --git a/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc b/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc
-index be8fcfc..ebca829 100644
 --- a/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc
 +++ b/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc
 @@ -711,16 +711,43 @@ bool PinnedToolbarActionsContainer::IsActionHighlighted(actions::ActionId id) {
@@ -362,7 +830,6 @@ index be8fcfc..ebca829 100644
    // The divider exist and is after the pinned buttons if any
    // exist.
 diff --git a/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h b/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h
-index 4f9c088..6dedb77 100644
 --- a/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h
 +++ b/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h
 @@ -128,6 +128,11 @@ class PinnedToolbarActionsContainer
@@ -386,87 +853,7 @@ index 4f9c088..6dedb77 100644
  
    // Updates the container view to match the current state of the model.
    void UpdateViews();
-diff --git a/chrome/browser/ui/views/toolbar/toolbar_button.cc b/chrome/browser/ui/views/toolbar/toolbar_button.cc
-index 971e505..695a41c 100644
---- a/chrome/browser/ui/views/toolbar/toolbar_button.cc
-+++ b/chrome/browser/ui/views/toolbar/toolbar_button.cc
-@@ -291,7 +291,9 @@ SkColor ToolbarButton::GetForegroundColor(ButtonState state) const {
-     case ButtonState::STATE_PRESSED:
-       return color_provider->GetColor(kColorToolbarButtonIconPressed);
-     case ButtonState::STATE_DISABLED:
--      return color_provider->GetColor(kColorToolbarButtonIconInactive);
-+      // boring: a disabled button in its own colour (the design's faint
-+      // ink), not the inactive one, which also colours words.
-+      return color_provider->GetColor(kColorToolbarButtonIconDisabled);
-     case ButtonState::STATE_NORMAL:
-       return color_provider->GetColor(kColorToolbarButtonIcon);
-     default:
-diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
-index 1b22423..3238d21 100644
---- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
-+++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
-@@ -549,8 +549,15 @@ void ToolbarView::Init() {
- 
-   // boring: the shield sits just right of the address bar, where the
-   // state of the page you are on belongs. It opens the Protection page.
-+  // It lives in the pinned row, so it can sit between Forget and the
-+  // downloads button, as drawn.
-+  auto boring_protection = std::make_unique<BoringProtectionButton>(browser_);
-   boring_protection_ =
--      AddChildView(std::make_unique<BoringProtectionButton>(browser_));
-+      pinned_toolbar_actions_container_
-+          ? static_cast<BoringProtectionButton*>(
-+                pinned_toolbar_actions_container_->AddBoringProtection(
-+                    std::move(boring_protection)))
-+          : AddChildView(std::move(boring_protection));
- 
-   // Only show the Battery Saver button when it is not controlled by the OS. On
-   // ChromeOS the battery icon in the shelf shows the same information.
-@@ -634,6 +641,11 @@ void ToolbarView::Init() {
-     avatar_->SetVisible(show_avatar_toolbar_button);
-   }
- 
-+  // boring: the Accounts button (ledger item 11) goes in this slot, after
-+  // the pinned buttons and ahead of the menu. Nothing is drawn until then.
-+  boring_accounts_slot_ = AddChildView(std::make_unique<views::View>());
-+  boring_accounts_slot_->SetVisible(false);
-+
-   // Only manage the overflow button when there are at least some views
-   // controls. If there aren't any, the WebUIToolbarWebView will handle all
-   // layout and overflow itself, in Javascript.
-@@ -642,6 +654,15 @@ void ToolbarView::Init() {
-     overflow_button_->SetVisible(false);
-   }
- 
-+  // boring: a hairline ahead of the menu button, 12 after the 24 circle of
-+  // the Accounts button as drawn: 4 of that is inside the button. The pill of
-+  // an Incognito or guest window has nothing inside it, so it gets it all.
-+  boring_menu_divider_ = AddChildView(std::make_unique<ToolbarDivider>());
-+  boring_menu_divider_->SetProperty(
-+      views::kMarginsKey,
-+      gfx::Insets::TLBR(0, browser_->GetProfile()->IsRegularProfile() ? 8 : 12,
-+                        0, 4));
-+
-   // WebUI app menu button handles these internally, so no need to set these
-   // properties here, and the control is added as part of the WebUI toolbar.
-   if (!features::IsWebUIAppMenuButtonEnabled()) {
-diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/views/toolbar/toolbar_view.h
-index 5501cc2..a058046 100644
---- a/chrome/browser/ui/views/toolbar/toolbar_view.h
-+++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
-@@ -409,6 +409,10 @@ class ToolbarView : public views::AccessiblePaneView,
-   raw_ptr<BoringProtectionButton> boring_protection_ = nullptr;
-   // boring: shows itself only on pages with an article in them.
-   raw_ptr<BoringReaderButton> boring_reader_ = nullptr;
-+  // boring: where the Accounts button will sit; empty and hidden for now.
-+  raw_ptr<views::View> boring_accounts_slot_ = nullptr;
-+  // boring: the hairline ahead of the menu button.
-+  raw_ptr<ToolbarDivider> boring_menu_divider_ = nullptr;
-   raw_ptr<PerformanceInterventionButton> performance_intervention_button_ =
-       nullptr;
-   raw_ptr<PinnedToolbarActionsContainer> pinned_toolbar_actions_container_ =
 diff --git a/chrome/browser/ui/views/translate/BUILD.gn b/chrome/browser/ui/views/translate/BUILD.gn
-index 9e1f606..28ddbbc 100644
 --- a/chrome/browser/ui/views/translate/BUILD.gn
 +++ b/chrome/browser/ui/views/translate/BUILD.gn
 @@ -12,10 +12,13 @@ source_set("translate") {
@@ -507,7 +894,6 @@ index 9e1f606..28ddbbc 100644
      "//chrome/app/theme:theme_resources",
      "//chrome/app/vector_icons",
 diff --git a/chrome/browser/ui/views/translate/translate_page_action_controller.cc b/chrome/browser/ui/views/translate/translate_page_action_controller.cc
-index 41fe103..b02b366 100644
 --- a/chrome/browser/ui/views/translate/translate_page_action_controller.cc
 +++ b/chrome/browser/ui/views/translate/translate_page_action_controller.cc
 @@ -20,6 +20,12 @@
@@ -639,7 +1025,6 @@ index 41fe103..b02b366 100644
              tab_interface_->GetBrowserWindowInterface())) {
        bubble_controller->CloseBubble();
 diff --git a/chrome/browser/ui/views/translate/translate_page_action_controller.h b/chrome/browser/ui/views/translate/translate_page_action_controller.h
-index f65bf05..d9311ca 100644
 --- a/chrome/browser/ui/views/translate/translate_page_action_controller.h
 +++ b/chrome/browser/ui/views/translate/translate_page_action_controller.h
 @@ -11,11 +11,13 @@
@@ -674,54 +1059,7 @@ index f65bf05..d9311ca 100644
    void RecordIconChange(bool showing);
    void WillDiscardContents(tabs::TabInterface* tab_interface,
                             content::WebContents* old_contents,
-diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom
-index 8de5d06..0dc9325 100644
---- a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom
-+++ b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom
-@@ -39,6 +39,8 @@ enum ActionId {
-   // boring: Settings and Extensions can be pinned too.
-   kShowSettings,
-   kShowExtensions,
-+  // boring: and Forget this session, which starts pinned.
-+  kForgetSession,
- };
- 
- // Unique identifiers for categories the actions can belong to.
-diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar_handler.cc b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar_handler.cc
-index 4df9e96..03a7e27 100644
---- a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar_handler.cc
-+++ b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar_handler.cc
-@@ -145,6 +145,8 @@ MojoActionForChromeAction(actions::ActionId action_id) {
-       return side_panel::customize_chrome::mojom::ActionId::kShowSettings;
-     case kActionManageExtensions:
-       return side_panel::customize_chrome::mojom::ActionId::kShowExtensions;
-+    case kActionBoringForgetSession:
-+      return side_panel::customize_chrome::mojom::ActionId::kForgetSession;
-     default:
-       return std::nullopt;
-   }
-@@ -214,6 +216,8 @@ std::optional<actions::ActionId> ChromeActionForMojoAction(
-       return kActionOptions;
-     case side_panel::customize_chrome::mojom::ActionId::kShowExtensions:
-       return kActionManageExtensions;
-+    case side_panel::customize_chrome::mojom::ActionId::kForgetSession:
-+      return kActionBoringForgetSession;
-     default:
-       return std::nullopt;
-   }
-@@ -387,6 +391,10 @@ void CustomizeToolbarHandler::ListActions(ListActionsCallback callback) {
-   add_action(kActionManageExtensions,
-              side_panel::customize_chrome::mojom::CategoryId::kYourChrome,
-              l10n_util::GetStringUTF16(IDS_EXTENSIONS_MENU_TITLE));
-+  // boring: Forget, by the name its menu row has.
-+  add_action(kActionBoringForgetSession,
-+             side_panel::customize_chrome::mojom::CategoryId::kYourChrome,
-+             u"Forget this session");
-   add_action(kActionShowPasswordsBubbleOrPage,
-              side_panel::customize_chrome::mojom::CategoryId::kYourChrome);
-   add_action(kActionShowPaymentsBubbleOrPage,
 diff --git a/components/bookmarks/browser/bookmark_utils.cc b/components/bookmarks/browser/bookmark_utils.cc
-index 95b1a29..2274ff7 100644
 --- a/components/bookmarks/browser/bookmark_utils.cc
 +++ b/components/bookmarks/browser/bookmark_utils.cc
 @@ -467,8 +467,10 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
@@ -736,3 +1074,69 @@ index 95b1a29..2274ff7 100644
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
    registry->RegisterBooleanPref(
        prefs::kShowManagedBookmarksInBookmarkBar, true,
+diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -791,6 +791,12 @@ gfx::Size LocationBarView::GetMinimumSize() const {
+   // of location bar child views changes (i.e. when there are multiple status
+   // indicators and a large security chip vs. just the location text).
+   int alt_width = leading_width + padding + trailing_width;
++  // boring: and the paddings Layout() puts round them and a short address, so
++  // the last icon is never drawn over the field's end. Not in a pop-up
++  // window, where the field is the whole row.
++  if (!is_popup_mode_) {
++    alt_width = PassportChip::FieldWidth(this, /*least=*/true);
++  }
+   int width = inset_width + std::max(omnibox_width, alt_width);
+ 
+   return gfx::Size(width, height);
+@@ -823,6 +829,10 @@ gfx::Size LocationBarView::CalculatePreferredSize(
+   if (base::FeatureList::IsEnabled(features::kOmniboxResizingPrioritization)) {
+     preferred_width = std::max(preferred_width, min_width + omnibox_min_width);
+   }
++  // boring: what the field asks for before the row's other buttons get room.
++  preferred_width = std::max(
++      preferred_width,
++      inset_width + PassportChip::FieldWidth(this, /*least=*/false));
+ 
+   return gfx::Size(preferred_width, height);
+ }
+@@ -861,8 +871,8 @@ void LocationBarView::Layout(PassKey) {
+   } else if (ShouldShowKeywordBubble()) {
+     // Otherwise, if in keyword mode, adjust indentation to align the icon and
+     // the text with the suggestion icons & texts.
+-    icon_left +=
+-        GetLayoutConstant(LayoutConstant::kLocationBarKeywordInputIconIndent);
++    // boring: 5 + 3 + 2 in the chip, over the rows' icons at 10.
++    icon_left += 3; /*icon_indent_keyword_mode*/
+     text_left +=
+         GetLayoutConstant(LayoutConstant::kLocationBarKeywordInputTextIndent);
+   }
+diff --git a/chrome/browser/ui/views/location_bar/selected_keyword_view.cc b/chrome/browser/ui/views/location_bar/selected_keyword_view.cc
+--- a/chrome/browser/ui/views/location_bar/selected_keyword_view.cc
++++ b/chrome/browser/ui/views/location_bar/selected_keyword_view.cc
+@@ -200,7 +200,8 @@ const std::u16string& SelectedKeywordView::GetKeyword() const {
+ 
+ int SelectedKeywordView::GetExtraInternalSpacing() const {
+   // Align the label text with the suggestion text.
+-  return 14;
++  // boring: at 38, so 12 after the icon (10 + 16): 4 of its own and these 8.
++  return 8;
+ }
+ 
+ void SelectedKeywordView::SetLabelForCurrentWidth() {
+diff --git a/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc b/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
+--- a/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
++++ b/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
+@@ -94,6 +94,11 @@ AvatarToolbarButton::AvatarToolbarButton(BrowserWindowInterface* browser)
+     label()->layer()->SetFillsBoundsOpaquely(false);
+   }
+   label()->SetSubpixelRenderingEnabled(false);
++  // boring: Incognito in the type of Forget and Protected beside it, so the
++  // three words stand on one line at every scale.
++  const gfx::FontList& font = label()->font_list();
++  label()->SetFontList(font.DeriveWithSizeDelta(13 - font.GetFontSize())
++                           .DeriveWithWeight(gfx::Font::Weight::MEDIUM));
+ 
+   // With default (EASE_OUT) tween type.
+   slide_animation_.SetSlideDuration(base::Milliseconds(200));

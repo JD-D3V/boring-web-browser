@@ -19,103 +19,6 @@ diff --git a/chrome/browser/resources/settings/settings_columned_section_lit.css
    }
  }
  
-diff --git a/chrome/browser/resources/settings/settings_page/settings_section.css b/chrome/browser/resources/settings/settings_page/settings_section.css
---- a/chrome/browser/resources/settings/settings_page/settings_section.css
-+++ b/chrome/browser/resources/settings/settings_page/settings_section.css
-@@ -6,11 +6,30 @@
-  * #type=style-lit
-  * #css_wrapper_metadata_end */
- 
-+/* .cr-row/.settings-box/.hr (slotted into #card below - directly, or
-+ * on settings-toggle-button/cr-link-row/etc. hosts used as row
-+ * wrappers) normally draw their divider as a border-top flush with
-+ * their own edge, 20px left of the text. These two vars
-+ * (cr_shared_style_lit.css / settings_shared_lit.css) swap that off
-+ * and turn on an inset, content-box-painted background line instead,
-+ * which lands at the row's own padding edge - i.e. the text -
-+ * whatever that padding happens to be. Turned on here, on
-+ * settings-section's own :host, rather than globally on settings-ui,
-+ * because those same classes are also used inside cr-dialogs - which
-+ * never go through a <settings-section> - and those need to keep
-+ * their original flush divider unchanged. Custom properties set here
-+ * still reach the slotted rows: shadow DOM inheritance follows the
-+ * flat (post-slotting) tree, not the light DOM, so a :host
-+ * declaration cascades through #card's <slot> into whatever's
-+ * actually assigned there. */
- :host {
-   display: flex;
-   flex-direction: column;
-   outline: none;
-   position: relative;
-+  --cr-row-divider-border: none;
-+  --cr-row-divider-background: linear-gradient(
-+      var(--cr-separator-color), var(--cr-separator-color));
- }
- 
- :host-context([settings-refresh-2026]) {
-@@ -31,26 +50,54 @@
-   }
- }
- 
-+/* .cr-row/.settings-box rows carry their own --cr-section-padding
-+ * inline inset; #header has none of its own by default, so it needs
-+ * a matching inset to keep the heading flush with the row text below
-+ * it. The shared inset that puts both at 48px from the sidebar
-+ * border comes from #main's own padding, see settings_ui.css. */
- #header {
-+  align-items: center;
-   display: flex;
-   justify-content: space-between;
--  padding-inline-end: var(--cr-section-padding);
-+  padding-inline: var(--cr-section-padding);
- }
- 
-+/* The first settings-section on a page is the boring browser page
-+ * heading; any section after it is a secondary grouping heading. See
-+ * UI_V1_DEMO_CONTRACT.md. */
- #header .title {
-   color: var(--cr-primary-text-color);
--  font-size: 108%;
--  font-weight: 400;
--  letter-spacing: .25px;
-+  font-size: 32px;
-+  font-weight: 550;
-+  letter-spacing: -0.045em;
-+  line-height: 1.1;
-   margin-bottom: 12px;
--  margin-top: var(--cr-section-vertical-margin);
-+  margin-top: 0;
-   outline: none;
--  padding-bottom: 4px;
--  padding-top: 8px;
-+  padding-bottom: 0;
-+  padding-top: 0;
-+}
-+
-+/* A section after the first one in its page. A page that puts each part in
-+ * an element of its own (Performance, Languages) sets the same flag on its
-+ * later parts, since every section there is the first in its own root. */
-+:host(:not(:first-of-type)) {
-+  --boring-later-part: 1;
-+}
-+
-+@container style(--boring-later-part: 1) {
-+  #header .title {
-+    font-size: 1.2rem;
-+    font-weight: 600;
-+    letter-spacing: -0.02em;
-+    line-height: 1.3;
-+    margin-bottom: 12px;
-+    margin-top: 28px;
-+  }
- }
- 
- #feedback {
--  margin-top: var(--cr-section-vertical-margin);
-+  margin-top: 0;
- }
- 
- #card {
 diff --git a/chrome/browser/resources/settings/settings_page/settings_subpage.css b/chrome/browser/resources/settings/settings_page/settings_subpage.css
 --- a/chrome/browser/resources/settings/settings_page/settings_subpage.css
 +++ b/chrome/browser/resources/settings/settings_page/settings_subpage.css
@@ -168,7 +71,7 @@ diff --git a/chrome/browser/resources/settings/settings_page/settings_subpage.cs
 diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/browser/resources/settings/settings_shared_lit.css
 --- a/chrome/browser/resources/settings/settings_shared_lit.css
 +++ b/chrome/browser/resources/settings/settings_shared_lit.css
-@@ -50,15 +50,32 @@ a[is=action-link] {
+@@ -75,15 +75,32 @@ a[is=action-link] {
  /* Use <h2> as the "sub-header" mentioned in the UX design docs. */
  h2 {
    align-items: center;
@@ -204,7 +107,7 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
  cr-icon,
  iron-icon {
    flex-shrink: 0;  /* Prevent distortion of icons in cramped UI. */
-@@ -103,6 +120,7 @@ iron-list[risk-selection] {
+@@ -128,6 +145,7 @@ iron-list[risk-selection] {
  
  a[href] {
    color: var(--cr-link-color);
@@ -212,7 +115,7 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
  }
  
  /* For elements that are simple out-links but don't look like anchors. */
-@@ -140,6 +158,11 @@ cr-radio-group {
+@@ -165,6 +183,11 @@ cr-radio-group {
    margin-top: 12px;  /* Align cr-button with <h2>. */
  }
  
@@ -224,7 +127,7 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
  .link-wrapper {
    align-items: center;
    display: flex;
-@@ -157,6 +180,20 @@ cr-radio-group {
+@@ -182,6 +205,20 @@ cr-radio-group {
    padding-inline-start: var(--cr-section-indent-padding);
  }
  
@@ -245,7 +148,7 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
  /* A list-item is intended to be contained within a list-frame. The list
   * frame will set up the initial start margin. */
  .list-item {
-@@ -209,10 +246,20 @@ cr-radio-group {
+@@ -234,10 +271,20 @@ cr-radio-group {
  }
  
  /* A settings-box is a horizontal row of text or controls within a
@@ -268,7 +171,7 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
    display: flex;
    min-height: var(--cr-section-min-height);
    padding: 0 var(--cr-section-padding);
-@@ -245,6 +292,7 @@ cr-radio-group {
+@@ -270,6 +317,7 @@ cr-radio-group {
   * with dbeam@ or dschuyler@ prior to changing it. */
  .settings-box.first,
  .settings-box.continuation {
@@ -276,7 +179,7 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
    border-top: none;
  }
  
-@@ -279,6 +327,29 @@ h2.first {
+@@ -304,6 +352,29 @@ h2.first {
  .secondary {
    color: var(--cr-secondary-text-color);
    font-weight: 400;
@@ -306,7 +209,7 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
  }
  
  /* The |:empty| CSS selector only works when there is no whitespace.
-@@ -290,11 +361,45 @@ h2.first {
+@@ -315,11 +386,45 @@ h2.first {
    margin: 0;
  }
  
@@ -353,7 +256,7 @@ diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/
  }
  
  .settings-box .middle.two-line,
-@@ -350,6 +455,18 @@ iron-list,
+@@ -375,6 +480,18 @@ iron-list,
    margin: 0;
  }
  
@@ -560,9 +463,7 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
  }
  
  :host-context([settings-refresh-2026]) {
-@@ -59,15 +223,13 @@ cr-toolbar {
-   anchor-name: --search-field;
- }
+@@ -61,12 +225,10 @@ cr-toolbar::part(search-field) {
  
  cr-toolbar:not([narrow]) {
    --cr-toolbar-left-spacer-width: var(--settings-menu-width);
@@ -579,9 +480,7 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
  }
  
  settings-search-dropdown {
-   inset-inline-start: anchor(start);
-@@ -86,42 +248,135 @@ settings-search-dropdown {
-   position: relative;
+@@ -87,41 +249,142 @@ settings-search-dropdown {
    scrollbar-gutter: stable;
  }
  
@@ -616,8 +515,8 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
    position: sticky;
    top: 0;
 +  width: var(--settings-menu-width);
-+}
-+
+ }
+ 
 +/* Visual page name, matching the demo's sidebar heading (.settings-nav
 + * strong: margin 0 12px 24px, inside the nav's own 36px/20px padding).
 + * The accessible page name still comes from the cr-toolbar banner's
@@ -628,8 +527,8 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +  font-size: 16px;
 +  font-weight: 700;
 +  margin: 0 12px 24px;
- }
- 
++}
++
 +/* The entries always have the sidebar's full inside width, 20px from both
 + * of its edges. Beside them, in those 20px, are 4px on each side that the
 + * focus ring needs (2px wide, 2px away) and the 10px of the thin scroll
@@ -672,16 +571,16 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +  max-width: var(--settings-column-width);
 +  min-width: 0;
 +  padding: 40px 28px;
-+}
-+
-+#right {
-+  display: none;
  }
  
 -/* The breakpoint of 980px was decided on by the rounded sum of
 - * var(--settings-main-basis), var(--settings-menu-width), and
 - * var(--cr-section-padding). */
 -@media (max-width: 980px) {
++#right {
++  display: none;
++}
++
 +/* The demo's narrow settings breakpoint (UI_V1_DEMO_CONTRACT.md), not
 + * upstream's 980px (which was sized for the centered-card layout this
 + * patch replaces). Padding matches the demo's narrow content padding
@@ -726,12 +625,20 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.css b/chr
 +    margin-inline: 0;
 +    overflow: visible;
 +    padding: 0;
-+  }
+   }
 +
 +  #sidebarHeading {
 +    display: none;
-   }
++  }
++}
++
++/* boring: cui-settings. The page under Settings is the design's page token
++ * for the Look (boring_color_mixer.cc, cui-pages), not the field colour. */
++/* stylelint-disable no-duplicate-selectors */
++:host {
++  background: var(--color-new-tab-page-background, var(--boring-surface));
  }
++/* stylelint-enable no-duplicate-selectors */
 diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.html.ts b/chrome/browser/resources/settings/settings_ui/settings_ui.html.ts
 --- a/chrome/browser/resources/settings/settings_ui/settings_ui.html.ts
 +++ b/chrome/browser/resources/settings/settings_ui/settings_ui.html.ts
@@ -746,7 +653,8 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.html.ts b
  </cr-toolbar>
  ${this.isSettingsSearch2026Enabled_ ? html`
    <settings-search-dropdown .query="${this.lastSearchQuery_}">
-@@ -36,7 +36,8 @@ export function getHtml(this: SettingsUiElement) {
+@@ -35,8 +36,9 @@ ${this.isSettingsSearch2026Enabled_ ? html`
+ </cr-drawer>
  <div id="container" class="no-outline cr-scrollable">
    <div id="scrollableShadow" class="cr-scrollable-top-shadow"></div>
 -  <div id="left" ?hidden="${this.getLeftMenuHidden_()}"
@@ -759,7 +667,7 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.html.ts b
 diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.ts b/chrome/browser/resources/settings/settings_ui/settings_ui.ts
 --- a/chrome/browser/resources/settings/settings_ui/settings_ui.ts
 +++ b/chrome/browser/resources/settings/settings_ui/settings_ui.ts
-@@ -102,13 +102,10 @@ export class SettingsUiElement extends SettingsUiElementBase {
+@@ -106,13 +106,10 @@ export class SettingsUiElement extends SettingsUiElementBase {
    override connectedCallback() {
      super.connectedCallback();
  
@@ -777,7 +685,7 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.ts b/chro
      document.documentElement.classList.remove('loading');
  
      // Preload bold Roboto so it doesn't load and flicker the first time used.
-@@ -319,12 +316,19 @@ export class SettingsUiElement extends SettingsUiElementBase {
+@@ -336,12 +333,19 @@ export class SettingsUiElement extends SettingsUiElementBase {
        this.$.drawer.close();
      }
  
@@ -802,64 +710,6 @@ diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.ts b/chro
        // If changed from narrow to non-narrow and the focus was on the button
        // that opens the drawer menu, move focus to the left menu.
        this.$.leftMenu.focusFirstItem();
-diff --git a/chrome/browser/resources/settings/settings_vars.css b/chrome/browser/resources/settings/settings_vars.css
---- a/chrome/browser/resources/settings/settings_vars.css
-+++ b/chrome/browser/resources/settings/settings_vars.css
-@@ -12,10 +12,28 @@
-  * and --iron-* vars.
-  */
- html {
-+  /* boring browser design tokens (light). Kept in sync with
-+   * design/styles.css / UI_V1_DEMO_CONTRACT.md. These are the raw palette;
-+   * the actual --cr-* and --color-* remapping lives on settings-ui's :host in
-+   * settings_ui.html so the tokens never leak outside chrome://settings. */
-+  --boring-chrome: #eeede8;
-+  --boring-surface: var(--color-location-bar-background, #faf9f6);
-+  --boring-paper: var(--color-dialog-background, #fff);
-+  --boring-ink: var(--color-dialog-foreground, #242e2d);
-+  --boring-muted: var(--color-label-foreground-secondary, #5d6966);
-+  --boring-line: var(--color-bubble-border, #d8ddd7);
-+  /* Field and control edges: 3.45:1 on surface, 3.63:1 on paper. */
-+  --boring-field: color-mix(in srgb, var(--boring-ink) 52%, var(--boring-surface, #7d8985));
-+  --boring-accent: var(--color-sys-primary, #176b5b);
-+  --boring-accent-on: var(--color-sys-on-primary, #faf9f6);
-+  --boring-soft: var(--color-sys-primary-container, #e5f1eb);
-+  --boring-warning: #9e3e24;
-+  --boring-warning-soft: #fbebe4;
-+
-   /* Some colors use non-MD colors.  These custom colors are specified by
-    * UX design (bettes@). */
- 
--  --settings-error-color: var(--google-red-700);
-+  --settings-error-color: var(--boring-warning);
- 
-   --iron-icon-fill-color: var(--google-grey-700);
-   --iron-icon-height: var(--cr-icon-size);
-@@ -26,8 +44,23 @@ html {
- 
- @media (prefers-color-scheme: dark) {
-   html {
-+    /* boring browser design tokens (dark). */
-+    --boring-chrome: #171f1d;
-+    --boring-surface: var(--color-location-bar-background, #1c2422);
-+    --boring-paper: var(--color-dialog-background, #252e2b);
-+    --boring-ink: var(--color-dialog-foreground, #e8ede7);
-+    --boring-muted: var(--color-label-foreground-secondary, #adb9b2);
-+    --boring-line: var(--color-bubble-border, #414e47);
-+    /* 5.28:1 on surface, 4.65:1 on paper. */
-+    --boring-field: color-mix(in srgb, var(--boring-ink) 52%, var(--boring-surface, #8b9891));
-+    --boring-accent: var(--color-sys-primary, #92d4bb);
-+    --boring-accent-on: var(--color-sys-on-primary, #092b25);
-+    --boring-soft: var(--color-sys-primary-container, #273f35);
-+    --boring-warning: #ffb69c;
-+    --boring-warning-soft: #412f28;
-+
-     --iron-icon-fill-color: var(--google-grey-500);
--    --settings-error-color: var(--google-red-300);
-+    --settings-error-color: var(--boring-warning);
-   }
- }
- 
 diff --git a/ui/webui/resources/cr_elements/cr_button/cr_button.css b/ui/webui/resources/cr_elements/cr_button/cr_button.css
 --- a/ui/webui/resources/cr_elements/cr_button/cr_button.css
 +++ b/ui/webui/resources/cr_elements/cr_button/cr_button.css
@@ -1115,7 +965,7 @@ diff --git a/ui/webui/resources/cr_elements/cr_toolbar/cr_toolbar_search_field.c
    font-weight: 500;
    line-height: 185%;
    margin: var(--cr-toolbar-search-field-term-margin, 0);
-@@ -135,7 +135,7 @@ input {
+@@ -137,7 +137,7 @@ input {
        var(--color-toolbar-search-field-foreground,
        var(--cr-fallback-color-on-surface)));
    font: inherit;
@@ -1124,7 +974,7 @@ diff --git a/ui/webui/resources/cr_elements/cr_toolbar/cr_toolbar_search_field.c
    font-weight: 500;
    outline: none;
    padding: 0;
-@@ -161,16 +161,19 @@ input[type='search']::-webkit-search-cancel-button {
+@@ -163,16 +163,19 @@ input[type='search']::-webkit-search-cancel-button {
  /** Wide layout. */
  :host(:not([narrow])) {
    background: none;
@@ -1146,43 +996,1374 @@ diff --git a/ui/webui/resources/cr_elements/cr_toolbar/cr_toolbar_search_field.c
  }
  
  @media (prefers-color-scheme: dark) {
-diff --git a/ui/webui/resources/cr_elements/md_select_lit.css b/ui/webui/resources/cr_elements/md_select_lit.css
---- a/ui/webui/resources/cr_elements/md_select_lit.css
-+++ b/ui/webui/resources/cr_elements/md_select_lit.css
-@@ -10,7 +10,7 @@
- 
- .md-select {
-   --md-arrow-width: 7px;
--  --md-select-bg-color: transparent;
-+  --md-select-bg-color: var(--cr-md-select-background-color, transparent);
-   --md-select-option-bg-color: white;
-   --md-select-side-padding: 10px;
-   --md-select-text-color: inherit;
-@@ -23,20 +23,21 @@
-   background-size: var(--md-arrow-width);
-   border: solid 1px var(--color-combobox-container-outline,
-       var(--cr-fallback-color-neutral-outline));
--  border-radius: 8px;
-+  border-radius: var(--cr-md-select-border-radius, 8px);
-   box-sizing: border-box;
-   color: var(--md-select-text-color);
-   cursor: pointer;
-   font-family: inherit;
--  font-size: 12px;
--  height: 36px;
--  max-width: 100%;
-+  font-size: var(--cr-md-select-font-size, 12px);
-+  font-weight: var(--cr-md-select-font-weight, 400);
-+  height: var(--cr-md-select-height, 36px);
-+  max-width: var(--cr-md-select-max-width, 100%);
-   outline: none;
-   padding-block-end: 0;
-   padding-block-start: 0;
--  /* Ensures 3px space between text and arrow */
-+  /* boring: 8px between text and arrow, not 3, for the 10px outside them. */
-   padding-inline-end: calc(var(--md-select-side-padding) +
--      var(--md-arrow-width) + 3px);
-+      var(--md-arrow-width) + 8px);
-   padding-inline-start: var(--md-select-side-padding);
-   width: var(--md-select-width, 200px);
+diff --git a/chrome/browser/resources/settings/ai_page/offer_writing_help_page.css b/chrome/browser/resources/settings/ai_page/offer_writing_help_page.css
+--- a/chrome/browser/resources/settings/ai_page/offer_writing_help_page.css
++++ b/chrome/browser/resources/settings/ai_page/offer_writing_help_page.css
+@@ -23,8 +23,20 @@
+   flex-direction: column;
  }
+ 
++/* Same content-box divider hooks as settings-restyle.patch's .hr/.cr-row
++ * (cr_shared_style_lit.css): border-top is the byte-for-byte original
++ * fallback everywhere the two vars aren't set; chrome://settings turns
++ * the border off and an inset, content-box-painted background line on
++ * instead (settings_restyle's settings_section/settings_subpage css
++ * set the vars), so the divider starts at this row's own padding edge -
++ * where its text is - instead of its outer edge. */
+ #disabledSitesList > div:not(:first-child) {
+-  border-top: var(--cr-separator-line);
++  background-image: var(--cr-row-divider-background, none);
++  background-origin: content-box;
++  background-position: top;
++  background-repeat: no-repeat;
++  background-size: 100% var(--cr-separator-height);
++  border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+ }
+ 
+ cr-icon {
+diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.css b/chrome/browser/resources/settings/appearance_page/appearance_page.css
+--- a/chrome/browser/resources/settings/appearance_page/appearance_page.css
++++ b/chrome/browser/resources/settings/appearance_page/appearance_page.css
+@@ -23,20 +23,14 @@
+ /* The theme mixes a link and a cr-button divided by a separator with
+  * grit expressions and dom-if templates. That leads to a tricky thing
+  * to style correctly, these are a workaround. */
+-#themeRow cr-button,
+-#toolbarRow cr-button {
++#themeRow cr-button {
+   margin-inline-end: 20px;
+ }
+ 
+-#themeRow .separator,
+-#toolbarRow .separator  {
++#themeRow .separator {
+   margin-inline-start: 0;
+ }
+ 
+-#toolbarRow {
+-  border-top: var(--cr-separator-line);
+-}
+-
+ .indented-toggles,
+ .indented-rows {
+   padding-inline-end: 0;
+@@ -46,3 +40,292 @@
+ .indented-rows .cr-row {
+   padding-inline-start: 0;
+ }
++
++/* boring: cui-settings. Settings, Appearance as drawn (design v12-compiled
++ * PageSettings). Colours follow the Look and the accent: they come from the
++ * window's colour provider (boring_color_mixer.cc), with the master window's
++ * TOKENS rows (light, then dark) as fallbacks; outlines of fields and
++ * outline buttons use the edge token. line2 is the line a fifth of the way
++ * to the edge, which is the drawn line2 in both rows. */
++:host {
++  /* The section is a card on the page, as drawn. */
++  background: var(--cui-surface);
++  border-radius: 10px;
++  box-shadow: 0 0 0 1px var(--cui-line);
++  display: block;
++  --cui-surface: var(--color-toolbar, #fff);
++  --cui-field: var(--color-location-bar-background, #f4f3ef);
++  --cui-line: var(--color-toolbar-separator, #e2dfd9);
++  --cui-line2: color-mix(in srgb, var(--cui-edge) 20%, var(--cui-line));
++  --cui-edge: var(--color-boring-edge, #8a867d);
++  --cui-ink2: var(--color-label-foreground-secondary, #5d5a54);
++}
++
++@media (prefers-color-scheme: dark) {
++  :host {
++    --cui-surface: var(--color-toolbar, #1c1c1a);
++    --cui-field: var(--color-location-bar-background, #121211);
++    --cui-line: var(--color-toolbar-separator, #2d2d2a);
++    --cui-edge: var(--color-boring-edge, #77756d);
++    --cui-ink2: var(--color-label-foreground-secondary, #a9a79f);
++  }
++}
++
++.boring-subline {
++  color: var(--cui-ink2);
++  font-size: 13px;
++  margin: 0 0 4px;
++  padding-block-start: 4px;
++  padding-inline: var(--cr-section-padding);
++}
++
++.cui-title {
++  font-weight: 500;
++}
++
++.cui-segmented {
++  background: var(--cui-field);
++  border-radius: 8px;
++  box-shadow: inset 0 0 0 1px var(--cui-line);
++  display: flex;
++  padding: 3px;
++}
++
++.cui-mode {
++  background: none;
++  border: 0;
++  border-radius: 6px;
++  color: var(--cui-ink2);
++  cursor: pointer;
++  font: inherit;
++  font-size: 13px;
++  height: 30px;
++  padding: 0 14px;
++  white-space: nowrap;
++}
++
++.cui-mode[aria-pressed='true'] {
++  background: var(--cui-surface);
++  box-shadow: 0 0 0 1px var(--cui-line2);
++  color: inherit;
++  font-weight: 500;
++}
++
++/* Under Dusk, which is always dark, Light or dark does not apply. */
++.cui-mode:disabled {
++  cursor: default;
++  opacity: 0.5;
++}
++
++/* The 14px above Look belong to the word, not to the row: .hr paints its
++ * line where the row's padding ends. */
++.cui-look-row {
++  display: flex;
++  flex-direction: column;
++  gap: 12px;
++  padding: 0 var(--cr-section-padding) 14px;
++}
++
++#boringLookLabel {
++  padding-top: 14px;
++}
++
++.cui-looks {
++  display: grid;
++  gap: 12px;
++  grid-template-columns: repeat(3, minmax(0, 1fr));
++}
++
++.cui-look {
++  background: none;
++  border: 0;
++  border-radius: 9px;
++  box-shadow: inset 0 0 0 1px var(--cui-line);
++  color: inherit;
++  cursor: pointer;
++  display: flex;
++  flex-direction: column;
++  font: inherit;
++  gap: 8px;
++  padding: 8px 8px 9px;
++  text-align: start;
++}
++
++.cui-look[aria-pressed='true'] {
++  box-shadow: inset 0 0 0 2px var(--boring-accent);
++}
++
++/* Each preview is a small picture of that Look's window, in its colours. */
++.cui-preview {
++  background: var(--p-frame);
++  border-radius: 6px;
++  box-shadow: inset 0 0 0 1px var(--p-edge);
++  display: flex;
++  flex-direction: column;
++  height: 72px;
++  overflow: hidden;
++}
++
++.cui-preview.soft_white {
++  --p-frame: #eceae6;
++  --p-bar: #fff;
++  --p-page: #f8f7f4;
++  --p-field: #f4f3ef;
++  --p-edge: #d0ccc4;
++}
++
++.cui-preview.slate {
++  --p-frame: #e6e8ee;
++  --p-bar: #fff;
++  --p-page: #f5f6f8;
++  --p-field: #eceef2;
++  --p-edge: #cfd2da;
++}
++
++.cui-preview.dusk {
++  --p-frame: #0f1017;
++  --p-bar: #1b1d2b;
++  --p-page: #141520;
++  --p-field: #262838;
++  --p-edge: #34364a;
++}
++
++.cui-tabs {
++  align-items: flex-end;
++  display: flex;
++  gap: 3px;
++  height: 13px;
++  padding-inline-start: 6px;
++}
++
++.cui-tabs span {
++  background: var(--p-bar);
++  border-radius: 3px 3px 0 0;
++  height: 8px;
++  width: 34px;
++}
++
++.cui-tabs span + span {
++  background: var(--p-edge);
++}
++
++.cui-bar {
++  align-items: center;
++  background: var(--p-bar);
++  display: flex;
++  height: 15px;
++  padding: 0 6px;
++}
++
++.cui-bar span {
++  background: var(--p-field);
++  border-radius: 3px;
++  flex: 1;
++  height: 7px;
++}
++
++.cui-page {
++  background: var(--p-page);
++  flex: 1;
++}
++
++.cui-label {
++  align-items: baseline;
++  display: flex;
++  flex-wrap: wrap;
++  gap: 0 8px;
++  padding: 0 2px;
++}
++
++.cui-label .secondary {
++  font-size: 12.5px;
++}
++
++.cui-accents {
++  align-items: center;
++  display: flex;
++  /* A second row of dots in a very narrow window, not dots out of sight. */
++  flex-wrap: wrap;
++  gap: 10px;
++  justify-content: flex-end;
++  padding-block: 12px;
++}
++
++.cui-dot {
++  background: var(--cui-dot);
++  border: 0;
++  border-radius: 12px;
++  cursor: pointer;
++  height: 24px;
++  padding: 0;
++  width: 24px;
++}
++
++/* Dots under 3 to 1 against the dark card get an edge ring there. */
++@media (prefers-color-scheme: dark) {
++  .cui-dot.low {
++    box-shadow: 0 0 0 1px var(--cui-edge);
++  }
++}
++
++.cui-dot[aria-pressed='true'] {
++  box-shadow: 0 0 0 2px var(--cui-surface), 0 0 0 4px var(--cui-dot);
++}
++
++.cui-outline {
++  align-items: center;
++  border-radius: 7px;
++  box-shadow: inset 0 0 0 1px var(--cui-edge);
++  box-sizing: border-box;
++  cursor: pointer;
++  display: inline-flex;
++  font-size: 13px;
++  font-weight: 500;
++  height: 32px;
++  padding: 0 12px;
++}
++
++.cui-custom {
++  height: 30px;
++  margin-inline-start: 6px;
++  position: relative;
++}
++
++.cui-custom.on {
++  box-shadow: inset 0 0 0 2px var(--cui-dot);
++}
++
++.cui-custom:focus-within {
++  outline: 2px solid var(--cr-focus-outline-color);
++  outline-offset: 2px;
++}
++
++/* The colour field covers the button, so a click opens its picker. */
++.cui-custom input {
++  border: 0;
++  cursor: pointer;
++  height: 100%;
++  inset: 0;
++  opacity: 0;
++  padding: 0;
++  position: absolute;
++  width: 100%;
++}
++
++#customizeToolbar {
++  --cr-button-border: 1px solid var(--cui-edge);
++  --cr-button-border-radius: 7px;
++  --cr-button-height: 32px;
++  box-shadow: none;
++  font-size: 13px;
++  font-weight: 500;
++}
++
++#resetPinnedToolbarActions {
++  margin-inline-end: 8px;
++}
++
++#tabsRow settings-dropdown-menu::part(select),
++#bookmarksRow settings-dropdown-menu::part(select) {
++  border-color: var(--cui-edge);
++}
+diff --git a/chrome/browser/resources/settings/autofill_page/account_card.css b/chrome/browser/resources/settings/autofill_page/account_card.css
+--- a/chrome/browser/resources/settings/autofill_page/account_card.css
++++ b/chrome/browser/resources/settings/autofill_page/account_card.css
+@@ -18,9 +18,19 @@
+   width: 40px;
+ }
+ 
++/* Content-box divider hooks, see settings-restyle.patch's .hr/.cr-row
++ * (cr_shared_style_lit.css) for the full explanation: byte-for-byte
++ * the old flush border-top by default, inset to this row's own text
++ * when settings-restyle's settings-section/settings-subpage scope
++ * turns the two vars on. */
+ cr-link-row {
+   --cr-link-row-icon-width: 40px;
+-  border-top: var(--cr-separator-line);
++  background-image: var(--cr-row-divider-background, none);
++  background-origin: content-box;
++  background-position: top;
++  background-repeat: no-repeat;
++  background-size: 100% var(--cr-separator-height);
++  border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+ }
+ 
+ settings-sync-account-control[showing-promo]::part(banner) {
+diff --git a/chrome/browser/resources/settings/autofill_page/autofill_shared_lit.css b/chrome/browser/resources/settings/autofill_page/autofill_shared_lit.css
+--- a/chrome/browser/resources/settings/autofill_page/autofill_shared_lit.css
++++ b/chrome/browser/resources/settings/autofill_page/autofill_shared_lit.css
+@@ -18,8 +18,18 @@
+   margin-top: 0;
+ }
+ 
++/* Content-box divider hooks, see settings-restyle.patch's .hr/.cr-row
++ * (cr_shared_style_lit.css) for the full explanation: byte-for-byte the
++ * old flush border-top by default (anywhere that never sets the two
++ * vars), inset to this row's own text when settings-restyle's
++ * settings-section/settings-subpage scope turns them on. */
+ .list-with-header > div:first-of-type {
+-  border-top: var(--cr-separator-line);
++  background-image: var(--cr-row-divider-background, none);
++  background-origin: content-box;
++  background-position: top;
++  background-repeat: no-repeat;
++  background-size: 100% var(--cr-separator-height);
++  border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+ }
+ 
+ .type-column {
+diff --git a/chrome/browser/resources/settings/autofill_page/collapsible_autofill_settings_card.css b/chrome/browser/resources/settings/autofill_page/collapsible_autofill_settings_card.css
+--- a/chrome/browser/resources/settings/autofill_page/collapsible_autofill_settings_card.css
++++ b/chrome/browser/resources/settings/autofill_page/collapsible_autofill_settings_card.css
+@@ -14,10 +14,37 @@
+   border-inline-end: var(--cr-separator-line);
+ }
+ 
++/* Content-box divider hooks, see settings-restyle.patch's .hr/.cr-row
++ * (cr_shared_style_lit.css) for the full explanation: byte-for-byte the
++ * old flush border-top by default, inset to this row's own text when
++ * settings-restyle's settings-section/settings-subpage scope turns the
++ * two vars on. (#header-text's border-inline-end above is a vertical
++ * rule, not a row divider, and is left as-is.)
++ *
++ * #expandedContent (a cr-collapse) is itself an unpadded wrapper -
++ * confirmed live on 154 (chrome://settings/autofill, card expanded):
++ * getComputedStyle(el).paddingInlineStart was 0px, while its first real
++ * content (a cr-link-row or settings-toggle-button, both with their
++ * own 20px padding) sits well inside that. Content-box on
++ * #expandedContent itself would compute against its own zero padding,
++ * i.e. flush, same bug as appearance_page's #toolbarRow. Same fix:
++ * an explicit calc-based inset instead. #optInAuthenticationToggle below
++ * is a settings-toggle-button directly - confirmed live, its own
++ * paddingInlineStart is 20px - so content-box already works there. */
+ #expandedContent {
+-  border-top: var(--cr-separator-line);
++  background-image: var(--cr-row-divider-background, none);
++  background-origin: content-box;
++  background-position: top center;
++  background-repeat: no-repeat;
++  background-size: calc(100% - 2 * var(--cr-section-padding)) var(--cr-separator-height);
++  border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+ }
+ 
+ #optInAuthenticationToggle {
+-  border-top: var(--cr-separator-line);
++  background-image: var(--cr-row-divider-background, none);
++  background-origin: content-box;
++  background-position: top;
++  background-repeat: no-repeat;
++  background-size: 100% var(--cr-separator-height);
++  border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+ }
+diff --git a/chrome/browser/resources/settings/autofill_page/payments/payments_list.css b/chrome/browser/resources/settings/autofill_page/payments/payments_list.css
+--- a/chrome/browser/resources/settings/autofill_page/payments/payments_list.css
++++ b/chrome/browser/resources/settings/autofill_page/payments/payments_list.css
+@@ -19,8 +19,18 @@
+ /**
+  * Add a separator line between consecutive non-empty payment method
+  * lists to display as a continuation of the previous list.
++ * Content-box divider hooks, see settings-restyle.patch's .hr/.cr-row
++ * (cr_shared_style_lit.css) for the full explanation: byte-for-byte
++ * the old flush border-top by default, inset to this row's own text
++ * when settings-restyle's settings-section/settings-subpage scope
++ * turns the two vars on.
+  */
+ .vertical-list:has(.payment-method) ~ .vertical-list:has(.payment-method) {
+-  border-top: var(--cr-separator-line);
++  background-image: var(--cr-row-divider-background, none);
++  background-origin: content-box;
++  background-position: top;
++  background-repeat: no-repeat;
++  background-size: 100% var(--cr-separator-height);
++  border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+   width: 100%;
+ }
+diff --git a/chrome/browser/resources/settings/autofill_page/payments/payments_page.css b/chrome/browser/resources/settings/autofill_page/payments/payments_page.css
+--- a/chrome/browser/resources/settings/autofill_page/payments/payments_page.css
++++ b/chrome/browser/resources/settings/autofill_page/payments/payments_page.css
+@@ -29,8 +29,19 @@
+   padding-inline-start: 20px;
+ }
+ 
++/* Content-box divider hooks, see settings-restyle.patch's .hr/.cr-row
++ * (cr_shared_style_lit.css) for the full explanation: byte-for-byte the
++ * old flush border-top by default (fallback resolves to the same
++ * "1px solid var(--cr-separator-color)" as before), inset to this row's
++ * own text when settings-restyle's settings-section/settings-subpage
++ * scope turns the two vars on. */
+ .settings-card > * + * {
+-  border-top: 1px solid var(--cr-separator-color);
++  background-image: var(--cr-row-divider-background, none);
++  background-origin: content-box;
++  background-position: top;
++  background-repeat: no-repeat;
++  background-size: 100% var(--cr-separator-height);
++  border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+ }
+ 
+ /* TODO(crbug.com/579395055): Move "overflow: hidden" into
+diff --git a/chrome/browser/resources/settings/on_startup_page/startup_urls_page.css b/chrome/browser/resources/settings/on_startup_page/startup_urls_page.css
+--- a/chrome/browser/resources/settings/on_startup_page/startup_urls_page.css
++++ b/chrome/browser/resources/settings/on_startup_page/startup_urls_page.css
+@@ -11,8 +11,18 @@
+  * #include=settings-shared-lit action-link-lit cr-scrollable-lit
+  * #css_wrapper_metadata_end */
+ 
++/* Content-box divider hooks, see settings-restyle.patch's .hr/.cr-row
++ * (cr_shared_style_lit.css) for the full explanation: byte-for-byte
++ * the old flush border-top by default, inset to this row's own text
++ * when settings-restyle's settings-section/settings-subpage scope
++ * turns the two vars on. */
+ #editOptions > div {
+-  border-top: var(--cr-separator-line);
++  background-image: var(--cr-row-divider-background, none);
++  background-origin: content-box;
++  background-position: top;
++  background-repeat: no-repeat;
++  background-size: 100% var(--cr-separator-height);
++  border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+ }
+ 
+ #outer {
+diff --git a/chrome/browser/resources/settings/people_page/sync_controls.css b/chrome/browser/resources/settings/people_page/sync_controls.css
+--- a/chrome/browser/resources/settings/people_page/sync_controls.css
++++ b/chrome/browser/resources/settings/people_page/sync_controls.css
+@@ -10,8 +10,21 @@
+  * #include=cr-shared-style-lit settings-shared-lit
+  * #css_wrapper_metadata_end */
+ 
++/* Content-box divider hooks, see settings-restyle.patch's .hr/.cr-row
++ * (cr_shared_style_lit.css) for the full explanation: byte-for-byte
++ * the old flush border-top by default, inset to this row's own text
++ * when settings-restyle's settings-section/settings-subpage scope
++ * turns the two vars on. #sync-data-types is class="list-frame", so
++ * these .list-item children are already uniformly shifted by its
++ * padding - the standard (non-calc) pattern applies here, not the
++ * #toolbarRow one. */
+ #sync-data-types .list-item:not([hidden]) ~ .list-item:not([hidden]) {
+-  border-top: var(--cr-separator-line);
++  background-image: var(--cr-row-divider-background, none);
++  background-origin: content-box;
++  background-position: top;
++  background-repeat: no-repeat;
++  background-size: 100% var(--cr-separator-height);
++  border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+ }
+ 
+ .list-item {
+diff --git a/chrome/browser/resources/settings/people_page/sync_page.css b/chrome/browser/resources/settings/people_page/sync_page.css
+--- a/chrome/browser/resources/settings/people_page/sync_page.css
++++ b/chrome/browser/resources/settings/people_page/sync_page.css
+@@ -29,9 +29,24 @@ cr-input {
+   --cr-input-width: var(--cr-default-input-max-width);
+ }
+ 
++/* Content-box divider hooks, see settings-restyle.patch's .hr/.cr-row
++ * (cr_shared_style_lit.css) for the full explanation: byte-for-byte
++ * the old flush borders by default, inset to this row's own text
++ * when settings-restyle's settings-section/settings-subpage scope
++ * turns the two vars on. #existingPassphrase carries its own
++ * padding (below), so the standard (non-calc) pattern applies here,
++ * not the #toolbarRow one; needs both edges since it has both a top
++ * and a bottom divider. */
+ #existingPassphrase {
+-  border-bottom: var(--cr-separator-line);
+-  border-top: var(--cr-separator-line);
++  background-image: var(--cr-row-divider-background, none),
++      var(--cr-row-divider-background, none);
++  background-origin: content-box, content-box;
++  background-position: top, bottom;
++  background-repeat: no-repeat, no-repeat;
++  background-size: 100% var(--cr-separator-height),
++      100% var(--cr-separator-height);
++  border-bottom: var(--cr-row-divider-border, var(--cr-separator-line));
++  border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+   /* This particular list frame is not indented. */
+   padding-inline-start: var(--cr-section-padding);
+ }
+diff --git a/chrome/browser/resources/settings/performance_page/tab_discard/exception_list.css b/chrome/browser/resources/settings/performance_page/tab_discard/exception_list.css
+--- a/chrome/browser/resources/settings/performance_page/tab_discard/exception_list.css
++++ b/chrome/browser/resources/settings/performance_page/tab_discard/exception_list.css
+@@ -26,13 +26,30 @@
+   padding-inline-start: var(--cr-section-indent-width);
+ }
+ 
++/* boring: the same indent as the other empty lists, whose note is put
++ * back under the heading in settings_shared_lit.css. */
++#noSitesAdded {
++  padding-inline-start: var(--cr-section-indent-padding);
++}
++
+ #outer {
+   display: flex;
+   flex-direction: column;
+ }
+ 
++/* Content-box divider hooks, see settings-restyle.patch's .hr/.cr-row
++ * (cr_shared_style_lit.css) for the full explanation: byte-for-byte the
++ * old flush border-top by default (this list is also used from a
++ * dialog, which never sets the two vars), inset to this row's own text
++ * when settings-restyle's settings-section/settings-subpage scope turns
++ * them on. */
+ #outer > tab-discard-exception-entry:not(:first-of-type) {
+-  border-top: var(--cr-separator-line);
++  background-image: var(--cr-row-divider-background, none);
++  background-origin: content-box;
++  background-position: top;
++  background-repeat: no-repeat;
++  background-size: 100% var(--cr-separator-height);
++  border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+ }
+ 
+ #expandButton {
+diff --git a/chrome/browser/resources/settings/search_page/search_engines_list.css b/chrome/browser/resources/settings/search_page/search_engines_list.css
+--- a/chrome/browser/resources/settings/search_page/search_engines_list.css
++++ b/chrome/browser/resources/settings/search_page/search_engines_list.css
+@@ -12,6 +12,9 @@
+ 
+ #headers {
+   display: flex;
++  /* boring: the entries below are rows with this gap, so the columns are
++   * only as wide here when the headings have it too. */
++  gap: var(--cr-row-gap, 0);
+   padding: 10px 0;
+ }
+ 
+@@ -39,8 +42,18 @@
+   margin-inline-end: 40px;
+ }
+ 
++/* Content-box divider hooks, see settings-restyle.patch's .hr/.cr-row
++ * (cr_shared_style_lit.css) for the full explanation: byte-for-byte
++ * the old flush border-top by default, inset to this row's own text
++ * when settings-restyle's settings-section/settings-subpage scope
++ * turns the two vars on. */
+ settings-search-engine-entry {
+-  border-top: var(--cr-separator-line);
++  background-image: var(--cr-row-divider-background, none);
++  background-origin: content-box;
++  background-position: top;
++  background-repeat: no-repeat;
++  background-size: 100% var(--cr-separator-height);
++  border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+ }
+ 
+ :host([fixed-height]) #container {
+@@ -62,5 +75,6 @@ settings-search-engine-entry {
+ }
+ 
+ .list-frame {
+-  padding-inline-start: var(--cr-controlled-by-spacing);
++  /* boring: the table starts where the page does. */
++  padding-inline-start: var(--cr-section-padding);
+ }
+diff --git a/chrome/browser/resources/settings/search_page/search_engines_page.css b/chrome/browser/resources/settings/search_page/search_engines_page.css
+--- a/chrome/browser/resources/settings/search_page/search_engines_page.css
++++ b/chrome/browser/resources/settings/search_page/search_engines_page.css
+@@ -10,6 +10,16 @@
+  * #include=cr-shared-style-lit settings-shared-lit
+  * #css_wrapper_metadata_end */
+ 
++/* Content-box divider hooks, see settings-restyle.patch's .hr/.cr-row
++ * (cr_shared_style_lit.css) for the full explanation: byte-for-byte the
++ * old flush border-top by default, inset to this row's own text when
++ * settings-restyle's settings-section/settings-subpage scope turns the
++ * two vars on. */
+ settings-omnibox-extension-entry {
+-  border-top: var(--cr-separator-line);
++  background-image: var(--cr-row-divider-background, none);
++  background-origin: content-box;
++  background-position: top;
++  background-repeat: no-repeat;
++  background-size: 100% var(--cr-separator-height);
++  border-top: var(--cr-row-divider-border, var(--cr-separator-line));
+ }
+diff --git a/chrome/browser/resources/settings/autofill_page/autofill_page.css b/chrome/browser/resources/settings/autofill_page/autofill_page.css
+--- a/chrome/browser/resources/settings/autofill_page/autofill_page.css
++++ b/chrome/browser/resources/settings/autofill_page/autofill_page.css
+@@ -8,35 +8,45 @@
+  * #include=settings-shared-lit
+  * #css_wrapper_metadata_end */
+ 
++/* Same page-heading pattern as settings_section's #header .title
++ * (settings-restyle.patch): 32px/550/-0.045em/1.1, left-aligned, 12px
++ * bottom margin, no top margin, and the same --cr-section-padding start
++ * inset #header adds - this page has no settings-section wrapping its
++ * hero (see below), so there's no #header to add that inset for free.
++ * This page hand-rolls its own title/subtitle elements instead of a
++ * settings-section because its account card and category cards aren't
++ * inset by --cr-section-padding themselves, unlike a settings-section's
++ * rows; wrapping them would shift their alignment relative to today's
++ * rendering, which is out of scope for a heading fix. So the heading
++ * numbers are reproduced locally here instead of reusing that file
++ * directly, and only the heading/subtitle get the matching inset - the
++ * account card and category cards below are unchanged from today. */
+ #title {
+   color: var(--cr-primary-text-color);
+-  font-size: 1.375rem;
+-  font-weight: 500;
+-  letter-spacing: 0.02em;
+-  margin-bottom: 8px;
+-  margin-top: 24px;
++  font-size: 32px;
++  font-weight: 550;
++  letter-spacing: -0.045em;
++  line-height: 1.1;
++  margin-bottom: 12px;
++  margin-top: 0;
+   outline: none;
+-  text-align: center;
++  padding-inline-start: var(--cr-section-padding);
+ }
+ 
++/* Already has class="secondary" (settings_shared_lit.css: muted color,
++ * 13px, 430px max-width) - this only adds page-specific
++ * bottom spacing before the account card and the same start inset as
++ * #title. The centering/max-width/font-size this used to have for the
++ * old centered hero layout is gone. */
+ #subtitle {
+-  font-size: 0.813rem;
+-  line-height: 1.25rem;
+-  margin: 8px auto 4px auto;
+-  max-width: 400px;
+-  text-align: center;
++  margin-bottom: 20px;
++  padding-inline-start: var(--cr-section-padding);
+ }
+ 
+-.section-header {
+-  color: var(--cr-primary-text-color);
+-  font-size: 0.88rem;
+-  font-weight: 400;
+-  letter-spacing: 0.02em;
+-  margin-bottom: 12px;
+-  margin-top: var(--cr-section-vertical-margin);
+-  outline: none;
+-  padding-bottom: 4px;
+-  padding-top: 8px;
++/* "Autofill settings" is the first section in this root and still not the
++ * page's heading: #title is. See settings_section.css. */
++settings-section {
++  --boring-later-part: 1;
+ }
+ 
+ .card-container {
+diff --git a/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts b/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts
+--- a/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts
++++ b/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts
+@@ -12,9 +12,6 @@ export function getHtml(this: SettingsAutofillPageElement) {
+ <div id="subtitle" class="secondary">$i18n{yourSavedInfoPageDescription}</div>
+ <settings-account-card></settings-account-card>
+ 
+-<h2 id="autofillPageTitle" class="section-header">
+-  $i18n{autofillPageTitle}
+-</h2>
+ <div class="card-container" @data-category-click="${this.onDataCategoryClick_}"
+     @data-chip-click="${this.onDataChipClick_}">
+   <category-reference-card card-title="$i18n{localPasswordManager}" is-external
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -242,6 +242,18 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+       settings_api::PrefType::kBoolean;
+   (*s_allowlist)["boring.list_updates"] = settings_api::PrefType::kBoolean;
+   (*s_allowlist)["boring.ai.provider"] = settings_api::PrefType::kString;
++  // boring: cui-settings, the Look on Settings, Appearance ("soft_white",
++  // "slate" or "dusk"). components/boring/core/boring_prefs.h's
++  // kAppearanceLook registers it; the literal must stay in sync.
++  (*s_allowlist)["boring.appearance.look"] = settings_api::PrefType::kString;
++  // boring: opt-in site-driven web app install APIs (Local State pref
++  // boring_prefs.h kBoringWebAppInstallApis; takes effect on restart).
++  (*s_allowlist)["boring.features.web_app_install_apis"] =
++      settings_api::PrefType::kBoolean;
++  // boring: cui-settings, the Accent: "#rrggbb", lower case. Registered by
++  // the Accent work on feat/cui-colours; the literal must match it.
++  (*s_allowlist)["boring.appearance.accent"] =
++      settings_api::PrefType::kString;
+ 
+   // Miscellaneous
+   (*s_allowlist)[::embedder_support::kAlternateErrorPagesEnabled] =
+diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
+--- a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
++++ b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
+@@ -10,72 +10,156 @@ export function getHtml(this: SettingsAppearancePageElement) {
+   return html`<!--_html_template_start_-->
+ <settings-section page-title="$i18n{appearancePageTitle}">
+   <div route-path="default">
+-    <div class="cr-row first" id="themeRow"
+-        ?hidden="${!this.pageVisibility_.setTheme}">
+-      <div class="flex cr-padded-text">
+-        <div>$i18n{themes}</div><div class="secondary">${this.themeSublabel_}</div>
++    <!-- boring: cui-settings.patch. Settings, Appearance as drawn (design
++         v12-compiled PageSettings): Light or dark, Look, Accent, Tabs,
++         Bookmarks and Toolbar buttons first, the other rows below as before. -->
++    <div class="boring-subline">
++      How the browser looks. Changes apply straight away.
++    </div>
++    <div id="colorSchemeModeRow" class="cr-row first"
++        ?hidden="${!this.showColorSchemeMode_()}">
++      <div id="colorSchemeModeLabel" class="flex cr-padded-text">
++        <div class="cui-title">Light or dark</div>
++        ${this.isDuskLook_() ? html`
++          <div id="duskAlwaysDark" class="secondary">Dusk is always dark.</div>
++        ` : ''}
+       </div>
+-<if expr="not is_linux">
+-      ${this.themeIdPref_?.value ? html`
+-        <div class="separator"></div>
+-        <cr-button id="useDefault" @click="${this.onUseDefaultClick_}"
+-            aria-label="$i18n{resetToDefaultTheme}">
+-          $i18n{resetToDefault}
+-        </cr-button>
++      <div id="colorSchemeModeButtons" class="cui-segmented" role="group"
++          aria-labelledby="colorSchemeModeLabel">
++        ${this.colorSchemeModeOptions_.map(item => html`
++          <button class="cui-mode" data-value="${item.value}"
++              aria-pressed="${this.isSelectedColorSchemeMode_(item.value)}"
++              ?disabled="${this.isDuskLook_()}"
++              @click="${this.onColorSchemeModeClick_}">${item.name}</button>
++        `)}
++      </div>
++    </div>
++    ${this.boringLookPref_ ? html`
++      <div id="boringLookRow" class="cui-look-row hr">
++        <div id="boringLookLabel" class="cui-title">Look</div>
++        <div class="cui-looks" role="group" aria-labelledby="boringLookLabel">
++          ${this.boringLooks_.map(item => html`
++            <button class="cui-look" data-value="${item.value}"
++                aria-pressed="${this.boringLookPref_?.value === item.value}"
++                @click="${this.onBoringLookClick_}">
++              <span class="cui-preview ${item.value}" aria-hidden="true">
++                <span class="cui-tabs"><span></span><span></span></span>
++                <span class="cui-bar"><span></span></span>
++                <span class="cui-page"></span>
++              </span>
++              <span class="cui-label">
++                <span class="cui-title">${item.name}</span>
++                <span class="secondary">${item.about}</span>
++              </span>
++            </button>
++          `)}
++        </div>
++      </div>
++    ` : ''}
++    ${this.boringAccentPref_ ? html`
++      <div id="boringAccentRow" class="cr-row">
++        <div id="boringAccentLabel" class="flex cr-padded-text cui-title">
++          Accent
++        </div>
++        <div class="cui-accents" role="group" aria-label="Accent colour">
++          ${this.boringAccents_.map(item => html`
++            <button class="cui-dot ${item.low ? 'low' : ''}"
++                data-value="${item.value}" aria-label="${item.name}"
++                aria-pressed="${this.boringAccentPref_?.value === item.value}"
++                style="--cui-dot: ${item.value}"
++                @click="${this.onBoringAccentClick_}"></button>
++          `)}
++          <label class="cui-outline cui-custom ${
++              this.isCustomAccent_() ? 'on' : ''}"
++              style="--cui-dot: ${this.safeAccent_()}">
++            Custom
++            <input id="boringAccentCustom" type="color"
++                aria-label="Custom accent colour"
++                .value="${this.safeAccent_()}"
++                @change="${this.onBoringAccentCustomChange_}">
++          </label>
++        </div>
++      </div>
++    ` : ''}
++    <div id="tabsRow" class="cr-row">
++      <div class="flex cr-padded-text" aria-hidden="true">
++        <div class="cui-title">Tabs</div>
++        <div class="secondary">Along the top, or down the side.</div>
++      </div>
++      <settings-dropdown-menu id="tabStripPosition" label="Tabs"
++          pref-key="vertical_tabs.enabled"
++          .menuOptions="${this.tabStripOptions_}" @settings-control-change="${
++              this.onTabStripPositionSettingsControlChange_}">
++      </settings-dropdown-menu>
++    </div>
++    <div class="list-frame indented-toggles"
++        ?hidden="${!this.verticalTabsEnabledPref_?.value}">
++      ${this.showVerticalTabsExpandOnHoverSetting_() ? html`
++        <settings-toggle-button id="showVerticalTabsExpandOnHover"
++            pref-key="vertical_tabs.expand_on_hover"
++            label="$i18n{showVerticalTabsExpandOnHover}">
++        </settings-toggle-button>
+       ` : ''}
+-</if>
+-<if expr="is_linux">
+-      <div class="settings-row continuation"
+-          ?hidden="${!this.showThemesSecondary_()}" id="themesSecondaryActions">
+-        <div class="separator"></div>
+-        ${this.showUseClassic_() ? html`
+-          <cr-button id="useDefault" @click="${this.onUseDefaultClick_}">
+-            $i18n{useClassicTheme}
+-          </cr-button>
+-        ` : ''}
+-        ${this.showUseGtk_() ? html`
+-          <cr-button id="useGtk" @click="${this.onUseGtkClick_}">
+-            $i18n{useGtkTheme}
+-          </cr-button>
+-        ` : ''}
+-        ${this.showUseQt_() ? html`
+-          <cr-button id="useQt" @click="${this.onUseQtClick_}">
+-            $i18n{useQtTheme}
+-          </cr-button>
+-        ` : ''}
++
++      ${this.showEverythingMenuToggle_() ? html`
++        <settings-toggle-button id="showEverythingMenuButton"
++            pref-key="everything_menu.pinned_to_tabstrip"
++            label="$i18n{showEverythingMenuButton}"
++            @change="${this.onShowEverythingMenuButtonChange_}">
++        </settings-toggle-button>
++      ` : ''}
++    </div>
++    ${this.tabStripUnificationEnabled_ ? html`
++      <div class="list-frame indented-toggles"
++          ?hidden="${!!this.verticalTabsEnabledPref_?.value}">
++        <settings-toggle-button id="tabScrollAutoShowOnOverflow"
++            pref-key="tab_scroll_buttons.pinned_to_tabstrip"
++            label="$i18n{tabScrollAutoShowOnOverflow}"
++            @change="${this.onTabScrollAutoShowOnOverflowChange_}">
++        </settings-toggle-button>
+       </div>
+-</if>
++    ` : ''}
++    <div id="bookmarksRow" class="cr-row"
++        ?hidden="${!this.pageVisibility_.bookmarksBar}">
++      <div class="flex cr-padded-text" aria-hidden="true">
++        <div class="cui-title">Bookmarks</div>
++        <div class="secondary">On a bar under the address bar, or off.</div>
++      </div>
++      ${!this.ntpSimplificationBookmarksBarEnabled_ ? html`
++        <settings-dropdown-menu id="showBookmarksBar" label="Bookmarks"
++            pref-key="bookmark_bar.show_on_all_tabs"
++            .menuOptions="${this.boringBookmarksOptions_}">
++        </settings-dropdown-menu>
++      ` : html`
++        <settings-dropdown-menu id="bookmarksBarVisibilityDropdown"
++            label="Bookmarks" pref-key="bookmark_bar.visibility_state"
++            .menuOptions="${this.bookmarksBarOptions_}"
++            @settings-control-change="${
++                this.onBookmarksBarVisibilitySettingsControlChange_}">
++        </settings-dropdown-menu>
++      `}
+     </div>
+-    <div id="toolbarRow" class="settings-row">
+-      <cr-link-row id="customizeToolbar" label="$i18n{customizeToolbar}"
+-          @click="${this.onCustomizeToolbarClick_}" external>
+-      </cr-link-row>
++    <div id="toolbarRow" class="cr-row">
++      <div class="flex cr-padded-text">
++        <div class="cui-title">Toolbar buttons</div>
++        <div class="secondary">
++          Choose which buttons sit next to the address bar.
++        </div>
++      </div>
+       ${this.showResetPinnedActionsButton_ ? html`
+-        <div class="separator"></div>
+         <cr-button id="resetPinnedToolbarActions"
+             @click="${this.onResetPinnedToolbarActionsClick_}"
+             aria-label="$i18n{resetToolbarToDefault}">
+           $i18n{resetToDefault}
+         </cr-button>
+       ` : ''}
++      <cr-button id="customizeToolbar" class="cui-outline"
++          @click="${this.onCustomizeToolbarClick_}">
++        Customize
++      </cr-button>
+     </div>
+-    <div id="colorSchemeModeRow" class="cr-row"
+-        ?hidden="${!this.showColorSchemeMode_()}">
+-      <div id="colorSchemeModeLabel" class="flex cr-padded-text"
+-          aria-hidden="true">
+-        $i18n{colorSchemeMode}
+-      </div>
+-      <select id="colorSchemeModeSelect" class="md-select"
+-          @change="${this.onColorSchemeModeChange_}"
+-          aria-labelledby="colorSchemeModeLabel">
+-        ${this.colorSchemeModeOptions_.map(item => html`
+-          <option value="${item.value}"
+-              ?selected="${this.isSelectedColorSchemeMode_(item.value)}">
+-            ${item.name}
+-          </option>
+-        `)}
+-      </select>
+-    </div>
++    <!-- boring: cui-settings, no Theme row (ledger item 41): a store theme
++         would switch our palette off. -->
+     <div class="hr"
+         ?hidden="${!this.showHr_(
+             this.pageVisibility_.setTheme, this.pageVisibility_.homeButton)}">
+@@ -115,31 +199,6 @@ export function getHtml(this: SettingsAppearancePageElement) {
+         </settings-radio-group>
+       </div>
+     ` : ''}
+-    <div class="hr"
+-        ?hidden="${!this.showHr_(
+-            this.pageVisibility_.homeButton,
+-            this.pageVisibility_.bookmarksBar)}">
+-    </div>
+-    ${!this.ntpSimplificationBookmarksBarEnabled_ ? html`
+-      <settings-toggle-button id="showBookmarksBar"
+-          ?hidden="${!this.pageVisibility_.bookmarksBar}"
+-          pref-key="bookmark_bar.show_on_all_tabs"
+-          label="$i18n{showBookmarksBar}">
+-      </settings-toggle-button>
+-    ` : ''}
+-    ${this.ntpSimplificationBookmarksBarEnabled_ ? html`
+-      <div class="cr-row" ?hidden="${!this.pageVisibility_.bookmarksBar}">
+-        <div class="flex cr-padded-text" aria-hidden="true">
+-          $i18n{bookmarksBar}
+-        </div>
+-        <settings-dropdown-menu id="bookmarksBarVisibilityDropdown"
+-            label="$i18n{bookmarksBar}" pref-key="bookmark_bar.visibility_state"
+-            .menuOptions="${this.bookmarksBarOptions_}"
+-            @settings-control-change="${
+-                this.onBookmarksBarVisibilitySettingsControlChange_}">
+-        </settings-dropdown-menu>
+-      </div>
+-    ` : ''}
+ 
+ <if expr="is_macosx">
+     ${this.showGlassEffectEnabled_ ? html`
+@@ -158,43 +217,6 @@ export function getHtml(this: SettingsAppearancePageElement) {
+ </if>
+ 
+ 
+-    <div class="cr-row">
+-      <div class="flex cr-padded-text" aria-hidden="true">
+-        $i18n{tabStripPosition}
+-      </div>
+-      <settings-dropdown-menu id="tabStripPosition"
+-          label="$i18n{tabStripPosition}" pref-key="vertical_tabs.enabled"
+-          .menuOptions="${this.tabStripOptions_}" @settings-control-change="${
+-              this.onTabStripPositionSettingsControlChange_}">
+-      </settings-dropdown-menu>
+-    </div>
+-    <div class="list-frame indented-toggles"
+-        ?hidden="${!this.verticalTabsEnabledPref_?.value}">
+-      ${this.showVerticalTabsExpandOnHoverSetting_() ? html`
+-        <settings-toggle-button id="showVerticalTabsExpandOnHover"
+-            pref-key="vertical_tabs.expand_on_hover"
+-            label="$i18n{showVerticalTabsExpandOnHover}">
+-        </settings-toggle-button>
+-      ` : ''}
+-
+-      ${this.showEverythingMenuToggle_() ? html`
+-        <settings-toggle-button id="showEverythingMenuButton"
+-            pref-key="everything_menu.pinned_to_tabstrip"
+-            label="$i18n{showEverythingMenuButton}"
+-            @change="${this.onShowEverythingMenuButtonChange_}">
+-        </settings-toggle-button>
+-      ` : ''}
+-    </div>
+-    ${this.tabStripUnificationEnabled_ ? html`
+-      <div class="list-frame indented-toggles"
+-          ?hidden="${!!this.verticalTabsEnabledPref_?.value}">
+-        <settings-toggle-button id="tabScrollAutoShowOnOverflow"
+-            pref-key="tab_scroll_buttons.pinned_to_tabstrip"
+-            label="$i18n{tabScrollAutoShowOnOverflow}"
+-            @change="${this.onTabScrollAutoShowOnOverflowChange_}">
+-        </settings-toggle-button>
+-      </div>
+-    ` : ''}
+ 
+     ${this.showOrganizerPanelEnabled_ ? html`
+       <settings-toggle-button id="showOrganizerPanelButton"
+diff --git a/chrome/browser/resources/settings/system_page/system_page.html.ts b/chrome/browser/resources/settings/system_page/system_page.html.ts
+--- a/chrome/browser/resources/settings/system_page/system_page.html.ts
++++ b/chrome/browser/resources/settings/system_page/system_page.html.ts
+@@ -16,9 +16,9 @@ export function getHtml(this: SettingsSystemPageElement) {
+   <settings-toggle-button pref-key="background_mode.enabled"
+       label="$i18n{backgroundAppsLabel}">
+   </settings-toggle-button>
+-  <div class="hr"></div>
+ </if>
+-  <settings-toggle-button id="hardwareAcceleration"
++  <!-- boring: an empty .hr draws nothing here, so the rows carry it. -->
++  <settings-toggle-button id="hardwareAcceleration" class="hr"
+       pref-key="hardware_acceleration_mode.enabled"
+       label="$i18n{hardwareAccelerationLabel}">
+     ${this.shouldShowRestart_() ? html`
+@@ -29,8 +29,7 @@ export function getHtml(this: SettingsSystemPageElement) {
+   </settings-toggle-button>
+ <if expr="is_win">
+   ${this.showProcessIsolationSetting_ ? html`
+-    <div class="hr"></div>
+-    <settings-toggle-button id="isolationState"
++    <settings-toggle-button id="isolationState" class="hr"
+         pref-key="isolation_state.enabled" label="$i18n{isolationStateLabel}"
+         sub-label="$i18n{isolationStateSubLabel}"
+         learn-more-url="$i18n{isolationStateLearnMoreUrl}">
+@@ -55,6 +54,20 @@ export function getHtml(this: SettingsSystemPageElement) {
+   ` : ''}
+ </if>
+ 
++  <!-- boring: opt-in site-driven web app install APIs (InstallElement,
++       WebAppInstallation). Local State pref; takes effect after restart. -->
++  <settings-toggle-button id="boringWebAppInstallApis" class="hr"
++      pref-key="boring.features.web_app_install_apis"
++      label="Allow sites to offer web app installation"
++      sub-label="Lets websites use in-page install prompts. Installing from the menu still works when off. Requires a restart.">
++    ${this.shouldShowWebAppInstallRestart_() ? html`
++      <cr-button id="boringWebAppInstallApisRestart"
++          @click="${this.onRestartClick_}" slot="more-actions">
++        $i18n{restart}
++      </cr-button>
++    ` : ''}
++  </settings-toggle-button>
++
+   <div id="proxy" class="cr-row" @click="${this.onProxyClick_}"
+       ?actionable="${this.isProxyDefault_}">
+     <div id="proxy-single-source-container"
+diff --git a/chrome/browser/resources/settings/system_page/system_page.ts b/chrome/browser/resources/settings/system_page/system_page.ts
+--- a/chrome/browser/resources/settings/system_page/system_page.ts
++++ b/chrome/browser/resources/settings/system_page/system_page.ts
+@@ -91,6 +91,8 @@ export class SettingsSystemPageElement extends SettingsSystemPageElementBase
+       // <if expr="is_win">
+       isolationStateEnabledPref_: {type: Object},
+       // </if>
++      // boring: opt-in site-driven web app install APIs (Local State pref).
++      boringWebAppInstallApisPref_: {type: Object},
+     };
+   }
+ 
+@@ -118,6 +120,10 @@ export class SettingsSystemPageElement extends SettingsSystemPageElementBase
+   private accessor isolationStateEnabledPref_:
+       chrome.settingsPrivate.PrefObject<boolean>|undefined;
+   // </if>
++  // boring: opt-in site-driven web app install APIs (Local State pref).
++  private accessor boringWebAppInstallApisPref_:
++      chrome.settingsPrivate.PrefObject<boolean>|undefined;
++  private webAppInstallApisEnabledAtStartup_: boolean|undefined;
+ 
+   override connectedCallback() {
+     super.connectedCallback();
+@@ -130,6 +136,8 @@ export class SettingsSystemPageElement extends SettingsSystemPageElementBase
+       // <if expr="is_win">
+       'isolation_state.enabled': 'isolationStateEnabledPref_',
+       // </if>
++      // boring: Local State pref, routed by PrefsUtil::FindServiceForPref().
++      'boring.features.web_app_install_apis': 'boringWebAppInstallApisPref_',
+     });
+ 
+     // <if expr="is_win">
+@@ -145,6 +153,12 @@ export class SettingsSystemPageElement extends SettingsSystemPageElementBase
+   override willUpdate(changedProperties: PropertyValues<this>) {
+     super.willUpdate(changedProperties);
+ 
++    // boring: capture initial startup value once the Local State pref arrives.
++    if (this.webAppInstallApisEnabledAtStartup_ === undefined &&
++        this.boringWebAppInstallApisPref_ !== undefined) {
++      this.webAppInstallApisEnabledAtStartup_ =
++          this.boringWebAppInstallApisPref_.value;
++    }
+     const changedPrivateProperties =
+         changedProperties as Map<PropertyKey, unknown>;
+     if (changedPrivateProperties.has('proxyPref_') ||
+@@ -249,6 +263,17 @@ export class SettingsSystemPageElement extends SettingsSystemPageElementBase
+   }
+   // </if>
+ 
++  // boring: show the Restart action whenever the Local State pref differs
++  // from its startup value.
++  protected shouldShowWebAppInstallRestart_(): boolean {
++    if (this.webAppInstallApisEnabledAtStartup_ === undefined ||
++        !this.boringWebAppInstallApisPref_) {
++      return false;
++    }
++    return this.boringWebAppInstallApisPref_.value !==
++        this.webAppInstallApisEnabledAtStartup_;
++  }
++
+   // <if expr="_google_chrome and is_win">
+   protected onFeatureNotificationsSettingsBooleanControlChange_(e: Event) {
+     const enabled = (e.target as SettingsToggleButtonElement).checked;
+diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
+--- a/chrome/browser/resources/settings/settings_menu/settings_menu.ts
++++ b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
+@@ -107,6 +107,37 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
+     }
+   }
+ 
++  // boring: the entry of the page that is open. It is brought back into view
++  // when the list gets another width: the window's own, or the page has a
++  // scroll bar now and the strip (settings_menu.css) is that much shorter.
++  private openEntry_: HTMLElement|null = null;
++  private listWidth_: number = 0;
++  private listSize_: ResizeObserver = new ResizeObserver(entries => {
++    const width = entries.at(-1)!.contentRect.width;
++    if (width !== this.listWidth_) {
++      this.listWidth_ = width;
++      this.showOpenEntry_();
++    }
++  });
++
++  override connectedCallback() {
++    super.connectedCallback();
++    this.updateComplete.then(() => this.listSize_.observe(this.$.menu));
++  }
++
++  override disconnectedCallback() {
++    super.disconnectedCallback();
++    this.listSize_.disconnect();
++  }
++
++  // boring: the entries scroll, in a narrow window sideways. Only they do
++  // ('container' is newer than TypeScript's list of these options).
++  private showOpenEntry_() {
++    this.openEntry_?.scrollIntoView(
++        {block: 'nearest', inline: 'center', container: 'nearest'} as
++        ScrollIntoViewOptions);
++  }
++
+   protected shouldHideMenuItem_(visibility: boolean|object|undefined): boolean {
+     return visibility === false;
+   }
+@@ -125,10 +156,14 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
+       const anchorRoute = Router.getInstance().getRouteForPath(pathname);
+       if (anchorRoute && anchorRoute.contains(newRoute)) {
+         this.setSelectedPath_(pathname);
++        // boring: after the menu has marked the entry: its words get wider.
++        this.openEntry_ = anchors[i]!;
++        this.$.menu.updateComplete.then(() => this.showOpenEntry_());
+         return;
+       }
+     }
+ 
++    this.openEntry_ = null;
+     this.setSelectedPath_('');  // Nothing is selected.
+   }
+ 
+diff --git a/chrome/browser/resources/settings/a11y_page/live_translate.css b/chrome/browser/resources/settings/a11y_page/live_translate.css
+--- a/chrome/browser/resources/settings/a11y_page/live_translate.css
++++ b/chrome/browser/resources/settings/a11y_page/live_translate.css
+@@ -13,6 +13,10 @@
+    left and right padding. */
+ .cr-row-with-template {
+   padding: 0;
++  /* boring: the line above keeps the length it has with the padding. */
++  background-position: top center;
++  background-size: calc(100% - 2 * var(--cr-section-padding))
++      var(--cr-separator-height);
+ }
+ 
+ /* Ensure the toggle button stretches the width of its container despite
+diff --git a/chrome/browser/resources/settings/autofill_page/category_reference_card.css b/chrome/browser/resources/settings/autofill_page/category_reference_card.css
+--- a/chrome/browser/resources/settings/autofill_page/category_reference_card.css
++++ b/chrome/browser/resources/settings/autofill_page/category_reference_card.css
+@@ -24,7 +24,8 @@ hr {
+ }
+ 
+ .chips-container {
+-  padding: 8px;
++  /* boring: in line with the words and the line above. */
++  padding: 12px var(--cr-section-padding);
+   display: grid;
+   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+   gap: 16px;
+diff --git a/chrome/browser/resources/settings/languages_page/languages_page.css b/chrome/browser/resources/settings/languages_page/languages_page.css
+--- a/chrome/browser/resources/settings/languages_page/languages_page.css
++++ b/chrome/browser/resources/settings/languages_page/languages_page.css
+@@ -38,13 +38,24 @@ div.list-item.target ~ div.list-item.target .target-info {
+ }
+ 
+ #languagesSectionHeader {
++  /* boring: a row title like the others. */
++  font-size: var(--cr-row-title-font-size, inherit);
++  font-weight: var(--cr-row-title-font-weight, inherit);
+   padding-bottom: 12px;
+   padding-top: 12px;
+ }
+ 
++/* boring: beside a block with the same 12px above and below, not beside a
++ * heading, so .header-aligned-button has nothing to make up for. */
++#addLanguages {
++  margin-top: 0;
++}
++
+ <if expr="is_win">
+ .explain-selected {
+   color: var(--google-green-700);
++  /* boring: the line above it has this size too. */
++  font-size: 13px;
+   font-weight: initial;
+ }
+ 
+diff --git a/chrome/browser/resources/settings/languages_page/languages_page_index.css b/chrome/browser/resources/settings/languages_page/languages_page_index.css
+--- a/chrome/browser/resources/settings/languages_page/languages_page_index.css
++++ b/chrome/browser/resources/settings/languages_page/languages_page_index.css
+@@ -18,3 +18,9 @@ cr-view-manager[show-all] [slot=view][data-parent-view-id] {
+ cr-view-manager [slot=view]:not(.closing) {
+   position: initial;
+ }
++
++/* boring: parts of this page, not pages. See settings_section.css. */
++#spellCheck,
++#translate {
++  --boring-later-part: 1;
++}
+diff --git a/chrome/browser/resources/settings/performance_page/performance_page_index.css b/chrome/browser/resources/settings/performance_page/performance_page_index.css
+--- a/chrome/browser/resources/settings/performance_page/performance_page_index.css
++++ b/chrome/browser/resources/settings/performance_page/performance_page_index.css
+@@ -18,3 +18,10 @@ cr-view-manager[show-all] [slot=view][data-parent-view-id] {
+ cr-view-manager [slot=view]:not(.closing) {
+   position: initial;
+ }
++
++/* boring: parts of this page, not pages. See settings_section.css. */
++#battery,
++#memory,
++#speed {
++  --boring-later-part: 1;
++}
+diff --git a/chrome/browser/resources/settings/system_page/system_page.css b/chrome/browser/resources/settings/system_page/system_page.css
+--- a/chrome/browser/resources/settings/system_page/system_page.css
++++ b/chrome/browser/resources/settings/system_page/system_page.css
+@@ -14,6 +14,10 @@
+ }
+ 
+ #proxy-single-source-container {
++  /* boring: centred, and as high as a switch's row: 20px of words and the
++   * section's padding above and below. */
++  align-items: center;
+   display: flex;
+   flex: 1;
++  min-height: calc(20px + 2 * var(--cr-section-vertical-padding));
+ }
+diff --git a/chrome/browser/resources/settings/privacy_page/security/secure_dns.css b/chrome/browser/resources/settings/privacy_page/security/secure_dns.css
+--- a/chrome/browser/resources/settings/privacy_page/security/secure_dns.css
++++ b/chrome/browser/resources/settings/privacy_page/security/secure_dns.css
+@@ -28,6 +28,9 @@
+ 
+ #resolverLabel {
+   flex: 1;
++  /* boring: a row title like the others. */
++  font-size: var(--cr-row-title-font-size, inherit);
++  font-weight: var(--cr-row-title-font-weight, inherit);
+ }
+ 
+ #privacyPolicy {
+diff --git a/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts b/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
+--- a/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
++++ b/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
+@@ -64,7 +64,8 @@ export function getHtml(this: SettingsSecurityPageElement) {
+   ` : ''}
+   ${this.enableHttpsFirstModeNewSettings_ && this.showSecureDnsSetting_ ?
+       html`
+-    <settings-secure-dns class="hr" id="secureDnsSettingNew">
++    <!-- boring: its first row draws the line, as long as the others. -->
++    <settings-secure-dns id="secureDnsSettingNew">
+     </settings-secure-dns>
+   ` : ''}
+ <if expr="is_chromeos">
+diff --git a/chrome/browser/resources/settings/search_page/search_page.css b/chrome/browser/resources/settings/search_page/search_page.css
+--- a/chrome/browser/resources/settings/search_page/search_page.css
++++ b/chrome/browser/resources/settings/search_page/search_page.css
+@@ -18,11 +18,16 @@
+ 
+ .default-search-engine .cr-row {
+   --cr-section-min-height: 55px;
++  font-size: 13px;
++  font-weight: 400;
+   gap: 12px;
+   padding: 0;
+ }
+ 
+ .default-search-engine {
++  /* boring: its own words are a row title like the others. */
++  font-size: var(--cr-row-title-font-size, inherit);
++  font-weight: var(--cr-row-title-font-weight, inherit);
+   padding-top: var(--cr-section-vertical-padding);
+ }
+ 
+diff --git a/ui/webui/resources/cr_elements/cr_textarea/cr_textarea.css b/ui/webui/resources/cr_elements/cr_textarea/cr_textarea.css
+--- a/ui/webui/resources/cr_elements/cr_textarea/cr_textarea.css
++++ b/ui/webui/resources/cr_elements/cr_textarea/cr_textarea.css
+@@ -38,6 +38,8 @@ textarea {
+ }
+ 
+ #footerContainer {
++  /* boring: .cr-row's line is a background in Settings. */
++  background-image: none;
+   border-top: 0;
+   /* Components that use the footer should set this to "flex". */
+   display: var(--cr-textarea-footer-display, none);
