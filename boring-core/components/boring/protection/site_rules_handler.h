@@ -17,6 +17,7 @@
 #include "components/boring/folder_copy/profile_backup.h"
 #include "components/boring/scam/family_safe_mode.h"
 #include "components/boring/scam/safety_log.h"
+#include "components/boring/storage/storage_bridge.h"
 #include "components/boring/sync/self_host_sync_client.h"
 #include "content/public/browser/web_ui_message_handler.h"
 
@@ -233,6 +234,14 @@ base::DictValue BulkRevokePermissionsToDict(content::BrowserContext* context,
                                             std::string_view mode,
                                             std::string_view site_filter);
 
+// Serializers for Profile Health, Per-Site Storage Footprint ("Clean Bloat,
+// Keep Logins"), and metadata-only Cookie-Jar Audit (zero cookie values or
+// secret tokens ever serialized).
+base::DictValue StorageFootprintReportToDict(
+    const storage::StorageFootprintReport& report);
+base::DictValue StorageCleanResultToDict(
+    const storage::StorageCleanResult& result);
+
 // Non-secret UI state for opt-in Self-Host Sync Auto-Scheduler (default OFF)
 // and zero-network offline BORING-PAIR-V1 pairing QR bundle generator.
 base::DictValue BuildAutoSyncStatusDict(
@@ -307,6 +316,10 @@ base::DictValue BuildPairingQrDict(content::BrowserContext* context,
 //   boringGetPermissionsAudit() -> PermissionsAuditDict
 //   boringRevokeSitePermission(primaryPattern, secondaryPattern, typeId) -> {ok, refusedOffTheRecord, revokedCount, skippedPolicyManaged, error, state}
 //   boringBulkRevokePermissions(mode, siteFilter) -> {ok, refusedOffTheRecord, mode, revokedCount, skippedPolicyManaged, error, state}
+//
+//   boringGetStorageFootprint() -> StorageFootprintDict
+//   boringCleanStorageBloat(siteOrAll) -> {ok, refusedOffTheRecord, preservedLogins, scope, action, estimatedReclaimedBytes, cookiesDeleted, error, state}
+//   boringClearSiteCookies(site, mode) -> {ok, refusedOffTheRecord, preservedLogins, scope, action, estimatedReclaimedBytes, cookiesDeleted, error, state}
 class SiteRulesHandler : public content::WebUIMessageHandler {
  public:
   SiteRulesHandler();
@@ -383,6 +396,10 @@ class SiteRulesHandler : public content::WebUIMessageHandler {
   void HandleGetPermissionsAudit(const base::ListValue& args);
   void HandleRevokeSitePermission(const base::ListValue& args);
   void HandleBulkRevokePermissions(const base::ListValue& args);
+
+  void HandleGetStorageFootprint(const base::ListValue& args);
+  void HandleCleanStorageBloat(const base::ListValue& args);
+  void HandleClearSiteCookies(const base::ListValue& args);
 
   PrefService* GetPrefs();
   folder_copy::FolderSyncService* GetFolderSync();

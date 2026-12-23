@@ -43,6 +43,7 @@ static_library("protection") {
     "//components/boring/scam",
     "//components/boring/scam:family_safety",
     "//components/boring/shortcuts",
+    "//components/boring/storage",
     "//components/boring/sync",
     "//components/boring/sync:pairing_qr",
     "//components/boring/update",

@@ -60,6 +60,8 @@
 #include "components/boring/scam/safety_log.h"
 #include "components/boring/scam/scam_service.h"
 #include "components/boring/shortcuts/shortcut_registry.h"
+#include "components/boring/storage/storage_bridge.h"
+#include "components/boring/storage/storage_footprint.h"
 #include "components/boring/sync/self_host_sync_client.h"
 #include "components/boring/sync/self_host_sync_scheduler.h"
 #include "components/boring/update/browser_updater.h"
@@ -513,6 +515,43 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .perm-badge-low { color: var(--muted); }
   .perm-badge-stale { color: var(--warning); border-color: var(--warning); }
   .perm-badge-policy { color: var(--muted); background: var(--soft); }
+  .storage-subsection { margin-top: 14px; padding-top: 12px;
+                        border-top: 1px solid var(--line); }
+  .storage-subhead { display: flex; flex-wrap: wrap; align-items: center;
+                     justify-content: space-between; gap: 8px;
+                     margin-bottom: 6px; }
+  .storage-health-list, .storage-cookie-list, .storage-site-list {
+    list-style: none; margin: 8px 0 0; padding: 0; }
+  .storage-health-row, .storage-cookie-row {
+    display: flex; flex-wrap: wrap; align-items: center;
+    justify-content: space-between; gap: 8px; padding: 5px 0;
+    border-top: 1px solid var(--line); font-size: 12px; }
+  .storage-health-row:first-child, .storage-cookie-row:first-child {
+    border-top: none; }
+  .storage-site-item { padding: 10px 0; border-top: 1px solid var(--line); }
+  .storage-site-item:first-child { border-top: none; }
+  .storage-site-head { display: flex; flex-wrap: wrap; align-items: center;
+                       justify-content: space-between; gap: 8px; }
+  .storage-site-host { font: 13px/1.4 Consolas, "Cascadia Mono", monospace;
+                       font-weight: 600; color: var(--ink);
+                       overflow-wrap: anywhere; }
+  .storage-site-badges { display: flex; flex-wrap: wrap; align-items: center;
+                         gap: 6px; margin-top: 6px; }
+  .storage-site-actions { display: flex; flex-wrap: wrap; align-items: center;
+                          gap: 8px; margin-top: 8px; }
+  .storage-badge { font-size: 11px; font-weight: 600; padding: 2px 8px;
+                   border-radius: 999px; border: 1px solid var(--line);
+                   background: var(--paper); color: var(--ink); }
+  .storage-badge-bloat { color: var(--accent); border-color: var(--accent); }
+  .storage-badge-cookies { color: var(--ink); background: var(--soft); }
+  .storage-badge-healthy { color: var(--ink); }
+  .storage-badge-large { color: var(--accent); border-color: var(--accent); }
+  .storage-badge-attention { color: var(--warning); border-color: var(--warning);
+                             background: var(--glass-warning-soft); }
+  .storage-confirm-row { display: flex; flex-wrap: wrap; align-items: center;
+                         gap: 8px; margin-top: 8px; padding: 8px 10px;
+                         border-radius: 8px; background: var(--glass-warning-soft);
+                         font-size: 12px; }
   @media (max-width: 540px) {
     .comfort-presets { grid-template-columns: 1fr; }
   }
@@ -871,6 +910,12 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   and local network access granted to websites.</p>
   <div id="permissions-audit-box" role="region"
       aria-labelledby="permissions-audit-title"></div>
+
+  <h2 class="section" id="storage-footprint-title">Storage footprint and profile health</h2>
+  <p class="muted">Review Boring profile stores, reclaim cached site bloat
+  without signing out of accounts, and audit cookie counts by domain.</p>
+  <div id="storage-footprint-box" role="region"
+      aria-labelledby="storage-footprint-title"></div>
 
   <h2 class="section" data-i18n="protection.connections_heading" id="connections-title">What the browser connects to</h2>
   <p class="muted" data-i18n="protection.connections_subtitle">Everything this browser reaches on its own. Turn off
@@ -5257,6 +5302,450 @@ function showPermissionsRevokeResult(reply) {
   }
 }
 
+var lastStorageFootprintState = null;
+
+function formatStorageSiteBreakdown(site) {
+  var parts = [];
+  if (Number(site.cacheBytes) > 0) { parts.push('Cache'); }
+  if (Number(site.indexedDbBytes) > 0) { parts.push('IndexedDB'); }
+  if (Number(site.domStorageBytes) > 0) { parts.push('LocalStorage'); }
+  if (Number(site.serviceWorkerBytes) > 0) { parts.push('ServiceWorkers'); }
+  if (Number(site.cacheStorageBytes) > 0) { parts.push('CacheStorage'); }
+  if (Number(site.fileSystemBytes) > 0) { parts.push('FileSystem'); }
+  return parts.join(', ');
+}
+
+function buildStorageFootprint(box) {
+  var card = document.createElement('div');
+  card.id = 'storage-footprint-card';
+  card.className = 'privacy-card';
+
+  var head = document.createElement('div');
+  head.className = 'privacy-card-head';
+  var title = document.createElement('strong');
+  title.textContent = 'Storage footprint and profile health';
+  var badge = document.createElement('span');
+  badge.id = 'storage-footprint-badge';
+  badge.className = 'state-value loading';
+  badge.textContent = 'Scanning';
+  head.append(title, badge);
+
+  var summary = document.createElement('p');
+  summary.id = 'storage-footprint-summary';
+  summary.className = 'privacy-meta';
+
+  var otrNote = document.createElement('p');
+  otrNote.id = 'storage-footprint-otr-note';
+  otrNote.className = 'health-note';
+  otrNote.hidden = true;
+
+  var actions = document.createElement('div');
+  actions.className = 'actions';
+
+  var cleanAllBtn = document.createElement('button');
+  cleanAllBtn.type = 'button';
+  cleanAllBtn.id = 'storage-clean-bloat-all';
+  cleanAllBtn.className = 'primary';
+  cleanAllBtn.textContent = 'Clean bloat (keep logins)';
+  cleanAllBtn.addEventListener('click', function() {
+    if (cleanAllBtn.disabled) { return; }
+    chrome.send('boringCleanStorageBloat', ['']);
+    say('Cleaning site cache and storage bloat while keeping logins.');
+  });
+
+  var refreshBtn = document.createElement('button');
+  refreshBtn.type = 'button';
+  refreshBtn.id = 'storage-footprint-refresh';
+  refreshBtn.className = 'secondary';
+  refreshBtn.textContent = 'Refresh';
+  refreshBtn.addEventListener('click', function() {
+    chrome.send('boringGetStorageFootprint', []);
+  });
+  actions.append(cleanAllBtn, refreshBtn);
+
+  var status = document.createElement('p');
+  status.id = 'storage-footprint-status';
+  status.className = 'shortcut-status';
+  status.setAttribute('role', 'status');
+
+  // 1. Boring profile store health section.
+  var healthSec = document.createElement('div');
+  healthSec.className = 'storage-subsection';
+  var healthHead = document.createElement('div');
+  healthHead.className = 'storage-subhead';
+  var healthTitle = document.createElement('strong');
+  healthTitle.textContent = 'Profile health';
+  var healthBadge = document.createElement('span');
+  healthBadge.id = 'storage-profile-health-badge';
+  healthBadge.className = 'storage-badge storage-badge-healthy';
+  healthBadge.textContent = 'Healthy';
+  healthHead.append(healthTitle, healthBadge);
+  var healthMeta = document.createElement('p');
+  healthMeta.id = 'storage-profile-health-meta';
+  healthMeta.className = 'privacy-meta';
+  var healthList = document.createElement('ul');
+  healthList.id = 'storage-profile-health-list';
+  healthList.className = 'storage-health-list';
+  healthList.setAttribute('aria-label', 'Boring profile store sizes');
+  healthSec.append(healthHead, healthMeta, healthList);
+
+  // 2. Cookie-jar audit section (metadata-only; zero cookie values).
+  var cookieSec = document.createElement('div');
+  cookieSec.className = 'storage-subsection';
+  var cookieHead = document.createElement('div');
+  cookieHead.className = 'storage-subhead';
+  var cookieTitle = document.createElement('strong');
+  cookieTitle.textContent = 'Cookie-jar audit';
+  var cookieBadge = document.createElement('span');
+  cookieBadge.id = 'storage-cookie-jar-badge';
+  cookieBadge.className = 'storage-badge storage-badge-cookies';
+  cookieBadge.textContent = '0 cookies';
+  cookieHead.append(cookieTitle, cookieBadge);
+  var cookieSummary = document.createElement('p');
+  cookieSummary.id = 'storage-cookie-jar-summary';
+  cookieSummary.className = 'privacy-meta';
+  var cookieList = document.createElement('ul');
+  cookieList.id = 'storage-cookie-jar-list';
+  cookieList.className = 'storage-cookie-list';
+  cookieList.setAttribute('aria-label', 'Top cookie-heavy domains');
+  cookieSec.append(cookieHead, cookieSummary, cookieList);
+
+  // 3. Top storage sites section (bloat vs login cookies).
+  var sitesSec = document.createElement('div');
+  sitesSec.className = 'storage-subsection';
+  var sitesHead = document.createElement('div');
+  sitesHead.className = 'storage-subhead';
+  var sitesTitle = document.createElement('strong');
+  sitesTitle.textContent = 'Top storage sites';
+  var sitesMeta = document.createElement('span');
+  sitesMeta.id = 'storage-sites-meta';
+  sitesMeta.className = 'privacy-meta';
+  sitesHead.append(sitesTitle, sitesMeta);
+  var sitesEmpty = document.createElement('p');
+  sitesEmpty.id = 'storage-sites-empty';
+  sitesEmpty.className = 'privacy-meta';
+  sitesEmpty.hidden = true;
+  var sitesList = document.createElement('ul');
+  sitesList.id = 'storage-sites-list';
+  sitesList.className = 'storage-site-list';
+  sitesList.setAttribute('aria-label', 'Websites ranked by storage footprint');
+  sitesSec.append(sitesHead, sitesEmpty, sitesList);
+
+  card.append(head, summary, otrNote, actions, status, healthSec, cookieSec,
+              sitesSec);
+  box.append(card);
+}
+
+function renderStorageFootprint(st) {
+  var box = el('storage-footprint-box');
+  if (!box || !st) { return; }
+  if (!box.firstChild) { buildStorageFootprint(box); }
+
+  var isOtr = !!st.isOffTheRecord;
+  var totalBloatBytes = Number(st.totalReclaimableBloatBytes) || 0;
+  var formattedBloat = st.formattedTotalBloatSize || '0 B';
+  var totalSites = Number(st.totalSitesCount) || 0;
+  var bloatSites = Number(st.sitesWithBloatCount) || 0;
+  var truncatedSites = Number(st.truncatedSitesCount) || 0;
+  var cookieJar = st.cookieJar || {};
+  var totalCookies = Number(cookieJar.totalCookies) || 0;
+  var persistentCookies = Number(cookieJar.persistentCookies) || 0;
+  var sessionCookies = Number(cookieJar.sessionCookies) || 0;
+  var longLivedCookies = Number(cookieJar.longLivedCookies) || 0;
+  var staleCookies = Number(cookieJar.staleCookies) || 0;
+  var cookieDomains = Number(cookieJar.totalDomains) || 0;
+  var profileHealth = st.profileHealth || {};
+
+  var badge = el('storage-footprint-badge');
+  if (badge) {
+    badge.className = 'state-value' +
+        (isOtr ? ' loading' : (totalBloatBytes > 0 ? '' : ' loading'));
+    badge.textContent = isOtr ? 'Private window' :
+        (totalBloatBytes > 0 ? (formattedBloat + ' bloat') : 'Clean');
+  }
+
+  var summary = el('storage-footprint-summary');
+  if (summary) {
+    if (isOtr) {
+      summary.textContent =
+          'Private windows do not inspect or modify regular profile storage ' +
+          'or cookies.';
+    } else {
+      summary.textContent =
+          totalSites + (totalSites === 1 ? ' site' : ' sites') + ' | ' +
+          formattedBloat + ' reclaimable bloat (' + bloatSites +
+          (bloatSites === 1 ? ' site' : ' sites') + ') | ' +
+          totalCookies + ' cookies across ' + cookieDomains +
+          (cookieDomains === 1 ? ' domain' : ' domains') +
+          ' (logins kept during bloat clean)';
+    }
+  }
+
+  var otrNote = el('storage-footprint-otr-note');
+  if (otrNote) {
+    otrNote.hidden = !isOtr;
+    otrNote.textContent = isOtr ?
+        'Storage footprint inspection and cleanup are read-only in private ' +
+        'windows. Open a normal window to reclaim site bloat or clear site ' +
+        'cookies.' : '';
+  }
+
+  var cleanAllBtn = el('storage-clean-bloat-all');
+  if (cleanAllBtn) {
+    cleanAllBtn.disabled = isOtr || totalBloatBytes === 0;
+    cleanAllBtn.textContent = totalBloatBytes > 0 ?
+        ('Clean bloat (keep logins) (' + formattedBloat + ')') :
+        'Clean bloat (keep logins)';
+  }
+
+  // Render profile health.
+  var healthBadge = el('storage-profile-health-badge');
+  var healthStatus = profileHealth.overallStatus || 'healthy';
+  if (healthBadge) {
+    healthBadge.className = 'storage-badge storage-badge-' + healthStatus;
+    healthBadge.textContent =
+        (profileHealth.overallStatusLabel || 'Healthy') + ' (' +
+        (profileHealth.formattedTotalSize || '0 B') + ')';
+  }
+  var healthMeta = el('storage-profile-health-meta');
+  if (healthMeta) {
+    var existingStores = Number(profileHealth.existingStoreCount) || 0;
+    healthMeta.textContent = isOtr ?
+        'Regular profile files are not accessed in private windows.' :
+        (existingStores + ' Boring profile stores present on disk (' +
+         (profileHealth.formattedTotalSize || '0 B') + ' total).');
+  }
+  var healthList = el('storage-profile-health-list');
+  if (healthList) {
+    healthList.textContent = '';
+    var stores = Array.isArray(profileHealth.stores) ? profileHealth.stores : [];
+    stores.forEach(function(store) {
+      var li = document.createElement('li');
+      li.className = 'storage-health-row';
+
+      var left = document.createElement('span');
+      var label = document.createElement('strong');
+      label.textContent = store.label || store.relativePath || '';
+      var pathSpan = document.createElement('span');
+      pathSpan.className = 'conn-host';
+      pathSpan.textContent = store.relativePath || '';
+      left.append(label, pathSpan);
+
+      var right = document.createElement('span');
+      var statusPill = document.createElement('span');
+      var stCode = store.status || 'healthy';
+      statusPill.className = 'storage-badge storage-badge-' + stCode;
+      statusPill.textContent = (store.exists ? (store.formattedSize || '0 B') :
+          'Not created') + ' | ' + (store.statusLabel || 'Healthy');
+      right.append(statusPill);
+
+      li.append(left, right);
+      healthList.append(li);
+    });
+  }
+
+  // Render cookie-jar audit summary.
+  var cookieBadge = el('storage-cookie-jar-badge');
+  if (cookieBadge) {
+    cookieBadge.textContent = totalCookies === 1 ? '1 cookie' :
+        (totalCookies + ' cookies');
+  }
+  var cookieSummary = el('storage-cookie-jar-summary');
+  if (cookieSummary) {
+    cookieSummary.textContent =
+        'Persistent: ' + persistentCookies + ' | Session: ' + sessionCookies +
+        ' | Long-lived (>90d): ' + longLivedCookies +
+        ' | Stale (>90d unused): ' + staleCookies +
+        ' (hostnames & counts only; cookie values are never read)';
+  }
+  var cookieList = el('storage-cookie-jar-list');
+  if (cookieList) {
+    cookieList.textContent = '';
+    var topDomains = Array.isArray(cookieJar.topDomains) ?
+        cookieJar.topDomains.slice(0, 8) : [];
+    topDomains.forEach(function(dom) {
+      var li = document.createElement('li');
+      li.className = 'storage-cookie-row';
+      var host = document.createElement('span');
+      host.className = 'storage-site-host';
+      host.textContent = dom.domain || '';
+      var meta = document.createElement('span');
+      meta.className = 'privacy-meta';
+      meta.textContent =
+          (Number(dom.totalCookies) || 0) + ' total (' +
+          (Number(dom.persistentCookies) || 0) + ' persistent, ' +
+          (Number(dom.longLivedCookies) || 0) + ' >90d)';
+      li.append(host, meta);
+      cookieList.append(li);
+    });
+  }
+
+  // Render top storage sites with separate bloat vs cookie actions.
+  var sitesMeta = el('storage-sites-meta');
+  var sitesList = el('storage-sites-list');
+  var sitesEmpty = el('storage-sites-empty');
+  var sites = Array.isArray(st.sites) ? st.sites : [];
+  if (sitesMeta) {
+    sitesMeta.textContent = truncatedSites > 0 ?
+        ('Showing top ' + sites.length + ' of ' + totalSites + ' sites') :
+        (sites.length + (sites.length === 1 ? ' site' : ' sites'));
+  }
+  if (!sitesList) { return; }
+  sitesList.textContent = '';
+
+  sites.forEach(function(site) {
+    var li = document.createElement('li');
+    li.className = 'storage-site-item';
+
+    var siteHead = document.createElement('div');
+    siteHead.className = 'storage-site-head';
+    var hostSpan = document.createElement('span');
+    hostSpan.className = 'storage-site-host';
+    hostSpan.textContent = site.site || '';
+    siteHead.append(hostSpan);
+
+    var badges = document.createElement('div');
+    badges.className = 'storage-site-badges';
+
+    var bloatBadge = document.createElement('span');
+    bloatBadge.className = 'storage-badge storage-badge-bloat';
+    var breakdown = formatStorageSiteBreakdown(site);
+    bloatBadge.textContent = 'Bloat: ' + (site.formattedBloatSize || '0 B') +
+        (breakdown ? (' (' + breakdown + ')') : '');
+    badges.append(bloatBadge);
+
+    var cCount = Number(site.cookieCount) || 0;
+    var pCount = Number(site.persistentCookieCount) || 0;
+    var llCount = Number(site.thirdPartyOrLongLivedCount) || 0;
+    var cookieSiteBadge = document.createElement('span');
+    cookieSiteBadge.className = 'storage-badge storage-badge-cookies';
+    cookieSiteBadge.textContent = cCount > 0 ?
+        ('Cookies: ' + cCount + ' (' + pCount + ' persistent, ' + llCount +
+         ' 3P/>90d)') :
+        'Cookies: 0';
+    badges.append(cookieSiteBadge);
+
+    var rowActions = document.createElement('div');
+    rowActions.className = 'storage-site-actions';
+
+    var cleanBtn = document.createElement('button');
+    cleanBtn.type = 'button';
+    cleanBtn.className = 'secondary storage-site-clean-btn';
+    cleanBtn.textContent = 'Clear non-login bloat';
+    cleanBtn.disabled = isOtr || !site.hasReclaimableBloat;
+    cleanBtn.setAttribute(
+        'aria-label',
+        'Clear non-login cache and storage bloat for ' + (site.site || 'site'));
+    cleanBtn.addEventListener('click', function() {
+      if (cleanBtn.disabled) { return; }
+      chrome.send('boringCleanStorageBloat', [site.site || '']);
+      say('Clearing non-login storage bloat for ' + (site.site || 'site') + '.');
+    });
+
+    var cookieBtn = document.createElement('button');
+    cookieBtn.type = 'button';
+    cookieBtn.className = 'secondary storage-site-cookies-btn';
+    cookieBtn.textContent = 'Clear cookies...';
+    cookieBtn.disabled = isOtr || cCount === 0;
+    cookieBtn.setAttribute(
+        'aria-label',
+        'Clear cookies for ' + (site.site || 'site') + ' (may sign you out)');
+
+    var confirmRow = document.createElement('div');
+    confirmRow.className = 'storage-confirm-row';
+    confirmRow.hidden = true;
+
+    var confirmNote = document.createElement('span');
+    confirmNote.textContent =
+        'Clearing cookies for ' + (site.site || '') +
+        ' may sign you out of this site.';
+
+    var confirmStaleBtn = document.createElement('button');
+    confirmStaleBtn.type = 'button';
+    confirmStaleBtn.className = 'secondary storage-site-cookies-stale-btn';
+    var staleSiteCount = Number(site.staleCookieCount) || 0;
+    confirmStaleBtn.textContent = 'Clear stale cookies (>90d)' +
+        (staleSiteCount > 0 ? (' (' + staleSiteCount + ')') : '');
+    confirmStaleBtn.disabled = isOtr || staleSiteCount === 0;
+    confirmStaleBtn.addEventListener('click', function() {
+      if (confirmStaleBtn.disabled) { return; }
+      confirmRow.hidden = true;
+      chrome.send('boringClearSiteCookies', [site.site || '', 'stale']);
+      say('Clearing stale cookies for ' + (site.site || 'site') + '.');
+    });
+
+    var confirmAllBtn = document.createElement('button');
+    confirmAllBtn.type = 'button';
+    confirmAllBtn.className = 'secondary storage-site-cookies-confirm-btn';
+    confirmAllBtn.textContent = 'Clear all cookies (signs out)';
+    confirmAllBtn.disabled = isOtr || cCount === 0;
+    confirmAllBtn.addEventListener('click', function() {
+      if (confirmAllBtn.disabled) { return; }
+      confirmRow.hidden = true;
+      chrome.send('boringClearSiteCookies', [site.site || '', 'all']);
+      say('Clearing all cookies for ' + (site.site || 'site') + '.');
+    });
+
+    var cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'secondary';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', function() {
+      confirmRow.hidden = true;
+    });
+
+    confirmRow.append(confirmNote, confirmStaleBtn, confirmAllBtn, cancelBtn);
+    cookieBtn.addEventListener('click', function() {
+      if (cookieBtn.disabled) { return; }
+      confirmRow.hidden = !confirmRow.hidden;
+    });
+
+    rowActions.append(cleanBtn, cookieBtn);
+    li.append(siteHead, badges, rowActions, confirmRow);
+    sitesList.append(li);
+  });
+
+  if (sitesEmpty) {
+    sitesEmpty.hidden = sites.length > 0;
+    if (sites.length === 0) {
+      sitesEmpty.textContent = isOtr ?
+          'Regular profile site storage is hidden in private windows.' :
+          'No website storage or cookies found.';
+    }
+  }
+}
+
+function showStorageFootprint(st) {
+  if (!st) { return; }
+  lastStorageFootprintState = st;
+  renderStorageFootprint(st);
+}
+
+function showStorageCleanResult(reply) {
+  if (!reply) { return; }
+  if (reply.state) {
+    showStorageFootprint(reply.state);
+  }
+  var st = el('storage-footprint-status');
+  if (!st) { return; }
+  if (!reply.ok) {
+    st.className = 'shortcut-status warn';
+    st.textContent = reply.error || 'Could not clear site storage.';
+    return;
+  }
+  st.className = 'shortcut-status';
+  if (reply.action === 'clear_cookies') {
+    var deleted = Number(reply.cookiesDeleted) || 0;
+    st.textContent = 'Cleared ' + deleted + ' cookie' +
+        (deleted === 1 ? '' : 's') + ' for ' + (reply.scope || 'site') + '.';
+  } else {
+    var scopeMsg = (!reply.scope || reply.scope === 'all') ?
+        'all sites' : reply.scope;
+    st.textContent = 'Cleaned non-login bloat for ' + scopeMsg +
+        ' (cookies and logins kept).';
+  }
+}
+
 function buildBackupSyncAuto(box) {
   var card = document.createElement('div');
   card.id = 'backup-sync-card';
@@ -5574,6 +6063,9 @@ function load(s) {
   if (s.permissionsAudit) {
     showPermissionsAudit(s.permissionsAudit);
   }
+  if (s.storageFootprint) {
+    showStorageFootprint(s.storageFootprint);
+  }
   if (s.backupSyncAuto) {
     showBackupSyncAutoState(s.backupSyncAuto);
   }
@@ -5789,6 +6281,8 @@ window.showSafetyLogClearResult = showSafetyLogClearResult;
 window.showSafetyLogExport = showSafetyLogExport;
 window.showPermissionsAudit = showPermissionsAudit;
 window.showPermissionsRevokeResult = showPermissionsRevokeResult;
+window.showStorageFootprint = showStorageFootprint;
+window.showStorageCleanResult = showStorageCleanResult;
 window.showBackupSyncAutoState = showBackupSyncAutoState;
 window.showProfileBackupResult = showProfileBackupResult;
 window.applyProtectionI18n = applyI18n;
@@ -6302,6 +6796,21 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         "boringBulkRevokePermissions",
         base::BindRepeating(
             &ProtectionMessageHandler::HandleBulkRevokePermissions,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "boringGetStorageFootprint",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleGetStorageFootprint,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "boringCleanStorageBloat",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleCleanStorageBloat,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "boringClearSiteCookies",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleClearSiteCookies,
             base::Unretained(this)));
   }
 
@@ -7701,6 +8210,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     RequestReaderAppearance();
     RequestFamilySafeMode();
     RequestSafetyLog();
+    RequestStorageFootprint();
     if (!password_health_requested_) {
       password_health_requested_ = true;
       RequestPasswordAuditInternal();
@@ -9491,6 +10001,114 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     web_ui()->CallJavascriptFunctionUnsafe(
         "showPermissionsRevokeResult",
         BulkRevokePermissionsToDict(context, args[0].GetString(), site_filter));
+  }
+
+  void RequestStorageFootprint() {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    storage::GetStorageFootprintAsync(
+        context, [weak = weak_factory_.GetWeakPtr()](
+                     storage::StorageFootprintReport report) {
+          if (weak) {
+            weak->OnStorageFootprintLoaded(
+                StorageFootprintReportToDict(report));
+          }
+        });
+  }
+
+  void OnStorageFootprintLoaded(base::DictValue state) {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showStorageFootprint", state);
+    }
+  }
+
+  void OnStorageCleanDone(base::DictValue reply) {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showStorageCleanResult", reply);
+    }
+  }
+
+  void HandleGetStorageFootprint(const base::ListValue& args) {
+    AllowJavascript();
+    RequestStorageFootprint();
+  }
+
+  void HandleCleanStorageBloat(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const std::string site_or_all =
+        (!args.empty() && args[0].is_string()) ? args[0].GetString() : "";
+    if (!context || context->IsOffTheRecord()) {
+      storage::StorageCleanResult refused;
+      refused.ok = false;
+      refused.refused_off_the_record = true;
+      refused.preserved_logins = true;
+      refused.scope = site_or_all.empty() ? "all" : site_or_all;
+      refused.action = "clean_bloat";
+      refused.error = "Storage cleanup is not available in private windows.";
+      refused.has_updated_report = true;
+      refused.updated_report = storage::BuildStorageFootprintReport(
+          {}, {},
+          storage::ScanBoringProfileStoreHealth("", /*is_off_the_record=*/true),
+          0, /*is_off_the_record=*/true);
+      OnStorageCleanDone(StorageCleanResultToDict(refused));
+      return;
+    }
+    storage::CleanStorageBloatKeepLoginsAsync(
+        context, site_or_all,
+        [weak = weak_factory_.GetWeakPtr()](
+            storage::StorageCleanResult result) {
+          if (weak) {
+            weak->OnStorageCleanDone(StorageCleanResultToDict(result));
+          }
+        });
+  }
+
+  void HandleClearSiteCookies(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const std::string site =
+        (!args.empty() && args[0].is_string()) ? args[0].GetString() : "";
+    const std::string mode_str =
+        (args.size() >= 2 && args[1].is_string()) ? args[1].GetString() : "all";
+    if (!context || context->IsOffTheRecord()) {
+      storage::StorageCleanResult refused;
+      refused.ok = false;
+      refused.refused_off_the_record = true;
+      refused.preserved_logins = true;
+      refused.scope = site;
+      refused.action = "clear_cookies";
+      refused.error = "Site cookies cannot be cleared here in private windows.";
+      refused.has_updated_report = true;
+      refused.updated_report = storage::BuildStorageFootprintReport(
+          {}, {},
+          storage::ScanBoringProfileStoreHealth("", /*is_off_the_record=*/true),
+          0, /*is_off_the_record=*/true);
+      OnStorageCleanDone(StorageCleanResultToDict(refused));
+      return;
+    }
+    const std::optional<storage::ClearCookiesMode> parsed_mode =
+        storage::ClearCookiesModeFromString(mode_str);
+    if (!parsed_mode.has_value()) {
+      storage::StorageCleanResult invalid;
+      invalid.ok = false;
+      invalid.preserved_logins = true;
+      invalid.scope = site;
+      invalid.action = "clear_cookies";
+      invalid.error = "Unsupported cookie removal mode.";
+      OnStorageCleanDone(StorageCleanResultToDict(invalid));
+      return;
+    }
+    storage::ClearSiteCookiesAsync(
+        context, site, *parsed_mode,
+        [weak = weak_factory_.GetWeakPtr()](
+            storage::StorageCleanResult result) {
+          if (weak) {
+            weak->OnStorageCleanDone(StorageCleanResultToDict(result));
+          }
+        });
   }
 
   PrefChangeRegistrar registrar_;

@@ -46,6 +46,8 @@
 #include "components/boring/shortcuts/shortcut_model.h"
 #include "components/boring/shortcuts/shortcut_registry.h"
 #include "components/boring/shortcuts/shortcut_store.h"
+#include "components/boring/storage/storage_bridge.h"
+#include "components/boring/storage/storage_footprint.h"
 #include "components/boring/sync/pairing_qr.h"
 #include "components/boring/sync/self_host_sync_client.h"
 #include "components/boring/sync/self_host_sync_config.h"
@@ -143,6 +145,9 @@ constexpr char kSelfHostSyncBuildPairingQrMessage[] =
 constexpr char kGetPermissionsAuditMessage[] = "boringGetPermissionsAudit";
 constexpr char kRevokeSitePermissionMessage[] = "boringRevokeSitePermission";
 constexpr char kBulkRevokePermissionsMessage[] = "boringBulkRevokePermissions";
+constexpr char kGetStorageFootprintMessage[] = "boringGetStorageFootprint";
+constexpr char kCleanStorageBloatMessage[] = "boringCleanStorageBloat";
+constexpr char kClearSiteCookiesMessage[] = "boringClearSiteCookies";
 constexpr base::FilePath::CharType kDefaultProfileBackupFileName[] =
     FILE_PATH_LITERAL("boring-profile-backup.bbackup");
 
@@ -1686,6 +1691,18 @@ void SiteRulesHandler::RegisterMessages() {
   web_ui()->RegisterMessageCallback(
       kBulkRevokePermissionsMessage,
       base::BindRepeating(&SiteRulesHandler::HandleBulkRevokePermissions,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kGetStorageFootprintMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleGetStorageFootprint,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kCleanStorageBloatMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleCleanStorageBloat,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kClearSiteCookiesMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleClearSiteCookies,
                           base::Unretained(this)));
 }
 
@@ -3755,6 +3772,267 @@ void SiteRulesHandler::HandleBulkRevokePermissions(
   ResolveJavascriptCallback(
       args[0],
       BulkRevokePermissionsToDict(context, args[1].GetString(), site_filter));
+}
+
+base::DictValue StorageFootprintReportToDict(
+    const storage::StorageFootprintReport& report) {
+  base::DictValue out;
+  out.Set("isOffTheRecord", report.is_off_the_record);
+  out.Set("scannedAtMs", static_cast<double>(report.scanned_at_ms));
+  out.Set("totalReclaimableBloatBytes",
+          static_cast<double>(report.total_reclaimable_bloat_bytes));
+  out.Set("formattedTotalBloatSize", report.formatted_total_bloat_size);
+  out.Set("totalCacheBytes", static_cast<double>(report.total_cache_bytes));
+  out.Set("totalDomStorageBytes",
+          static_cast<double>(report.total_dom_storage_bytes));
+  out.Set("totalServiceWorkerBytes",
+          static_cast<double>(report.total_service_worker_bytes));
+  out.Set("totalCacheStorageBytes",
+          static_cast<double>(report.total_cache_storage_bytes));
+  out.Set("totalIndexedDbBytes",
+          static_cast<double>(report.total_indexed_db_bytes));
+  out.Set("totalFileSystemBytes",
+          static_cast<double>(report.total_file_system_bytes));
+  out.Set("totalSitesCount", static_cast<int>(report.total_sites_count));
+  out.Set("sitesWithBloatCount",
+          static_cast<int>(report.sites_with_bloat_count));
+  out.Set("sitesWithCookiesCount",
+          static_cast<int>(report.sites_with_cookies_count));
+  out.Set("truncatedSitesCount",
+          static_cast<int>(report.truncated_sites_count));
+  out.Set("maxDisplayedSites",
+          static_cast<int>(storage::kMaxDisplayedStorageSites));
+
+  base::ListValue sites;
+  for (const storage::SiteStorageFootprint& item : report.sites) {
+    base::DictValue site;
+    site.Set("site", item.site);
+    site.Set("totalBloatBytes", static_cast<double>(item.total_bloat_bytes));
+    site.Set("formattedBloatSize", item.formatted_bloat_size);
+    site.Set("cacheBytes", static_cast<double>(item.cache_bytes));
+    site.Set("domStorageBytes", static_cast<double>(item.dom_storage_bytes));
+    site.Set("serviceWorkerBytes",
+             static_cast<double>(item.service_worker_bytes));
+    site.Set("cacheStorageBytes",
+             static_cast<double>(item.cache_storage_bytes));
+    site.Set("indexedDbBytes", static_cast<double>(item.indexed_db_bytes));
+    site.Set("fileSystemBytes", static_cast<double>(item.file_system_bytes));
+    site.Set("cookieCount", static_cast<int>(item.cookie_count));
+    site.Set("persistentCookieCount",
+             static_cast<int>(item.persistent_cookie_count));
+    site.Set("sessionCookieCount", static_cast<int>(item.session_cookie_count));
+    site.Set("longLivedCookieCount",
+             static_cast<int>(item.long_lived_cookie_count));
+    site.Set("staleCookieCount", static_cast<int>(item.stale_cookie_count));
+    site.Set("thirdPartyOrLongLivedCount",
+             static_cast<int>(item.third_party_or_long_lived_count));
+    site.Set("lastAccessMs", static_cast<double>(item.last_access_ms));
+    site.Set("hasReclaimableBloat", item.has_reclaimable_bloat);
+    site.Set("hasLoginCookies", item.has_login_cookies);
+    sites.Append(std::move(site));
+  }
+  out.Set("sites", std::move(sites));
+
+  base::DictValue cookie_jar;
+  cookie_jar.Set("totalCookies",
+                 static_cast<int>(report.cookie_jar.total_cookies));
+  cookie_jar.Set("persistentCookies",
+                 static_cast<int>(report.cookie_jar.persistent_cookies));
+  cookie_jar.Set("sessionCookies",
+                 static_cast<int>(report.cookie_jar.session_cookies));
+  cookie_jar.Set("longLivedCookies",
+                 static_cast<int>(report.cookie_jar.long_lived_cookies));
+  cookie_jar.Set("staleCookies",
+                 static_cast<int>(report.cookie_jar.stale_cookies));
+  cookie_jar.Set(
+      "thirdPartyOrLongLivedCookies",
+      static_cast<int>(report.cookie_jar.third_party_or_long_lived_cookies));
+  cookie_jar.Set("totalDomains",
+                 static_cast<int>(report.cookie_jar.total_domains));
+  base::ListValue top_domains;
+  for (const storage::CookieDomainSummary& dom :
+       report.cookie_jar.top_domains) {
+    base::DictValue d;
+    d.Set("domain", dom.domain);
+    d.Set("totalCookies", static_cast<int>(dom.total_cookies));
+    d.Set("persistentCookies", static_cast<int>(dom.persistent_cookies));
+    d.Set("sessionCookies", static_cast<int>(dom.session_cookies));
+    d.Set("longLivedCookies", static_cast<int>(dom.long_lived_cookies));
+    d.Set("staleCookies", static_cast<int>(dom.stale_cookies));
+    d.Set("thirdPartyOrLongLivedCookies",
+          static_cast<int>(dom.third_party_or_long_lived_cookies));
+    d.Set("lastAccessMs", static_cast<double>(dom.last_access_ms));
+    top_domains.Append(std::move(d));
+  }
+  cookie_jar.Set("topDomains", std::move(top_domains));
+  out.Set("cookieJar", std::move(cookie_jar));
+
+  base::DictValue profile_health;
+  profile_health.Set("isOffTheRecord", report.profile_health.is_off_the_record);
+  profile_health.Set("profileDirAvailable",
+                     report.profile_health.profile_dir_available);
+  profile_health.Set("totalBytes",
+                     static_cast<double>(report.profile_health.total_bytes));
+  profile_health.Set("formattedTotalSize",
+                     report.profile_health.formatted_total_size);
+  profile_health.Set("overallStatus",
+                     std::string(storage::ProfileHealthStatusToString(
+                         report.profile_health.overall_status)));
+  profile_health.Set("overallStatusLabel",
+                     std::string(storage::ProfileHealthStatusDisplayLabel(
+                         report.profile_health.overall_status)));
+  profile_health.Set("existingStoreCount",
+                     static_cast<int>(report.profile_health.existing_store_count));
+  profile_health.Set("largeCount",
+                     static_cast<int>(report.profile_health.large_count));
+  profile_health.Set("attentionCount",
+                     static_cast<int>(report.profile_health.attention_count));
+  base::ListValue stores;
+  for (const storage::ProfileStoreFileEntry& store :
+       report.profile_health.stores) {
+    base::DictValue s;
+    s.Set("relativePath", store.relative_path);
+    s.Set("label", store.label);
+    s.Set("isDirectory", store.is_directory);
+    s.Set("exists", store.exists);
+    s.Set("sizeBytes", static_cast<double>(store.size_bytes));
+    s.Set("fileCount", static_cast<int>(store.file_count));
+    s.Set("walkTruncated", store.walk_truncated);
+    s.Set("formattedSize", store.formatted_size);
+    s.Set("status",
+          std::string(storage::ProfileHealthStatusToString(store.status)));
+    s.Set("statusLabel",
+          std::string(storage::ProfileHealthStatusDisplayLabel(store.status)));
+    stores.Append(std::move(s));
+  }
+  profile_health.Set("stores", std::move(stores));
+  out.Set("profileHealth", std::move(profile_health));
+  return out;
+}
+
+base::DictValue StorageCleanResultToDict(
+    const storage::StorageCleanResult& result) {
+  base::DictValue out;
+  out.Set("ok", result.ok);
+  out.Set("refusedOffTheRecord", result.refused_off_the_record);
+  out.Set("preservedLogins", result.preserved_logins);
+  out.Set("scope", result.scope);
+  out.Set("action", result.action);
+  out.Set("estimatedReclaimedBytes",
+          static_cast<double>(result.estimated_reclaimed_bytes));
+  out.Set("cookiesDeleted", static_cast<int>(result.cookies_deleted));
+  out.Set("error", result.error);
+  if (result.has_updated_report) {
+    out.Set("state", StorageFootprintReportToDict(result.updated_report));
+  }
+  return out;
+}
+
+// [callback id]
+void SiteRulesHandler::HandleGetStorageFootprint(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  std::string callback_id = args[0].GetString();
+  storage::GetStorageFootprintAsync(
+      context,
+      [weak = weak_factory_.GetWeakPtr(), cb_id = std::move(callback_id)](
+          storage::StorageFootprintReport report) {
+        if (weak) {
+          weak->OnDictCallbackResult(cb_id,
+                                     StorageFootprintReportToDict(report));
+        }
+      });
+}
+
+// [callback id, site_or_all]
+void SiteRulesHandler::HandleCleanStorageBloat(const base::ListValue& args) {
+  if (args.size() < 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const std::string site_or_all =
+      (args.size() >= 2 && args[1].is_string()) ? args[1].GetString() : "";
+  if (!context || context->IsOffTheRecord()) {
+    storage::StorageCleanResult refused;
+    refused.ok = false;
+    refused.refused_off_the_record = true;
+    refused.preserved_logins = true;
+    refused.scope = site_or_all.empty() ? "all" : site_or_all;
+    refused.action = "clean_bloat";
+    refused.error = "Storage cleanup is not available in private windows.";
+    refused.has_updated_report = true;
+    refused.updated_report = storage::BuildStorageFootprintReport(
+        {}, {},
+        storage::ScanBoringProfileStoreHealth("", /*is_off_the_record=*/true),
+        0, /*is_off_the_record=*/true);
+    ResolveJavascriptCallback(args[0], StorageCleanResultToDict(refused));
+    return;
+  }
+  std::string callback_id = args[0].GetString();
+  storage::CleanStorageBloatKeepLoginsAsync(
+      context, site_or_all,
+      [weak = weak_factory_.GetWeakPtr(), cb_id = std::move(callback_id)](
+          storage::StorageCleanResult result) {
+        if (weak) {
+          weak->OnDictCallbackResult(cb_id, StorageCleanResultToDict(result));
+        }
+      });
+}
+
+// [callback id, site, mode]
+void SiteRulesHandler::HandleClearSiteCookies(const base::ListValue& args) {
+  if (args.size() < 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const std::string site = args[1].GetString();
+  const std::string mode_str =
+      (args.size() >= 3 && args[2].is_string()) ? args[2].GetString() : "all";
+  if (!context || context->IsOffTheRecord()) {
+    storage::StorageCleanResult refused;
+    refused.ok = false;
+    refused.refused_off_the_record = true;
+    refused.preserved_logins = true;
+    refused.scope = site;
+    refused.action = "clear_cookies";
+    refused.error = "Site cookies cannot be cleared here in private windows.";
+    refused.has_updated_report = true;
+    refused.updated_report = storage::BuildStorageFootprintReport(
+        {}, {},
+        storage::ScanBoringProfileStoreHealth("", /*is_off_the_record=*/true),
+        0, /*is_off_the_record=*/true);
+    ResolveJavascriptCallback(args[0], StorageCleanResultToDict(refused));
+    return;
+  }
+  const std::optional<storage::ClearCookiesMode> parsed_mode =
+      storage::ClearCookiesModeFromString(mode_str);
+  if (!parsed_mode.has_value()) {
+    storage::StorageCleanResult invalid;
+    invalid.ok = false;
+    invalid.preserved_logins = true;
+    invalid.scope = site;
+    invalid.action = "clear_cookies";
+    invalid.error = "Unsupported cookie removal mode.";
+    ResolveJavascriptCallback(args[0], StorageCleanResultToDict(invalid));
+    return;
+  }
+  std::string callback_id = args[0].GetString();
+  storage::ClearSiteCookiesAsync(
+      context, site, *parsed_mode,
+      [weak = weak_factory_.GetWeakPtr(), cb_id = std::move(callback_id)](
+          storage::StorageCleanResult result) {
+        if (weak) {
+          weak->OnDictCallbackResult(cb_id, StorageCleanResultToDict(result));
+        }
+      });
 }
 
 }  // namespace boring
