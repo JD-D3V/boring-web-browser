@@ -37,6 +37,7 @@ class FuzzTarget:
     sources: tuple[str, ...]
     windows_defines: tuple[str, ...] = ()
     windows_libs: tuple[str, ...] = ()
+    posix_standalone_defines: tuple[str, ...] = ()
     posix_include_shims: bool = False
     posix_libs: tuple[str, ...] = ()
 
@@ -73,6 +74,20 @@ TARGETS: tuple[FuzzTarget, ...] = (
         name="session_snapshot",
         harness="tools/fuzz/fuzz_session_snapshot.cc",
         sources=("components/boring/session_guard/session_snapshot.cc",),
+    ),
+    FuzzTarget(
+        name="delta_patch",
+        harness="tools/fuzz/fuzz_delta_patch.cc",
+        sources=("components/boring/update/delta_patch.cc",),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
+    FuzzTarget(
+        name="container_proxy",
+        harness="tools/fuzz/fuzz_container_proxy.cc",
+        sources=("components/boring/containers/container_proxy.cc",),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
     ),
 )
 
@@ -169,6 +184,7 @@ def build_compile_command(
         "-Wextra",
         "-fsanitize=address,undefined",
         f"-I{CORE}",
+        *(f"-D{macro}" for macro in target.posix_standalone_defines),
     ]
     if target.posix_include_shims:
         cmd.append(f"-I{SHIMS_DIR}")
@@ -223,7 +239,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--target",
         action="append",
         dest="targets",
-        help="specific target(s) to run (default: all 5 targets)",
+        help="specific target(s) to run (default: all 7 targets)",
     )
     ap.add_argument("--compiler", default=None, help="override compiler path")
     ap.add_argument(

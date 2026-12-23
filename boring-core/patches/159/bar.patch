@@ -453,7 +453,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  #include "content/public/browser/web_contents.h"
  #include "content/public/browser/web_contents_observer.h"
  #include "services/device/public/cpp/device_features.h"
-@@ -526,6 +538,151 @@ void LocationBarView::Init() {
+@@ -526,6 +538,168 @@ void LocationBarView::Init() {
    ai_mode_hint_label->SetVisible(false);
    ai_mode_hint_label_ = AddChildView(std::move(ai_mode_hint_label));
  
@@ -589,6 +589,23 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
 +      Navigate(&nav_params);
 +    }
 +
++    void OnRequestSetContainerProxy(
++        const std::string& container_id,
++        const boring::containers::ContainerProxyConfig& proxy) override {
++      if (!profile_ || profile_->IsOffTheRecord()) {
++        return;
++      }
++      boring::containers::ContainerService* service =
++          boring::containers::ContainerService::GetForBrowserContext(profile_);
++      if (!service) {
++        return;
++      }
++      if (service->SetContainerProxy(container_id, proxy) && location_bar_) {
++        location_bar_->RefreshBoringContainerBadge(
++            location_bar_->GetWebContents());
++      }
++    }
++
 +   private:
 +    base::WeakPtr<LocationBarView> location_bar_;
 +    raw_ptr<BrowserWindowInterface> browser_;
@@ -605,7 +622,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    // Initialize the location entry. We do this to avoid a black flash which is
    // visible when the location entry has just been initialized.
    Update(nullptr);
-@@ -551,6 +563,9 @@ void LocationBarView::Init() {
+@@ -551,6 +580,9 @@ void LocationBarView::Init() {
              weak_factory_.GetWeakPtr()),
          base::Seconds(4));
    }
@@ -615,7 +632,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  bool LocationBarView::IsInitialized() const {
-@@ -951,6 +966,34 @@ void LocationBarView::Layout(PassKey) {
+@@ -951,6 +983,34 @@ void LocationBarView::Layout(PassKey) {
                    LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding)
              : trailing_decorations_edge_padding);
    }
@@ -650,7 +667,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
 +        boring_container_badge_);
 +  }
    for (ContentSettingImageView* view :
-@@ -1154,5 +1304,8 @@ void LocationBarView::Update(WebContents* contents) {
+@@ -1154,5 +1321,8 @@ void LocationBarView::Update(WebContents* contents) {
    RefreshPageActionContainerViewAndIconsVisibility(
        /*should_hide_page_actions=*/ShouldHidePageActionIcons());
  
@@ -659,7 +676,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
 +
    OnChangedImpl(/*suppress_animations=*/skip_redundant_updates &&
                  contents != nullptr);  // NOTE: Triggers layout.
-@@ -2350,8 +2382,11 @@ void LocationBarView::OnOmniboxFocused() {
+@@ -2350,8 +2399,11 @@ void LocationBarView::OnOmniboxFocused() {
    if (OmniboxPopupView* popup_view = GetOmniboxPopupView()) {
      if (OmniboxPopupHost* popup_host = popup_view->popup_host()) {
        popup_host->OnOmniboxFocused();
@@ -671,7 +688,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  void LocationBarView::OpenOmniboxPopup(bool query_zps) {
-@@ -2213,6 +2248,51 @@ void LocationBarView::OnOmniboxBlurred() {
+@@ -2213,6 +2265,51 @@ void LocationBarView::OnOmniboxBlurred() {
    RefreshAiModePageAction();
  
    location_icon_view_->Update(false, false);

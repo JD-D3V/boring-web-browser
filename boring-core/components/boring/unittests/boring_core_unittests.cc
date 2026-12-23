@@ -13,6 +13,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 
 #if BUILDFLAG(IS_WIN)
+#include "components/boring/update/delta_patch.h"
 #include "components/boring/update/update_policy.h"
 #endif
 
@@ -243,6 +244,38 @@ TEST(BoringUpdatePolicyTest, MonotonicUpgradesUrlPinningAndBackoff) {
   EXPECT_EQ(upd::ComputeBackoffSeconds(1), upd::kDefaultBaseBackoffSeconds);
   EXPECT_GT(upd::ComputeBackoffSeconds(2), upd::ComputeBackoffSeconds(1));
   EXPECT_LE(upd::ComputeBackoffSeconds(30), upd::kDefaultMaxBackoffSeconds);
+}
+
+TEST(BoringUpdatePolicyTest, DeltaOfferValidationAndDeltaPatchHeaderGuards) {
+  namespace upd = boring::update;
+
+  constexpr std::string_view kAllowed[] = {"example.invalid"};
+  upd::UpdatePolicyConfig cfg;
+  cfg.allowed_enclosure_hosts = kAllowed;
+
+  upd::DeltaOffer offer;
+  offer.delta_from_version = "159.0.8154.58.1";
+  offer.url = "https://example.invalid/delta.bdelta";
+  offer.ed_signature_b64 = std::string(86, 'A') + "==";
+  offer.sha256_hex = std::string(64, 'a');
+  offer.length_bytes = 4096;
+  EXPECT_EQ(upd::ValidateDeltaOffer(offer, "159.0.8154.58.1",
+                                    "159.0.8154.112.1", cfg)
+                .decision,
+            upd::UpdatePolicyDecision::kAllow);
+  EXPECT_EQ(upd::ValidateDeltaOffer(offer, "159.0.8154.58.1",
+                                    "159.0.8154.58.1", cfg)
+                .decision,
+            upd::UpdatePolicyDecision::kRejectDeltaNotMonotonic);
+
+  const uint8_t bad_magic[] = {'B', 'A', 'D', 'M', 'A', 'G', 'I', 'C'};
+  upd::DeltaHeader header;
+  EXPECT_NE(upd::ParseDeltaHeader(bad_magic, &header),
+            upd::DeltaApplyStatus::kOk);
+  std::vector<uint8_t> out;
+  EXPECT_NE(upd::ApplyDeltaBuffer(bad_magic, bad_magic, &out),
+            upd::DeltaApplyStatus::kOk);
+  EXPECT_TRUE(out.empty());
 }
 #endif
 

@@ -115,6 +115,8 @@ def test_cpp_fuzz_harnesses_layout_and_no_markdown_files():
         "startup_cache": "DeserializeScamHostIndex",
         "model_registry": "LoadCatalogJson",
         "session_snapshot": "ParseSessionSnapshot",
+        "delta_patch": "ApplyDeltaBuffer",
+        "container_proxy": "ParseContainerProxySpec",
     }
     assert set(run_fuzz.TARGETS_BY_NAME) == set(expected_targets)
 

@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "components/boring/containers/container_model.h"
+#include "components/boring/containers/container_proxy.h"
 #include "components/boring/containers/container_store.h"
 #include "components/boring/folder_copy/folder_sync_crypto.h"
 #include "components/boring/folder_copy/folder_sync_merge.h"
@@ -151,6 +152,48 @@ TEST(BoringContainersTest, RulesPrecedenceSafeDeletionAndStoreRoundTrip) {
   EXPECT_TRUE(del.ok());
   EXPECT_EQ(del.rules_removed, 1u);
   EXPECT_TRUE(model.CheckInvariants(&err)) << err;
+}
+
+TEST(BoringContainersTest, ProxyValidationPartitionHashAndSchemaV1V2) {
+  namespace ct = boring::containers;
+
+  const ct::ProxyParseResult socks =
+      ct::ParseContainerProxySpec("socks5://[::1]:1080", "localhost, .local");
+  ASSERT_TRUE(socks.ok());
+  EXPECT_EQ(ct::FormatChromiumProxyRules(socks.config), "socks5://[::1]:1080");
+  EXPECT_EQ(ct::FormatBypassRules(socks.config), "localhost;.local");
+  EXPECT_EQ(ct::FormatShortBadgeLabel(socks.config), "SOCKS5 :1080");
+
+  EXPECT_EQ(
+      ct::ParseContainerProxySpec("socks5://user:pass@127.0.0.1:1080").error,
+      ct::ProxyValidationError::kCredentialsForbidden);
+  EXPECT_EQ(
+      ct::ParseContainerProxySpec("http://127.0.0.1:8080/proxy.pac").error,
+      ct::ProxyValidationError::kPacUrlForbidden);
+  EXPECT_FALSE(ct::ParseContainerProxySpec("socks5://127.0.0.1:0").ok());
+
+  const std::string hex = ct::ComputeContainerPartitionPathHex("work");
+  ASSERT_EQ(hex.size(), ct::kContainerPartitionHashHexLength);
+  EXPECT_EQ(ct::ExtractContainerHashFromRelativePartitionPath(
+                "Storage/ext/boring_container/" + hex),
+            hex);
+  EXPECT_EQ(ct::ExtractContainerHashFromRelativePartitionPath(
+                "Storage\\ext\\boring_container\\" + hex),
+            hex);
+  EXPECT_FALSE(ct::ExtractContainerHashFromRelativePartitionPath(
+                   "../Storage/ext/boring_container/" + hex)
+                   .has_value());
+
+  ct::ContainerModel model = ct::ContainerModel::CreateWithDefaultPresets(2000);
+  EXPECT_EQ(model.SetContainerProxy("default", socks.config, 2001),
+            ct::ContainerStatus::kInvalidProxy);
+  EXPECT_EQ(model.SetContainerProxy("work", socks.config, 2002),
+            ct::ContainerStatus::kOk);
+  const std::string json = ct::SerializeContainerState(model);
+  EXPECT_NE(json.find("\"schema_version\":2"), std::string::npos);
+  const ct::StoreParseResult parsed = ct::ParseContainerState(json);
+  EXPECT_TRUE(parsed.ok());
+  EXPECT_EQ(parsed.model, model);
 }
 
 TEST(BoringWorkspacesTest, SwitchingMruSafeDeletionAndStoreRoundTrip) {

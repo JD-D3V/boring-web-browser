@@ -108,15 +108,25 @@ to rebase onto each new upstream point release.
   `components/boring/privacy/`: navigation throttles that strip cross-site
   tracking query parameters and skip tracking redirect/AMP hops (adapted
   from Brave, MPL-2.0, plus project rules).
-- **Updater and portable notifier**, WinSparkle driven from
-  `components/boring/update/` (`browser_updater.*`, `update_policy.*`):
+- **Updater, binary delta pipeline, and portable notifier**, WinSparkle
+  driven from `components/boring/update/` (`browser_updater.*`,
+  `update_policy.*`, `delta_patch.*`):
   runs a bounded 64 KB appcast pre-flight checking version monotonicity
   (blocking downgrades and same-Chromium replays), pinned hosts, Ed25519
   signature syntax, SHA-256 syntax, feed freshness, and retry backoff before
-  invoking WinSparkle on installed copies. On portable zip copies
-  (`kNotInstalled`), Release 6 runs the same read-only pre-flight to notify
-  users of newer security releases without ever downloading or modifying
-  portable files (off in private windows and when disabled).
+  invoking WinSparkle on installed copies. Release 6 adds a bounded
+  `BDELTA1` + `zstd` binary delta pipeline (`delta_patch.{h,cc}`,
+  `tools/make_delta.py`, optional `--delta` / `<sparkle:deltas>` in
+  `make_appcast.py`) enforcing mandatory 3-stage cryptographic verification
+  (Ed25519 signature of the `.bdelta` file against compiled `kUpdateKey`,
+  `from_sha256` verification of the cached base installer before decode, and
+  `target_sha256` plus full-installer Ed25519 signature verification of the
+  reconstructed target before atomic rename), deleting temporary files and
+  falling straight back to WinSparkle's full `<enclosure>` on any mismatch,
+  missing base, or I/O error. On portable zip copies (`kNotInstalled`),
+  Release 6 runs the same read-only pre-flight to notify users of newer
+  security releases without ever downloading or modifying portable files
+  (off in private windows and when disabled).
 - **Chrome Web Store installs**, via `extension-install-defaults.patch`
   (every install prompts) and a bundled, pinned copy of
   [chromium-web-store](https://github.com/NeverDecaf/chromium-web-store)
@@ -237,12 +247,29 @@ The 40 feature modules under `boring-core/components/boring/` (`accessibility`,
     exports `BSYNC01` vaults to standard Netscape HTML, Markdown, or JSON
     without requiring the browser (accepting passphrases only via
     interactive prompt, `--passphrase-env`, or `--passphrase-file`).
-- **Cookie Containers and ephemeral site storage auto-purge**
-  (`components/boring/containers/`, `components/boring/privacy/ephemeral_*`):
-  isolates site storage into named `StoragePartition` containers with badge
-  UI, and automatically purges storage for opted-in ephemeral sites or
-  global ephemeral sessions after a 5-second grace timer on tab close
-  (`EphemeralSiteCleaner`, never attaching to off-the-record profiles).
+- **Cookie Containers, per-container proxy routing, and ephemeral site
+  storage auto-purge** (`components/boring/containers/`,
+  `components/boring/privacy/ephemeral_*`):
+  isolates site storage into named `StoragePartition` containers (`schema_version`
+  v2, backward-compatible with v1 stores) with omnibox badge and menu UI
+  (`BoringContainerBadge`, `BoringContainerMenu`, `BoringContainerProxyPopup`).
+  Each non-default container optionally configures `Inherit`, `Direct`, or a
+  fixed `HTTP`, `HTTPS`, `SOCKS4`, or `SOCKS5` proxy server (`container_proxy.{h,cc}`,
+  strictly rejecting embedded credentials, PAC/WPAD URLs, invalid ports, and
+  delimiter/control-character injection, and never storing proxy passwords).
+  `ContainerService::MaybeApplyContainerProxyToNetworkContextParams()`
+  (hooked in `ChromeContentBrowserClient::ConfigureNetworkContextParams`)
+  matches Chromium's `Storage/ext/boring_container/<UPPER_HEX_12(SHA256(id)[0..6])>`
+  partition path and binds a dedicated `ProxyConfigClient` pipe per container
+  so edits apply live via `OnProxyConfigUpdated()` without restarting and OS
+  proxy changes never clobber the container's proxy. Declared opt-in with
+  `hosts: []` under `container_proxy` in `connections.json`. SOCKS5 resolves
+  domain names (DNS) through the configured proxy server, while HTTP/HTTPS
+  and SOCKS4 proxies may resolve domain names locally. Separately,
+  `EphemeralSiteCleaner` automatically purges storage across default and
+  container partitions for opted-in ephemeral sites or global ephemeral
+  sessions after a 5-second grace timer on tab close (never attaching to
+  off-the-record profiles).
 - **Local crash inspector and Windows Group Policy enforcement**
   (`components/boring/crashes/`, `components/boring/policy/`,
   `packaging/enterprise/`):

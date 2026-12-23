@@ -76,8 +76,14 @@ binary, or a clean Windows Sandbox install/upgrade test:**
   and phone scam guards.
 - Signed uBlock Origin scriptlet hot-updates (`scriptlets` release tag,
   strictly separate from daily filter lists), Cookie Containers with
-  `StoragePartition` routing, ephemeral per-site/global storage auto-purge,
+  `StoragePartition` routing and opt-in per-container HTTP/HTTPS/SOCKS4/SOCKS5
+  proxy routing (`ProxyConfigClient` isolation, zero default hosts, never
+  storing proxy passwords), ephemeral per-site/global storage auto-purge,
   and WebRTC / fingerprint / DoH / ECH controls.
+- Cryptographically verified `BDELTA1` + `zstd` binary delta updates
+  (`components/boring/update/delta_patch.*`, `tools/make_delta.py`,
+  `make_appcast.py --delta`) with 3-stage Ed25519 + SHA-256 verification and
+  automatic full-installer fallback on any error or missing cached base.
 - Multi-browser importer expansion (Brave, Vivaldi, Opera, Opera GX, and
   Chromium alongside Chrome and Edge), always-on Windows Firefox desktop
   (`%APPDATA%`) and Microsoft Store MSIX (`Mozilla.Firefox_*`) profile
@@ -194,6 +200,13 @@ an independent third-party security audit.
   sends only end-to-end encrypted `BSYNC01` vaults. There is no hosted cloud
   sync service run by this project.
 - Tor windows are not in this browser.
+- Per-container proxy routing (staged in Release 6) routes only non-default
+  Cookie Containers through user-configured HTTP, HTTPS, SOCKS4, or SOCKS5
+  servers (or Direct mode) with zero default hosts. SOCKS5 resolves DNS
+  through the proxy server, whereas HTTP/HTTPS and SOCKS4 proxies may
+  resolve domain names locally. Embedded proxy credentials (`user:pass@`)
+  and automatic PAC/WPAD scripts are rejected by design, and end-to-end
+  routing inside a compiled Release 6 binary has not yet been live-tested.
 
 ### On-device translation limits (staged)
 
@@ -221,7 +234,13 @@ an independent third-party security audit.
 
 - Installed copies check once a day via WinSparkle against
   `https://jd-d3v.github.io/boring-web-browser/appcast.xml` and install
-  only after you agree and the Ed25519 signature verifies. In Release 5,
+  only after you agree and the Ed25519 signature verifies. Release 6 stages
+  optional `BDELTA1` + `zstd` binary delta updates (`<sparkle:deltas>`)
+  verified in 3 stages (Ed25519 on `.bdelta`, `from_sha256` on the cached
+  base installer, and `target_sha256` + Ed25519 on the reconstructed target);
+  if no matching cached base installer is present or any verification check
+  fails, temporary files are deleted and updates fall back to the full
+  installer automatically. In Release 5,
   portable zip copies do not check for or install updates; Release 6 stages
   a read-only portable update notifier (`BrowserUpdater::PortableUpdateStatus`)
   that surfaces newer release links without ever auto-downloading or

@@ -245,17 +245,20 @@ class Wave17BHygieneBudgetAndContractsTest(unittest.TestCase):
             self.assertIn(req_dep, containers_block)
 
         if CHROMIUM_159_GN.is_file():
-            done = subprocess.run(
-                [str(CHROMIUM_159_GN), "format", "--dry-run", str(CONTAINERS_GN)],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            self.assertEqual(
-                done.returncode,
-                0,
-                f"gn format --dry-run failed:\n{done.stdout}\n{done.stderr}",
-            )
+            with make_temp_dir("w17b-gnfmt-") as tmp:
+                lf_copy = Path(tmp) / "BUILD.gn"
+                lf_copy.write_bytes(CONTAINERS_GN.read_bytes().replace(b"\r\n", b"\n"))
+                done = subprocess.run(
+                    [str(CHROMIUM_159_GN), "format", "--dry-run", str(lf_copy)],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(
+                    done.returncode,
+                    0,
+                    f"gn format --dry-run failed:\n{done.stdout}\n{done.stderr}",
+                )
 
     def test_connections_json_declares_opt_in_container_proxy_zero_hosts(self) -> None:
         self.assertEqual(check_connections.check(CORE), [])

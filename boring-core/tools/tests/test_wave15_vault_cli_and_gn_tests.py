@@ -746,7 +746,7 @@ class BoringUnittestsGnAndCompileTest(unittest.TestCase):
         self.assertIn('test("boring_unittests")', gn_text)
         self.assertIn('"//base/test:run_all_unittests"', gn_text)
         self.assertIn('"//testing/gtest"', gn_text)
-        self.assertIn('"//components/boring/earlier:earlier"', gn_text)
+        self.assertIn('"//components/boring/earlier"', gn_text)
 
         # Verify no //chrome/browser or //content coupling in the unit test GN file.
         non_comment_lines = [ln.split("#", 1)[0] for ln in gn_text.splitlines()]
@@ -754,12 +754,13 @@ class BoringUnittestsGnAndCompileTest(unittest.TestCase):
         self.assertNotIn("//chrome/browser", non_comment)
         self.assertNotIn("//content/", non_comment)
 
-        # Verify every referenced //components/boring/<subdir>:<target> actually exists.
+        # Verify every referenced //components/boring/<subdir>[:<target>] actually exists.
         dep_refs = re.findall(
-            r'"//components/boring/([a-z0-9_/]+):([a-z0-9_]+)"', non_comment
+            r'"//components/boring/([a-z0-9_/]+)(?::([a-z0-9_]+))?"', non_comment
         )
         self.assertGreaterEqual(len(dep_refs), 10)
-        for subdir, target in dep_refs:
+        for subdir, explicit_target in dep_refs:
+            target = explicit_target or subdir.rsplit("/", 1)[-1]
             sub_gn = BORING_COMPONENTS / subdir / "BUILD.gn"
             self.assertTrue(sub_gn.is_file(), f"missing subdir BUILD.gn: {sub_gn}")
             sub_text = sub_gn.read_text(encoding="utf-8")

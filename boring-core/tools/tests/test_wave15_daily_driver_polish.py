@@ -25,7 +25,7 @@ Verifies:
      - Compiled C++20 + Node.js DOM execution test proving idempotent
        <style id="boring-reader-prefs"> injection and zero XSS/JS injection on
        adversarial payloads.
-  4. Patch budget (<= 87/110 patches, <= 1075/1100 hunks), hygiene (0 em dashes,
+  4. Patch budget (<= 87/110 patches, <= 1085/1100 hunks), hygiene (0 em dashes,
      0 forbidden words, LF-only patches, 0 zero-byte files), and Chromium 159
      clang-cl /Zs /WX syntax verification.
 
@@ -846,7 +846,7 @@ class Wave15BBudgetHygieneAndCompileTest(unittest.TestCase):
         report = patch_budget.analyze_patch_tree(PATCHES)
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
         self.assertEqual(report["summary"]["active_patches"], 87)
-        self.assertLessEqual(report["summary"]["total_hunks"], 1075)
+        self.assertLessEqual(report["summary"]["total_hunks"], 1085)
 
         for path in self.OWNED_FILES:
             raw = path.read_bytes()

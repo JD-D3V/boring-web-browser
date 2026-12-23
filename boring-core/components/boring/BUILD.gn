@@ -70,13 +70,13 @@ test("boring_unittests") {
     ":boring_pure_core_unittests_support",
     "//base",
     "//base/test:run_all_unittests",
-    "//components/boring/accessibility:accessibility",
-    "//components/boring/clipboard_shield:clipboard_shield",
+    "//components/boring/accessibility",
+    "//components/boring/clipboard_shield",
     "//components/boring/command_palette:command_palette_core",
     "//components/boring/containers:containers_core",
     "//components/boring/downloads:downloads_core",
-    "//components/boring/earlier:earlier",
-    "//components/boring/password_hygiene:password_hygiene",
+    "//components/boring/earlier",
+    "//components/boring/password_hygiene",
     "//components/boring/privacy:privacy_shields_v2",
     "//components/boring/reader:reader_prefs",
     "//components/boring/session_guard:session_guard_core",
@@ -88,6 +88,9 @@ test("boring_unittests") {
   ]
 
   if (is_win) {
-    deps += [ "//components/boring/update:update_policy" ]
+    deps += [
+      "//components/boring/update:delta_patch",
+      "//components/boring/update:update_policy",
+    ]
   }
 }
