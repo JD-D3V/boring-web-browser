@@ -480,6 +480,11 @@ class Release6DocsAndWebsiteTruthfulnessTest(unittest.TestCase):
                 "per-container proxy routing",
                 "never stores proxy passwords",
             ),
+            "doh_provider_picker": (
+                "secure dns provider picker",
+                "cloudflare-dns.com",
+                "dns.mullvad.net",
+            ),
         }
         all_ids = {
             entry["id"]

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -42,6 +43,7 @@
 #include "components/boring/lists/scriptlet_updater.h"
 #include "components/boring/performance/gpu_diagnostics.h"
 #include "components/boring/performance/never_sleep_sites.h"
+#include "components/boring/privacy/doh_providers.h"
 #include "components/boring/privacy/ephemeral_policy.h"
 #include "components/boring/privacy/privacy_state.h"
 #include "components/boring/protection/apps_data.h"
@@ -53,6 +55,7 @@
 #include "components/boring/scam/scam_service.h"
 #include "components/boring/shortcuts/shortcut_registry.h"
 #include "components/boring/update/browser_updater.h"
+#include "components/boring/webstore/extension_auditor.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
@@ -79,10 +82,13 @@
 #include "extensions/browser/unloaded_extension_reason.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/manifest.h"
+#include "extensions/common/mojom/manifest.mojom-shared.h"
 #include "extensions/common/permissions/permission_message.h"
 #include "extensions/common/permissions/permission_message_provider.h"
 #include "extensions/common/permissions/permission_set.h"
 #include "extensions/common/permissions/permissions_data.h"
+#include "extensions/common/url_pattern.h"
+#include "extensions/common/url_pattern_set.h"
 #include "url/gurl.h"
 
 namespace boring {
@@ -325,6 +331,29 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .captive-tip p { margin: 0; font-size: 12px; color: var(--ink); line-height: 1.55; }
   .captive-actions { display: flex; flex-wrap: wrap; align-items: center;
                      gap: 12px; margin-top: 10px; }
+  .doh-picker { margin-top: 12px; padding-top: 12px;
+                border-top: 1px solid var(--line); }
+  .doh-picker label { display: block; font-size: 12px; font-weight: 600;
+                      margin-bottom: 6px; }
+  .privacy-select { width: 100%; max-width: 340px; padding: 8px 10px;
+                    border: 1px solid var(--field); border-radius: 8px;
+                    background: var(--paper); color: var(--ink);
+                    font: inherit; }
+  .ext-risk-badge { display: inline-flex; align-items: center;
+                    margin-inline-start: 8px; padding: 1px 8px;
+                    border-radius: 999px; font-size: 11px; font-weight: 600;
+                    vertical-align: middle; border: 1px solid var(--line);
+                    background: var(--paper); color: var(--muted); }
+  .ext-risk-badge.risk-low { color: var(--accent); }
+  .ext-risk-badge.risk-caution { color: var(--ink);
+                                 border-color: var(--accent);
+                                 background: var(--soft); }
+  .ext-risk-badge.risk-high { color: var(--warning);
+                              border-color: var(--warning);
+                              background: var(--glass-warning-soft); }
+  .ext-risk-reason { color: var(--ink); }
+  .apps-audit-summary { margin: 0 0 12px; font-size: 12px;
+                        color: var(--muted); }
   .recovery-card { margin: 10px 0 18px; padding: 16px; border-radius: 10px;
                    border: 1px solid var(--line); background: var(--glass-soft); }
   .recovery-card.warn-card { background: var(--glass-warning-soft); }
@@ -2207,7 +2236,9 @@ function showFolderSync(s) {
 function showApps(apps, ai, passwords) {
   var box = el('connections-apps');
   var key = JSON.stringify([apps.map(function(a) {
-    return [a.id, a.name, a.group, a.line, a.perms, a.canRemove];
+    return [a.id, a.name, a.group, a.line, a.perms, a.canRemove,
+            a.riskLevel || '', a.riskLabel || '', a.riskReasons || [],
+            !!a.isSideloaded, !!a.hasEscalation];
   }), ai.label, ai.host]);
   // A rebuild drops the focused control; the same one gets focus back.
   var focused = document.activeElement;
@@ -2222,6 +2253,28 @@ function showApps(apps, ai, passwords) {
     intro.textContent =
         'Any add-on can reach the internet. Turn off the ones you do not use.';
     box.append(title, intro);
+    if (apps.length) {
+      var highCount = 0;
+      var cautionCount = 0;
+      var lowCount = 0;
+      apps.forEach(function(a) {
+        if (a.riskLevel === 'high') { highCount++; }
+        else if (a.riskLevel === 'caution') { cautionCount++; }
+        else { lowCount++; }
+      });
+      var auditSummary = document.createElement('p');
+      auditSummary.id = 'apps-audit-summary';
+      auditSummary.className = 'apps-audit-summary';
+      var parts = [];
+      if (highCount) { parts.push(highCount + ' high access'); }
+      if (cautionCount) { parts.push(cautionCount + ' caution'); }
+      if (lowCount) { parts.push(lowCount + ' low'); }
+      auditSummary.textContent =
+          'Safety audit: ' + apps.length +
+          (apps.length === 1 ? ' add-on' : ' add-ons') +
+          ' reviewed (' + parts.join(', ') + ').';
+      box.append(auditSummary);
+    }
     var addGroup = function(heading, group) {
       var rows = apps.filter(function(a) { return a.group === group; });
       if (!rows.length && group !== 'password' && group !== 'ai' &&
@@ -2234,8 +2287,32 @@ function showApps(apps, ai, passwords) {
       rows.forEach(function(app) {
         var lines = [];
         if (app.line) { lines.push(app.line); }
-        app.perms.forEach(function(p) { lines.push(p); });
+        var reasons = Array.isArray(app.riskReasons) ? app.riskReasons : [];
+        reasons.forEach(function(r) { lines.push(r); });
+        var perms = Array.isArray(app.perms) ? app.perms : [];
+        perms.forEach(function(p) { lines.push(p); });
         var built = appRow('app-' + app.id, app.name, '', lines, true);
+        if (app.riskLabel || app.riskLevel) {
+          var level = app.riskLevel || 'low';
+          var badge = document.createElement('span');
+          badge.id = 'app-risk-' + app.id;
+          badge.className = 'ext-risk-badge risk-' + level;
+          badge.textContent = app.riskLabel ||
+              (level === 'high' ? 'High' :
+               level === 'caution' ? 'Caution' : 'Low');
+          badge.setAttribute('aria-label', 'Safety level: ' + badge.textContent);
+          var strongEl = built.row.querySelector('strong');
+          if (strongEl) { strongEl.append(badge); }
+        }
+        if (reasons.length) {
+          var pEls = built.row.querySelectorAll('p');
+          var reasonOffset = app.line ? 1 : 0;
+          for (var ri = 0; ri < reasons.length; ri++) {
+            if (pEls[reasonOffset + ri]) {
+              pEls[reasonOffset + ri].className = 'ext-risk-reason';
+            }
+          }
+        }
         built.check.addEventListener('change', function(e) {
           chrome.send('setApp', [app.id, e.target.checked]);
         });
@@ -3525,6 +3602,40 @@ function showWebRtcPolicy(pc) {
       (!hidden ? 'Currently set to a custom Chromium WebRTC policy.' : '');
 }
 
+var DEFAULT_DOH_PRESETS = [
+  {id: 'quad9', label: 'Quad9 Filtered (Default)'},
+  {id: 'cloudflare', label: 'Cloudflare (1.1.1.1)'},
+  {id: 'mullvad', label: 'Mullvad DNS'},
+];
+
+function populateDohProviderSelect(select, presets) {
+  if (!select) { return; }
+  var list = (Array.isArray(presets) && presets.length) ? presets :
+      DEFAULT_DOH_PRESETS;
+  var sig = list.map(function(p) { return p.id + ':' + p.label; }).join('|');
+  if (select.dataset.sig === sig) { return; }
+  select.dataset.sig = sig;
+  select.textContent = '';
+  list.forEach(function(p) {
+    var opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.isDefault && p.label.indexOf('Default') === -1 ?
+        (p.label + ' (Default)') : p.label;
+    select.append(opt);
+  });
+  var customOpt = document.createElement('option');
+  customOpt.value = 'custom';
+  customOpt.textContent = 'NextDNS / Custom HTTPS template';
+  select.append(customOpt);
+}
+
+function showDohProviderStatus(text, ok) {
+  var status = el('doh-provider-status');
+  if (!status) { return; }
+  status.className = ok ? 'privacy-meta' : 'privacy-error';
+  status.textContent = text || '';
+}
+
 function buildDohEch(box) {
   var card = document.createElement('div');
   card.id = 'doh-ech-card';
@@ -3549,6 +3660,104 @@ function buildDohEch(box) {
   var echDetail = document.createElement('p');
   echDetail.id = 'doh-ech-detail';
   echDetail.className = 'privacy-meta';
+
+  var picker = document.createElement('div');
+  picker.id = 'doh-provider-picker';
+  picker.className = 'doh-picker';
+
+  var selectLabel = document.createElement('label');
+  selectLabel.htmlFor = 'doh-provider-select';
+  selectLabel.textContent = 'Secure DNS provider';
+
+  var select = document.createElement('select');
+  select.id = 'doh-provider-select';
+  select.className = 'privacy-select';
+  select.setAttribute('aria-label', 'Secure DNS provider');
+  populateDohProviderSelect(select, DEFAULT_DOH_PRESETS);
+
+  var customRow = document.createElement('div');
+  customRow.id = 'doh-custom-row';
+  customRow.className = 'privacy-input-row';
+  customRow.hidden = true;
+
+  var customInput = document.createElement('input');
+  customInput.type = 'text';
+  customInput.id = 'doh-custom-input';
+  customInput.className = 'privacy-input';
+  customInput.autocomplete = 'off';
+  customInput.spellcheck = false;
+  customInput.placeholder = 'Enter HTTPS DoH template (RFC 6570)';
+  customInput.setAttribute('aria-label', 'Custom Secure DNS HTTPS template');
+  customRow.append(customInput);
+
+  var submitProvider = function() {
+    if (select.disabled) { return; }
+    var chosen = select.value || 'quad9';
+    if (chosen === 'custom') {
+      var raw = (customInput.value || '').trim();
+      if (!raw || raw.toLowerCase().indexOf('https://') !== 0) {
+        showDohProviderStatus(
+            'Enter a valid https:// DNS-over-HTTPS template.', false);
+        customInput.focus();
+        return;
+      }
+      showDohProviderStatus('', true);
+      chrome.send('setDohProvider', ['custom', raw]);
+      say('Updating custom Secure DNS provider.');
+      return;
+    }
+    showDohProviderStatus('', true);
+    chrome.send('setDohProvider', [chosen, '']);
+    say('Updating Secure DNS provider.');
+  };
+
+  select.addEventListener('change', function() {
+    customRow.hidden = select.value !== 'custom';
+    showDohProviderStatus('', true);
+    if (select.value === 'custom') {
+      customInput.focus();
+    }
+  });
+  customInput.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitProvider();
+    }
+  });
+
+  var pickerActions = document.createElement('div');
+  pickerActions.className = 'captive-actions';
+  var applyBtn = document.createElement('button');
+  applyBtn.type = 'button';
+  applyBtn.id = 'doh-provider-apply';
+  applyBtn.className = 'secondary';
+  applyBtn.textContent = 'Apply provider';
+  applyBtn.addEventListener('click', submitProvider);
+
+  var resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.id = 'doh-provider-reset';
+  resetBtn.className = 'text-button app-remove';
+  resetBtn.textContent = 'Reset to default';
+  resetBtn.addEventListener('click', function() {
+    if (resetBtn.disabled) { return; }
+    showDohProviderStatus('', true);
+    chrome.send('resetDohProvider', []);
+    say('Resetting Secure DNS to default.');
+  });
+  pickerActions.append(applyBtn, resetBtn);
+
+  var pickerNote = document.createElement('p');
+  pickerNote.id = 'doh-provider-note';
+  pickerNote.className = 'privacy-meta';
+
+  var pickerStatus = document.createElement('p');
+  pickerStatus.id = 'doh-provider-status';
+  pickerStatus.className = 'privacy-error';
+  pickerStatus.setAttribute('role', 'status');
+
+  picker.append(selectLabel, select, customRow, pickerActions, pickerNote,
+                pickerStatus);
 
   var tip = document.createElement('div');
   tip.id = 'doh-captive-tip';
@@ -3601,7 +3810,7 @@ function buildDohEch(box) {
   });
   showWrap.append(showBtn);
 
-  card.append(head, server, echLine, echDetail, tip, showWrap);
+  card.append(head, server, echLine, echDetail, picker, tip, showWrap);
   box.append(card);
 }
 
@@ -3627,6 +3836,56 @@ function showDohEch(pc) {
       'Encrypts the site name during TLS handshakes when a site publishes ' +
       'ECH keys over HTTPS DNS records.' :
       'Turn Secure DNS on so HTTPS DNS records can fetch ECH keys privately.';
+
+  var select = el('doh-provider-select');
+  var customRow = el('doh-custom-row');
+  var customInput = el('doh-custom-input');
+  var applyBtn = el('doh-provider-apply');
+  var resetBtn = el('doh-provider-reset');
+  var note = el('doh-provider-note');
+  if (select) {
+    populateDohProviderSelect(select, pc.dohPresets);
+    var resolvedId = pc.dohProviderId || '';
+    if (!resolvedId) {
+      if (pc.dohIsQuad9) { resolvedId = 'quad9'; }
+      else if (pc.dohServer === 'cloudflare-dns.com') { resolvedId = 'cloudflare'; }
+      else if (pc.dohServer === 'dns.mullvad.net') { resolvedId = 'mullvad'; }
+      else if (pc.dohServer) { resolvedId = 'custom'; }
+      else { resolvedId = 'quad9'; }
+    }
+    var managed = !!(pc.dohManaged || pc.dohModeManaged || pc.dohTemplatesManaged);
+    var isOtr = !!pc.dohIsOffTheRecord;
+    var canChange = !!pc.dohCanChange && !managed && !isOtr;
+
+    if (document.activeElement !== select &&
+        document.activeElement !== customInput) {
+      select.value = resolvedId;
+      if (customRow) { customRow.hidden = resolvedId !== 'custom'; }
+      if (customInput && resolvedId === 'custom' &&
+          typeof pc.dohTemplate === 'string') {
+        customInput.value = pc.dohTemplate;
+      }
+    }
+    select.disabled = !canChange;
+    if (customInput) { customInput.disabled = !canChange; }
+    if (applyBtn) { applyBtn.disabled = !canChange; }
+    if (resetBtn) {
+      resetBtn.disabled = !canChange || (resolvedId === 'quad9' && !dohOff);
+    }
+    if (note) {
+      if (managed) {
+        note.textContent =
+            'Managed by your organization policy. Secure DNS provider cannot be changed here.';
+      } else if (isOtr) {
+        note.textContent = 'Change Secure DNS provider in a normal window.';
+      } else if (!dohOff && resolvedId !== 'quad9') {
+        note.textContent =
+            'Note: Built-in DNS malware and phishing filtering only runs on Quad9 Filtered.';
+      } else {
+        note.textContent = '';
+      }
+    }
+  }
 
   var showTip = pc.dohCaptivePortalBanner !== false;
   el('doh-captive-tip').hidden = !showTip;
@@ -4158,6 +4417,7 @@ window.showWebStore = showWebStore;
 window.showFolderSync = showFolderSync;
 window.showReadingComfort = showReadingComfort;
 window.showPrivacyControls = showPrivacyControls;
+window.showDohProviderStatus = showDohProviderStatus;
 window.showFingerprintAllowlistStatus = showFingerprintAllowlistStatus;
 window.showLnaAllowlistStatus = showLnaAllowlistStatus;
 window.showSessionRecovery = showSessionRecovery;
@@ -4500,6 +4760,14 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
             &ProtectionMessageHandler::HandleSetDohCaptivePortalBanner,
             base::Unretained(this)));
     web_ui()->RegisterMessageCallback(
+        "setDohProvider",
+        base::BindRepeating(&ProtectionMessageHandler::HandleSetDohProvider,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "resetDohProvider",
+        base::BindRepeating(&ProtectionMessageHandler::HandleResetDohProvider,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
         "addFingerprintAllowlist",
         base::BindRepeating(
             &ProtectionMessageHandler::HandleAddFingerprintAllowlist,
@@ -4707,6 +4975,20 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     }
     updater_subscription_ = BrowserUpdater::Subscribe(base::BindRepeating(
         &ProtectionMessageHandler::OnUpdaterChanged, base::Unretained(this)));
+    if (PrefService* local_state =
+            g_browser_process ? g_browser_process->local_state() : nullptr) {
+      local_state_registrar_.Init(local_state);
+      for (const char* pref :
+           {"dns_over_https.mode", "dns_over_https.templates"}) {
+        if (local_state->FindPreference(pref)) {
+          local_state_registrar_.Add(
+              pref,
+              base::BindRepeating(
+                  &ProtectionMessageHandler::SendPrivacyControls,
+                  base::Unretained(this)));
+        }
+      }
+    }
   }
 
   void OnJavascriptDisallowed() override {
@@ -4717,6 +4999,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     folder_picker_.reset();
     sync_folder_picker_.reset();
     registrar_.RemoveAll();
+    local_state_registrar_.RemoveAll();
     extensions_observation_.Reset();
     permissions_observation_.Reset();
     weak_factory_.InvalidateWeakPtrs();
@@ -4874,12 +5157,42 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
            !policy->MustRemainInstalled(&extension, nullptr);
   }
 
+  static webstore::ExtensionInstallSource MapManifestLocation(
+      extensions::mojom::ManifestLocation loc) {
+    switch (loc) {
+      case extensions::mojom::ManifestLocation::kInternal:
+        return webstore::ExtensionInstallSource::kInternal;
+      case extensions::mojom::ManifestLocation::kUnpacked:
+        return webstore::ExtensionInstallSource::kUnpacked;
+      case extensions::mojom::ManifestLocation::kExternalPref:
+        return webstore::ExtensionInstallSource::kExternalPref;
+      case extensions::mojom::ManifestLocation::kExternalRegistry:
+        return webstore::ExtensionInstallSource::kExternalRegistry;
+      case extensions::mojom::ManifestLocation::kExternalPrefDownload:
+        return webstore::ExtensionInstallSource::kExternalPrefDownload;
+      case extensions::mojom::ManifestLocation::kExternalPolicy:
+        return webstore::ExtensionInstallSource::kExternalPolicy;
+      case extensions::mojom::ManifestLocation::kExternalPolicyDownload:
+        return webstore::ExtensionInstallSource::kExternalPolicyDownload;
+      case extensions::mojom::ManifestLocation::kCommandLine:
+        return webstore::ExtensionInstallSource::kCommandLine;
+      case extensions::mojom::ManifestLocation::kComponent:
+      case extensions::mojom::ManifestLocation::kExternalComponent:
+        return webstore::ExtensionInstallSource::kComponent;
+      case extensions::mojom::ManifestLocation::kInvalidLocation:
+        return webstore::ExtensionInstallSource::kUnknown;
+    }
+    return webstore::ExtensionInstallSource::kUnknown;
+  }
+
   base::ListValue AppRows() {
     base::ListValue rows;
     extensions::ExtensionRegistry* registry = GetExtensionRegistry();
     if (!registry) {
       return rows;
     }
+    extensions::ExtensionPrefs* ext_prefs = extensions::ExtensionPrefs::Get(
+        web_ui()->GetWebContents()->GetBrowserContext());
     std::vector<std::pair<std::string, base::DictValue>> found;
     const extensions::PermissionMessageProvider* provider =
         extensions::PermissionMessageProvider::Get();
@@ -4897,6 +5210,60 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
           perms.Append(base::UTF16ToUTF8(detail));
         }
       }
+      const bool on = registry->enabled_extensions().Contains(extension->id());
+
+      webstore::ExtensionAuditInput audit_input;
+      audit_input.extension_id = extension->id();
+      audit_input.extension_name = extension->name();
+      audit_input.install_source = MapManifestLocation(extension->location());
+      audit_input.from_webstore = extension->from_webstore();
+      audit_input.enabled = on;
+      if (const extensions::PermissionsData* perm_data =
+              extension->permissions_data()) {
+        const std::set<std::string> api_names =
+            perm_data->active_permissions().GetAPIsAsStrings();
+        audit_input.active_api_permissions.assign(api_names.begin(),
+                                                  api_names.end());
+        const extensions::URLPatternSet effective_hosts =
+            perm_data->GetEffectiveHostPermissions();
+        for (const URLPattern& pattern : effective_hosts) {
+          audit_input.active_host_permissions.push_back(pattern.GetAsString());
+        }
+      }
+      if (ext_prefs) {
+        if (std::unique_ptr<extensions::PermissionSet> granted =
+                ext_prefs->GetGrantedPermissions(extension->id())) {
+          audit_input.has_granted_permissions = true;
+          const std::set<std::string> granted_apis =
+              granted->GetAPIsAsStrings();
+          audit_input.granted_api_permissions.assign(granted_apis.begin(),
+                                                     granted_apis.end());
+          for (const URLPattern& pattern : granted->effective_hosts()) {
+            audit_input.granted_host_permissions.push_back(
+                pattern.GetAsString());
+          }
+        }
+        audit_input.escalated_permissions_flag =
+            ext_prefs->DidExtensionEscalatePermissions(extension->id());
+        const extensions::DisableReasonSet disable_reasons =
+            ext_prefs->GetDisableReasons(extension->id());
+        audit_input.disabled_for_permission_increase = disable_reasons.contains(
+            extensions::disable_reason::DISABLE_PERMISSIONS_INCREASE);
+        audit_input.disabled_unverified_or_corrupted =
+            disable_reasons.contains(
+                extensions::disable_reason::DISABLE_CORRUPTED) ||
+            disable_reasons.contains(
+                extensions::disable_reason::DISABLE_NOT_VERIFIED) ||
+            disable_reasons.contains(
+                extensions::disable_reason::DISABLE_SIDELOAD_WIPEOUT);
+      }
+      const webstore::ExtensionAuditReport audit =
+          webstore::AuditInstalledExtension(audit_input);
+      base::ListValue risk_reasons;
+      for (const std::string& reason : audit.plain_reasons) {
+        risk_reasons.Append(reason);
+      }
+
       const KnownAddon* known = FindKnownAddon(extension->id());
       base::DictValue row;
       row.Set("id", extension->id());
@@ -4904,7 +5271,16 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
       row.Set("group", AddonGroupKey(GroupForAddon(extension->id())));
       row.Set("line", known ? known->line : "");
       row.Set("perms", std::move(perms));
-      const bool on = registry->enabled_extensions().Contains(extension->id());
+      row.Set("riskLevel",
+              webstore::ExtensionRiskLevelToString(audit.risk_level));
+      row.Set("riskLabel", audit.badge_label);
+      row.Set("riskScore", audit.risk_score);
+      row.Set("riskSummary", audit.summary);
+      row.Set("riskReasons", std::move(risk_reasons));
+      row.Set("isSideloaded", audit.is_sideloaded);
+      row.Set("hasEscalation", audit.has_permission_escalation);
+      row.Set("installSource", webstore::ExtensionInstallSourceToString(
+                                   audit_input.install_source));
       row.Set("on", on);
       row.Set("canSwitch", CanSwitchAddon(*extension, on));
       row.Set("canRemove", CanRemoveAddon(*extension));
@@ -6440,6 +6816,37 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     SendPrivacyControls();
   }
 
+  void HandleSetDohProvider(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    SetDohProviderResult res;
+    if (args.size() >= 1 && args[0].is_string()) {
+      const std::string custom_template =
+          (args.size() >= 2 && args[1].is_string()) ? args[1].GetString() : "";
+      res = SetSecureDnsProvider(context, args[0].GetString(), custom_template);
+    } else {
+      res.error = "Choose a supported Secure DNS provider or custom URL.";
+    }
+    const std::string status_text =
+        res.ok ? "Secure DNS provider updated." : res.error;
+    web_ui()->CallJavascriptFunctionUnsafe(
+        "showDohProviderStatus", base::Value(status_text), base::Value(res.ok));
+    HandleGet(args);
+  }
+
+  void HandleResetDohProvider(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const SetDohProviderResult res = ResetSecureDnsProvider(context);
+    const std::string status_text =
+        res.ok ? "Secure DNS reset to default." : res.error;
+    web_ui()->CallJavascriptFunctionUnsafe(
+        "showDohProviderStatus", base::Value(status_text), base::Value(res.ok));
+    HandleGet(args);
+  }
+
   void HandleAddPrivacyAllowlist(const base::ListValue& args,
                                  const char* pref_name,
                                  bool allow_ip_literals,
@@ -6868,6 +7275,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   }
 
   PrefChangeRegistrar registrar_;
+  PrefChangeRegistrar local_state_registrar_;
   base::ScopedObservation<extensions::ExtensionRegistry,
                           extensions::ExtensionRegistryObserver>
       extensions_observation_{this};

@@ -52,6 +52,8 @@ COPIED = [
     "components/boring/translate/pack_downloader.h",
     "components/boring/translate/translate_tab_helper.cc",
     "components/boring/translate/translate_tab_helper.h",
+    "components/boring/privacy/doh_providers.cc",
+    "components/boring/privacy/doh_providers.h",
     "chromium_src/chrome/browser/boring/privacy_bridge.cc",
     "patches/154/privacy-defaults.patch",
     "patches/157/privacy-defaults.patch",
@@ -324,6 +326,40 @@ class ConnectionsCheck(unittest.TestCase):
         )
         errors = check_connections.check(self.tmp)
         self.assertTrue(any("sync.unlisted.example.net" in e for e in errors), errors)
+
+    def test_doh_provider_picker_is_opt_in_user_connection_only(self):
+        data = json.loads((CORE / JSON_REL).read_text(encoding="utf-8"))
+        auto_ids = {e["id"] for e in data["connections"]}
+        user_by_id = {e["id"]: e for e in data["user_connections"]}
+
+        self.assertNotIn("doh_provider_picker", auto_ids)
+        entry = user_by_id["doh_provider_picker"]
+        self.assertEqual(
+            entry.get("hosts"),
+            ["dns.quad9.net", "cloudflare-dns.com", "dns.mullvad.net"],
+        )
+        self.assertEqual(
+            sorted(entry["code"]),
+            [
+                "components/boring/privacy/doh_providers.cc",
+                "components/boring/privacy/doh_providers.h",
+            ],
+        )
+        self.assertNotIn("\u2014", entry["why"])
+        self.assertIn(
+            entry["why"],
+            (CORE / check_connections.HEADER_REL).read_text(encoding="utf-8"),
+        )
+
+        # Claimed DoH preset catalog must still reject any undeclared host.
+        self.append(
+            "components/boring/privacy/doh_providers.cc",
+            '\nconstexpr char kBadDoh[] = "https://dns.unlisted.example.net/dns-query";\n',
+        )
+        errors = check_connections.check(self.tmp)
+        self.assertTrue(
+            any("dns.unlisted.example.net" in e for e in errors), errors
+        )
 
 
 if __name__ == "__main__":

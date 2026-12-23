@@ -174,6 +174,8 @@ base::DictValue BuildSelfHostSyncStatusDict(content::BrowserContext* context,
 //
 //   boringPrivacyControlsGetState() -> PrivacyControlsDict
 //   boringSetWebRtcPolicy(policy) -> PrivacyControlsDict
+//   boringSetDohProvider(providerId, customTemplate) -> {ok, providerId, template, error, state}
+//   boringResetDohProvider() -> {ok, providerId, template, error, state}
 //   boringAddFingerprintAllowlist(host) -> {ok, host, error, state}
 //   boringRemoveFingerprintAllowlist(host) -> PrivacyControlsDict
 //   boringAddLnaAllowlist(host) -> {ok, host, error, state}
@@ -229,6 +231,8 @@ class SiteRulesHandler : public content::WebUIMessageHandler {
 
   void HandlePrivacyControlsGetState(const base::ListValue& args);
   void HandleSetWebRtcPolicy(const base::ListValue& args);
+  void HandleSetDohProvider(const base::ListValue& args);
+  void HandleResetDohProvider(const base::ListValue& args);
   void HandleAddFingerprintAllowlist(const base::ListValue& args);
   void HandleRemoveFingerprintAllowlist(const base::ListValue& args);
   void HandleAddLnaAllowlist(const base::ListValue& args);

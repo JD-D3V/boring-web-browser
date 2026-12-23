@@ -24,6 +24,15 @@ source_set("privacy_core") {
   deps = [ ":privacy_shields_v2" ]
 }
 
+# Pure C++20 DNS-over-HTTPS provider preset catalog and strict HTTPS RFC 6570
+# URI template validator (zero //chrome/, //content/, or //base deps).
+source_set("doh_providers") {
+  sources = [
+    "doh_providers.cc",
+    "doh_providers.h",
+  ]
+}
+
 # GetPrivacyState() is declared here and defined in
 # chrome/browser/boring/privacy_bridge.cc. See privacy_state.h.
 #
@@ -50,6 +59,7 @@ static_library("privacy") {
   ]
   public_deps = [ ":privacy_shields_v2" ]
   public_deps += [ ":privacy_core" ]
+  public_deps += [ ":doh_providers" ]
   deps = [
     "//base",
     "//components/boring/containers",

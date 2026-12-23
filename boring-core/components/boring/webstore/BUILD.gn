@@ -27,6 +27,7 @@ static_library("webstore") {
     "bundled_web_store.h",
   ]
   public_deps = [ ":webstore_integrity" ]
+  public_deps += [ ":extension_auditor" ]
   deps = [
     "//base",
     "//components/pref_registry",
@@ -39,6 +40,17 @@ static_library("webstore") {
     "//extensions/common:mojom",
   ]
   data_deps = [ ":extension_files" ]
+}
+
+# Pure C++20 runtime extension safety auditor (zero //chrome/ or //content/
+# deps). Scores installed extensions for sideloaded origins, high-risk
+# permission combinations, and granted-vs-active permission escalations.
+source_set("extension_auditor") {
+  sources = [
+    "extension_auditor.cc",
+    "extension_auditor.h",
+  ]
+  deps = [ ":webstore_integrity" ]
 }
 
 # out\boring\chromium-web-store\..., the layout the packaging patch

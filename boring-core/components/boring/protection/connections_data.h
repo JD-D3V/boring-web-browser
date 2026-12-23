@@ -165,6 +165,20 @@ inline constexpr char kConnectionsJson[] = R"json({
         "components/boring/containers/container_service.cc",
         "components/boring/containers/container_service.h"
       ]
+    },
+    {
+      "id": "doh_provider_picker",
+      "label": "Secure DNS provider picker",
+      "hosts": [
+        "dns.quad9.net",
+        "cloudflare-dns.com",
+        "dns.mullvad.net"
+      ],
+      "why": "Only when you choose an alternative Secure DNS provider or enter a custom HTTPS DNS-over-HTTPS template on the Protection page. Quad9 Filtered stays the default; Cloudflare, Mullvad, and custom templates are strictly opt-in and never contacted unless selected in a normal window.",
+      "code": [
+        "components/boring/privacy/doh_providers.cc",
+        "components/boring/privacy/doh_providers.h"
+      ]
     }
   ]
 })json";

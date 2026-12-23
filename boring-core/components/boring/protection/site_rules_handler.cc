@@ -33,6 +33,7 @@
 #include "components/boring/folder_copy/folder_sync_service.h"
 #include "components/boring/importer/extension_inventory.h"
 #include "components/boring/performance/never_sleep_sites.h"
+#include "components/boring/privacy/doh_providers.h"
 #include "components/boring/privacy/privacy_state.h"
 #include "components/boring/reader/reader_prefs.h"
 #include "components/boring/shortcuts/shortcut_model.h"
@@ -81,6 +82,8 @@ constexpr char kReadingComfortChangedEvent[] =
 constexpr char kPrivacyControlsGetStateMessage[] =
     "boringPrivacyControlsGetState";
 constexpr char kSetWebRtcPolicyMessage[] = "boringSetWebRtcPolicy";
+constexpr char kSetDohProviderMessage[] = "boringSetDohProvider";
+constexpr char kResetDohProviderMessage[] = "boringResetDohProvider";
 constexpr char kAddFingerprintAllowlistMessage[] =
     "boringAddFingerprintAllowlist";
 constexpr char kRemoveFingerprintAllowlistMessage[] =
@@ -491,6 +494,10 @@ base::DictValue BuildPrivacyControlsDict(content::BrowserContext* context,
 
   const bool doh_off = privacy.dns_mode.empty() || privacy.dns_mode == "off";
   const bool doh_auto = privacy.dns_mode == "automatic";
+  const std::string provider_id =
+      !privacy.dns_provider_id.empty()
+          ? privacy.dns_provider_id
+          : IdentifyDohProviderFromTemplate(privacy.dns_server);
   std::string doh_label;
   if (doh_off) {
     doh_label = "Off";
@@ -498,6 +505,10 @@ base::DictValue BuildPrivacyControlsDict(content::BrowserContext* context,
     doh_label = "Automatic";
   } else if (privacy.dns_filters_threats) {
     doh_label = "Quad9 secure";
+  } else if (provider_id == kDohProviderIdCloudflare) {
+    doh_label = "Cloudflare secure";
+  } else if (provider_id == kDohProviderIdMullvad) {
+    doh_label = "Mullvad secure";
   } else {
     doh_label = "Custom secure";
   }
@@ -512,6 +523,21 @@ base::DictValue BuildPrivacyControlsDict(content::BrowserContext* context,
           : true;
 
   const bool fingerprint_managed = IsFingerprintAllowlistManaged(prefs);
+  const bool doh_any_managed =
+      privacy.dns_managed || privacy.dns_templates_managed;
+  const bool is_otr = context && context->IsOffTheRecord();
+
+  base::ListValue doh_presets;
+  for (const DohProviderPreset& preset : GetDohProviderPresets()) {
+    base::DictValue item;
+    item.Set("id", std::string(preset.id));
+    item.Set("label", std::string(preset.label));
+    item.Set("host", std::string(preset.host));
+    item.Set("filtersThreats", preset.filters_threats);
+    item.Set("isDefault", preset.is_default);
+    item.Set("description", std::string(preset.description));
+    doh_presets.Append(std::move(item));
+  }
 
   base::DictValue out;
   out.Set("webrtcPolicy", webrtc_policy);
@@ -528,11 +554,16 @@ base::DictValue BuildPrivacyControlsDict(content::BrowserContext* context,
   out.Set("maxAllowlistEntries", static_cast<int>(kMaxPrivacyAllowlistEntries));
   out.Set("dohMode", doh_off ? "off" : privacy.dns_mode);
   out.Set("dohServer", ExtractDohServerHost(privacy.dns_server));
+  out.Set("dohTemplate", privacy.dns_server);
+  out.Set("dohProviderId", provider_id);
   out.Set("dohIsQuad9", privacy.dns_filters_threats);
-  out.Set("dohManaged", privacy.dns_managed);
-  out.Set("dohCanChange",
-          !privacy.dns_managed && !(context && context->IsOffTheRecord()));
+  out.Set("dohManaged", doh_any_managed);
+  out.Set("dohModeManaged", privacy.dns_managed);
+  out.Set("dohTemplatesManaged", privacy.dns_templates_managed);
+  out.Set("dohIsOffTheRecord", is_otr);
+  out.Set("dohCanChange", !doh_any_managed && !is_otr);
   out.Set("dohProviderLabel", doh_label);
+  out.Set("dohPresets", std::move(doh_presets));
   out.Set("echActive", ech_active);
   out.Set("echStatusLabel",
           ech_active ? "Active (Opportunistic)" : "Limited (Secure DNS off)");
@@ -1091,6 +1122,14 @@ void SiteRulesHandler::RegisterMessages() {
       base::BindRepeating(&SiteRulesHandler::HandleSetWebRtcPolicy,
                           base::Unretained(this)));
   web_ui()->RegisterMessageCallback(
+      kSetDohProviderMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSetDohProvider,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kResetDohProviderMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleResetDohProvider,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
       kAddFingerprintAllowlistMessage,
       base::BindRepeating(&SiteRulesHandler::HandleAddFingerprintAllowlist,
                           base::Unretained(this)));
@@ -1609,6 +1648,45 @@ void SiteRulesHandler::HandleSetWebRtcPolicy(const base::ListValue& args) {
   content::BrowserContext* context =
       web_ui()->GetWebContents()->GetBrowserContext();
   ResolveJavascriptCallback(args[0], BuildPrivacyControlsDict(context, prefs));
+}
+
+// [callback id, providerId, customTemplate]
+void SiteRulesHandler::HandleSetDohProvider(const base::ListValue& args) {
+  if (args.size() < 2 || !args[0].is_string() || !args[1].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  const std::string custom_template =
+      (args.size() >= 3 && args[2].is_string()) ? args[2].GetString() : "";
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const SetDohProviderResult res =
+      SetSecureDnsProvider(context, args[1].GetString(), custom_template);
+  base::DictValue reply;
+  reply.Set("ok", res.ok);
+  reply.Set("providerId", res.provider_id);
+  reply.Set("template", res.normalized_template);
+  reply.Set("error", res.error);
+  reply.Set("state", BuildPrivacyControlsDict(context, GetPrefs()));
+  ResolveJavascriptCallback(args[0], reply);
+}
+
+// [callback id]
+void SiteRulesHandler::HandleResetDohProvider(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const SetDohProviderResult res = ResetSecureDnsProvider(context);
+  base::DictValue reply;
+  reply.Set("ok", res.ok);
+  reply.Set("providerId", res.provider_id);
+  reply.Set("template", res.normalized_template);
+  reply.Set("error", res.error);
+  reply.Set("state", BuildPrivacyControlsDict(context, GetPrefs()));
+  ResolveJavascriptCallback(args[0], reply);
 }
 
 // [callback id, host]

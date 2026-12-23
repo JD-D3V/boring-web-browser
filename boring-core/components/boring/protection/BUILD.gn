@@ -42,6 +42,7 @@ static_library("protection") {
     "//components/boring/shortcuts",
     "//components/boring/sync",
     "//components/boring/update",
+    "//components/boring/webstore:extension_auditor",
     "//components/prefs",
     "//components/user_prefs",
     "//content/public/browser",
