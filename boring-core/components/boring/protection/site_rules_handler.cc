@@ -36,6 +36,9 @@
 #include "components/boring/privacy/doh_providers.h"
 #include "components/boring/privacy/privacy_state.h"
 #include "components/boring/reader/reader_prefs.h"
+#include "components/boring/scam/family_safe_mode.h"
+#include "components/boring/scam/phone/phone_scam_tab_helper.h"
+#include "components/boring/scam/safety_log.h"
 #include "components/boring/shortcuts/shortcut_model.h"
 #include "components/boring/shortcuts/shortcut_registry.h"
 #include "components/boring/shortcuts/shortcut_store.h"
@@ -112,6 +115,106 @@ constexpr char kResetShortcutsMessage[] = "resetShortcuts";
 constexpr char kGetReaderAppearanceMessage[] = "getReaderAppearance";
 constexpr char kSaveReaderAppearanceMessage[] = "saveReaderAppearance";
 constexpr char kResetReaderAppearanceMessage[] = "resetReaderAppearance";
+
+constexpr char kFamilySafeModeGetStateMessage[] =
+    "boringFamilySafeModeGetState";
+constexpr char kFamilySafeModeEnableMessage[] = "boringFamilySafeModeEnable";
+constexpr char kFamilySafeModeRevertMessage[] = "boringFamilySafeModeRevert";
+
+constexpr char kSafetyLogGetStateMessage[] = "boringSafetyLogGetState";
+constexpr char kSafetyLogClearMessage[] = "boringSafetyLogClear";
+constexpr char kSafetyLogExportMessage[] = "boringSafetyLogExport";
+
+class PrefServiceFamilySafeAdapter : public FamilySafePrefStore {
+ public:
+  explicit PrefServiceFamilySafeAdapter(const PrefService* read_prefs,
+                                        PrefService* write_prefs = nullptr)
+      : read_prefs_(read_prefs ? read_prefs : write_prefs),
+        write_prefs_(write_prefs) {}
+
+  bool HasPref(std::string_view pref_name) const override {
+    return read_prefs_ && read_prefs_->FindPreference(pref_name) != nullptr;
+  }
+
+  bool IsManaged(std::string_view pref_name) const override {
+    return read_prefs_ && read_prefs_->IsManagedPreference(pref_name);
+  }
+
+  bool HasUserValue(std::string_view pref_name) const override {
+    const PrefService::Preference* pref =
+        read_prefs_ ? read_prefs_->FindPreference(pref_name) : nullptr;
+    return pref && pref->HasUserSetting();
+  }
+
+  bool GetBool(std::string_view pref_name) const override {
+    return read_prefs_ && read_prefs_->GetBoolean(pref_name);
+  }
+
+  void SetBool(std::string_view pref_name, bool value) override {
+    if (write_prefs_ && write_prefs_->FindPreference(pref_name) &&
+        !write_prefs_->IsManagedPreference(pref_name)) {
+      write_prefs_->SetBoolean(pref_name, value);
+    }
+  }
+
+  void ClearUserValue(std::string_view pref_name) override {
+    if (write_prefs_ && write_prefs_->FindPreference(pref_name) &&
+        !write_prefs_->IsManagedPreference(pref_name)) {
+      write_prefs_->ClearPref(pref_name);
+    }
+  }
+
+ private:
+  const PrefService* read_prefs_;
+  PrefService* write_prefs_;
+};
+
+struct FamilySafeRunnerRegistry {
+  std::mutex mutex;
+  std::map<std::string, scoped_refptr<base::SequencedTaskRunner>> runners;
+};
+
+FamilySafeRunnerRegistry& GetFamilySafeRunnerRegistry() {
+  static base::NoDestructor<FamilySafeRunnerRegistry> registry;
+  return *registry;
+}
+
+base::DictValue BuildSafetyLogDict(const SafetyLogLoadResult& loaded,
+                                   bool is_off_the_record) {
+  base::DictValue out;
+  out.Set("isOffTheRecord", is_off_the_record);
+  out.Set("newerSchemaVersion", !loaded.can_safely_overwrite());
+  out.Set("maxEntries", static_cast<int>(kMaxSafetyLogEntries));
+  out.Set("entryCount", static_cast<int>(loaded.entries.size()));
+  out.Set("canClear", !is_off_the_record && loaded.can_safely_overwrite() &&
+                          !loaded.entries.empty());
+  out.Set("canExport", !is_off_the_record);
+  out.Set("status", SafetyLogStatusToString(loaded.status));
+  out.Set("privacyNote",
+          "Stores only the blocked site's hostname, threat category, action, "
+          "and UTC time locally on this device. Never records full URLs, "
+          "query strings, credentials, form or clipboard contents, or "
+          "private window activity.");
+
+  base::ListValue items;
+  // Return newest-first so the most recent blocks appear at the top.
+  for (size_t i = 0; i < loaded.entries.size(); ++i) {
+    const SafetyLogEntry& entry =
+        loaded.entries[loaded.entries.size() - 1 - i];
+    base::DictValue item;
+    item.Set("id", static_cast<double>(entry.id));
+    item.Set("category", SafetyEventCategoryToString(entry.category));
+    item.Set("categoryLabel", SafetyEventCategoryDisplayLabel(entry.category));
+    item.Set("originHost", entry.origin_host);
+    item.Set("action", entry.action);
+    item.Set("timestampUtc",
+             FormatUtcTimestampIso8601(entry.timestamp_utc_sec));
+    item.Set("timestampEpochSec", static_cast<double>(entry.timestamp_utc_sec));
+    items.Append(std::move(item));
+  }
+  out.Set("entries", std::move(items));
+  return out;
+}
 
 const char* ShortcutStoreStatusName(shortcuts::ShortcutStoreStatus status) {
   switch (status) {
@@ -1053,6 +1156,210 @@ base::DictValue SaveReaderAppearanceOnWorker(const base::FilePath& profile_path,
   return reply;
 }
 
+scoped_refptr<base::SequencedTaskRunner> GetFamilySafeModeTaskRunner(
+    const base::FilePath& profile_path) {
+  const std::string key = NormalizeReaderProfileKey(profile_path);
+  FamilySafeRunnerRegistry& reg = GetFamilySafeRunnerRegistry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  auto& runner = reg.runners[key];
+  if (!runner) {
+    runner = base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::BLOCK_SHUTDOWN});
+  }
+  return runner;
+}
+
+FamilySafeLoadResult LoadFamilySafeSnapshotOnWorker(
+    const base::FilePath& profile_path,
+    bool is_off_the_record) {
+  if (profile_path.empty()) {
+    FamilySafeLoadResult out;
+    out.status = FamilySafeStoreStatus::kNotFound;
+    return out;
+  }
+  const FamilySafeSnapshotStore store(profile_path.AsUTF8Unsafe(),
+                                      is_off_the_record);
+  return store.Load();
+}
+
+FamilySafeStoreStatus SaveFamilySafeSnapshotOnWorker(
+    const base::FilePath& profile_path,
+    bool is_off_the_record,
+    FamilySafeModeSnapshot snapshot) {
+  if (is_off_the_record) {
+    return FamilySafeStoreStatus::kReadOnlyOtr;
+  }
+  if (profile_path.empty()) {
+    return FamilySafeStoreStatus::kIoError;
+  }
+  const FamilySafeSnapshotStore store(profile_path.AsUTF8Unsafe(),
+                                      /*is_off_the_record=*/false);
+  return store.Save(snapshot);
+}
+
+base::DictValue BuildFamilySafeModeDict(const PrefService* prefs,
+                                        const FamilySafeLoadResult& loaded,
+                                        bool is_off_the_record) {
+  const PrefServiceFamilySafeAdapter adapter(prefs);
+  const FamilySafeModeStatus status = EvaluateFamilySafeMode(
+      prefs ? &adapter : nullptr, loaded.snapshot, is_off_the_record,
+      loaded.can_safely_overwrite());
+
+  base::DictValue out;
+  out.Set("active", status.active);
+  out.Set("canRevert", status.can_revert);
+  out.Set("allUnlockedHardened", status.all_unlocked_hardened);
+  out.Set("drifted", status.drifted);
+  out.Set("isOffTheRecord", status.is_off_the_record);
+  out.Set("newerSchemaVersion", status.newer_schema_version);
+  out.Set("canChange", status.can_change);
+  out.Set("enabledAtEpochSec", static_cast<double>(status.enabled_at_epoch_sec));
+  out.Set("enabledAtUtc",
+          status.enabled_at_epoch_sec > 0
+              ? FormatUtcTimestampIso8601(status.enabled_at_epoch_sec)
+              : std::string());
+  out.Set("totalPrefs", static_cast<int>(status.total_prefs));
+  out.Set("hardenedPrefs", static_cast<int>(status.hardened_prefs));
+  out.Set("managedPrefs", static_cast<int>(status.managed_prefs));
+  out.Set("status", FamilySafeStoreStatusToString(loaded.status));
+
+  base::ListValue pref_rows;
+  for (const FamilySafePrefLiveState& item : status.prefs) {
+    base::DictValue row;
+    row.Set("prefName", item.pref_name);
+    row.Set("label", item.label);
+    row.Set("description", item.description);
+    row.Set("targetValue", item.target_value);
+    row.Set("currentValue", item.current_value);
+    row.Set("managed", item.managed);
+    row.Set("available", item.available);
+    row.Set("hardened", item.hardened);
+    pref_rows.Append(std::move(row));
+  }
+  out.Set("prefs", std::move(pref_rows));
+  return out;
+}
+
+FamilySafeModeSnapshot BuildEnableFamilySafeSnapshotOnUi(
+    const PrefService* prefs,
+    const FamilySafeLoadResult& loaded) {
+  const PrefServiceFamilySafeAdapter adapter(prefs);
+  return BuildEnableFamilySafeSnapshot(prefs ? &adapter : nullptr,
+                                       loaded.snapshot);
+}
+
+size_t ApplyFamilySafeHardeningOnUi(PrefService* prefs,
+                                    bool is_off_the_record,
+                                    size_t* out_skipped_managed) {
+  PrefServiceFamilySafeAdapter adapter(prefs, prefs);
+  return ApplyFamilySafeHardening(prefs ? &adapter : nullptr, is_off_the_record,
+                                  out_skipped_managed);
+}
+
+size_t ApplyFamilySafeRevertOnUi(PrefService* prefs,
+                                 const FamilySafeModeSnapshot& snapshot,
+                                 bool is_off_the_record,
+                                 size_t* out_skipped_managed) {
+  PrefServiceFamilySafeAdapter adapter(prefs, prefs);
+  return ApplyFamilySafeRevert(prefs ? &adapter : nullptr, snapshot,
+                               is_off_the_record, out_skipped_managed);
+}
+
+base::DictValue LoadSafetyLogOnWorker(const base::FilePath& profile_path,
+                                      bool is_off_the_record) {
+  if (is_off_the_record) {
+    SafetyLogLoadResult otr;
+    otr.status = SafetyLogStatus::kReadOnlyOtr;
+    return BuildSafetyLogDict(otr, /*is_off_the_record=*/true);
+  }
+  if (profile_path.empty()) {
+    SafetyLogLoadResult empty;
+    empty.status = SafetyLogStatus::kNotFound;
+    return BuildSafetyLogDict(empty, /*is_off_the_record=*/false);
+  }
+  const SafetyLogStore store(profile_path.AsUTF8Unsafe(),
+                             /*is_off_the_record=*/false);
+  return BuildSafetyLogDict(store.Load(), /*is_off_the_record=*/false);
+}
+
+base::DictValue ClearSafetyLogOnWorker(const base::FilePath& profile_path,
+                                       bool is_off_the_record) {
+  base::DictValue reply;
+  if (is_off_the_record) {
+    reply.Set("ok", false);
+    reply.Set("status", "read_only_otr");
+    reply.Set("error",
+              "Safety log is not recorded or cleared in a private window.");
+    reply.Set("state", LoadSafetyLogOnWorker(profile_path, true));
+    return reply;
+  }
+  if (profile_path.empty()) {
+    reply.Set("ok", false);
+    reply.Set("status", "io_error");
+    reply.Set("error", "Profile path is unavailable.");
+    reply.Set("state", LoadSafetyLogOnWorker(profile_path, false));
+    return reply;
+  }
+  const SafetyLogStore store(profile_path.AsUTF8Unsafe(),
+                             /*is_off_the_record=*/false);
+  const SafetyLogStatus cleared = store.Clear();
+  reply.Set("ok", cleared == SafetyLogStatus::kOk);
+  reply.Set("status", SafetyLogStatusToString(cleared));
+  if (cleared == SafetyLogStatus::kOk) {
+    reply.Set("error", "");
+  } else if (cleared == SafetyLogStatus::kNewerSchemaVersion) {
+    reply.Set("error",
+              "The safety log was written by a newer version of Boring Browser "
+              "and is read-only.");
+  } else {
+    reply.Set("error", "Could not clear the local safety log.");
+  }
+  reply.Set("state", LoadSafetyLogOnWorker(profile_path, false));
+  return reply;
+}
+
+base::DictValue ExportSafetyLogOnWorker(const base::FilePath& profile_path,
+                                        bool is_off_the_record,
+                                        std::string format) {
+  base::DictValue reply;
+  const bool as_markdown =
+      (format == "markdown" || format == "md");
+  const std::string normalized_format = as_markdown ? "markdown" : "json";
+  reply.Set("format", normalized_format);
+  reply.Set("filename",
+            as_markdown ? "boring-safety-log.md" : "boring-safety-log.json");
+  reply.Set("mimeType", as_markdown ? "text/markdown;charset=utf-8"
+                                    : "application/json;charset=utf-8");
+
+  if (is_off_the_record) {
+    reply.Set("ok", false);
+    reply.Set("content", "");
+    reply.Set("entryCount", 0);
+    reply.Set("error", "Safety log export is unavailable in private windows.");
+    return reply;
+  }
+  if (profile_path.empty()) {
+    reply.Set("ok", false);
+    reply.Set("content", "");
+    reply.Set("entryCount", 0);
+    reply.Set("error", "Profile path is unavailable.");
+    return reply;
+  }
+
+  const SafetyLogStore store(profile_path.AsUTF8Unsafe(),
+                             /*is_off_the_record=*/false);
+  const SafetyLogLoadResult loaded = store.Load();
+  const std::string content = as_markdown
+                                  ? ExportSafetyLogMarkdown(loaded.entries)
+                                  : ExportSafetyLogJson(loaded.entries);
+  reply.Set("ok", true);
+  reply.Set("content", content);
+  reply.Set("entryCount", static_cast<int>(loaded.entries.size()));
+  reply.Set("error", "");
+  return reply;
+}
+
 void SiteRulesHandler::RegisterMessages() {
   web_ui()->RegisterMessageCallback(
       kGetMessage, base::BindRepeating(&SiteRulesHandler::HandleGet,
@@ -1197,6 +1504,30 @@ void SiteRulesHandler::RegisterMessages() {
       kResetReaderAppearanceMessage,
       base::BindRepeating(&SiteRulesHandler::HandleResetReaderAppearance,
                           base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kFamilySafeModeGetStateMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleFamilySafeModeGetState,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kFamilySafeModeEnableMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleFamilySafeModeEnable,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kFamilySafeModeRevertMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleFamilySafeModeRevert,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSafetyLogGetStateMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSafetyLogGetState,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSafetyLogClearMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSafetyLogClear,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSafetyLogExportMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSafetyLogExport,
+                          base::Unretained(this)));
 }
 
 void SiteRulesHandler::OnJavascriptAllowed() {
@@ -1248,6 +1579,7 @@ void SiteRulesHandler::OnJavascriptDisallowed() {
   if (self_host_sync_client_) {
     self_host_sync_client_->Cancel();
   }
+  family_safe_busy_ = false;
   weak_factory_.InvalidateWeakPtrs();
 }
 
@@ -2304,6 +2636,342 @@ void SiteRulesHandler::OnDictCallbackResult(std::string callback_id,
   if (IsJavascriptAllowed()) {
     ResolveJavascriptCallback(base::Value(callback_id), result);
   }
+}
+
+// [callback id]
+void SiteRulesHandler::HandleFamilySafeModeGetState(
+    const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  GetFamilySafeModeTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&LoadFamilySafeSnapshotOnWorker, profile_path, is_otr),
+          base::BindOnce(&SiteRulesHandler::OnFamilySafeStateLoaded,
+                         weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+void SiteRulesHandler::OnFamilySafeStateLoaded(std::string callback_id,
+                                               FamilySafeLoadResult loaded) {
+  if (!IsJavascriptAllowed()) {
+    return;
+  }
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  ResolveJavascriptCallback(
+      base::Value(callback_id),
+      BuildFamilySafeModeDict(GetPrefs(), loaded, is_otr));
+}
+
+// [callback id]
+void SiteRulesHandler::HandleFamilySafeModeEnable(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  if (is_otr) {
+    FamilySafeLoadResult loaded;
+    loaded.status = FamilySafeStoreStatus::kReadOnlyOtr;
+    base::DictValue reply;
+    reply.Set("ok", false);
+    reply.Set("status", "read_only_otr");
+    reply.Set("changedPrefs", 0);
+    reply.Set("skippedManagedPrefs", 0);
+    reply.Set("error",
+              "Extra Protection cannot be changed in a private window.");
+    reply.Set("state",
+              BuildFamilySafeModeDict(GetPrefs(), loaded,
+                                      /*is_off_the_record=*/true));
+    ResolveJavascriptCallback(args[0], reply);
+    return;
+  }
+  if (family_safe_busy_) {
+    base::DictValue reply;
+    reply.Set("ok", false);
+    reply.Set("status", "busy");
+    reply.Set("changedPrefs", 0);
+    reply.Set("skippedManagedPrefs", 0);
+    reply.Set("error", "Another Extra Protection update is in progress.");
+    ResolveJavascriptCallback(args[0], reply);
+    return;
+  }
+  family_safe_busy_ = true;
+  GetFamilySafeModeTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&LoadFamilySafeSnapshotOnWorker, profile_path,
+                         /*is_off_the_record=*/false),
+          base::BindOnce(&SiteRulesHandler::OnFamilySafeEnableLoaded,
+                         weak_factory_.GetWeakPtr(), args[0].GetString(),
+                         profile_path));
+}
+
+void SiteRulesHandler::OnFamilySafeEnableLoaded(std::string callback_id,
+                                                base::FilePath profile_path,
+                                                FamilySafeLoadResult loaded) {
+  if (!IsJavascriptAllowed()) {
+    family_safe_busy_ = false;
+    return;
+  }
+  PrefService* prefs = GetPrefs();
+  if (!loaded.can_safely_overwrite()) {
+    family_safe_busy_ = false;
+    base::DictValue reply;
+    reply.Set("ok", false);
+    reply.Set("status", "newer_schema_version");
+    reply.Set("changedPrefs", 0);
+    reply.Set("skippedManagedPrefs", 0);
+    reply.Set("error",
+              "Extra Protection settings were saved by a newer version of "
+              "Boring Browser and are read-only.");
+    reply.Set("state",
+              BuildFamilySafeModeDict(prefs, loaded, /*is_off_the_record=*/false));
+    ResolveJavascriptCallback(base::Value(callback_id), reply);
+    return;
+  }
+  FamilySafeModeSnapshot next = BuildEnableFamilySafeSnapshotOnUi(prefs, loaded);
+  GetFamilySafeModeTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&SaveFamilySafeSnapshotOnWorker, profile_path,
+                         /*is_off_the_record=*/false, next),
+          base::BindOnce(&SiteRulesHandler::OnFamilySafeEnableSaved,
+                         weak_factory_.GetWeakPtr(), std::move(callback_id),
+                         std::move(next)));
+}
+
+void SiteRulesHandler::OnFamilySafeEnableSaved(
+    std::string callback_id,
+    FamilySafeModeSnapshot snapshot,
+    FamilySafeStoreStatus saved_status) {
+  family_safe_busy_ = false;
+  if (!IsJavascriptAllowed()) {
+    return;
+  }
+  PrefService* prefs = GetPrefs();
+  size_t changed = 0;
+  size_t skipped = 0;
+  FamilySafeLoadResult live_loaded;
+  live_loaded.status = saved_status;
+  if (saved_status == FamilySafeStoreStatus::kOk) {
+    changed = ApplyFamilySafeHardeningOnUi(prefs, /*is_off_the_record=*/false,
+                                           &skipped);
+    live_loaded.snapshot = std::move(snapshot);
+  }
+  base::DictValue reply;
+  reply.Set("ok", saved_status == FamilySafeStoreStatus::kOk);
+  reply.Set("status", FamilySafeStoreStatusToString(saved_status));
+  reply.Set("changedPrefs", static_cast<int>(changed));
+  reply.Set("skippedManagedPrefs", static_cast<int>(skipped));
+  reply.Set("error",
+            saved_status == FamilySafeStoreStatus::kOk
+                ? std::string()
+                : std::string("Could not save Extra Protection snapshot."));
+  reply.Set("state", BuildFamilySafeModeDict(prefs, live_loaded,
+                                             /*is_off_the_record=*/false));
+  ResolveJavascriptCallback(base::Value(callback_id), reply);
+}
+
+// [callback id]
+void SiteRulesHandler::HandleFamilySafeModeRevert(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  if (is_otr) {
+    FamilySafeLoadResult loaded;
+    loaded.status = FamilySafeStoreStatus::kReadOnlyOtr;
+    base::DictValue reply;
+    reply.Set("ok", false);
+    reply.Set("status", "read_only_otr");
+    reply.Set("changedPrefs", 0);
+    reply.Set("skippedManagedPrefs", 0);
+    reply.Set("error",
+              "Extra Protection cannot be changed in a private window.");
+    reply.Set("state",
+              BuildFamilySafeModeDict(GetPrefs(), loaded,
+                                      /*is_off_the_record=*/true));
+    ResolveJavascriptCallback(args[0], reply);
+    return;
+  }
+  if (family_safe_busy_) {
+    base::DictValue reply;
+    reply.Set("ok", false);
+    reply.Set("status", "busy");
+    reply.Set("changedPrefs", 0);
+    reply.Set("skippedManagedPrefs", 0);
+    reply.Set("error", "Another Extra Protection update is in progress.");
+    ResolveJavascriptCallback(args[0], reply);
+    return;
+  }
+  family_safe_busy_ = true;
+  GetFamilySafeModeTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&LoadFamilySafeSnapshotOnWorker, profile_path,
+                         /*is_off_the_record=*/false),
+          base::BindOnce(&SiteRulesHandler::OnFamilySafeRevertLoaded,
+                         weak_factory_.GetWeakPtr(), args[0].GetString(),
+                         profile_path));
+}
+
+void SiteRulesHandler::OnFamilySafeRevertLoaded(std::string callback_id,
+                                                base::FilePath profile_path,
+                                                FamilySafeLoadResult loaded) {
+  if (!IsJavascriptAllowed()) {
+    family_safe_busy_ = false;
+    return;
+  }
+  PrefService* prefs = GetPrefs();
+  if (!loaded.can_safely_overwrite()) {
+    family_safe_busy_ = false;
+    base::DictValue reply;
+    reply.Set("ok", false);
+    reply.Set("status", "newer_schema_version");
+    reply.Set("changedPrefs", 0);
+    reply.Set("skippedManagedPrefs", 0);
+    reply.Set("error",
+              "Extra Protection settings were saved by a newer version of "
+              "Boring Browser and are read-only.");
+    reply.Set("state",
+              BuildFamilySafeModeDict(prefs, loaded, /*is_off_the_record=*/false));
+    ResolveJavascriptCallback(base::Value(callback_id), reply);
+    return;
+  }
+  if (!loaded.snapshot.active) {
+    family_safe_busy_ = false;
+    base::DictValue reply;
+    reply.Set("ok", true);
+    reply.Set("status", "ok");
+    reply.Set("changedPrefs", 0);
+    reply.Set("skippedManagedPrefs", 0);
+    reply.Set("error", "");
+    reply.Set("state",
+              BuildFamilySafeModeDict(prefs, loaded, /*is_off_the_record=*/false));
+    ResolveJavascriptCallback(base::Value(callback_id), reply);
+    return;
+  }
+
+  size_t skipped = 0;
+  const size_t changed = ApplyFamilySafeRevertOnUi(
+      prefs, loaded.snapshot, /*is_off_the_record=*/false, &skipped);
+  FamilySafeModeSnapshot cleared;
+  cleared.schema_version = kFamilySafeModeSchemaVersion;
+  cleared.active = false;
+  cleared.enabled_at_epoch_sec = 0;
+  GetFamilySafeModeTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&SaveFamilySafeSnapshotOnWorker, profile_path,
+                         /*is_off_the_record=*/false, cleared),
+          base::BindOnce(&SiteRulesHandler::OnFamilySafeRevertSaved,
+                         weak_factory_.GetWeakPtr(), std::move(callback_id),
+                         changed, skipped, std::move(cleared)));
+}
+
+void SiteRulesHandler::OnFamilySafeRevertSaved(
+    std::string callback_id,
+    size_t changed_prefs,
+    size_t skipped_managed,
+    FamilySafeModeSnapshot cleared_snapshot,
+    FamilySafeStoreStatus saved_status) {
+  family_safe_busy_ = false;
+  if (!IsJavascriptAllowed()) {
+    return;
+  }
+  FamilySafeLoadResult live_loaded;
+  live_loaded.status = saved_status;
+  live_loaded.snapshot = std::move(cleared_snapshot);
+  base::DictValue reply;
+  reply.Set("ok", saved_status == FamilySafeStoreStatus::kOk);
+  reply.Set("status", FamilySafeStoreStatusToString(saved_status));
+  reply.Set("changedPrefs", static_cast<int>(changed_prefs));
+  reply.Set("skippedManagedPrefs", static_cast<int>(skipped_managed));
+  reply.Set("error",
+            saved_status == FamilySafeStoreStatus::kOk
+                ? std::string()
+                : std::string("Could not clear Extra Protection snapshot."));
+  reply.Set("state", BuildFamilySafeModeDict(GetPrefs(), live_loaded,
+                                             /*is_off_the_record=*/false));
+  ResolveJavascriptCallback(base::Value(callback_id), reply);
+}
+
+// [callback id]
+void SiteRulesHandler::HandleSafetyLogGetState(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  GetSafetyLogTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&LoadSafetyLogOnWorker, profile_path, is_otr),
+          base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                         weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+// [callback id]
+void SiteRulesHandler::HandleSafetyLogClear(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  GetSafetyLogTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&ClearSafetyLogOnWorker, profile_path, is_otr),
+          base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                         weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+// [callback id, format ("json" | "markdown")]
+void SiteRulesHandler::HandleSafetyLogExport(const base::ListValue& args) {
+  if (args.size() < 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  const std::string format =
+      (args.size() >= 2 && args[1].is_string()) ? args[1].GetString() : "json";
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  GetSafetyLogTaskRunner(profile_path)
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&ExportSafetyLogOnWorker, profile_path, is_otr,
+                         format),
+          base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                         weak_factory_.GetWeakPtr(), args[0].GetString()));
 }
 
 }  // namespace boring

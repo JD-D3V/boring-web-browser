@@ -13,6 +13,18 @@ source_set("login_impersonation") {
   inputs = [ "lookalike_brands.inc" ]
 }
 
+# Pure C++20 Family Safe Mode snapshot store and bounded local safety event log.
+# Zero //chrome/ or //content/ deps so both //components/boring/scam/phone and
+# //components/boring/protection can depend on it cleanly without cycles.
+source_set("family_safety") {
+  sources = [
+    "family_safe_mode.cc",
+    "family_safe_mode.h",
+    "safety_log.cc",
+    "safety_log.h",
+  ]
+}
+
 static_library("scam") {
   sources = [
     "lookalike_blocking_page.cc",
@@ -36,12 +48,14 @@ static_library("scam") {
     "warning_page.cc",
     "warning_page.h",
   ]
+
   # lookalike_brands.cc, login_impersonation.cc, and quad9_answer.cc are plain
   # C++ so tools/tests can build them alone without Chromium.
   # chrome/browser already depends on this target. The scam guards and the
   # phone number banner ride along with it rather than adding a line to
   # chrome/browser/BUILD.gn, which several patches edit.
   public_deps = [
+    ":family_safety",
     ":login_impersonation",
     "//components/boring/guards",
     "//components/boring/scam/phone",

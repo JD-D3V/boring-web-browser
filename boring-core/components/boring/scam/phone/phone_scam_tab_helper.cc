@@ -3,8 +3,11 @@
 #include "components/boring/scam/phone/phone_scam_tab_helper.h"
 
 #include <algorithm>
+#include <map>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -13,6 +16,7 @@
 #include "base/no_destructor.h"
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "chrome/browser/lookalikes/lookalike_url_service.h"
 #include "chrome/browser/lookalikes/lookalike_url_service_factory.h"
@@ -22,6 +26,7 @@
 #include "components/boring/guards/guards_policy.h"
 #include "components/boring/scam/login_impersonation.h"
 #include "components/boring/scam/phone/phone_scam_scripts.h"
+#include "components/boring/scam/safety_log.h"
 #include "components/boring/scam/takeover/takeover_tab_helper.h"
 #include "components/lookalikes/core/lookalike_url_util.h"
 #include "components/url_formatter/url_formatter.h"
@@ -35,6 +40,15 @@
 #include "ui/display/types/display_constants.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+
+namespace boring_fake_update_fallback {
+// Fallback selected only if an older offline test harness invokes
+// embed_scripts.py without kFakeUpdateDetectScript. In real GN builds
+// (scam/phone/BUILD.gn), boring::kFakeUpdateDetectScript is defined in
+// phone_scam_scripts.h and wins unqualified lookup inside namespace boring.
+inline constexpr char kFakeUpdateDetectScript[] =
+    "(() => Object.freeze({scanDocument: () => ({lure: false})}))()";
+}  // namespace boring_fake_update_fallback
 
 namespace boring {
 
@@ -54,12 +68,55 @@ constexpr size_t kMaxExtractedLogos = 16;
 
 constexpr char16_t kNotice[] =
     u"Real companies do not put phone numbers in pop-up warnings.";
+constexpr char16_t kFakeUpdateNotice[] =
+    u"This page is showing a fake browser update. Real browser updates never "
+    u"come from a pop-up or download on a web page.";
+
+std::string_view ResolveFakeUpdateDetectScript() {
+  using namespace boring_fake_update_fallback;
+  return kFakeUpdateDetectScript;
+}
+
+std::string NormalizeSafetyLogProfileKey(const base::FilePath& profile_path) {
+  std::string key = profile_path.AsUTF8Unsafe();
+  for (char& c : key) {
+    if (c == '\\') {
+      c = '/';
+    }
+  }
+  while (key.size() > 1 && key.back() == '/') {
+    key.pop_back();
+  }
+  return key.empty() ? std::string("__default__") : key;
+}
+
+struct SafetyLogRunnerRegistry {
+  std::mutex mutex;
+  std::map<std::string, scoped_refptr<base::SequencedTaskRunner>> runners;
+};
+
+SafetyLogRunnerRegistry& GetSafetyLogRunnerRegistry() {
+  static base::NoDestructor<SafetyLogRunnerRegistry> registry;
+  return *registry;
+}
+
+void RecordSafetyLogEventOnWorker(base::FilePath profile_path,
+                                  SafetyEventCategory category,
+                                  std::string raw_url_or_host,
+                                  std::string action) {
+  if (profile_path.empty()) {
+    return;
+  }
+  const SafetyLogStore store(profile_path.AsUTF8Unsafe(),
+                             /*is_off_the_record=*/false);
+  store.RecordEvent(category, raw_url_or_host, action);
+}
 
 // Coalesced isolated-world bundle cached on `globalThis.__boringScamBundle`.
-// On first look, installs both the phone-scam and login-impersonation
+// On first look, installs the phone-scam, fake-update, and login-impersonation
 // detectors once and runs them in a single ExecuteJavaScriptInIsolatedWorld
 // IPC. On the t+3s second look, invokes the cached functions directly without
-// recompiling either detector in V8. Scripts are pre-built once as UTF-16 via
+// recompiling any detector in V8. Scripts are pre-built once as UTF-16 via
 // base::NoDestructor to avoid repeated concatenation and UTF-8->UTF-16 work.
 const std::u16string& GetCombinedScamBootstrapScript(bool tab_suspicious,
                                                      bool include_login) {
@@ -71,11 +128,16 @@ const std::u16string& GetCombinedScamBootstrapScript(bool tab_suspicious,
         "(globalThis.__boringScamBundle = {});\n"
         "if (!b.phone) { b.phone =\n",
         kPhoneScamDetectScript,
+        "\n; }\n"
+        "if (!b.fakeUpdate) { b.fakeUpdate =\n",
+        ResolveFakeUpdateDetectScript(),
         "\n; }\n",
         embed_login ? "if (!b.login) { b.login =\n" : "",
         embed_login ? kLoginImpersonationDetectScript : "",
         embed_login ? "\n; }\n" : "",
         "return { phone: b.phone.scanDocument(document, window, ",
+        suspicious_lit,
+        "), fakeUpdate: b.fakeUpdate.scanDocument(document, window, ",
         suspicious_lit,
         "), login: ",
         login_expr,
@@ -103,6 +165,7 @@ const std::u16string& GetCombinedScamInvokeScript(bool tab_suspicious,
       u"var b = globalThis.__boringScamBundle;\n"
       u"if (!b || !b.phone) return null;\n"
       u"return { phone: b.phone.scanDocument(document, window, false), "
+      u"fakeUpdate: b.fakeUpdate ? b.fakeUpdate.scanDocument(document, window, false) : null, "
       u"login: b.login ? b.login.extractSignals(document, window) : null };\n"
       u"})()");
   static const base::NoDestructor<std::u16string> kSuspiciousWithLogin(
@@ -110,6 +173,7 @@ const std::u16string& GetCombinedScamInvokeScript(bool tab_suspicious,
       u"var b = globalThis.__boringScamBundle;\n"
       u"if (!b || !b.phone) return null;\n"
       u"return { phone: b.phone.scanDocument(document, window, true), "
+      u"fakeUpdate: b.fakeUpdate ? b.fakeUpdate.scanDocument(document, window, true) : null, "
       u"login: b.login ? b.login.extractSignals(document, window) : null };\n"
       u"})()");
   static const base::NoDestructor<std::u16string> kSuspiciousPhoneOnly(
@@ -117,6 +181,7 @@ const std::u16string& GetCombinedScamInvokeScript(bool tab_suspicious,
       u"var b = globalThis.__boringScamBundle;\n"
       u"if (!b || !b.phone) return null;\n"
       u"return { phone: b.phone.scanDocument(document, window, true), "
+      u"fakeUpdate: b.fakeUpdate ? b.fakeUpdate.scanDocument(document, window, true) : null, "
       u"login: null };\n"
       u"})()");
   static const base::NoDestructor<std::u16string> kNormalPhoneOnly(
@@ -124,6 +189,7 @@ const std::u16string& GetCombinedScamInvokeScript(bool tab_suspicious,
       u"var b = globalThis.__boringScamBundle;\n"
       u"if (!b || !b.phone) return null;\n"
       u"return { phone: b.phone.scanDocument(document, window, false), "
+      u"fakeUpdate: b.fakeUpdate ? b.fakeUpdate.scanDocument(document, window, false) : null, "
       u"login: null };\n"
       u"})()");
   if (include_login) {
@@ -279,6 +345,35 @@ void PhoneScamTabHelper::Scan(int document, bool is_second_look) {
       kBoringWorldId);
 }
 
+scoped_refptr<base::SequencedTaskRunner> GetSafetyLogTaskRunner(
+    const base::FilePath& profile_path) {
+  const std::string key = NormalizeSafetyLogProfileKey(profile_path);
+  SafetyLogRunnerRegistry& reg = GetSafetyLogRunnerRegistry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  auto& runner = reg.runners[key];
+  if (!runner) {
+    runner = base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+         base::TaskShutdownBehavior::BLOCK_SHUTDOWN});
+  }
+  return runner;
+}
+
+void RecordSafetyLogEventAsync(const base::FilePath& profile_path,
+                               bool is_off_the_record,
+                               SafetyEventCategory category,
+                               std::string raw_url_or_host,
+                               std::string action) {
+  if (is_off_the_record || profile_path.empty()) {
+    return;
+  }
+  GetSafetyLogTaskRunner(profile_path)
+      ->PostTask(FROM_HERE,
+                 base::BindOnce(&RecordSafetyLogEventOnWorker, profile_path,
+                                category, std::move(raw_url_or_host),
+                                std::move(action)));
+}
+
 void PhoneScamTabHelper::OnCombinedScanned(int document,
                                            GURL scanned_url,
                                            bool scan_untrusted_dom,
@@ -291,21 +386,30 @@ void PhoneScamTabHelper::OnCombinedScanned(int document,
     return;
   }
   if (const base::DictValue* phone_dict = dict->FindDict("phone")) {
-    OnScanned(document, *phone_dict);
+    OnScanned(document, scanned_url, *phone_dict);
   }
   if (!warned_ && scan_untrusted_dom) {
     if (const base::DictValue* login_dict = dict->FindDict("login")) {
       OnLoginScanned(document, scanned_url, *login_dict);
     }
   }
+  if (!warned_) {
+    if (const base::DictValue* fake_update_dict = dict->FindDict("fakeUpdate")) {
+      OnFakeUpdateScanned(document, scanned_url, *fake_update_dict);
+    }
+  }
 }
 
-void PhoneScamTabHelper::OnScanned(int document, const base::DictValue& dict) {
+void PhoneScamTabHelper::OnScanned(int document,
+                                   const GURL& scanned_url,
+                                   const base::DictValue& dict) {
   if (document != document_ || warned_) {
     return;
   }
   if (dict.FindBool("scary").value_or(false)) {
     Warn();
+    RecordSafetyEvent(SafetyEventCategory::kPhoneScam, scanned_url,
+                      "banner_shown");
   }
 }
 
@@ -358,7 +462,47 @@ void PhoneScamTabHelper::OnLoginScanned(int document,
   const LoginImpersonationVerdict verdict = DetectLoginImpersonation(signals);
   if (verdict.is_impersonation && !verdict.warning_message.empty()) {
     WarnWithMessage(base::UTF8ToUTF16(verdict.warning_message));
+    RecordSafetyEvent(SafetyEventCategory::kLoginImpersonation, current_url,
+                      "banner_shown");
   }
+}
+
+void PhoneScamTabHelper::OnFakeUpdateScanned(int document,
+                                             const GURL& scanned_url,
+                                             const base::DictValue& dict) {
+  if (document != document_ || warned_) {
+    return;
+  }
+  if (!dict.FindBool("lure").value_or(false)) {
+    return;
+  }
+  content::WebContents* contents = web_contents();
+  if (!contents || !guards::IsEnabled(contents->GetBrowserContext())) {
+    return;
+  }
+  const GURL current_url = contents->GetLastCommittedURL();
+  if (!current_url.SchemeIsHTTPOrHTTPS() ||
+      !url::Origin::Create(current_url)
+           .IsSameOriginWith(url::Origin::Create(scanned_url))) {
+    return;
+  }
+  WarnWithMessage(std::u16string(kFakeUpdateNotice));
+  RecordSafetyEvent(SafetyEventCategory::kFakeUpdate, current_url,
+                    "banner_shown");
+}
+
+void PhoneScamTabHelper::RecordSafetyEvent(SafetyEventCategory category,
+                                           const GURL& url,
+                                           std::string_view action) {
+  content::WebContents* contents = web_contents();
+  content::BrowserContext* context =
+      contents ? contents->GetBrowserContext() : nullptr;
+  if (!context || context->IsOffTheRecord() || !url.is_valid() ||
+      !url.SchemeIsHTTPOrHTTPS() || !url.has_host()) {
+    return;
+  }
+  RecordSafetyLogEventAsync(context->GetPath(), /*is_off_the_record=*/false,
+                            category, url.GetHost(), std::string(action));
 }
 
 void PhoneScamTabHelper::Warn() {

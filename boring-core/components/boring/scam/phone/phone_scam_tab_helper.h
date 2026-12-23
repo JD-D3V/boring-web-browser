@@ -5,10 +5,15 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 
+#include "base/files/file_path.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
 #include "base/values.h"
+#include "components/boring/scam/safety_log.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 
@@ -20,16 +25,33 @@ class NavigationHandle;
 
 namespace boring {
 
+// Returns the process-wide per-profile MayBlock SequencedTaskRunner that
+// serializes all reads, appends, clears, and exports of
+// <Profile>/boring_safety_log.json across tab helpers and Protection WebUI.
+scoped_refptr<base::SequencedTaskRunner> GetSafetyLogTaskRunner(
+    const base::FilePath& profile_path);
+
+// Records one sanitized safety event off the UI thread on the profile's
+// MayBlock SequencedTaskRunner. Strictly a no-op with zero disk I/O when
+// |is_off_the_record| is true or |profile_path| is empty.
+void RecordSafetyLogEventAsync(const base::FilePath& profile_path,
+                               bool is_off_the_record,
+                               SafetyEventCategory category,
+                               std::string raw_url_or_host,
+                               std::string action);
+
 // Looks at each page of one tab for:
 //   1. Tech support scam pop-ups (a scary warning that shows a phone number),
 //      via phone_scam_detect.js.
 //   2. Fake banking / credential-harvesting login and payment-form brand
 //      impersonation, via login_impersonation_detect.js + login_impersonation.h.
+//   3. ClearFake / SocGholish fake browser update overlays (without needing a
+//      phone number), via fake_update_detect.js.
 //
-// When either fires it puts a quiet bar on the tab before the user acts and
-// marks the tab as one that looked like a scam, the same signal the takeover
-// detector sets, so the scam guards and Passport risk explainer surface the
-// warning consistently.
+// When any fires it puts a quiet bar on the tab before the user acts, marks
+// the tab as one that looked like a scam (so the scam guards and Passport risk
+// explainer surface the warning consistently), and logs a sanitized host-only
+// event to boring_safety_log.json off the UI thread (non-OTR only).
 //
 // Scripts run in an isolated world in this tab's own process and never read
 // form input values. Nothing is sent anywhere. Covered by the "Warn about
@@ -57,10 +79,18 @@ class PhoneScamTabHelper
                          GURL scanned_url,
                          bool scan_untrusted_dom,
                          base::Value result);
-  void OnScanned(int document, const base::DictValue& dict);
+  void OnScanned(int document,
+                 const GURL& scanned_url,
+                 const base::DictValue& dict);
   void OnLoginScanned(int document,
                       const GURL& scanned_url,
                       const base::DictValue& dict);
+  void OnFakeUpdateScanned(int document,
+                           const GURL& scanned_url,
+                           const base::DictValue& dict);
+  void RecordSafetyEvent(SafetyEventCategory category,
+                         const GURL& url,
+                         std::string_view action);
   void Warn();
   void WarnWithMessage(std::u16string message);
 

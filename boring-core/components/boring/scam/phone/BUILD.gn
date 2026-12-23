@@ -8,6 +8,7 @@ action("scripts") {
   script = "//components/boring/assistance/embed_scripts.py"
   sources = [
     "../login_impersonation_detect.js",
+    "fake_update_detect.js",
     "phone_scam_detect.js",
   ]
   outputs = [ "$target_gen_dir/phone_scam_scripts.h" ]
@@ -17,6 +18,8 @@ action("scripts") {
         rebase_path("phone_scam_detect.js", root_build_dir),
     "kLoginImpersonationDetectScript=" +
         rebase_path("../login_impersonation_detect.js", root_build_dir),
+    "kFakeUpdateDetectScript=" +
+        rebase_path("fake_update_detect.js", root_build_dir),
   ]
 }
 
@@ -34,6 +37,7 @@ static_library("phone") {
     "//chrome/browser/profiles:profile",
     "//components/boring/core",
     "//components/boring/guards",
+    "//components/boring/scam:family_safety",
     "//components/boring/scam:login_impersonation",
     "//components/boring/scam/takeover",
     "//components/lookalikes/core",

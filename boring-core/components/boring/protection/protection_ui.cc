@@ -52,6 +52,9 @@
 #include "components/boring/protection/native_hosts.h"
 #include "components/boring/protection/password_health_bridge.h"
 #include "components/boring/protection/site_rules_handler.h"
+#include "components/boring/scam/family_safe_mode.h"
+#include "components/boring/scam/phone/phone_scam_tab_helper.h"
+#include "components/boring/scam/safety_log.h"
 #include "components/boring/scam/scam_service.h"
 #include "components/boring/shortcuts/shortcut_registry.h"
 #include "components/boring/update/browser_updater.h"
@@ -436,6 +439,43 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   .shortcut-status { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
   .shortcut-status.warn { color: var(--warning); }
   .shortcut-status:empty { margin: 0; }
+  .family-safe-list { list-style: none; margin: 10px 0 0; padding: 0; }
+  .family-safe-row { display: flex; flex-wrap: wrap; align-items: baseline;
+                     justify-content: space-between; gap: 8px;
+                     padding: 6px 0; border-top: 1px solid var(--line);
+                     font-size: 12px; }
+  .family-safe-row:first-child { border-top: none; }
+  .family-safe-row strong { font-size: 12px; font-weight: 600;
+                            color: var(--ink); }
+  .family-safe-pill { font-size: 11px; font-weight: 600; padding: 2px 8px;
+                      border-radius: 999px; border: 1px solid var(--line);
+                      background: var(--paper); color: var(--accent); }
+  .family-safe-pill.off { color: var(--muted); }
+  .family-safe-pill.managed { color: var(--warning);
+                              border-color: var(--warning);
+                              background: var(--glass-warning-soft); }
+  .safety-log-list { list-style: none; margin: 10px 0 0; padding: 0;
+                     max-height: 280px; overflow-y: auto; }
+  .safety-log-row { display: flex; flex-wrap: wrap; align-items: center;
+                    justify-content: space-between; gap: 8px; padding: 7px 0;
+                    border-top: 1px solid var(--line); font-size: 12px; }
+  .safety-log-row:first-child { border-top: none; }
+  .safety-log-main { display: flex; flex-wrap: wrap; align-items: center;
+                     gap: 8px; min-width: 0; flex: 1; }
+  .safety-log-cat { font-size: 11px; font-weight: 600; padding: 2px 8px;
+                    border-radius: 999px; border: 1px solid var(--line);
+                    background: var(--soft); color: var(--ink); }
+  .safety-log-host { font: 12px/1.4 Consolas, "Cascadia Mono", monospace;
+                     color: var(--ink); overflow-wrap: anywhere; }
+  .safety-log-action { color: var(--muted); font-size: 12px; }
+  .safety-log-time { color: var(--muted); font-size: 11px;
+                     font-variant-numeric: tabular-nums; }
+  .safety-log-export-area { display: block; width: 100%; margin-top: 10px;
+                            min-height: 8em; resize: vertical;
+                            padding: 10px 12px; border-radius: 8px;
+                            border: 1px solid var(--field);
+                            background: var(--paper); color: var(--ink);
+                            font: 12px/1.5 Consolas, "Cascadia Mono", monospace; }
   @media (max-width: 540px) {
     .comfort-presets { grid-template-columns: 1fr; }
   }
@@ -746,6 +786,9 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   <div id="ephemeral-keep-sites-box" role="region"
       aria-label="Sites kept signed in"></div>
 
+  <div id="family-safe-mode-box" role="region"
+      aria-label="Extra Protection (Family Safe Mode)"></div>
+
   <label class="setting-row" for="stop-takeovers">
     <span><strong>Stop screen takeovers</strong>
       <p>Stops a page from locking your screen or keyboard with fake
@@ -775,6 +818,9 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
       <button class="secondary" id="turn-off" data-i18n="protection.turn_off">Turn it off</button>
     </div>
   </div>
+
+  <div id="safety-log-box" role="region"
+      aria-label="Local safety log"></div>
 
   <label class="setting-row" for="hide-ads">
     <span><strong>Hide sponsored results</strong>
@@ -4180,6 +4226,508 @@ function showEphemeralStorage(ep) {
   }
 }
 
+function buildFamilySafeMode(box) {
+  var card = document.createElement('div');
+  card.id = 'family-safe-card';
+  card.className = 'privacy-card';
+
+  var head = document.createElement('div');
+  head.className = 'privacy-card-head';
+  var title = document.createElement('strong');
+  title.textContent = 'Extra Protection (Family Safe Mode)';
+  var badge = document.createElement('span');
+  badge.id = 'family-safe-badge';
+  badge.className = 'state-value loading';
+  badge.textContent = 'Off';
+  head.append(title, badge);
+
+  var desc = document.createElement('p');
+  desc.id = 'family-safe-desc';
+  desc.className = 'privacy-meta';
+  desc.textContent =
+      'One click turns on no-bypass scam warnings, screen takeover lock, ' +
+      'remote access and clipboard/phone/fake-update/login scam guards, ' +
+      'always HTTPS, sponsored ad hiding, and redirect skipping. Your ' +
+      'previous settings are saved locally so you can revert cleanly.';
+
+  var managedNote = document.createElement('p');
+  managedNote.id = 'family-safe-managed-note';
+  managedNote.className = 'health-note';
+  managedNote.hidden = true;
+
+  var otrNote = document.createElement('p');
+  otrNote.id = 'family-safe-otr-note';
+  otrNote.className = 'health-note';
+  otrNote.hidden = true;
+
+  var list = document.createElement('ul');
+  list.id = 'family-safe-prefs-list';
+  list.className = 'family-safe-list';
+  list.setAttribute('aria-label', 'Extra Protection safeguards');
+
+  var actions = document.createElement('div');
+  actions.className = 'actions';
+
+  var enableBtn = document.createElement('button');
+  enableBtn.type = 'button';
+  enableBtn.id = 'family-safe-enable';
+  enableBtn.className = 'primary';
+  enableBtn.textContent = 'Turn on Extra Protection';
+  enableBtn.addEventListener('click', function() {
+    var st = el('family-safe-status');
+    if (st) { st.textContent = 'Applying Extra Protection...'; }
+    chrome.send('enableFamilySafeMode');
+  });
+
+  var revertBtn = document.createElement('button');
+  revertBtn.type = 'button';
+  revertBtn.id = 'family-safe-revert';
+  revertBtn.className = 'secondary';
+  revertBtn.textContent = 'Revert to previous settings';
+  revertBtn.hidden = true;
+  revertBtn.addEventListener('click', function() {
+    var st = el('family-safe-status');
+    if (st) { st.textContent = 'Restoring previous settings...'; }
+    chrome.send('revertFamilySafeMode');
+  });
+
+  actions.append(enableBtn, revertBtn);
+
+  var status = document.createElement('p');
+  status.id = 'family-safe-status';
+  status.className = 'shortcut-status';
+  status.setAttribute('role', 'status');
+
+  card.append(head, desc, managedNote, otrNote, list, actions, status);
+  box.append(card);
+}
+
+function showFamilySafeMode(st) {
+  var box = el('family-safe-mode-box');
+  if (!box || !st) { return; }
+  if (!box.firstChild) { buildFamilySafeMode(box); }
+
+  var badge = el('family-safe-badge');
+  var managedNote = el('family-safe-managed-note');
+  var otrNote = el('family-safe-otr-note');
+  var list = el('family-safe-prefs-list');
+  var enableBtn = el('family-safe-enable');
+  var revertBtn = el('family-safe-revert');
+
+  var isOtr = !!st.isOffTheRecord;
+  var newer = !!st.newerSchemaVersion;
+  var active = !!st.active;
+  var drifted = !!st.drifted;
+  var canChange = !!st.canChange && !isOtr && !newer;
+  var managedCount = Number(st.managedPrefs) || 0;
+
+  if (badge) {
+    if (isOtr) {
+      badge.className = 'state-value loading';
+      badge.textContent = 'Read-only';
+    } else if (active && drifted) {
+      badge.className = 'state-value warn';
+      badge.textContent = 'Active (modified)';
+    } else if (active) {
+      badge.className = 'state-value';
+      badge.textContent = 'Active';
+    } else {
+      badge.className = 'state-value loading';
+      badge.textContent = 'Off';
+    }
+  }
+
+  if (managedNote) {
+    if (managedCount > 0) {
+      managedNote.hidden = false;
+      managedNote.textContent =
+          managedCount === 1 ?
+              '1 setting is managed by your organization policy and will ' +
+              'not be overridden.' :
+              managedCount + ' settings are managed by your organization ' +
+              'policy and will not be overridden.';
+    } else {
+      managedNote.hidden = true;
+      managedNote.textContent = '';
+    }
+  }
+
+  if (otrNote) {
+    if (isOtr) {
+      otrNote.hidden = false;
+      otrNote.textContent =
+          'Extra Protection is read-only in private windows. Open a normal ' +
+          'window to enable or revert.';
+    } else if (newer) {
+      otrNote.hidden = false;
+      otrNote.textContent =
+          'Extra Protection snapshot was created by a newer version of ' +
+          'Boring Browser and is read-only.';
+    } else {
+      otrNote.hidden = true;
+      otrNote.textContent = '';
+    }
+  }
+
+  if (list) {
+    list.textContent = '';
+    var prefs = Array.isArray(st.prefs) ? st.prefs : [];
+    prefs.forEach(function(item) {
+      var li = document.createElement('li');
+      li.className = 'family-safe-row';
+      var name = document.createElement('strong');
+      name.textContent = item.label || item.prefName || '';
+      var pill = document.createElement('span');
+      if (item.managed) {
+        pill.className = 'family-safe-pill managed';
+        pill.textContent = item.currentValue ? 'Managed (On)' : 'Managed (Off)';
+      } else if (item.hardened) {
+        pill.className = 'family-safe-pill';
+        pill.textContent = 'On';
+      } else {
+        pill.className = 'family-safe-pill off';
+        pill.textContent = 'Off';
+      }
+      li.append(name, pill);
+      list.append(li);
+    });
+  }
+
+  if (enableBtn) {
+    enableBtn.textContent = (active && drifted) ?
+        'Re-apply Extra Protection' : 'Turn on Extra Protection';
+    enableBtn.disabled = !canChange || (active && !drifted);
+  }
+  if (revertBtn) {
+    revertBtn.hidden = !active;
+    revertBtn.disabled = !st.canRevert || !canChange;
+  }
+}
+
+function showFamilySafeModeResult(reply) {
+  if (!reply) { return; }
+  if (reply.state) {
+    showFamilySafeMode(reply.state);
+  }
+  var status = el('family-safe-status');
+  if (!status) { return; }
+  if (!reply.ok) {
+    status.className = 'shortcut-status warn';
+    status.textContent = reply.error || 'Could not update Extra Protection.';
+    return;
+  }
+  status.className = 'shortcut-status';
+  var skipped = Number(reply.skippedManagedPrefs) || 0;
+  var managedSuffix = skipped > 0 ?
+      ' (' + skipped + ' managed policy setting' + (skipped === 1 ? '' : 's') +
+      ' left unchanged).' : '.';
+  if (reply.action === 'revert') {
+    status.textContent = 'Previous settings restored' + managedSuffix;
+    say('Extra Protection reverted to previous settings.');
+  } else {
+    status.textContent = 'Extra Protection is active' + managedSuffix;
+    say('Extra Protection is active.');
+  }
+}
+
+var lastSafetyLogExport = null;
+
+function buildSafetyLog(box) {
+  var card = document.createElement('div');
+  card.id = 'safety-log-card';
+  card.className = 'privacy-card';
+
+  var head = document.createElement('div');
+  head.className = 'privacy-card-head';
+  var title = document.createElement('strong');
+  title.textContent = 'Local safety log';
+  var count = document.createElement('span');
+  count.id = 'safety-log-count';
+  count.className = 'state-value loading';
+  count.textContent = 'No events';
+  head.append(title, count);
+
+  var privacyNote = document.createElement('p');
+  privacyNote.id = 'safety-log-privacy-note';
+  privacyNote.className = 'privacy-meta';
+
+  var otrNote = document.createElement('p');
+  otrNote.id = 'safety-log-otr-note';
+  otrNote.className = 'health-note';
+  otrNote.hidden = true;
+
+  var actions = document.createElement('div');
+  actions.className = 'actions';
+
+  var exportJsonBtn = document.createElement('button');
+  exportJsonBtn.type = 'button';
+  exportJsonBtn.id = 'safety-log-export-json';
+  exportJsonBtn.className = 'secondary';
+  exportJsonBtn.textContent = 'Export JSON';
+  exportJsonBtn.addEventListener('click', function() {
+    chrome.send('exportSafetyLog', ['json']);
+  });
+
+  var exportMdBtn = document.createElement('button');
+  exportMdBtn.type = 'button';
+  exportMdBtn.id = 'safety-log-export-md';
+  exportMdBtn.className = 'secondary';
+  exportMdBtn.textContent = 'Export Markdown';
+  exportMdBtn.addEventListener('click', function() {
+    chrome.send('exportSafetyLog', ['markdown']);
+  });
+
+  var clearBtn = document.createElement('button');
+  clearBtn.type = 'button';
+  clearBtn.id = 'safety-log-clear';
+  clearBtn.className = 'secondary';
+  clearBtn.textContent = 'Clear log';
+  clearBtn.addEventListener('click', function() {
+    chrome.send('clearSafetyLog');
+  });
+
+  actions.append(exportJsonBtn, exportMdBtn, clearBtn);
+
+  var status = document.createElement('p');
+  status.id = 'safety-log-status';
+  status.className = 'shortcut-status';
+  status.setAttribute('role', 'status');
+
+  var emptyNote = document.createElement('p');
+  emptyNote.id = 'safety-log-empty';
+  emptyNote.className = 'health-note';
+  emptyNote.textContent = 'No blocked threats recorded yet.';
+
+  var list = document.createElement('ul');
+  list.id = 'safety-log-list';
+  list.className = 'safety-log-list';
+  list.setAttribute('aria-label', 'Recent blocked threats');
+
+  var exportWrap = document.createElement('div');
+  exportWrap.id = 'safety-log-export-wrap';
+  exportWrap.hidden = true;
+
+  var exportArea = document.createElement('textarea');
+  exportArea.id = 'safety-log-export-text';
+  exportArea.className = 'safety-log-export-area';
+  exportArea.readOnly = true;
+  exportArea.spellcheck = false;
+  exportArea.setAttribute('aria-label', 'Sanitized safety log export');
+
+  var exportActions = document.createElement('div');
+  exportActions.className = 'actions';
+
+  var copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.id = 'safety-log-copy';
+  copyBtn.className = 'secondary';
+  copyBtn.textContent = 'Copy report';
+  copyBtn.addEventListener('click', function() {
+    var area = el('safety-log-export-text');
+    var text = area ? area.value : '';
+    if (!text) { return; }
+    if (typeof navigator !== 'undefined' && navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).then(function() {
+        var st = el('safety-log-status');
+        if (st) {
+          st.className = 'shortcut-status';
+          st.textContent = 'Sanitized report copied to clipboard.';
+        }
+        say('Sanitized safety log copied.');
+      }, function() {
+        var st = el('safety-log-status');
+        if (st) {
+          st.className = 'shortcut-status warn';
+          st.textContent = 'Select the report text above to copy manually.';
+        }
+      });
+    } else {
+      var st = el('safety-log-status');
+      if (st) {
+        st.className = 'shortcut-status';
+        st.textContent = 'Report ready to copy.';
+      }
+    }
+  });
+
+  var downloadBtn = document.createElement('button');
+  downloadBtn.type = 'button';
+  downloadBtn.id = 'safety-log-download';
+  downloadBtn.className = 'secondary';
+  downloadBtn.textContent = 'Download file';
+  downloadBtn.addEventListener('click', function() {
+    if (!lastSafetyLogExport || !lastSafetyLogExport.content) { return; }
+    if (typeof Blob !== 'function' || typeof URL === 'undefined' ||
+        typeof URL.createObjectURL !== 'function') {
+      return;
+    }
+    var blob = new Blob([lastSafetyLogExport.content], {
+      type: lastSafetyLogExport.mimeType || 'text/plain;charset=utf-8',
+    });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = lastSafetyLogExport.filename || 'boring-safety-log.json';
+    a.click();
+    if (typeof URL.revokeObjectURL === 'function') {
+      if (typeof setTimeout === 'function') {
+        setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+      } else {
+        URL.revokeObjectURL(url);
+      }
+    }
+    say('Safety log download started.');
+  });
+
+  exportActions.append(copyBtn, downloadBtn);
+  exportWrap.append(exportArea, exportActions);
+
+  card.append(head, privacyNote, otrNote, actions, status, emptyNote, list,
+      exportWrap);
+  box.append(card);
+}
+
+function showSafetyLog(st) {
+  var box = el('safety-log-box');
+  if (!box || !st) { return; }
+  if (!box.firstChild) { buildSafetyLog(box); }
+
+  var isOtr = !!st.isOffTheRecord;
+  var entries = Array.isArray(st.entries) ? st.entries : [];
+  var count = el('safety-log-count');
+  var privacyNote = el('safety-log-privacy-note');
+  var otrNote = el('safety-log-otr-note');
+  var exportJsonBtn = el('safety-log-export-json');
+  var exportMdBtn = el('safety-log-export-md');
+  var clearBtn = el('safety-log-clear');
+  var emptyNote = el('safety-log-empty');
+  var list = el('safety-log-list');
+
+  if (count) {
+    if (isOtr) {
+      count.className = 'state-value loading';
+      count.textContent = 'Private window';
+    } else if (entries.length === 0) {
+      count.className = 'state-value loading';
+      count.textContent = 'No events';
+    } else {
+      count.className = 'state-value';
+      count.textContent = entries.length === 1 ?
+          '1 event' : entries.length + ' events';
+    }
+  }
+
+  if (privacyNote) {
+    privacyNote.textContent = st.privacyNote ||
+        'Stores only sanitized hostnames, threat categories, actions, and ' +
+        'UTC timestamps on this device.';
+  }
+
+  if (otrNote) {
+    if (isOtr) {
+      otrNote.hidden = false;
+      otrNote.textContent =
+          'Private windows never record or export safety log entries.';
+    } else if (st.newerSchemaVersion) {
+      otrNote.hidden = false;
+      otrNote.textContent =
+          'This safety log was written by a newer version of Boring Browser ' +
+          'and is read-only.';
+    } else {
+      otrNote.hidden = true;
+      otrNote.textContent = '';
+    }
+  }
+
+  if (exportJsonBtn) { exportJsonBtn.disabled = isOtr || !st.canExport; }
+  if (exportMdBtn) { exportMdBtn.disabled = isOtr || !st.canExport; }
+  if (clearBtn) { clearBtn.disabled = isOtr || !st.canClear; }
+
+  if (emptyNote) {
+    emptyNote.hidden = isOtr || entries.length > 0;
+  }
+
+  if (list) {
+    list.textContent = '';
+    entries.forEach(function(item) {
+      var li = document.createElement('li');
+      li.className = 'safety-log-row';
+      var main = document.createElement('div');
+      main.className = 'safety-log-main';
+
+      var cat = document.createElement('span');
+      cat.className = 'safety-log-cat';
+      cat.textContent = item.categoryLabel || item.category || '';
+
+      var host = document.createElement('span');
+      host.className = 'safety-log-host';
+      host.textContent = item.originHost || '';
+
+      var act = document.createElement('span');
+      act.className = 'safety-log-action';
+      act.textContent = item.action || '';
+
+      main.append(cat, host, act);
+
+      var ts = document.createElement('span');
+      ts.className = 'safety-log-time';
+      ts.textContent = item.timestampUtc || '';
+
+      li.append(main, ts);
+      list.append(li);
+    });
+  }
+}
+
+function showSafetyLogClearResult(reply) {
+  if (!reply) { return; }
+  if (reply.state) {
+    showSafetyLog(reply.state);
+  }
+  var wrap = el('safety-log-export-wrap');
+  if (reply.ok && wrap) {
+    wrap.hidden = true;
+    lastSafetyLogExport = null;
+  }
+  var status = el('safety-log-status');
+  if (!status) { return; }
+  if (reply.ok) {
+    status.className = 'shortcut-status';
+    status.textContent = 'Local safety log cleared.';
+    say('Local safety log cleared.');
+  } else {
+    status.className = 'shortcut-status warn';
+    status.textContent = reply.error || 'Could not clear safety log.';
+  }
+}
+
+function showSafetyLogExport(reply) {
+  var box = el('safety-log-box');
+  if (!box || !reply) { return; }
+  if (!box.firstChild) { buildSafetyLog(box); }
+  var status = el('safety-log-status');
+  var wrap = el('safety-log-export-wrap');
+  var area = el('safety-log-export-text');
+  if (!reply.ok) {
+    if (status) {
+      status.className = 'shortcut-status warn';
+      status.textContent = reply.error || 'Could not export safety log.';
+    }
+    return;
+  }
+  lastSafetyLogExport = reply;
+  if (area) { area.value = reply.content || ''; }
+  if (wrap) { wrap.hidden = false; }
+  if (status) {
+    status.className = 'shortcut-status';
+    status.textContent = 'Sanitized ' +
+        (reply.format === 'markdown' ? 'Markdown' : 'JSON') +
+        ' report ready (' + (reply.entryCount || 0) + ' events).';
+  }
+  say('Sanitized safety log exported.');
+}
+
 var pollTimer = null;
 
 function load(s) {
@@ -4242,6 +4790,12 @@ function load(s) {
   }
   if (s.shortcuts) {
     showShortcuts(s.shortcuts);
+  }
+  if (s.familySafeMode) {
+    showFamilySafeMode(s.familySafeMode);
+  }
+  if (s.safetyLog) {
+    showSafetyLog(s.safetyLog);
   }
 
   el('stop-takeovers').checked = s.stopTakeovers;
@@ -4432,6 +4986,11 @@ window.showReaderAppearance = showReaderAppearance;
 window.showReaderAppearanceSaveResult = showReaderAppearanceSaveResult;
 window.showShortcuts = showShortcuts;
 window.showShortcutSaveResult = showShortcutSaveResult;
+window.showFamilySafeMode = showFamilySafeMode;
+window.showFamilySafeModeResult = showFamilySafeModeResult;
+window.showSafetyLog = showSafetyLog;
+window.showSafetyLogClearResult = showSafetyLogClearResult;
+window.showSafetyLogExport = showSafetyLogExport;
 window.applyProtectionI18n = applyI18n;
 chrome.send('getProtection');
 )SCRIPT";
@@ -4868,6 +5427,33 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         base::BindRepeating(
             &ProtectionMessageHandler::HandleResetReaderAppearance,
             base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "getFamilySafeMode",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleGetFamilySafeMode,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "enableFamilySafeMode",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleEnableFamilySafeMode,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "revertFamilySafeMode",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleRevertFamilySafeMode,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "getSafetyLog",
+        base::BindRepeating(&ProtectionMessageHandler::HandleGetSafetyLog,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "clearSafetyLog",
+        base::BindRepeating(&ProtectionMessageHandler::HandleClearSafetyLog,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "exportSafetyLog",
+        base::BindRepeating(&ProtectionMessageHandler::HandleExportSafetyLog,
+                            base::Unretained(this)));
   }
 
   // The list of sites can change from the shield while this page is
@@ -4956,6 +5542,15 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
                                 base::Unretained(this)));
       }
     }
+    for (const FamilySafePrefSpec& spec : GetFamilySafePrefSpecs()) {
+      if (prefs->FindPreference(spec.pref_name)) {
+        registrar_.Add(
+            std::string(spec.pref_name),
+            base::BindRepeating(
+                &ProtectionMessageHandler::RequestFamilySafeMode,
+                base::Unretained(this)));
+      }
+    }
     if (extensions::ExtensionRegistry* registry = GetExtensionRegistry()) {
       extensions_observation_.Observe(registry);
     }
@@ -5002,6 +5597,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     local_state_registrar_.RemoveAll();
     extensions_observation_.Reset();
     permissions_observation_.Reset();
+    family_safe_busy_ = false;
     weak_factory_.InvalidateWeakPtrs();
   }
 
@@ -6173,6 +6769,8 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     RequestScriptletStatus();
     RequestShortcuts();
     RequestReaderAppearance();
+    RequestFamilySafeMode();
+    RequestSafetyLog();
     if (!password_health_requested_) {
       password_health_requested_ = true;
       RequestPasswordAuditInternal();
@@ -7274,6 +7872,350 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     }
   }
 
+  void RequestFamilySafeMode() {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    GetFamilySafeModeTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&LoadFamilySafeSnapshotOnWorker, profile_path,
+                           is_otr),
+            base::BindOnce(&ProtectionMessageHandler::OnFamilySafeModeLoaded,
+                           weak_factory_.GetWeakPtr()));
+  }
+
+  void OnFamilySafeModeLoaded(FamilySafeLoadResult loaded) {
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    web_ui()->CallJavascriptFunctionUnsafe(
+        "showFamilySafeMode",
+        BuildFamilySafeModeDict(GetPrefs(), loaded, is_otr));
+  }
+
+  void HandleGetFamilySafeMode(const base::ListValue& args) {
+    AllowJavascript();
+    RequestFamilySafeMode();
+  }
+
+  void HandleEnableFamilySafeMode(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    if (is_otr) {
+      FamilySafeLoadResult loaded;
+      loaded.status = FamilySafeStoreStatus::kReadOnlyOtr;
+      base::DictValue reply;
+      reply.Set("ok", false);
+      reply.Set("action", "enable");
+      reply.Set("status", "read_only_otr");
+      reply.Set("changedPrefs", 0);
+      reply.Set("skippedManagedPrefs", 0);
+      reply.Set("error",
+                "Extra Protection cannot be changed in a private window.");
+      reply.Set("state",
+                BuildFamilySafeModeDict(GetPrefs(), loaded,
+                                        /*is_off_the_record=*/true));
+      web_ui()->CallJavascriptFunctionUnsafe("showFamilySafeModeResult", reply);
+      return;
+    }
+    if (family_safe_busy_) {
+      base::DictValue reply;
+      reply.Set("ok", false);
+      reply.Set("action", "enable");
+      reply.Set("status", "busy");
+      reply.Set("changedPrefs", 0);
+      reply.Set("skippedManagedPrefs", 0);
+      reply.Set("error", "Another Extra Protection update is in progress.");
+      web_ui()->CallJavascriptFunctionUnsafe("showFamilySafeModeResult", reply);
+      return;
+    }
+    family_safe_busy_ = true;
+    GetFamilySafeModeTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&LoadFamilySafeSnapshotOnWorker, profile_path,
+                           /*is_off_the_record=*/false),
+            base::BindOnce(&ProtectionMessageHandler::OnFamilySafeEnableLoaded,
+                           weak_factory_.GetWeakPtr(), profile_path));
+  }
+
+  void OnFamilySafeEnableLoaded(base::FilePath profile_path,
+                                FamilySafeLoadResult loaded) {
+    if (!IsJavascriptAllowed()) {
+      family_safe_busy_ = false;
+      return;
+    }
+    PrefService* prefs = GetPrefs();
+    if (!loaded.can_safely_overwrite()) {
+      family_safe_busy_ = false;
+      base::DictValue reply;
+      reply.Set("ok", false);
+      reply.Set("action", "enable");
+      reply.Set("status", "newer_schema_version");
+      reply.Set("changedPrefs", 0);
+      reply.Set("skippedManagedPrefs", 0);
+      reply.Set("error",
+                "Extra Protection snapshot was created by a newer version of "
+                "Boring Browser and is read-only.");
+      reply.Set("state", BuildFamilySafeModeDict(prefs, loaded,
+                                                 /*is_off_the_record=*/false));
+      web_ui()->CallJavascriptFunctionUnsafe("showFamilySafeModeResult", reply);
+      return;
+    }
+    FamilySafeModeSnapshot next =
+        BuildEnableFamilySafeSnapshotOnUi(prefs, loaded);
+    GetFamilySafeModeTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&SaveFamilySafeSnapshotOnWorker, profile_path,
+                           /*is_off_the_record=*/false, next),
+            base::BindOnce(&ProtectionMessageHandler::OnFamilySafeEnableSaved,
+                           weak_factory_.GetWeakPtr(), std::move(next)));
+  }
+
+  void OnFamilySafeEnableSaved(FamilySafeModeSnapshot snapshot,
+                               FamilySafeStoreStatus saved_status) {
+    family_safe_busy_ = false;
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    PrefService* prefs = GetPrefs();
+    size_t changed = 0;
+    size_t skipped = 0;
+    FamilySafeLoadResult live_loaded;
+    live_loaded.status = saved_status;
+    if (saved_status == FamilySafeStoreStatus::kOk) {
+      changed = ApplyFamilySafeHardeningOnUi(prefs, /*is_off_the_record=*/false,
+                                             &skipped);
+      live_loaded.snapshot = std::move(snapshot);
+    }
+    base::DictValue reply;
+    reply.Set("ok", saved_status == FamilySafeStoreStatus::kOk);
+    reply.Set("action", "enable");
+    reply.Set("status", FamilySafeStoreStatusToString(saved_status));
+    reply.Set("changedPrefs", static_cast<int>(changed));
+    reply.Set("skippedManagedPrefs", static_cast<int>(skipped));
+    reply.Set("error",
+              saved_status == FamilySafeStoreStatus::kOk
+                  ? std::string()
+                  : std::string("Could not save Extra Protection snapshot."));
+    reply.Set("state", BuildFamilySafeModeDict(prefs, live_loaded,
+                                               /*is_off_the_record=*/false));
+    if (saved_status == FamilySafeStoreStatus::kOk) {
+      HandleGet(base::ListValue());
+    }
+    web_ui()->CallJavascriptFunctionUnsafe("showFamilySafeModeResult", reply);
+  }
+
+  void HandleRevertFamilySafeMode(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    if (is_otr) {
+      FamilySafeLoadResult loaded;
+      loaded.status = FamilySafeStoreStatus::kReadOnlyOtr;
+      base::DictValue reply;
+      reply.Set("ok", false);
+      reply.Set("action", "revert");
+      reply.Set("status", "read_only_otr");
+      reply.Set("changedPrefs", 0);
+      reply.Set("skippedManagedPrefs", 0);
+      reply.Set("error",
+                "Extra Protection cannot be changed in a private window.");
+      reply.Set("state",
+                BuildFamilySafeModeDict(GetPrefs(), loaded,
+                                        /*is_off_the_record=*/true));
+      web_ui()->CallJavascriptFunctionUnsafe("showFamilySafeModeResult", reply);
+      return;
+    }
+    if (family_safe_busy_) {
+      base::DictValue reply;
+      reply.Set("ok", false);
+      reply.Set("action", "revert");
+      reply.Set("status", "busy");
+      reply.Set("changedPrefs", 0);
+      reply.Set("skippedManagedPrefs", 0);
+      reply.Set("error", "Another Extra Protection update is in progress.");
+      web_ui()->CallJavascriptFunctionUnsafe("showFamilySafeModeResult", reply);
+      return;
+    }
+    family_safe_busy_ = true;
+    GetFamilySafeModeTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&LoadFamilySafeSnapshotOnWorker, profile_path,
+                           /*is_off_the_record=*/false),
+            base::BindOnce(&ProtectionMessageHandler::OnFamilySafeRevertLoaded,
+                           weak_factory_.GetWeakPtr(), profile_path));
+  }
+
+  void OnFamilySafeRevertLoaded(base::FilePath profile_path,
+                                FamilySafeLoadResult loaded) {
+    if (!IsJavascriptAllowed()) {
+      family_safe_busy_ = false;
+      return;
+    }
+    PrefService* prefs = GetPrefs();
+    if (!loaded.can_safely_overwrite()) {
+      family_safe_busy_ = false;
+      base::DictValue reply;
+      reply.Set("ok", false);
+      reply.Set("action", "revert");
+      reply.Set("status", "newer_schema_version");
+      reply.Set("changedPrefs", 0);
+      reply.Set("skippedManagedPrefs", 0);
+      reply.Set("error",
+                "Extra Protection snapshot was created by a newer version of "
+                "Boring Browser and is read-only.");
+      reply.Set("state", BuildFamilySafeModeDict(prefs, loaded,
+                                                 /*is_off_the_record=*/false));
+      web_ui()->CallJavascriptFunctionUnsafe("showFamilySafeModeResult", reply);
+      return;
+    }
+    if (!loaded.snapshot.active) {
+      family_safe_busy_ = false;
+      base::DictValue reply;
+      reply.Set("ok", true);
+      reply.Set("action", "revert");
+      reply.Set("status", "ok");
+      reply.Set("changedPrefs", 0);
+      reply.Set("skippedManagedPrefs", 0);
+      reply.Set("error", "");
+      reply.Set("state", BuildFamilySafeModeDict(prefs, loaded,
+                                                 /*is_off_the_record=*/false));
+      web_ui()->CallJavascriptFunctionUnsafe("showFamilySafeModeResult", reply);
+      return;
+    }
+
+    size_t skipped = 0;
+    const size_t changed = ApplyFamilySafeRevertOnUi(
+        prefs, loaded.snapshot, /*is_off_the_record=*/false, &skipped);
+    FamilySafeModeSnapshot cleared;
+    cleared.schema_version = kFamilySafeModeSchemaVersion;
+    cleared.active = false;
+    cleared.enabled_at_epoch_sec = 0;
+    GetFamilySafeModeTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&SaveFamilySafeSnapshotOnWorker, profile_path,
+                           /*is_off_the_record=*/false, cleared),
+            base::BindOnce(&ProtectionMessageHandler::OnFamilySafeRevertSaved,
+                           weak_factory_.GetWeakPtr(), changed, skipped,
+                           std::move(cleared)));
+  }
+
+  void OnFamilySafeRevertSaved(size_t changed_prefs,
+                               size_t skipped_managed,
+                               FamilySafeModeSnapshot cleared_snapshot,
+                               FamilySafeStoreStatus saved_status) {
+    family_safe_busy_ = false;
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    FamilySafeLoadResult live_loaded;
+    live_loaded.status = saved_status;
+    live_loaded.snapshot = std::move(cleared_snapshot);
+    base::DictValue reply;
+    reply.Set("ok", saved_status == FamilySafeStoreStatus::kOk);
+    reply.Set("action", "revert");
+    reply.Set("status", FamilySafeStoreStatusToString(saved_status));
+    reply.Set("changedPrefs", static_cast<int>(changed_prefs));
+    reply.Set("skippedManagedPrefs", static_cast<int>(skipped_managed));
+    reply.Set("error",
+              saved_status == FamilySafeStoreStatus::kOk
+                  ? std::string()
+                  : std::string("Could not clear Extra Protection snapshot."));
+    reply.Set("state", BuildFamilySafeModeDict(GetPrefs(), live_loaded,
+                                               /*is_off_the_record=*/false));
+    if (saved_status == FamilySafeStoreStatus::kOk) {
+      HandleGet(base::ListValue());
+    }
+    web_ui()->CallJavascriptFunctionUnsafe("showFamilySafeModeResult", reply);
+  }
+
+  void RequestSafetyLog() {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    GetSafetyLogTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&LoadSafetyLogOnWorker, profile_path, is_otr),
+            base::BindOnce(&ProtectionMessageHandler::OnSafetyLogLoaded,
+                           weak_factory_.GetWeakPtr()));
+  }
+
+  void OnSafetyLogLoaded(base::DictValue state) {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showSafetyLog", state);
+    }
+  }
+
+  void HandleGetSafetyLog(const base::ListValue& args) {
+    AllowJavascript();
+    RequestSafetyLog();
+  }
+
+  void HandleClearSafetyLog(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    GetSafetyLogTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&ClearSafetyLogOnWorker, profile_path, is_otr),
+            base::BindOnce(&ProtectionMessageHandler::OnSafetyLogCleared,
+                           weak_factory_.GetWeakPtr()));
+  }
+
+  void OnSafetyLogCleared(base::DictValue reply) {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showSafetyLogClearResult", reply);
+    }
+  }
+
+  void HandleExportSafetyLog(const base::ListValue& args) {
+    AllowJavascript();
+    const std::string format =
+        (!args.empty() && args[0].is_string()) ? args[0].GetString() : "json";
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    GetSafetyLogTaskRunner(profile_path)
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(&ExportSafetyLogOnWorker, profile_path, is_otr,
+                           format),
+            base::BindOnce(&ProtectionMessageHandler::OnSafetyLogExported,
+                           weak_factory_.GetWeakPtr()));
+  }
+
+  void OnSafetyLogExported(base::DictValue reply) {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showSafetyLogExport", reply);
+    }
+  }
+
   PrefChangeRegistrar registrar_;
   PrefChangeRegistrar local_state_registrar_;
   base::ScopedObservation<extensions::ExtensionRegistry,
@@ -7297,6 +8239,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
   std::vector<NativeHost> hosts_;
   bool hosts_scanning_ = false;
   bool hosts_scanned_ = false;
+  bool family_safe_busy_ = false;
   base::WeakPtrFactory<ProtectionMessageHandler> weak_factory_{this};
 };
 

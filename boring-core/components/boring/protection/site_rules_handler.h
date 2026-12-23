@@ -14,6 +14,8 @@
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/values.h"
+#include "components/boring/scam/family_safe_mode.h"
+#include "components/boring/scam/safety_log.h"
 #include "content/public/browser/web_ui_message_handler.h"
 
 class PrefChangeRegistrar;
@@ -140,6 +142,48 @@ base::DictValue SaveReaderAppearanceOnWorker(const base::FilePath& profile_path,
                                              base::DictValue updates,
                                              bool reset_to_defaults);
 
+// Returns the process-wide per-profile MayBlock SequencedTaskRunner that
+// serializes all boring_family_safe_mode.json snapshot reads and writes.
+scoped_refptr<base::SequencedTaskRunner> GetFamilySafeModeTaskRunner(
+    const base::FilePath& profile_path);
+
+// Worker-thread helpers for Family Safe Mode snapshot disk I/O (strictly
+// read-only with zero disk writes in OTR mode).
+FamilySafeLoadResult LoadFamilySafeSnapshotOnWorker(
+    const base::FilePath& profile_path,
+    bool is_off_the_record);
+FamilySafeStoreStatus SaveFamilySafeSnapshotOnWorker(
+    const base::FilePath& profile_path,
+    bool is_off_the_record,
+    FamilySafeModeSnapshot snapshot);
+
+// UI-thread helpers for Family Safe Mode pref inspection and mutation
+// (respecting IsManagedPreference and OTR read-only invariants).
+base::DictValue BuildFamilySafeModeDict(const PrefService* prefs,
+                                        const FamilySafeLoadResult& loaded,
+                                        bool is_off_the_record);
+FamilySafeModeSnapshot BuildEnableFamilySafeSnapshotOnUi(
+    const PrefService* prefs,
+    const FamilySafeLoadResult& loaded);
+size_t ApplyFamilySafeHardeningOnUi(PrefService* prefs,
+                                    bool is_off_the_record,
+                                    size_t* out_skipped_managed = nullptr);
+size_t ApplyFamilySafeRevertOnUi(PrefService* prefs,
+                                 const FamilySafeModeSnapshot& snapshot,
+                                 bool is_off_the_record,
+                                 size_t* out_skipped_managed = nullptr);
+
+// Worker-thread helpers for Local Safety Log (<Profile>/boring_safety_log.json)
+// executed on GetSafetyLogTaskRunner(profile_path). Strictly non-OTR with zero
+// disk writes or PII in private windows.
+base::DictValue LoadSafetyLogOnWorker(const base::FilePath& profile_path,
+                                      bool is_off_the_record);
+base::DictValue ClearSafetyLogOnWorker(const base::FilePath& profile_path,
+                                       bool is_off_the_record);
+base::DictValue ExportSafetyLogOnWorker(const base::FilePath& profile_path,
+                                        bool is_off_the_record,
+                                        std::string format);
+
 // Builds the non-secret status dictionary for opt-in self-hosted sync setup.
 // Never includes bearer tokens, passphrases, or decrypted vault data.
 base::DictValue BuildSelfHostSyncStatusDict(content::BrowserContext* context,
@@ -197,6 +241,14 @@ base::DictValue BuildSelfHostSyncStatusDict(content::BrowserContext* context,
 //   getReaderAppearance() -> ReaderAppearanceDict
 //   saveReaderAppearance(updatesDict) -> {ok, status, error, state}
 //   resetReaderAppearance() -> {ok, status, error, state}
+//
+//   boringFamilySafeModeGetState() -> FamilySafeModeDict
+//   boringFamilySafeModeEnable() -> {ok, status, changedPrefs, skippedManagedPrefs, error, state}
+//   boringFamilySafeModeRevert() -> {ok, status, changedPrefs, skippedManagedPrefs, error, state}
+//
+//   boringSafetyLogGetState() -> SafetyLogDict
+//   boringSafetyLogClear() -> {ok, status, error, state}
+//   boringSafetyLogExport(format) -> {ok, format, filename, mimeType, content, entryCount, error}
 class SiteRulesHandler : public content::WebUIMessageHandler {
  public:
   SiteRulesHandler();
@@ -255,6 +307,14 @@ class SiteRulesHandler : public content::WebUIMessageHandler {
   void HandleSaveReaderAppearance(const base::ListValue& args);
   void HandleResetReaderAppearance(const base::ListValue& args);
 
+  void HandleFamilySafeModeGetState(const base::ListValue& args);
+  void HandleFamilySafeModeEnable(const base::ListValue& args);
+  void HandleFamilySafeModeRevert(const base::ListValue& args);
+
+  void HandleSafetyLogGetState(const base::ListValue& args);
+  void HandleSafetyLogClear(const base::ListValue& args);
+  void HandleSafetyLogExport(const base::ListValue& args);
+
   PrefService* GetPrefs();
   folder_copy::FolderSyncService* GetFolderSync();
   sync::SelfHostSyncClient* GetSelfHostSyncClient();
@@ -279,12 +339,29 @@ class SiteRulesHandler : public content::WebUIMessageHandler {
   void OnSelfHostSyncActionDone(std::string callback_id,
                                 sync::SelfHostSyncResult result);
   void OnDictCallbackResult(std::string callback_id, base::DictValue result);
+  void OnFamilySafeStateLoaded(std::string callback_id,
+                               FamilySafeLoadResult loaded);
+  void OnFamilySafeEnableLoaded(std::string callback_id,
+                                base::FilePath profile_path,
+                                FamilySafeLoadResult loaded);
+  void OnFamilySafeEnableSaved(std::string callback_id,
+                               FamilySafeModeSnapshot snapshot,
+                               FamilySafeStoreStatus saved_status);
+  void OnFamilySafeRevertLoaded(std::string callback_id,
+                                base::FilePath profile_path,
+                                FamilySafeLoadResult loaded);
+  void OnFamilySafeRevertSaved(std::string callback_id,
+                               size_t changed_prefs,
+                               size_t skipped_managed,
+                               FamilySafeModeSnapshot cleared_snapshot,
+                               FamilySafeStoreStatus saved_status);
 
   std::unique_ptr<PrefChangeRegistrar> a11y_registrar_;
   std::unique_ptr<PrefChangeRegistrar> privacy_registrar_;
   std::unique_ptr<folder_copy::FolderPicker> sync_folder_picker_;
   std::unique_ptr<sync::SelfHostSyncClient> self_host_sync_client_;
   bool self_host_has_token_ = false;
+  bool family_safe_busy_ = false;
   base::CallbackListSubscription sync_subscription_;
   base::WeakPtrFactory<SiteRulesHandler> weak_factory_{this};
 };
