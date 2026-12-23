@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "notes": "Generous, hardware-tolerant p50/p95 microsecond regression budgets for C++20 and Rust hot paths (CI/VM-safe headroom).",
+  "budgets": {
+    "scam_host_index_contains": {
+      "suite": "cpp_hotpaths",
+      "max_p50_us": 20.0,
+      "max_p95_us": 60.0
+    },
+    "scam_host_index_deserialize": {
+      "suite": "cpp_hotpaths",
+      "max_p50_us": 15000.0,
+      "max_p95_us": 35000.0
+    },
+    "lna_evaluate": {
+      "suite": "cpp_hotpaths",
+      "max_p50_us": 50.0,
+      "max_p95_us": 150.0
+    },
+    "privacy_referer": {
+      "suite": "cpp_hotpaths",
+      "max_p50_us": 50.0,
+      "max_p95_us": 150.0
+    },
+    "login_impersonation_detect": {
+      "suite": "cpp_hotpaths",
+      "max_p50_us": 500.0,
+      "max_p95_us": 1500.0
+    },
+    "folder_sync_encrypt": {
+      "suite": "cpp_hotpaths",
+      "max_p50_us": 25000.0,
+      "max_p95_us": 60000.0
+    },
+    "folder_sync_decrypt": {
+      "suite": "cpp_hotpaths",
+      "max_p50_us": 25000.0,
+      "max_p95_us": 60000.0
+    },
+    "boring_adblock_check_request": {
+      "suite": "rust_adblock_ffi",
+      "max_p50_us": 50.0,
+      "max_p95_us": 150.0
+    },
+    "boring_adblock_url_cosmetic_resources": {
+      "suite": "rust_adblock_ffi",
+      "max_p50_us": 60.0,
+      "max_p95_us": 180.0
+    },
+    "boring_adblock_deserialize": {
+      "suite": "rust_adblock_ffi",
+      "max_p50_us": 15000.0,
+      "max_p95_us": 35000.0
+    },
+    "boring_scamlist_contains": {
+      "suite": "rust_adblock_ffi",
+      "max_p50_us": 10.0,
+      "max_p95_us": 30.0
+    }
+  }
+}

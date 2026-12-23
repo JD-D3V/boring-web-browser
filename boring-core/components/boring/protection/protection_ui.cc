@@ -37,6 +37,7 @@
 #include "components/boring/lists/list_paths.h"
 #include "components/boring/lists/list_updater.h"
 #include "components/boring/lists/scriptlet_updater.h"
+#include "components/boring/performance/gpu_diagnostics.h"
 #include "components/boring/performance/never_sleep_sites.h"
 #include "components/boring/privacy/ephemeral_policy.h"
 #include "components/boring/privacy/privacy_state.h"
@@ -336,6 +337,19 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                        overflow-wrap: anywhere; }
   .health-card { margin: 8px 0 16px; padding: 14px 16px; border-radius: 10px;
                  border: 1px solid var(--line); background: var(--glass-soft); }
+  .health-card.warn-card { background: var(--glass-warning-soft); }
+  .gpu-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .gpu-pill { display: inline-flex; align-items: center; gap: 6px;
+              padding: 4px 10px; border-radius: 999px; font-size: 12px;
+              border: 1px solid var(--line); background: var(--paper);
+              color: var(--ink); }
+  .gpu-pill-state { font-weight: 600; color: var(--accent); }
+  .gpu-pill-state.warn { color: var(--warning); }
+  .gpu-pill-state.muted-state { color: var(--muted); }
+  .gpu-restart-note { margin: 10px 0 0; padding: 10px 12px; border-radius: 8px;
+                      background: var(--glass-warning-soft);
+                      border: 1px solid var(--line); font-size: 12px;
+                      color: var(--ink); }
   .health-metrics { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px;
                     font-size: 12px; color: var(--muted); }
   .health-metrics strong { color: var(--ink); font-size: 13px; }
@@ -741,6 +755,12 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     <p>Add a site from the shield in the toolbar.</p>
     <ul class="site-list" id="never-sleep" aria-label="Sites that never sleep"></ul>
   </div>
+
+  <h2 class="section" id="graphics-title">Graphics and hardware acceleration</h2>
+  <p class="muted">Graphics card acceleration, WebGL resilience, and
+  Skia backend status.</p>
+  <div id="gpu-diagnostics-box" role="region"
+      aria-labelledby="graphics-title"></div>
 
   <h2 class="section" id="password-health-title">Password and passkey health</h2>
   <p class="muted">Offline password checks and local Windows Hello diagnostics.
@@ -2352,6 +2372,151 @@ function showNeverSleep(sites) {
   });
 }
 
+function gpuPillStateClass(stateId, isGraphite) {
+  if (stateId === 'enabled') { return 'gpu-pill-state'; }
+  if (stateId === 'blocklisted' || stateId === 'unavailable') {
+    return 'gpu-pill-state warn';
+  }
+  if (stateId === 'disabled') {
+    return isGraphite ? 'gpu-pill-state muted-state' : 'gpu-pill-state warn';
+  }
+  if (stateId === 'software') { return 'gpu-pill-state warn'; }
+  return 'gpu-pill-state muted-state';
+}
+
+function showGpuDiagnostics(gpu) {
+  var box = el('gpu-diagnostics-box');
+  if (!box || !gpu) { return; }
+  box.textContent = '';
+
+  var card = document.createElement('div');
+  card.id = 'gpu-diagnostics-card';
+  card.className = 'health-card' + (gpu.warning ? ' warn-card' : '');
+
+  var head = document.createElement('div');
+  head.className = 'privacy-card-head';
+  var title = document.createElement('strong');
+  title.textContent = 'Graphics acceleration';
+  var badge = document.createElement('span');
+  badge.id = 'gpu-diagnostics-badge';
+  badge.className = 'state-value' +
+      (!gpu.available ? ' loading' : (gpu.warning ? ' warn' : ''));
+  badge.textContent = gpu.badgeLabel || 'Unknown';
+  head.append(title, badge);
+
+  var summary = document.createElement('p');
+  summary.id = 'gpu-diagnostics-summary';
+  summary.className = 'health-note';
+  summary.textContent = gpu.summary || '';
+
+  var guidance = document.createElement('p');
+  guidance.id = 'gpu-diagnostics-guidance';
+  guidance.className = 'health-note';
+  guidance.textContent = gpu.guidance || '';
+
+  var meta = document.createElement('p');
+  meta.id = 'gpu-diagnostics-meta';
+  meta.className = 'health-note';
+  var metaParts = [];
+  if (gpu.adapterSummary) { metaParts.push('Adapter: ' + gpu.adapterSummary); }
+  if (gpu.skiaBackend) { metaParts.push('Skia backend: ' + gpu.skiaBackend); }
+  meta.textContent = metaParts.join(' | ');
+
+  card.append(head, summary, guidance, meta);
+
+  var features = gpu.features || {};
+  var pillDefs = [
+    ['canvas2d', 'Canvas 2D', features.canvas2d, false],
+    ['webgl', 'WebGL', features.webgl, false],
+    ['webgl2', 'WebGL 2', features.webgl2, false],
+    ['video-decode', 'Video decode', features.videoDecode, false],
+    ['raster', 'GPU raster', features.rasterization, false],
+    ['skia-graphite', 'SkiaGraphite', features.skiaGraphite, true],
+  ];
+  var pills = document.createElement('div');
+  pills.id = 'gpu-feature-pills';
+  pills.className = 'gpu-pills';
+  pills.setAttribute('role', 'list');
+  pills.setAttribute('aria-label', 'Graphics feature status');
+  pillDefs.forEach(function(def) {
+    var entry = def[2] || {};
+    var pill = document.createElement('span');
+    pill.id = 'gpu-pill-' + def[0];
+    pill.className = 'gpu-pill';
+    pill.setAttribute('role', 'listitem');
+    var nameSpan = document.createElement('span');
+    nameSpan.textContent = def[1] + ':';
+    var valSpan = document.createElement('span');
+    valSpan.className = gpuPillStateClass(entry.state || 'unknown', def[3]);
+    valSpan.textContent = entry.label || 'Unknown';
+    pill.append(nameSpan, valSpan);
+    pills.append(pill);
+  });
+  card.append(pills);
+
+  var toggleRow = document.createElement('label');
+  toggleRow.className = 'setting-row';
+  toggleRow.id = 'gpu-hw-accel-row';
+  toggleRow.htmlFor = 'gpu-hw-accel';
+  var toggleText = document.createElement('span');
+  var toggleTitle = document.createElement('strong');
+  toggleTitle.textContent = 'Use graphics acceleration when available';
+  var toggleDesc = document.createElement('p');
+  toggleDesc.id = 'gpu-hw-accel-desc';
+  if (gpu.hardwareAccelerationManaged) {
+    toggleDesc.textContent = 'Set by your organisation.';
+  } else if (gpu.isOffTheRecord) {
+    toggleDesc.textContent = 'Change this in a normal window.';
+  } else {
+    toggleDesc.textContent =
+        'Uses your graphics card for smoother scrolling, video decoding, ' +
+        'and 3D WebGL. Turn off if you see flickering or blank pages.';
+  }
+  toggleText.append(toggleTitle, toggleDesc);
+
+  var toggle = document.createElement('input');
+  toggle.type = 'checkbox';
+  toggle.className = 'switch';
+  toggle.id = 'gpu-hw-accel';
+  toggle.checked = !!gpu.hardwareAccelerationPrefEnabled;
+  toggle.disabled = !gpu.canChange;
+  toggle.addEventListener('change', function(e) {
+    chrome.send('setHardwareAcceleration', [e.target.checked]);
+    say(e.target.checked ?
+        'Hardware acceleration will turn on after you restart Boring Browser.' :
+        'Hardware acceleration will turn off after you restart Boring Browser.');
+  });
+  toggleRow.append(toggleText, toggle);
+  card.append(toggleRow);
+
+  if (gpu.restartRequired) {
+    var restartNote = document.createElement('p');
+    restartNote.id = 'gpu-restart-note';
+    restartNote.className = 'gpu-restart-note';
+    restartNote.setAttribute('role', 'status');
+    restartNote.textContent =
+        'Restart Boring Browser for this hardware acceleration change to ' +
+        'take effect.';
+    card.append(restartNote);
+  }
+
+  var actions = document.createElement('div');
+  actions.className = 'actions';
+  var refreshBtn = document.createElement('button');
+  refreshBtn.type = 'button';
+  refreshBtn.id = 'gpu-refresh-btn';
+  refreshBtn.className = 'secondary';
+  refreshBtn.textContent = 'Refresh graphics status';
+  refreshBtn.addEventListener('click', function() {
+    chrome.send('refreshGpuDiagnostics', []);
+    say('Refreshing graphics status.');
+  });
+  actions.append(refreshBtn);
+  card.append(actions);
+
+  box.append(card);
+}
+
 // Reading comfort & accessibility presets and controls. Built once and updated
 // in place so keyboard focus and pointer drag never reset on pref updates.
 var DEFAULT_COMFORT_PRESETS = [
@@ -3157,6 +3322,9 @@ function load(s) {
   }
   showMemory(s.memory);
   showNeverSleep(s.neverSleep);
+  if (s.gpuDiagnostics) {
+    showGpuDiagnostics(s.gpuDiagnostics);
+  }
   if (s.readingComfort) {
     showReadingComfort(s.readingComfort);
   }
@@ -3336,6 +3504,7 @@ window.showLevel = showLevel;
 window.showFilterProblems = showFilterProblems;
 window.showUserListStatus = showUserListStatus;
 window.showNeverSleep = showNeverSleep;
+window.showGpuDiagnostics = showGpuDiagnostics;
 window.showRegional = showRegional;
 window.showOffSites = showOffSites;
 window.showWebStore = showWebStore;
@@ -3533,6 +3702,16 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         "setNeverSleep",
         base::BindRepeating(&ProtectionMessageHandler::HandleSetNeverSleep,
                             base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "refreshGpuDiagnostics",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleRefreshGpuDiagnostics,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "setHardwareAcceleration",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleSetHardwareAcceleration,
+            base::Unretained(this)));
     web_ui()->RegisterMessageCallback(
         "chooseFolder",
         base::BindRepeating(&ProtectionMessageHandler::HandleChooseFolder,
@@ -4907,6 +5086,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
                                  : std::string());
     out.Set("memory", MemoryDict());
     out.Set("neverSleep", NeverSleepSites());
+    out.Set("gpuDiagnostics", GpuDiagnosticsDict());
     out.Set("readingComfort", ReadingComfortValue());
     out.Set("privacyControls", PrivacyControlsValue());
     out.Set("scriptletStatus", ScriptletStatusBaseValue(prefs));
@@ -5349,6 +5529,74 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     // The pref observer repaints; this covers a request that changed
     // nothing.
     SendNeverSleep();
+  }
+
+  static base::DictValue GpuFeatureDict(performance::GpuFeatureState state) {
+    return base::DictValue()
+        .Set("state", std::string(performance::GpuFeatureStateToString(state)))
+        .Set("label",
+             std::string(performance::GpuFeatureStatePillLabel(state)));
+  }
+
+  base::DictValue GpuDiagnosticsDict() {
+    const bool is_otr =
+        web_ui()->GetWebContents()->GetBrowserContext()->IsOffTheRecord();
+    const performance::GpuDiagnosticsReport report =
+        performance::GetGpuDiagnosticsReport();
+    base::DictValue features;
+    features.Set("canvas2d", GpuFeatureDict(report.features.canvas_2d));
+    features.Set("webgl", GpuFeatureDict(report.features.webgl));
+    features.Set("webgl2", GpuFeatureDict(report.features.webgl2));
+    features.Set("videoDecode", GpuFeatureDict(report.features.video_decode));
+    features.Set("rasterization",
+                 GpuFeatureDict(report.features.rasterization));
+    features.Set("skiaGraphite", GpuFeatureDict(report.features.skia_graphite));
+
+    base::DictValue out;
+    out.Set("available", report.available);
+    out.Set("mode", report.mode_id);
+    out.Set("badgeLabel", report.badge_label);
+    out.Set("warning", report.warning);
+    out.Set("webglAvailable", report.webgl_available);
+    out.Set("skiaGraphiteEnabled", report.skia_graphite_enabled);
+    out.Set("virtualOrSoftwareAdapter", report.virtual_or_software_adapter);
+    out.Set("hardwareAccelerationPrefEnabled",
+            report.hardware_acceleration_pref_enabled);
+    out.Set("hardwareAccelerationManaged",
+            report.hardware_acceleration_managed);
+    out.Set("hardwareAccelerationActive", report.hardware_acceleration_active);
+    out.Set("gpuRasterizationForUi", report.gpu_rasterization_for_ui);
+    out.Set("restartRequired", report.restart_required);
+    out.Set("isOffTheRecord", is_otr);
+    out.Set("canChange", !is_otr && !report.hardware_acceleration_managed);
+    out.Set("adapterSummary", report.adapter_summary);
+    out.Set("skiaBackend", report.skia_backend);
+    out.Set("summary", report.summary);
+    out.Set("guidance", report.guidance);
+    out.Set("features", std::move(features));
+    return out;
+  }
+
+  void SendGpuDiagnostics() {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showGpuDiagnostics",
+                                             GpuDiagnosticsDict());
+    }
+  }
+
+  void HandleRefreshGpuDiagnostics(const base::ListValue& args) {
+    AllowJavascript();
+    SendGpuDiagnostics();
+  }
+
+  void HandleSetHardwareAcceleration(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    if (!context->IsOffTheRecord() && args.size() == 1 && args[0].is_bool()) {
+      performance::SetHardwareAccelerationEnabled(args[0].GetBool());
+    }
+    SendGpuDiagnostics();
   }
 
   base::DictValue ReadingComfortValue() {

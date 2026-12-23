@@ -16,6 +16,11 @@ crate-type = ["cdylib", "rlib"]
 name = "check_lists"
 path = "src/bin/check_lists.rs"
 
+# Offline C-FFI hot-path micro-benchmark harness. Never shipped with the browser.
+[[bin]]
+name = "bench_adblock"
+path = "src/bin/bench_adblock.rs"
+
 [dependencies]
 # "css-validation" sorts procedural rules such as :has-text() into
 # procedural_actions instead of passing them on as CSS selectors.
@@ -37,4 +42,8 @@ psl = "2.1"
 base64 = "0.22"
 
 [profile.release]
-lto = true
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# Keep default panic = "unwind": lib.rs wraps every C FFI entry point in
+# std::panic::catch_unwind so a Rust panic never unwinds across the C ABI.

@@ -7,6 +7,8 @@
 
 static_library("performance") {
   sources = [
+    "gpu_diagnostics.cc",
+    "gpu_diagnostics.h",
     "idle_tab_freezer.cc",
     "idle_tab_freezer.h",
     "never_sleep_sites.cc",

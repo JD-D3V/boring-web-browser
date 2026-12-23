@@ -21,6 +21,8 @@ browser windows:
                            candidate-type / RFC 1918 leak check
  10. gpu_video_decode      MediaCapabilities decodingInfo() probe across H.264,
                            VP9, AV1, HEVC plus WebGL/WebGPU adapter report
+ 11. gpu_resilience        Optional WebGL / software fallback & context-loss
+                           resilience probe (--suite gpu_resilience)
 
 Outputs:
   - Machine-readable JSON report (--json)
@@ -91,6 +93,10 @@ ALL_SUITES: tuple[str, ...] = (
     "gpu_video_decode",
 )
 
+GPU_RESILIENCE_SUITE = "gpu_resilience"
+OPTIONAL_SUITES: tuple[str, ...] = (GPU_RESILIENCE_SUITE,)
+AVAILABLE_SUITES: tuple[str, ...] = (*ALL_SUITES, *OPTIONAL_SUITES)
+
 SUITE_METADATA: dict[str, tuple[str, str]] = {
     "media_codecs": ("HTML5 Media Codecs & MSE", "Media"),
     "pdf_print": ("PDF Generation / Print-to-PDF", "Documents"),
@@ -113,6 +119,10 @@ SUITE_METADATA: dict[str, tuple[str, str]] = {
     "gpu_video_decode": (
         "GPU Video Decode (MediaCapabilities) & Graphics Adapter",
         "Media & Graphics",
+    ),
+    "gpu_resilience": (
+        "WebGL / Software Fallback & Graphics Resilience",
+        "Graphics & Reliability",
     ),
 }
 
@@ -1136,6 +1146,120 @@ window.__compatRunGpuVideoDecodeProbe = async function() {
 """
 
 
+def _html_gpu_resilience() -> str:
+    return """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Compat GPU Resilience</title></head>
+<body>
+<canvas id="res-2d" width="96" height="48"></canvas>
+<canvas id="res-gl2" width="48" height="48"></canvas>
+<canvas id="res-gl1" width="48" height="48"></canvas>
+<script>
+window.__compatRunGpuResilienceProbe = async function() {
+  let canvas2dOk = false;
+  let canvasError = '';
+  try {
+    const c2 = document.getElementById('res-2d');
+    const ctx = c2.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#3b82f6';
+      ctx.fillRect(0, 0, 96, 48);
+      const px = ctx.getImageData(12, 12, 4, 4).data;
+      let sum = 0;
+      for (let i = 0; i < px.length; i++) sum += px[i];
+      canvas2dOk = sum > 0;
+    }
+  } catch (e) {
+    canvasError = String(e && e.message ? e.message : e);
+  }
+
+  function probeGl(canvasId, kind) {
+    let created = false;
+    let drawOk = false;
+    let vendor = '';
+    let renderer = '';
+    let contextLostHandled = false;
+    let error = '';
+    try {
+      const c = document.getElementById(canvasId);
+      const gl = c.getContext(kind);
+      if (gl) {
+        created = true;
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        if (dbg) {
+          vendor = String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || '');
+          renderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+        }
+        if (!vendor) vendor = String(gl.getParameter(gl.VENDOR) || '');
+        if (!renderer) renderer = String(gl.getParameter(gl.RENDERER) || '');
+        gl.clearColor(0.2, 0.6, 0.4, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const px = new Uint8Array(4);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        drawOk = px[3] > 0 && (px[0] > 0 || px[1] > 0 || px[2] > 0);
+        const loseExt = gl.getExtension('WEBGL_lose_context');
+        if (loseExt) {
+          c.addEventListener('webglcontextlost', (ev) => {
+            ev.preventDefault();
+            contextLostHandled = true;
+          }, {once: true});
+          loseExt.loseContext();
+          try { loseExt.restoreContext(); } catch (e) {}
+        }
+      }
+    } catch (e) {
+      error = String(e && e.message ? e.message : e);
+    }
+    return {created, drawOk, vendor, renderer, contextLostHandled, error};
+  }
+
+  const gl2 = probeGl('res-gl2', 'webgl2');
+  const gl1 = probeGl('res-gl1', 'webgl');
+
+  const webgpuApiPresent = 'gpu' in navigator && !!navigator.gpu &&
+      typeof navigator.gpu.requestAdapter === 'function';
+  let webgpuAdapterAvailable = false;
+  let webgpuAdapterInfo = {};
+  if (webgpuApiPresent) {
+    try {
+      const adapter = await Promise.race([
+        navigator.gpu.requestAdapter(),
+        new Promise((resolve) => setTimeout(() => resolve(null), 1500))
+      ]);
+      if (adapter) {
+        webgpuAdapterAvailable = true;
+        const info = adapter.info || {};
+        webgpuAdapterInfo = {
+          vendor: String(info.vendor || ''),
+          architecture: String(info.architecture || ''),
+          device: String(info.device || ''),
+          description: String(info.description || ''),
+          is_fallback_adapter: !!adapter.isFallbackAdapter
+        };
+      }
+    } catch (e) {}
+  }
+
+  return {
+    canvas_2d_ok: canvas2dOk,
+    canvas_error: canvasError,
+    webgl2_ok: gl2.created && gl2.drawOk,
+    webgl1_ok: gl1.created && gl1.drawOk,
+    webgl_available: (gl2.created && gl2.drawOk) || (gl1.created && gl1.drawOk),
+    webgl_vendor: gl2.vendor || gl1.vendor,
+    webgl_renderer: gl2.renderer || gl1.renderer,
+    webgl_context_lost_handled: gl2.contextLostHandled || gl1.contextLostHandled,
+    webgpu_api_present: webgpuApiPresent,
+    webgpu_adapter_available: webgpuAdapterAvailable,
+    webgpu_adapter_info: webgpuAdapterInfo
+  };
+};
+</script>
+</body>
+</html>
+"""
+
+
 class CompatFixtureServer:
     """Deterministic multi-host local HTTP fixture server on 127.0.0.1."""
 
@@ -1301,6 +1425,9 @@ class CompatFixtureServer:
                     self._send(
                         200, _html_gpu_video_decode(), "text/html; charset=utf-8"
                     )
+                    return
+                if path == "/gpu/resilience":
+                    self._send(200, _html_gpu_resilience(), "text/html; charset=utf-8")
                     return
                 self._send(404, "not found", "text/plain")
 
@@ -2118,6 +2245,90 @@ def evaluate_gpu_video_decode(
     )
 
 
+def evaluate_gpu_resilience(
+    probe: Mapping[str, Any], *, duration_ms: float = 0.0
+) -> CheckResult:
+    """Classify WebGL, Canvas 2D fallback, and software-rendering resilience."""
+    name, category = SUITE_METADATA["gpu_resilience"]
+    canvas_2d_ok = bool(probe.get("canvas_2d_ok"))
+    webgl1_ok = bool(probe.get("webgl1_ok"))
+    webgl2_ok = bool(probe.get("webgl2_ok"))
+    webgl_available = bool(probe.get("webgl_available")) or webgl1_ok or webgl2_ok
+    webgl_vendor = str(probe.get("webgl_vendor") or "")
+    webgl_renderer = str(probe.get("webgl_renderer") or "")
+    ctx_lost_handled = bool(probe.get("webgl_context_lost_handled"))
+    webgpu_api = bool(probe.get("webgpu_api_present"))
+    webgpu_adapter = bool(probe.get("webgpu_adapter_available"))
+    raw_wgpu_info = probe.get("webgpu_adapter_info")
+    wgpu_info = dict(raw_wgpu_info) if isinstance(raw_wgpu_info, Mapping) else {}
+
+    gpu_backend = classify_gpu_backend(webgl_vendor, webgl_renderer, wgpu_info)
+    notes: list[str] = []
+
+    if not canvas_2d_ok:
+        status = "fail"
+        resilience_mode = "broken"
+        summary = "Canvas 2D fallback rendering failed; page rendering is unhealthy"
+        if probe.get("canvas_error"):
+            notes.append(f"Canvas 2D error: {probe['canvas_error']}")
+    elif not webgl_available:
+        status = "warn"
+        resilience_mode = "webgl_unavailable"
+        summary = (
+            "Canvas 2D fallback passed; WebGL unavailable "
+            "(expected on VM/RDP or headless builds with enable_swiftshader=false)"
+        )
+        notes.append(
+            "Enable 3D GPU pass-through, update GPU drivers, or check "
+            "chrome://boring-protection Graphics diagnostics for WebGL support"
+        )
+    elif gpu_backend == "software":
+        status = "pass"
+        resilience_mode = "software_fallback"
+        summary = (
+            f"Canvas 2D and WebGL passed via software fallback "
+            f"({webgl_renderer or 'software renderer'})"
+        )
+        notes.append(
+            "Software WebGL fallback active; physical GPU provides higher frame rates"
+        )
+    else:
+        status = "pass"
+        resilience_mode = "hardware_accelerated"
+        gl_label = "WebGL2" if webgl2_ok else "WebGL1"
+        summary = (
+            f"Canvas 2D and {gl_label} passed on {gpu_backend} graphics backend "
+            f"(WebGPU adapter={webgpu_adapter})"
+        )
+
+    if webgl_available and ctx_lost_handled:
+        notes.append("WEBGL_lose_context event handled cleanly without crash")
+
+    return CheckResult(
+        id="gpu_resilience",
+        name=name,
+        category=category,
+        status=status,
+        duration_ms=duration_ms,
+        summary=summary,
+        metrics={
+            "canvas_2d_ok": canvas_2d_ok,
+            "webgl1_ok": webgl1_ok,
+            "webgl2_ok": webgl2_ok,
+            "webgl_available": webgl_available,
+            "webgl_context_lost_handled": ctx_lost_handled,
+            "gpu_backend": gpu_backend,
+            "resilience_mode": resilience_mode,
+            "webgl_vendor": webgl_vendor,
+            "webgl_renderer": webgl_renderer,
+            "webgpu_api_present": webgpu_api,
+            "webgpu_adapter_available": webgpu_adapter,
+            "webgpu_adapter_info": wgpu_info,
+        },
+        notes=notes,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Workflow runners (execute against CompatSession + CompatFixtureServer)
 # ---------------------------------------------------------------------------
@@ -2366,6 +2577,20 @@ def _run_gpu_video_decode(
     )
 
 
+def _run_gpu_resilience(
+    session: CompatSession, server: CompatFixtureServer
+) -> CheckResult:
+    t0 = time.monotonic()
+    session.navigate(server.url("/gpu/resilience"))
+    data = session.evaluate(
+        "window.__compatRunGpuResilienceProbe()", await_promise=True
+    )
+    return evaluate_gpu_resilience(
+        data if isinstance(data, Mapping) else {},
+        duration_ms=(time.monotonic() - t0) * 1000.0,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Concrete Headless CDP Session (only used when running against a real binary)
 # ---------------------------------------------------------------------------
@@ -2581,12 +2806,12 @@ def parse_suites(raw_suites: Sequence[str] | None) -> tuple[str, ...]:
             if name == "all":
                 return ALL_SUITES
             if name not in SUITE_METADATA:
-                valid = ", ".join(ALL_SUITES)
+                valid = ", ".join(AVAILABLE_SUITES)
                 raise ValueError(f"Unknown suite {name!r}. Valid suites: {valid}")
             requested.add(name)
     if not requested:
         return ALL_SUITES
-    return tuple(s for s in ALL_SUITES if s in requested)
+    return tuple(s for s in AVAILABLE_SUITES if s in requested)
 
 
 def run_compat_suite(
@@ -2621,6 +2846,8 @@ def run_compat_suite(
                 res = _run_webrtc_loopback(session, server)
             elif suite_id == "gpu_video_decode":
                 res = _run_gpu_video_decode(session, server)
+            elif suite_id == "gpu_resilience":
+                res = _run_gpu_resilience(session, server)
             else:
                 raise ValueError(f"Unknown suite: {suite_id}")
         except Exception as exc:
@@ -2850,7 +3077,7 @@ def main(
 ) -> int:
     opts = parse_args(argv)
     if opts.list_suites:
-        for sid in ALL_SUITES:
+        for sid in AVAILABLE_SUITES:
             name, category = SUITE_METADATA[sid]
             print(f"{sid}\t{category}\t{name}")
         return 0

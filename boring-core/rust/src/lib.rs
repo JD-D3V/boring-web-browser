@@ -5,6 +5,7 @@
 // Strings handed back to C are allocated here and must be given back to
 // `boring_adblock_string_free`, never to the C runtime's free().
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
@@ -668,6 +669,17 @@ pub unsafe extern "C" fn boring_scamlist_new(text: *const u8, len: usize) -> *mu
     }
 }
 
+// Avoids heap String allocation when Chromium's GURL::host() is already
+// lowercase (the overwhelming hot-path case).
+#[inline]
+fn lowercase_ascii_cow(raw: &str) -> Cow<'_, str> {
+    if raw.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(raw.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(raw)
+    }
+}
+
 /// Returns 1 when the host, or any parent domain of it, is on the list.
 ///
 /// # Safety
@@ -682,12 +694,16 @@ pub unsafe extern "C" fn boring_scamlist_contains(
         return 0;
     }
     let result = catch_unwind(|| {
-        let host = match cstr(host) {
-            Some(h) => h.to_ascii_lowercase(),
-            None => return 0,
+        let raw = match cstr(host) {
+            Some(h) if !h.is_empty() => h,
+            _ => return 0,
         };
+        let host = lowercase_ascii_cow(raw);
         let set = &unsafe { &*handle }.0;
         let host: &str = host.trim_end_matches('.');
+        if host.is_empty() {
+            return 0;
+        }
         // The walk up stops at the registrable domain (example.com,
         // example.co.uk, name.github.io), so an entry that is a public
         // suffix (co.uk, github.io) never blocks everything under it. A
@@ -1232,6 +1248,48 @@ fake-shop.co.uk
         assert!(unsafe { boring_adblock_deserialize(std::ptr::null(), 0) }.is_null());
         assert!(unsafe { boring_adblock_serialize(std::ptr::null(), &mut len) }.is_null());
         assert_eq!(len, 0);
+    }
+
+    #[test]
+    fn scam_list_zero_alloc_lowercase_cow_avoids_heap_for_lowercase_hosts() {
+        let borrowed = lowercase_ascii_cow("sub.example.com");
+        assert!(matches!(borrowed, Cow::Borrowed("sub.example.com")));
+        let owned = lowercase_ascii_cow("Sub.Example.COM");
+        assert!(matches!(owned, Cow::Owned(ref s) if s == "sub.example.com"));
+
+        // Edge cases on FFI entry point: empty, dots-only, null host/handle.
+        let list = "phish.example.com\n";
+        let handle = unsafe { boring_scamlist_new(list.as_ptr(), list.len()) };
+        assert!(!handle.is_null());
+        let empty = CString::new("").unwrap();
+        let dots = CString::new("...").unwrap();
+        let lower = CString::new("login.phish.example.com").unwrap();
+        let upper = CString::new("LOGIN.PHISH.EXAMPLE.COM.").unwrap();
+        assert_eq!(
+            unsafe { boring_scamlist_contains(handle, empty.as_ptr()) },
+            0
+        );
+        assert_eq!(
+            unsafe { boring_scamlist_contains(handle, dots.as_ptr()) },
+            0
+        );
+        assert_eq!(
+            unsafe { boring_scamlist_contains(handle, std::ptr::null()) },
+            0
+        );
+        assert_eq!(
+            unsafe { boring_scamlist_contains(std::ptr::null(), lower.as_ptr()) },
+            0
+        );
+        assert_eq!(
+            unsafe { boring_scamlist_contains(handle, lower.as_ptr()) },
+            1
+        );
+        assert_eq!(
+            unsafe { boring_scamlist_contains(handle, upper.as_ptr()) },
+            1
+        );
+        unsafe { boring_scamlist_free(handle) };
     }
 
     #[test]
