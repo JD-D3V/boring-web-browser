@@ -10,6 +10,8 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
+#include "base/timer/timer.h"
+#include "components/boring/media/media_diagnostics.h"
 #include "components/boring/media/media_hub_controller.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/widget/widget.h"
@@ -69,6 +71,9 @@ class BoringMediaPopup : public boring::media::MediaHubController::Observer {
   std::unique_ptr<views::View> BuildMediaTabCard(
       const boring::media::MediaTabRowSummary& row,
       size_t total_tabs);
+  std::unique_ptr<views::View> BuildDiagnosticsSection(
+      const boring::media::MediaDiagnosticsReport& report,
+      views::View** toggle_button_out);
 
   void OnFocusTabPressed(boring::media::TabId tab_id);
   void OnToggleMutePressed(boring::media::TabId tab_id);
@@ -77,6 +82,10 @@ class BoringMediaPopup : public boring::media::MediaHubController::Observer {
   void OnMuteAllPressed();
   void OnRestoreMutesPressed();
   void OnCycleAutoplayPressed(const std::string& host);
+  void OnToggleDiagnosticsPressed();
+  void OnUseRecommendedWebRtcPressed();
+  void OnRestartGpuProcessPressed();
+  void ScheduleCooldownRefresh(int64_t cooldown_remaining_ms);
 
   void SyncTabMuteToStrip(boring::media::TabId tab_id, bool muted);
   void SyncAllTabsMuteStateToStrip();
@@ -88,6 +97,11 @@ class BoringMediaPopup : public boring::media::MediaHubController::Observer {
   base::WeakPtr<views::Widget> owner_widget_;
   base::OnceClosure closed_;
   bool rebuild_pending_ = false;
+  bool diagnostics_expanded_ = false;
+  bool diagnostics_user_toggled_ = false;
+  bool restore_diagnostics_toggle_focus_ = false;
+  std::u16string gpu_restart_feedback_;
+  base::OneShotTimer cooldown_refresh_timer_;
 
   base::ScopedObservation<boring::media::MediaHubController,
                           boring::media::MediaHubController::Observer>

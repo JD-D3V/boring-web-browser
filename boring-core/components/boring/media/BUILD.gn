@@ -15,8 +15,16 @@ action("scripts") {
   outputs = [ "$target_gen_dir/media_scripts.h" ]
   args = [
     rebase_path(outputs[0], root_build_dir),
-    "kMediaPipControlsScript=" +
-        rebase_path("pip_controls.js", root_build_dir),
+    "kMediaPipControlsScript=" + rebase_path("pip_controls.js", root_build_dir),
+  ]
+}
+
+# Pure C++20 hardware media/codec matrix, WebRTC call-readiness, DRM status,
+# and rate-limited GPU/media recovery diagnostics (zero Chromium dependencies).
+source_set("media_diagnostics") {
+  sources = [
+    "media_diagnostics.cc",
+    "media_diagnostics.h",
   ]
 }
 
@@ -29,6 +37,7 @@ source_set("media") {
   ]
 
   public_deps = [
+    ":media_diagnostics",
     "//base",
     "//chrome/browser/profiles:profile",
     "//components/keyed_service/core",

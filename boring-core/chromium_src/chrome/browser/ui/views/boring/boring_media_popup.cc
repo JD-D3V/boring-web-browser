@@ -9,6 +9,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
@@ -51,6 +52,7 @@ namespace {
 constexpr int kPopupWidth = 368;
 constexpr int kPopupMargin = 10;
 constexpr int kMaxListHeight = 380;
+constexpr int kMaxDiagnosticsHeight = 280;
 constexpr int kCardPadding = 10;
 constexpr int kBadgeIconSize = 13;
 
@@ -163,6 +165,32 @@ std::unique_ptr<views::MdTextButton> MakeActionPillButton(
   return button;
 }
 
+std::u16string FormatCooldownSeconds(int64_t remaining_ms) {
+  if (remaining_ms <= 0) {
+    return std::u16string();
+  }
+  const int64_t secs = (remaining_ms + 999) / 1000;
+  return base::NumberToString16(secs > 0 ? secs : 1) + u"s";
+}
+
+std::u16string FormatDiagnosticsSummaryPill(
+    const boring::media::MediaDiagnosticsReport& report) {
+  if (report.recovery.banner_state ==
+      boring::media::GpuRecoveryBannerState::kRepeatedCrashFallback) {
+    return u"GPU fallback";
+  }
+  if (report.recovery.banner_visible) {
+    return u"GPU recovered";
+  }
+  if (report.webrtc.strict_udp_warning) {
+    return u"Check WebRTC";
+  }
+  if (report.gpu_backend.software_fallback) {
+    return u"Software";
+  }
+  return u"Ready";
+}
+
 }  // namespace
 
 BoringMediaPopup::BoringMediaPopup(views::View* anchor,
@@ -207,6 +235,7 @@ BoringMediaPopup::BoringMediaPopup(views::View* anchor,
 }
 
 BoringMediaPopup::~BoringMediaPopup() {
+  cooldown_refresh_timer_.Stop();
   weak_factory_.InvalidateWeakPtrs();
   controller_observation_.Reset();
   contents_ = nullptr;
@@ -360,10 +389,38 @@ void BoringMediaPopup::Rebuild() {
                           u"Restore previous tab mute states")));
   restore_btn->SetEnabled(can_restore);
 
+  // Collapsible Media & Call Readiness diagnostics section (hardware codecs,
+  // WebRTC call readiness, honest DRM note, and crash-aware GPU restart).
+  Profile* profile = browser_ ? browser_->GetProfile() : nullptr;
+  const boring::media::MediaDiagnosticsReport diagnostics =
+      boring::media::GetMediaDiagnosticsReport(profile);
+  if (!diagnostics_user_toggled_ && diagnostics.recovery.banner_visible) {
+    diagnostics_expanded_ = true;
+  }
+
+  auto* diag_separator =
+      contents_->AddChildView(std::make_unique<views::Separator>());
+  diag_separator->SetColorId(kColorBoringShelfEdge);
+
+  views::View* diagnostics_toggle = nullptr;
+  contents_->AddChildView(
+      BuildDiagnosticsSection(diagnostics, &diagnostics_toggle));
+
+  if (diagnostics_expanded_ && !diagnostics.recovery.can_restart_now &&
+      diagnostics.recovery.cooldown_remaining_ms > 0) {
+    ScheduleCooldownRefresh(diagnostics.recovery.cooldown_remaining_ms);
+  } else {
+    cooldown_refresh_timer_.Stop();
+  }
+
   contents_->InvalidateLayout();
   if (widget_ && !widget_->IsClosed()) {
     delegate_->SizeToContents();
+    if (restore_diagnostics_toggle_focus_ && diagnostics_toggle) {
+      diagnostics_toggle->RequestFocus();
+    }
   }
+  restore_diagnostics_toggle_focus_ = false;
 }
 
 std::unique_ptr<views::View> BoringMediaPopup::BuildMediaTabCard(
@@ -534,6 +591,254 @@ std::unique_ptr<views::View> BoringMediaPopup::BuildMediaTabCard(
   }
 
   return card;
+}
+
+std::unique_ptr<views::View> BoringMediaPopup::BuildDiagnosticsSection(
+    const boring::media::MediaDiagnosticsReport& report,
+    views::View** toggle_button_out) {
+  auto section = std::make_unique<views::BoxLayoutView>();
+  section->SetOrientation(views::BoxLayout::Orientation::kVertical);
+  section->SetCrossAxisAlignment(
+      views::BoxLayout::CrossAxisAlignment::kStretch);
+  section->SetBetweenChildSpacing(8);
+
+  // Header row: keyboard-accessible collapsible toggle + concise status pill.
+  auto* toggle_row =
+      section->AddChildView(std::make_unique<views::BoxLayoutView>());
+  toggle_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  toggle_row->SetCrossAxisAlignment(
+      views::BoxLayout::CrossAxisAlignment::kCenter);
+  toggle_row->SetBetweenChildSpacing(8);
+
+  const std::u16string toggle_label =
+      diagnostics_expanded_ ? u"Media & Call Readiness (-)"
+                            : u"Media & Call Readiness (+)";
+  const std::u16string toggle_a11y =
+      diagnostics_expanded_
+          ? u"Collapse Media & Call Readiness diagnostics"
+          : u"Expand Media & Call Readiness diagnostics";
+  auto* toggle_btn = toggle_row->AddChildView(MakeActionPillButton(
+      base::BindRepeating(&BoringMediaPopup::OnToggleDiagnosticsPressed,
+                          weak_factory_.GetWeakPtr()),
+      toggle_label, toggle_a11y,
+      u"Show hardware codecs, WebRTC call readiness, DRM status, and GPU "
+      u"recovery controls"));
+  toggle_btn->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
+  if (diagnostics_expanded_) {
+    toggle_btn->GetViewAccessibility().SetIsExpanded();
+  } else {
+    toggle_btn->GetViewAccessibility().SetIsCollapsed();
+  }
+  toggle_row->SetFlexForView(toggle_btn, 1);
+  if (toggle_button_out) {
+    *toggle_button_out = toggle_btn;
+  }
+
+  const ui::ColorId pill_color =
+      (report.recovery.banner_visible || report.webrtc.strict_udp_warning ||
+       report.gpu_backend.software_fallback)
+          ? kColorBoringPassportWarnText
+          : kColorBoringOk;
+  auto* summary_pill =
+      toggle_row->AddChildView(std::make_unique<views::BoxLayoutView>());
+  summary_pill->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  summary_pill->SetCrossAxisAlignment(
+      views::BoxLayout::CrossAxisAlignment::kCenter);
+  summary_pill->SetInsideBorderInsets(gfx::Insets::VH(2, 7));
+  summary_pill->SetBackground(
+      boring_ui::CreateTonalChipBackground(owner_widget_.get(), -1.0f, 0x20));
+  auto* summary_label = summary_pill->AddChildView(
+      std::make_unique<views::Label>(FormatDiagnosticsSummaryPill(report)));
+  summary_label->SetEnabledColor(pill_color);
+  SetLabelFont(summary_label, 11, gfx::Font::Weight::SEMIBOLD);
+
+  if (!diagnostics_expanded_) {
+    return section;
+  }
+
+  auto* scroll_view =
+      section->AddChildView(std::make_unique<views::ScrollView>());
+  scroll_view->ClipHeightTo(0, kMaxDiagnosticsHeight);
+  scroll_view->SetBackgroundColor(std::nullopt);
+  scroll_view->SetDrawOverflowIndicator(false);
+
+  auto panel = std::make_unique<views::BoxLayoutView>();
+  panel->SetOrientation(views::BoxLayout::Orientation::kVertical);
+  panel->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kStretch);
+  panel->SetBetweenChildSpacing(8);
+  panel->SetInsideBorderInsets(gfx::Insets(kCardPadding));
+  panel->SetBackground(boring_ui::CreateTonalChipBackground(
+      owner_widget_.get(), static_cast<float>(boring_ui::kPopupCardRadius)));
+
+  // 1. GPU Backend + Hardware Codec Matrix (AV1, HEVC, VP9, H.264).
+  auto* gpu_title = panel->AddChildView(std::make_unique<views::Label>(
+      u"Hardware Codecs & GPU: " +
+      base::UTF8ToUTF16(report.gpu_backend.label)));
+  gpu_title->SetEnabledColor(kColorBoringShelfText);
+  gpu_title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  gpu_title->SetMultiLine(true);
+  SetLabelFont(gpu_title, 12, gfx::Font::Weight::SEMIBOLD);
+
+  auto* gpu_sub = panel->AddChildView(std::make_unique<views::Label>(
+      base::UTF8ToUTF16(report.gpu_backend.summary)));
+  gpu_sub->SetEnabledColor(kColorBoringShelfHeading);
+  gpu_sub->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  gpu_sub->SetMultiLine(true);
+  SetLabelFont(gpu_sub, 11, gfx::Font::Weight::NORMAL);
+
+  // Two compact rows of two codec pills (AV1/HEVC, VP9/H.264).
+  for (size_t row_start = 0; row_start < report.codecs.codecs.size();
+       row_start += 2) {
+    auto* codec_row =
+        panel->AddChildView(std::make_unique<views::BoxLayoutView>());
+    codec_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+    codec_row->SetCrossAxisAlignment(
+        views::BoxLayout::CrossAxisAlignment::kStretch);
+    codec_row->SetBetweenChildSpacing(6);
+
+    for (size_t offset = 0;
+         offset < 2 && row_start + offset < report.codecs.codecs.size();
+         ++offset) {
+      const boring::media::CodecSupportEntry& codec =
+          report.codecs.codecs[row_start + offset];
+      auto* pill =
+          codec_row->AddChildView(std::make_unique<views::BoxLayoutView>());
+      pill->SetOrientation(views::BoxLayout::Orientation::kVertical);
+      pill->SetCrossAxisAlignment(
+          views::BoxLayout::CrossAxisAlignment::kStretch);
+      pill->SetInsideBorderInsets(gfx::Insets::VH(4, 7));
+      pill->SetBackground(boring_ui::CreateTonalChipBackground(
+          owner_widget_.get(), static_cast<float>(boring_ui::kPopupRowRadius),
+          0x20));
+      codec_row->SetFlexForView(pill, 1);
+
+      const std::u16string pill_u16 = base::UTF8ToUTF16(codec.pill_text);
+      auto* pill_lbl =
+          pill->AddChildView(std::make_unique<views::Label>(pill_u16));
+      pill_lbl->SetEnabledColor(
+          (codec.hw_decode || codec.hw_encode) ? kColorBoringShelfText
+                                               : kColorBoringShelfHeading);
+      pill_lbl->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+      pill_lbl->SetElideBehavior(gfx::ELIDE_TAIL);
+      pill_lbl->SetTooltipText(pill_u16);
+      SetLabelFont(pill_lbl, 11, gfx::Font::Weight::MEDIUM);
+    }
+  }
+
+  // 2. WebRTC Call Readiness (counts only, GPO & OTR aware).
+  auto* webrtc_sep = panel->AddChildView(std::make_unique<views::Separator>());
+  webrtc_sep->SetColorId(kColorBoringShelfEdge);
+
+  auto* webrtc_title = panel->AddChildView(std::make_unique<views::Label>(
+      u"WebRTC Calls: " + base::UTF8ToUTF16(report.webrtc.badge_label)));
+  webrtc_title->SetEnabledColor(report.webrtc.strict_udp_warning
+                                    ? kColorBoringPassportWarnText
+                                    : kColorBoringShelfText);
+  webrtc_title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  webrtc_title->SetMultiLine(true);
+  SetLabelFont(webrtc_title, 12, gfx::Font::Weight::SEMIBOLD);
+
+  auto* webrtc_summary = panel->AddChildView(std::make_unique<views::Label>(
+      base::UTF8ToUTF16(report.webrtc.summary)));
+  webrtc_summary->SetEnabledColor(kColorBoringShelfHeading);
+  webrtc_summary->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  webrtc_summary->SetMultiLine(true);
+  SetLabelFont(webrtc_summary, 11, gfx::Font::Weight::NORMAL);
+
+  if (!report.webrtc.remediation.empty()) {
+    auto* webrtc_hint = panel->AddChildView(std::make_unique<views::Label>(
+        base::UTF8ToUTF16(report.webrtc.remediation)));
+    webrtc_hint->SetEnabledColor(report.webrtc.strict_udp_warning
+                                     ? kColorBoringPassportWarnText
+                                     : kColorBoringShelfHeading);
+    webrtc_hint->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    webrtc_hint->SetMultiLine(true);
+    SetLabelFont(webrtc_hint, 11, gfx::Font::Weight::NORMAL);
+  }
+
+  if (report.webrtc.strict_udp_warning &&
+      report.webrtc.can_switch_to_recommended_policy) {
+    auto* fix_webrtc_btn = panel->AddChildView(MakeActionPillButton(
+        base::BindRepeating(&BoringMediaPopup::OnUseRecommendedWebRtcPressed,
+                            weak_factory_.GetWeakPtr()),
+        u"Use Recommended WebRTC policy",
+        u"Switch WebRTC IP policy to Recommended public IP only",
+        u"Allow reliable WebRTC calls while continuing to hide local network "
+        u"IP addresses"));
+    fix_webrtc_btn->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
+  }
+
+  // 3. Honest DRM / Streaming Note.
+  auto* drm_sep = panel->AddChildView(std::make_unique<views::Separator>());
+  drm_sep->SetColorId(kColorBoringShelfEdge);
+
+  auto* drm_title = panel->AddChildView(std::make_unique<views::Label>(
+      u"DRM & Streaming: " + base::UTF8ToUTF16(report.drm.badge_label)));
+  drm_title->SetEnabledColor(kColorBoringShelfText);
+  drm_title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  drm_title->SetMultiLine(true);
+  SetLabelFont(drm_title, 12, gfx::Font::Weight::SEMIBOLD);
+
+  auto* drm_summary = panel->AddChildView(std::make_unique<views::Label>(
+      base::UTF8ToUTF16(report.drm.summary)));
+  drm_summary->SetEnabledColor(kColorBoringShelfHeading);
+  drm_summary->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  drm_summary->SetMultiLine(true);
+  SetLabelFont(drm_summary, 11, gfx::Font::Weight::NORMAL);
+
+  if (!report.drm.note.empty()) {
+    auto* drm_note = panel->AddChildView(std::make_unique<views::Label>(
+        base::UTF8ToUTF16(report.drm.note)));
+    drm_note->SetEnabledColor(kColorBoringShelfHeading);
+    drm_note->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    drm_note->SetMultiLine(true);
+    SetLabelFont(drm_note, 11, gfx::Font::Weight::NORMAL);
+  }
+
+  // 4. Crash-Aware GPU & Media Recovery Control (>= 10s cooldown).
+  auto* recovery_sep = panel->AddChildView(std::make_unique<views::Separator>());
+  recovery_sep->SetColorId(kColorBoringShelfEdge);
+
+  if (report.recovery.banner_visible && !report.recovery.banner_text.empty()) {
+    auto* banner_lbl = panel->AddChildView(std::make_unique<views::Label>(
+        base::UTF8ToUTF16(report.recovery.banner_text)));
+    banner_lbl->SetEnabledColor(
+        report.recovery.banner_state ==
+                boring::media::GpuRecoveryBannerState::kRepeatedCrashFallback
+            ? kColorBoringPassportBad
+            : kColorBoringPassportWarnText);
+    banner_lbl->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    banner_lbl->SetMultiLine(true);
+    SetLabelFont(banner_lbl, 11, gfx::Font::Weight::MEDIUM);
+  }
+
+  std::u16string restart_label = u"Restart GPU & Media Process";
+  if (!report.recovery.can_restart_now &&
+      report.recovery.cooldown_remaining_ms > 0) {
+    restart_label +=
+        u" (" + FormatCooldownSeconds(report.recovery.cooldown_remaining_ms) +
+        u")";
+  }
+  auto* restart_btn = panel->AddChildView(MakeActionPillButton(
+      base::BindRepeating(&BoringMediaPopup::OnRestartGpuProcessPressed,
+                          weak_factory_.GetWeakPtr()),
+      restart_label, u"Restart GPU and media process",
+      u"Safely restart the sandboxed GPU and media process (10-second "
+      u"cooldown between restarts)"));
+  restart_btn->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
+  restart_btn->SetEnabled(report.recovery.can_restart_now);
+
+  if (!gpu_restart_feedback_.empty()) {
+    auto* feedback_lbl = panel->AddChildView(
+        std::make_unique<views::Label>(gpu_restart_feedback_));
+    feedback_lbl->SetEnabledColor(kColorBoringShelfHeading);
+    feedback_lbl->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    feedback_lbl->SetMultiLine(true);
+    SetLabelFont(feedback_lbl, 11, gfx::Font::Weight::NORMAL);
+  }
+
+  scroll_view->SetContents(std::move(panel));
+  return section;
 }
 
 void BoringMediaPopup::OnFocusTabPressed(boring::media::TabId tab_id) {
@@ -707,6 +1012,49 @@ void BoringMediaPopup::OnCycleAutoplayPressed(const std::string& host) {
       }
     }
   }
+}
+
+void BoringMediaPopup::OnToggleDiagnosticsPressed() {
+  diagnostics_user_toggled_ = true;
+  diagnostics_expanded_ = !diagnostics_expanded_;
+  restore_diagnostics_toggle_focus_ = true;
+  if (!diagnostics_expanded_) {
+    cooldown_refresh_timer_.Stop();
+  }
+  ScheduleRebuild();
+}
+
+void BoringMediaPopup::OnUseRecommendedWebRtcPressed() {
+  Profile* profile = browser_ ? browser_->GetProfile() : nullptr;
+  // OTR safety: never persist profile preferences from a private window.
+  if (!profile || profile->IsOffTheRecord()) {
+    return;
+  }
+  if (boring::media::SetWebRtcIpHandlingPolicyForProfile(
+          profile, boring::media::kWebRtcPolicyDefaultPublicInterfaceOnly)) {
+    ScheduleRebuild();
+  }
+}
+
+void BoringMediaPopup::OnRestartGpuProcessPressed() {
+  const boring::media::GpuRestartDecision decision =
+      boring::media::TryRestartGpuProcess();
+  gpu_restart_feedback_ = base::UTF8ToUTF16(decision.status_message);
+  if (decision.cooldown_remaining_ms > 0) {
+    ScheduleCooldownRefresh(decision.cooldown_remaining_ms);
+  }
+  ScheduleRebuild();
+}
+
+void BoringMediaPopup::ScheduleCooldownRefresh(int64_t cooldown_remaining_ms) {
+  if (cooldown_remaining_ms <= 0) {
+    cooldown_refresh_timer_.Stop();
+    return;
+  }
+  cooldown_refresh_timer_.Start(
+      FROM_HERE, base::Milliseconds(cooldown_remaining_ms + 50),
+      base::BindOnce(&BoringMediaPopup::ScheduleRebuild,
+                     weak_factory_.GetWeakPtr()));
 }
 
 void BoringMediaPopup::SyncTabMuteToStrip(boring::media::TabId tab_id,
