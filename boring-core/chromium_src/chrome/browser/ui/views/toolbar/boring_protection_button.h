@@ -3,6 +3,7 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_TOOLBAR_BORING_PROTECTION_BUTTON_H_
 #define CHROME_BROWSER_UI_VIEWS_TOOLBAR_BORING_PROTECTION_BUTTON_H_
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -59,6 +60,12 @@ class BoringProtectionButton : public ToolbarButton,
   // accessible name.
   void FitBesideField(int field_width);
 
+  // Entry points for invoking the cosmetic element picker outside the panel
+  // (such as the right-click "Block element" context menu item). No-op for
+  // non-HTTP(S) pages or when ad blocking is disabled.
+  static void StartBlockElementForWebContents(content::WebContents* contents);
+  static void StartBlockElementForBrowser(BrowserWindowInterface* browser);
+
   // ToolbarButton:
   void OnThemeChanged() override;
   bool HandleAccessibleAction(const ui::AXActionData& action_data) override;
@@ -105,8 +112,14 @@ class BoringProtectionButton : public ToolbarButton,
   void OnPanelClosed();
   void OnAggressiveToggled();
   void OnNeverSleepToggled();
+  void OnBlockJavaScriptToggled();
+  void OnFingerprintShieldToggled();
+  void OnForgetOnCloseToggled();
   void OnToggleSite();
+  void OnRelaxSite();
+  void OnRestoreSite();
   void OnBlockElement();
+  void OnUndoLastBlockedElement();
   void OnOpenProtection();
   void OnOpenSiteSettings();
   // Forget this site: the row asks, the question that replaces it answers.
@@ -115,6 +128,21 @@ class BoringProtectionButton : public ToolbarButton,
   void OnForgetConfirmed();
   // Reloads the page the panel is about, when it still shows that site.
   void ReloadPanelSite();
+
+  // Prior per-site state remembered by 1-click "Site broken? Relax
+  // protections" so 1-click "Restore protections" puts everything back.
+  struct RelaxedSiteSnapshot {
+    bool blocking_was_off = false;
+    bool fingerprint_was_allowlisted = false;
+    bool fingerprint_modified = false;
+    std::string fingerprint_host;
+  };
+
+  bool IsJavaScriptBlockedHere() const;
+  bool IsJavaScriptManagedHere() const;
+  bool IsFingerprintAllowlistedHere() const;
+  std::string EphemeralSiteKey() const;
+  bool IsForgetOnCloseHere() const;
 
   const raw_ptr<BrowserWindowInterface> browser_;
   State state_ = State::kLoading;
@@ -131,8 +159,12 @@ class BoringProtectionButton : public ToolbarButton,
   // was shown even if the tab moves on while the panel is open.
   std::string panel_site_;
   GURL panel_url_;
+  std::map<std::string, RelaxedSiteSnapshot> relaxed_sites_;
   raw_ptr<views::ToggleButton> aggressive_ = nullptr;
   raw_ptr<views::ToggleButton> never_sleep_ = nullptr;
+  raw_ptr<views::ToggleButton> block_js_ = nullptr;
+  raw_ptr<views::ToggleButton> fingerprint_shield_ = nullptr;
+  raw_ptr<views::ToggleButton> forget_on_close_ = nullptr;
   raw_ptr<views::View> forget_row_ = nullptr;
   raw_ptr<views::View> forget_confirm_ = nullptr;
 

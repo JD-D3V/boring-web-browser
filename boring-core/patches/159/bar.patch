@@ -1372,3 +1372,134 @@ diff --git a/components/omnibox/browser/autocomplete_match.cc b/components/omnib
    // Prefer open tab matches over other types of matches.
    if (match1.type == omnibox::AutocompleteMatchType::kOpenTab &&
        match2.type != omnibox::AutocompleteMatchType::kOpenTab) {
+diff --git a/chrome/browser/ui/views/omnibox/BUILD.gn b/chrome/browser/ui/views/omnibox/BUILD.gn
+--- a/chrome/browser/ui/views/omnibox/BUILD.gn
++++ b/chrome/browser/ui/views/omnibox/BUILD.gn
+@@ -177,6 +177,7 @@ source_set("impl") {
+     "//chrome/browser/ui/webui/webui_toolbar",
+     "//chrome/browser/user_education",
+     "//chrome/common:buildflags",
++    "//components/boring/privacy",
+     "//components/input",
+     "//components/lens:features",
+     "//components/omnibox/browser",
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_context_menu_mixin.cc b/chrome/browser/ui/views/omnibox/omnibox_context_menu_mixin.cc
+--- a/chrome/browser/ui/views/omnibox/omnibox_context_menu_mixin.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_context_menu_mixin.cc
+@@ -40,16 +40,22 @@
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/gfx/text_elider.h"
+ #include "ui/gfx/text_utils.h"
+ #include "ui/menus/simple_menu_model.h"
+ #include "ui/touch_selection/touch_editing_controller.h"
+ #include "ui/views/controls/textfield/textfield.h"
+ #include "ui/views/controls/views_text_services_context_menu.h"
++// boring: Copy clean link in the omnibox context menu.
++#include "base/strings/utf_string_conversions.h"
++#include "components/boring/privacy/tracking_params.h"
++#include "components/omnibox/browser/omnibox_client.h"
++#include "components/omnibox/browser/omnibox_text_util.h"
++#include "ui/base/clipboard/scoped_clipboard_writer.h"
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "ui/base/cocoa/appkit_utils.h"
+ #endif
+ 
+ namespace {
+ 
+ bool IsClipboardDataMarkedAsConfidential() {
+@@ -242,33 +248,54 @@ bool OmniboxContextMenuMixinBase::HandleIsCommandIdEnabled(
+ 
+     return controller_->edit_model()->CanPasteAndGo(clipboard_text_for_menu_);
+   }
+ 
+   // These menu items are only shown when they are valid.
+   if (command_id == IDC_SHOW_FULL_URLS ||
+       command_id == IDC_SHOW_GOOGLE_LENS_SHORTCUT ||
+       command_id == IDC_SHOW_AI_MODE_OMNIBOX_BUTTON ||
+-      command_id == IDC_SHOW_SEARCH_TOOLS) {
++      command_id == IDC_SHOW_SEARCH_TOOLS ||
++      command_id == IDC_OMNIBOX_BORING_COPY_CLEAN_LINK) {
+     return true;
+   }
+ 
+   return IsContextMenuTextEditingCommandEnabled(command_id) ||
+          (location_bar_ &&
+           location_bar_->command_updater()->IsCommandEnabled(command_id));
+ }
+ 
+ bool OmniboxContextMenuMixinBase::HandleExecuteCommand(int command_id,
+                                                        int event_flags) {
+   if (text_services_context_menu_ &&
+       text_services_context_menu_->SupportsCommand(command_id)) {
+     text_services_context_menu_->ExecuteCommand(command_id, event_flags);
+     return true;
+   }
+ 
++  // boring: copy the current page URL with tracking parameters stripped.
++  if (command_id == IDC_OMNIBOX_BORING_COPY_CLEAN_LINK) {
++    if (controller_ && controller_->client()) {
++      const GURL url = omnibox::GetUrlForCopyOfUnmodifiedText(
++          controller_->client()->GetNavigationEntryURL(),
++          controller_->client()->GetContextualTasksInnerFrameURL());
++      if (url.is_valid() && url.SchemeIsHTTPOrHTTPS()) {
++        const std::string cleaned =
++            boring::StripTrackingParamsForCopy(url.spec());
++        ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
++        if (location_bar_ && location_bar_->GetProfile() &&
++            location_bar_->GetProfile()->IsOffTheRecord()) {
++          writer.MarkAsOffTheRecord();
++        }
++        writer.WriteText(base::UTF8ToUTF16(cleaned));
++      }
++    }
++    return true;
++  }
++
+   switch (command_id) {
+     // These commands DO NOT invoke the popup via
+     // OnBefore/AfterPossibleChange().
+     case IDC_PASTE_AND_GO:
+       GetClipboardText(
+           /*notify_if_restricted=*/true,
+           base::BindOnce(
+               [](base::WeakPtr<OmniboxContextMenuMixinBase> self,
+@@ -409,16 +436,37 @@ void OmniboxContextMenuMixinBase::AddTextfieldItems(
+           .value(),
+       kPasteMenuItem);
+ }
+ 
+ void OmniboxContextMenuMixinBase::AddOmniboxSpecificItems(
+     ui::SimpleMenuModel* menu_contents) {
+   MaybeAddSendTabToSelfItem(menu_contents);
+ 
++  // boring: offer "Copy clean link" right under Copy for HTTP(S) pages.
++  if (controller_ && controller_->client() && controller_->edit_model() &&
++      !controller_->edit_model()->user_input_in_progress()) {
++    const GURL copy_url = omnibox::GetUrlForCopyOfUnmodifiedText(
++        controller_->client()->GetNavigationEntryURL(),
++        controller_->client()->GetContextualTasksInnerFrameURL());
++    if (copy_url.is_valid() && copy_url.SchemeIsHTTPOrHTTPS()) {
++      const std::optional<size_t> copy_position =
++          menu_contents->GetIndexOfCommandId(
++              std::to_underlying(ui::TouchEditable::MenuCommands::kCopy));
++      if (copy_position.has_value()) {
++        menu_contents->InsertItemAt(copy_position.value() + 1,
++                                    IDC_OMNIBOX_BORING_COPY_CLEAN_LINK,
++                                    u"Copy clean link");
++      } else {
++        menu_contents->AddItem(IDC_OMNIBOX_BORING_COPY_CLEAN_LINK,
++                               u"Copy clean link");
++      }
++    }
++  }
++
+   const std::optional<size_t> paste_position =
+       menu_contents->GetIndexOfCommandId(
+           std::to_underlying(ui::TouchEditable::MenuCommands::kPaste));
+   CHECK(paste_position.has_value(), base::NotFatalUntil::M162);
+   menu_contents->InsertItemWithStringIdAt(paste_position.value() + 1,
+                                           IDC_PASTE_AND_GO, IDS_PASTE_AND_GO);
+ 
+   menu_contents->AddSeparator(ui::NORMAL_SEPARATOR);

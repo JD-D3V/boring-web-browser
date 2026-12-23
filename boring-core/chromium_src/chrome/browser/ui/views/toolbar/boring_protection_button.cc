@@ -4,15 +4,20 @@
 
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/app/vector_icons/vector_icons.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -23,12 +28,15 @@
 #include "components/boring/adblock/adblock_service.h"
 #include "components/boring/adblock/blocked_counts.h"
 #include "components/boring/adblock/blocking_off_sites.h"
+#include "components/boring/adblock/custom_rules.h"
 #include "components/boring/adblock/element_picker.h"
 #include "components/boring/core/boring_capabilities.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/performance/never_sleep_sites.h"
 #include "components/boring/scam/scam_service.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/reload_type.h"
@@ -85,6 +93,98 @@ constexpr int kButtonHeight = 36;
 // 26 by 16: a 34 by 20 track and a 16 knob, 2 from its edge on or off.
 constexpr gfx::Size kSwitchSize(34, 20);
 constexpr int kSwitchKnobInset = 2;
+
+// Cap matching boring::privacy::kMaxEphemeralSiteEntries.
+constexpr size_t kMaxEphemeralSiteEntries = 500;
+// Bounded in-memory cap for 1-click "Site broken? Relax protections" snapshots.
+constexpr size_t kMaxRelaxedSnapshots = 64;
+
+bool IsFingerprintShieldManaged(const PrefService* prefs) {
+  return prefs &&
+         (prefs->IsManagedPreference(boring::prefs::kFingerprintNoise) ||
+          prefs->IsManagedPreference(
+              boring::prefs::kBoringFingerprintAllowlist));
+}
+
+bool IsPrivateOrLocalEphemeralHost(std::string_view host) {
+  if (host.empty() || host == "localhost" ||
+      host.find('.') == std::string_view::npos) {
+    return true;
+  }
+  constexpr std::string_view kNonPublicSuffixes[] = {
+      ".local", ".internal", ".localhost", ".localdomain",
+      ".lan",   ".home.arpa", ".corp",     ".intranet",
+  };
+  for (std::string_view suffix : kNonPublicSuffixes) {
+    if (host.ends_with(suffix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<std::string> RemoveLastBlockedElementRuleForHost(
+    std::string_view rules_text,
+    std::string_view host) {
+  if (host.empty() || host.front() == '[' || rules_text.empty()) {
+    return std::nullopt;
+  }
+  const std::string prefix = base::ToLowerASCII(host) + "##";
+
+  std::vector<std::string_view> lines;
+  size_t pos = 0;
+  while (pos <= rules_text.size()) {
+    const size_t nl = rules_text.find('\n', pos);
+    std::string_view line = (nl == std::string_view::npos)
+                                ? rules_text.substr(pos)
+                                : rules_text.substr(pos, nl - pos);
+    if (!line.empty() && line.back() == '\r') {
+      line.remove_suffix(1);
+    }
+    if (nl == std::string_view::npos && line.empty()) {
+      break;
+    }
+    lines.push_back(line);
+    if (nl == std::string_view::npos) {
+      break;
+    }
+    pos = nl + 1;
+  }
+
+  std::optional<size_t> match_index;
+  for (size_t i = lines.size(); i > 0; --i) {
+    const std::string_view trimmed =
+        base::TrimWhitespaceASCII(lines[i - 1], base::TRIM_ALL);
+    if (trimmed.size() <= prefix.size()) {
+      continue;
+    }
+    if (base::ToLowerASCII(trimmed.substr(0, prefix.size())) == prefix) {
+      match_index = i - 1;
+      break;
+    }
+  }
+  if (!match_index.has_value()) {
+    return std::nullopt;
+  }
+
+  lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(*match_index));
+  std::string updated;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (i > 0) {
+      updated.push_back('\n');
+    }
+    updated.append(lines[i]);
+  }
+  if (!updated.empty()) {
+    updated.push_back('\n');
+  }
+  return updated;
+}
+
+bool HasBlockedElementRuleForHost(std::string_view rules_text,
+                                  std::string_view host) {
+  return RemoveLastBlockedElementRuleForHost(rules_text, host).has_value();
+}
 
 // As drawn: 10 either side of the shield and its word, 7 between the two.
 constexpr int kSidePadding = 10;
@@ -343,6 +443,30 @@ int BoringProtectionButton::WordWidth() const {
          GetLayoutConstant(LayoutConstant::kToolbarButtonHeight);
 }
 
+// static
+void BoringProtectionButton::StartBlockElementForWebContents(
+    content::WebContents* contents) {
+  if (!contents || contents->IsBeingDestroyed() ||
+      boring::AdblockService::IsDisabled()) {
+    return;
+  }
+  const GURL url = contents->GetLastCommittedURL();
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+    return;
+  }
+  boring::StartElementPicker(contents);
+}
+
+// static
+void BoringProtectionButton::StartBlockElementForBrowser(
+    BrowserWindowInterface* browser) {
+  if (!browser) {
+    return;
+  }
+  tabs::TabInterface* active = browser->GetActiveTabInterface();
+  StartBlockElementForWebContents(active ? active->GetContents() : nullptr);
+}
+
 void BoringProtectionButton::FitBesideField(int field_width) {
   if (field_width <= 0) {
     return;
@@ -385,6 +509,81 @@ bool BoringProtectionButton::IsOffHere() const {
                               ->GetPrefs()
                               ->GetList(boring::prefs::kBlockingOffSites)
                               .contains(site);
+}
+
+bool BoringProtectionButton::IsJavaScriptBlockedHere() const {
+  if (!panel_url_.is_valid() || !panel_url_.SchemeIsHTTPOrHTTPS()) {
+    return false;
+  }
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(browser_->GetProfile());
+  if (!map) {
+    return false;
+  }
+  return map->GetContentSetting(panel_url_, panel_url_,
+                                ContentSettingsType::JAVASCRIPT) ==
+         CONTENT_SETTING_BLOCK;
+}
+
+bool BoringProtectionButton::IsJavaScriptManagedHere() const {
+  if (!panel_url_.is_valid() || !panel_url_.SchemeIsHTTPOrHTTPS()) {
+    return false;
+  }
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(browser_->GetProfile());
+  if (!map) {
+    return false;
+  }
+  content_settings::SettingInfo info;
+  map->GetContentSetting(panel_url_, panel_url_,
+                         ContentSettingsType::JAVASCRIPT, &info);
+  return info.source == content_settings::SettingSource::kPolicy ||
+         info.source == content_settings::SettingSource::kSupervised;
+}
+
+bool BoringProtectionButton::IsFingerprintAllowlistedHere() const {
+  const PrefService* prefs = browser_->GetProfile()->GetPrefs();
+  if (!prefs || panel_site_.empty()) {
+    return false;
+  }
+  const std::string host =
+      panel_url_.is_valid() ? panel_url_.HostNoBrackets() : panel_site_;
+  return boring::IsHostInPrivacyAllowlist(
+             prefs, boring::prefs::kBoringFingerprintAllowlist, host) ||
+         boring::IsHostInPrivacyAllowlist(
+             prefs, boring::prefs::kBoringFingerprintAllowlist, panel_site_);
+}
+
+std::string BoringProtectionButton::EphemeralSiteKey() const {
+  Profile* profile = browser_->GetProfile();
+  if (!profile || profile->IsOffTheRecord() || !panel_url_.is_valid() ||
+      !panel_url_.SchemeIsHTTPOrHTTPS() || panel_site_.empty()) {
+    return {};
+  }
+  const std::string normalized = boring::NormalizePrivacyAllowlistHost(
+      panel_site_, /*allow_ip_literals=*/false);
+  if (IsPrivateOrLocalEphemeralHost(normalized)) {
+    return {};
+  }
+  return normalized;
+}
+
+bool BoringProtectionButton::IsForgetOnCloseHere() const {
+  const std::string key = EphemeralSiteKey();
+  const PrefService* prefs = browser_->GetProfile()->GetPrefs();
+  if (key.empty() || !prefs) {
+    return false;
+  }
+  if (prefs->FindPreference(boring::prefs::kBoringEphemeralKeepSites) &&
+      prefs->GetList(boring::prefs::kBoringEphemeralKeepSites).contains(key)) {
+    return false;
+  }
+  if (prefs->FindPreference(boring::prefs::kBoringEphemeralGlobal) &&
+      prefs->GetBoolean(boring::prefs::kBoringEphemeralGlobal)) {
+    return true;
+  }
+  return prefs->FindPreference(boring::prefs::kBoringEphemeralSites) &&
+         prefs->GetList(boring::prefs::kBoringEphemeralSites).contains(key);
 }
 
 BoringProtectionButton::State BoringProtectionButton::ReadState() const {
@@ -588,6 +787,53 @@ void BoringProtectionButton::ShowPanel() {
                             base::Unretained(this)));
   }
 
+  // boring: Brave-grade per-site Shields granularity (Block JS, Fingerprint
+  // Shield per site, and Ephemeral forget-on-close).
+  block_js_ = AddToggleRow(
+      contents.get(), u"Block JavaScript on this site",
+      IsJavaScriptBlockedHere(),
+      base::BindRepeating(&BoringProtectionButton::OnBlockJavaScriptToggled,
+                          base::Unretained(this)));
+  if (IsJavaScriptManagedHere()) {
+    block_js_->SetEnabled(false);
+    block_js_->SetTooltipText(u"Managed by your organization's policy.");
+  }
+
+  fingerprint_shield_ = nullptr;
+  const bool is_otr = profile->IsOffTheRecord();
+  const std::string fp_site = boring::NormalizePrivacyAllowlistHost(
+      panel_site_, /*allow_ip_literals=*/false);
+  if (!fp_site.empty()) {
+    const bool fp_global_on =
+        prefs->GetBoolean(boring::prefs::kFingerprintNoise);
+    const bool fp_managed = IsFingerprintShieldManaged(prefs);
+    const bool fp_active = fp_global_on && !IsFingerprintAllowlistedHere();
+    fingerprint_shield_ = AddToggleRow(
+        contents.get(), u"Fingerprint Shield for this site", fp_active,
+        base::BindRepeating(
+            &BoringProtectionButton::OnFingerprintShieldToggled,
+            base::Unretained(this)));
+    if (fp_managed || is_otr || !fp_global_on) {
+      fingerprint_shield_->SetEnabled(false);
+      if (fp_managed) {
+        fingerprint_shield_->SetTooltipText(
+            u"Managed by your organization's policy.");
+      } else if (is_otr) {
+        fingerprint_shield_->SetTooltipText(
+            u"Unavailable in private windows.");
+      }
+    }
+  }
+
+  forget_on_close_ = nullptr;
+  if (!EphemeralSiteKey().empty()) {
+    forget_on_close_ = AddToggleRow(
+        contents.get(), u"Forget site data when closed",
+        IsForgetOnCloseHere(),
+        base::BindRepeating(&BoringProtectionButton::OnForgetOnCloseToggled,
+                            base::Unretained(this)));
+  }
+
   contents->AddChildView(std::make_unique<views::Separator>())
       ->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(4, 0)));
   AddActionRow(
@@ -595,12 +841,37 @@ void BoringProtectionButton::ShowPanel() {
       base::BindRepeating(&BoringProtectionButton::OnToggleSite,
                           base::Unretained(this)),
       off ? u"Turn blocking back on" : u"Turn off blocking for this site");
+  if (!is_otr) {
+    const bool has_relax_snapshot = relaxed_sites_.contains(panel_site_);
+    if (has_relax_snapshot) {
+      AddActionRow(contents.get(),
+                   base::BindRepeating(&BoringProtectionButton::OnRestoreSite,
+                                       base::Unretained(this)),
+                   u"Restore protections");
+    } else if (!off || (!IsFingerprintShieldManaged(prefs) &&
+                        prefs->GetBoolean(boring::prefs::kFingerprintNoise) &&
+                        !IsFingerprintAllowlistedHere())) {
+      AddActionRow(contents.get(),
+                   base::BindRepeating(&BoringProtectionButton::OnRelaxSite,
+                                       base::Unretained(this)),
+                   u"Site broken? Relax protections");
+    }
+  }
   // Nothing to pick where nothing is being blocked.
   if (!off && !boring::AdblockService::IsDisabled()) {
     AddActionRow(contents.get(),
                  base::BindRepeating(&BoringProtectionButton::OnBlockElement,
                                      base::Unretained(this)),
                  u"Block this element");
+  }
+  if (!is_otr && HasBlockedElementRuleForHost(
+                     prefs->GetString(boring::prefs::kBoringCustomRules),
+                     panel_url_.GetHost())) {
+    AddActionRow(
+        contents.get(),
+        base::BindRepeating(&BoringProtectionButton::OnUndoLastBlockedElement,
+                            base::Unretained(this)),
+        u"Undo last blocked element");
   }
   contents->AddChildView(std::make_unique<views::Separator>())
       ->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(4, 0)));
@@ -656,6 +927,9 @@ void BoringProtectionButton::OnPanelCloseRequested(
 void BoringProtectionButton::OnPanelClosed() {
   aggressive_ = nullptr;
   never_sleep_ = nullptr;
+  block_js_ = nullptr;
+  fingerprint_shield_ = nullptr;
+  forget_on_close_ = nullptr;
   forget_row_ = nullptr;
   forget_confirm_ = nullptr;
   panel_motion_.Detach();
@@ -677,6 +951,114 @@ void BoringProtectionButton::OnNeverSleepToggled() {
   }
 }
 
+void BoringProtectionButton::OnBlockJavaScriptToggled() {
+  if (!block_js_ || !panel_url_.is_valid() ||
+      !panel_url_.SchemeIsHTTPOrHTTPS()) {
+    return;
+  }
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(browser_->GetProfile());
+  if (!map) {
+    return;
+  }
+  if (IsJavaScriptManagedHere()) {
+    block_js_->SetIsOn(IsJavaScriptBlockedHere());
+    return;
+  }
+  const ContentSetting next =
+      block_js_->GetIsOn() ? CONTENT_SETTING_BLOCK : CONTENT_SETTING_DEFAULT;
+  map->SetContentSettingDefaultScope(panel_url_, panel_url_,
+                                     ContentSettingsType::JAVASCRIPT, next);
+  ReloadPanelSite();
+}
+
+void BoringProtectionButton::OnFingerprintShieldToggled() {
+  if (!fingerprint_shield_ || panel_site_.empty()) {
+    return;
+  }
+  Profile* profile = browser_->GetProfile();
+  PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  if (!profile || profile->IsOffTheRecord() || !prefs ||
+      IsFingerprintShieldManaged(prefs) ||
+      !prefs->GetBoolean(boring::prefs::kFingerprintNoise)) {
+    fingerprint_shield_->SetIsOn(
+        prefs && prefs->GetBoolean(boring::prefs::kFingerprintNoise) &&
+        !IsFingerprintAllowlistedHere());
+    return;
+  }
+  const bool shield_on = fingerprint_shield_->GetIsOn();
+  if (shield_on) {
+    if (panel_url_.is_valid()) {
+      boring::RemovePrivacyAllowlistHost(
+          prefs, boring::prefs::kBoringFingerprintAllowlist,
+          panel_url_.HostNoBrackets(), /*allow_ip_literals=*/false);
+    }
+    boring::RemovePrivacyAllowlistHost(
+        prefs, boring::prefs::kBoringFingerprintAllowlist, panel_site_,
+        /*allow_ip_literals=*/false);
+  } else {
+    boring::AddPrivacyAllowlistHost(
+        prefs, boring::prefs::kBoringFingerprintAllowlist, panel_site_,
+        /*allow_ip_literals=*/false);
+  }
+  ReloadPanelSite();
+}
+
+void BoringProtectionButton::OnForgetOnCloseToggled() {
+  if (!forget_on_close_) {
+    return;
+  }
+  Profile* profile = browser_->GetProfile();
+  if (!profile || profile->IsOffTheRecord()) {
+    return;
+  }
+  const std::string key = EphemeralSiteKey();
+  PrefService* prefs = profile->GetPrefs();
+  if (key.empty() || !prefs ||
+      !prefs->FindPreference(boring::prefs::kBoringEphemeralSites)) {
+    return;
+  }
+  const bool forget = forget_on_close_->GetIsOn();
+  const bool global_enabled =
+      prefs->FindPreference(boring::prefs::kBoringEphemeralGlobal) &&
+      prefs->GetBoolean(boring::prefs::kBoringEphemeralGlobal);
+
+  if (forget) {
+    if (prefs->FindPreference(boring::prefs::kBoringEphemeralKeepSites) &&
+        prefs->GetList(boring::prefs::kBoringEphemeralKeepSites)
+            .contains(key)) {
+      ScopedListPrefUpdate keep_update(
+          prefs, boring::prefs::kBoringEphemeralKeepSites);
+      keep_update->EraseValue(base::Value(key));
+    }
+    if (!global_enabled) {
+      const base::ListValue& current =
+          prefs->GetList(boring::prefs::kBoringEphemeralSites);
+      if (!current.contains(key) && current.size() < kMaxEphemeralSiteEntries) {
+        ScopedListPrefUpdate sites_update(
+            prefs, boring::prefs::kBoringEphemeralSites);
+        sites_update->Append(key);
+      }
+    }
+  } else {
+    if (prefs->GetList(boring::prefs::kBoringEphemeralSites).contains(key)) {
+      ScopedListPrefUpdate sites_update(prefs,
+                                        boring::prefs::kBoringEphemeralSites);
+      sites_update->EraseValue(base::Value(key));
+    }
+    if (global_enabled &&
+        prefs->FindPreference(boring::prefs::kBoringEphemeralKeepSites)) {
+      const base::ListValue& keep =
+          prefs->GetList(boring::prefs::kBoringEphemeralKeepSites);
+      if (!keep.contains(key) && keep.size() < kMaxEphemeralSiteEntries) {
+        ScopedListPrefUpdate keep_update(
+            prefs, boring::prefs::kBoringEphemeralKeepSites);
+        keep_update->Append(key);
+      }
+    }
+  }
+}
+
 void BoringProtectionButton::OnToggleSite() {
   if (panel_site_.empty()) {
     return;
@@ -695,11 +1077,112 @@ void BoringProtectionButton::OnToggleSite() {
   ReloadPanelSite();
 }
 
+void BoringProtectionButton::OnRelaxSite() {
+  if (panel_site_.empty()) {
+    return;
+  }
+  Profile* profile = browser_->GetProfile();
+  if (!profile || profile->IsOffTheRecord()) {
+    return;
+  }
+  PrefService* prefs = profile->GetPrefs();
+  if (!prefs) {
+    return;
+  }
+
+  RelaxedSiteSnapshot snapshot;
+  snapshot.blocking_was_off =
+      prefs->GetList(boring::prefs::kBlockingOffSites).contains(panel_site_);
+  snapshot.fingerprint_was_allowlisted = IsFingerprintAllowlistedHere();
+
+  // Atomically relax adblock and (when not policy-locked) fingerprint shield.
+  if (!snapshot.blocking_was_off) {
+    boring::SetBlockingOffForSite(prefs, panel_site_, true);
+    boring::BlockingOffSites::ForContext(profile);
+  }
+  if (!snapshot.fingerprint_was_allowlisted &&
+      !IsFingerprintShieldManaged(prefs) &&
+      prefs->GetBoolean(boring::prefs::kFingerprintNoise)) {
+    std::string normalized;
+    if (boring::AddPrivacyAllowlistHost(
+            prefs, boring::prefs::kBoringFingerprintAllowlist, panel_site_,
+            /*allow_ip_literals=*/false, &normalized)) {
+      snapshot.fingerprint_modified = true;
+      snapshot.fingerprint_host = std::move(normalized);
+    }
+  }
+
+  if (relaxed_sites_.size() >= kMaxRelaxedSnapshots &&
+      !relaxed_sites_.contains(panel_site_)) {
+    relaxed_sites_.erase(relaxed_sites_.begin());
+  }
+  relaxed_sites_[panel_site_] = std::move(snapshot);
+  ClosePanel();
+  ReloadPanelSite();
+}
+
+void BoringProtectionButton::OnRestoreSite() {
+  if (panel_site_.empty()) {
+    return;
+  }
+  Profile* profile = browser_->GetProfile();
+  if (!profile || profile->IsOffTheRecord()) {
+    return;
+  }
+  const auto it = relaxed_sites_.find(panel_site_);
+  if (it == relaxed_sites_.end()) {
+    return;
+  }
+  const RelaxedSiteSnapshot snapshot = std::move(it->second);
+  relaxed_sites_.erase(it);
+
+  PrefService* prefs = profile->GetPrefs();
+  if (!prefs) {
+    return;
+  }
+  boring::SetBlockingOffForSite(prefs, panel_site_, snapshot.blocking_was_off);
+  boring::BlockingOffSites::ForContext(profile);
+  if (snapshot.fingerprint_modified && !snapshot.fingerprint_was_allowlisted &&
+      !IsFingerprintShieldManaged(prefs) &&
+      !snapshot.fingerprint_host.empty()) {
+    boring::RemovePrivacyAllowlistHost(
+        prefs, boring::prefs::kBoringFingerprintAllowlist,
+        snapshot.fingerprint_host, /*allow_ip_literals=*/false);
+  }
+  ClosePanel();
+  ReloadPanelSite();
+}
+
 void BoringProtectionButton::OnBlockElement() {
   ClosePanel();
   if (web_contents() && CurrentSite() == panel_site_) {
-    boring::StartElementPicker(web_contents());
+    StartBlockElementForWebContents(web_contents());
   }
+}
+
+void BoringProtectionButton::OnUndoLastBlockedElement() {
+  if (!panel_url_.is_valid() || !panel_url_.SchemeIsHTTPOrHTTPS()) {
+    return;
+  }
+  Profile* profile = browser_->GetProfile();
+  if (!profile || profile->IsOffTheRecord()) {
+    return;
+  }
+  PrefService* prefs = profile->GetPrefs();
+  if (!prefs) {
+    return;
+  }
+  const std::optional<std::string> updated =
+      RemoveLastBlockedElementRuleForHost(
+          prefs->GetString(boring::prefs::kBoringCustomRules),
+          panel_url_.GetHost());
+  if (!updated.has_value()) {
+    return;
+  }
+  prefs->SetString(boring::prefs::kBoringCustomRules, *updated);
+  boring::ApplyCustomRules(profile);
+  ClosePanel();
+  ReloadPanelSite();
 }
 
 void BoringProtectionButton::OnOpenProtection() {

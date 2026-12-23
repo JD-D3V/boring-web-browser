@@ -10,6 +10,8 @@
 
 #include "components/boring/privacy/tracking_params.h"
 
+#include <algorithm>
+#include <array>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -163,6 +165,206 @@ bool IsTracker(std::string_view key, const GURL& url) {
            spec.find(kMktTokAlsoKeptOn) != std::string::npos);
 }
 
+// Lowercase exact-match tracking parameters stripped on explicit "Copy clean
+// link" actions (includes click-IDs, email/share identifiers, and campaign
+// noise; functional parameters such as v, q, id, page, sort, and t are never
+// listed here). Kept strictly sorted and unique for constexpr verification and
+// binary search without exit-time destructors.
+constexpr auto kCopyTrackers = std::to_array<std::string_view>({
+    "__hsfp",
+    "__hssc",
+    "__hstc",
+    "__s",
+    "_bhlid",
+    "_branch_match_id",
+    "_branch_referrer",
+    "_ga",
+    "_gl",
+    "_hsenc",
+    "_hsmi",
+    "_kx",
+    "_openstat",
+    "at_recipient_id",
+    "at_recipient_list",
+    "bbeml",
+    "bsft_clkid",
+    "bsft_uid",
+    "ck_subscriber_id",
+    "dclid",
+    "ef_id",
+    "ei",
+    "epik",
+    "et_rid",
+    "fb_action_ids",
+    "fb_action_types",
+    "fb_comment_id",
+    "fb_source",
+    "fbclid",
+    "gbraid",
+    "gclid",
+    "gclsrc",
+    "guce_referrer",
+    "guce_referrer_sig",
+    "hsctatracking",
+    "icid",
+    "igsh",
+    "igshid",
+    "irclickid",
+    "li_fat_id",
+    "mc_cid",
+    "mc_eid",
+    "mkt_tok",
+    "ml_subscriber",
+    "ml_subscriber_hash",
+    "msclkid",
+    "ncid",
+    "oft_c",
+    "oft_ck",
+    "oft_d",
+    "oft_id",
+    "oft_ids",
+    "oft_k",
+    "oft_lk",
+    "oft_sk",
+    "oly_anon_id",
+    "oly_enc_id",
+    "rb_clickid",
+    "rdt_cid",
+    "ref_src",
+    "ref_url",
+    "s_cid",
+    "s_kwcid",
+    "sc_customer",
+    "sc_eh",
+    "sc_uid",
+    "sfmc_activityid",
+    "sfmc_id",
+    "si",
+    "sms_click",
+    "sms_source",
+    "sms_uph",
+    "spm",
+    "srsltid",
+    "ss_email_id",
+    "syclid",
+    "ttclid",
+    "twclid",
+    "unicorn_click_id",
+    "ved",
+    "vero_conv",
+    "vero_id",
+    "vgo_ee",
+    "wbraid",
+    "wickedid",
+    "yclid",
+    "ymclid",
+    "ysclid",
+});
+
+constexpr bool IsSortedUnique(const auto& arr) {
+  for (size_t i = 1; i < arr.size(); ++i) {
+    if (!(arr[i - 1] < arr[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static_assert(IsSortedUnique(kCopyTrackers),
+              "kCopyTrackers must stay strictly sorted and unique");
+
+constexpr std::array<std::string_view, 4> kCopyTrackerPrefixes = {
+    "hsa_",
+    "mtm_",
+    "pk_",
+    "utm_",
+};
+
+constexpr std::array<std::string_view, 1> kCopyExemptHosts = {
+    "urldefense.com",
+};
+
+char AsciiLowerChar(char c) {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool AsciiStartsWithIgnoreCase(std::string_view text, std::string_view prefix) {
+  if (text.size() < prefix.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < prefix.size(); ++i) {
+    if (AsciiLowerChar(text[i]) != AsciiLowerChar(prefix[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsCopyCleanTrackerKey(std::string_view key) {
+  if (key.empty() || key.size() > 64) {
+    return false;
+  }
+  std::string lower;
+  lower.reserve(key.size());
+  for (char c : key) {
+    lower.push_back(AsciiLowerChar(c));
+  }
+  for (std::string_view prefix : kCopyTrackerPrefixes) {
+    if (lower.starts_with(prefix) && lower.size() > prefix.size()) {
+      return true;
+    }
+  }
+  return std::ranges::binary_search(kCopyTrackers, std::string_view(lower));
+}
+
+std::string ExtractLowerHostForHttpUrl(std::string_view url) {
+  size_t authority_start = 0;
+  if (AsciiStartsWithIgnoreCase(url, "https://")) {
+    authority_start = 8;
+  } else if (AsciiStartsWithIgnoreCase(url, "http://")) {
+    authority_start = 7;
+  } else {
+    return {};
+  }
+  const size_t authority_end = url.find_first_of("/?#", authority_start);
+  std::string_view authority =
+      (authority_end == std::string_view::npos)
+          ? url.substr(authority_start)
+          : url.substr(authority_start, authority_end - authority_start);
+  const size_t at = authority.rfind('@');
+  if (at != std::string_view::npos) {
+    authority.remove_prefix(at + 1);
+  }
+  if (authority.empty()) {
+    return {};
+  }
+  std::string_view host = authority;
+  if (authority.front() == '[') {
+    const size_t close = authority.find(']');
+    if (close == std::string_view::npos) {
+      return {};
+    }
+    host = authority.substr(0, close + 1);
+  } else {
+    const size_t colon = authority.find(':');
+    if (colon != std::string_view::npos) {
+      host = authority.substr(0, colon);
+    }
+  }
+  if (host.empty()) {
+    return {};
+  }
+  std::string lower;
+  lower.reserve(host.size());
+  for (char c : host) {
+    lower.push_back(AsciiLowerChar(c));
+  }
+  if (!lower.empty() && lower.back() == '.') {
+    lower.pop_back();
+  }
+  return lower;
+}
+
 }  // namespace
 
 std::optional<GURL> StripTrackingParams(const GURL& url) {
@@ -195,6 +397,73 @@ std::optional<GURL> StripTrackingParams(const GURL& url) {
     replacements.SetQueryStr(query);
   }
   return url.ReplaceComponents(replacements);
+}
+
+std::string StripTrackingParamsForCopy(std::string_view url) {
+  const std::string host = ExtractLowerHostForHttpUrl(url);
+  if (host.empty() ||
+      std::ranges::binary_search(kCopyExemptHosts, std::string_view(host))) {
+    return std::string(url);
+  }
+
+  // Split #fragment first so '?' inside a fragment is never treated as query.
+  const size_t hash_pos = url.find('#');
+  const std::string_view before_hash =
+      (hash_pos == std::string_view::npos) ? url : url.substr(0, hash_pos);
+  const std::string_view fragment =
+      (hash_pos == std::string_view::npos) ? std::string_view()
+                                           : url.substr(hash_pos);
+
+  const size_t query_pos = before_hash.find('?');
+  if (query_pos == std::string_view::npos) {
+    return std::string(url);
+  }
+  const std::string_view prefix = before_hash.substr(0, query_pos);
+  const std::string_view query = before_hash.substr(query_pos + 1);
+  if (query.empty()) {
+    return std::string(url);
+  }
+
+  std::vector<std::string_view> kept;
+  bool removed = false;
+  size_t pos = 0;
+  while (pos <= query.size()) {
+    const size_t amp = query.find('&', pos);
+    const std::string_view pair = (amp == std::string_view::npos)
+                                      ? query.substr(pos)
+                                      : query.substr(pos, amp - pos);
+    const size_t eq = pair.find('=');
+    const std::string_view key =
+        (eq == std::string_view::npos) ? pair : pair.substr(0, eq);
+    if (!key.empty() && IsCopyCleanTrackerKey(key)) {
+      removed = true;
+    } else if (!pair.empty()) {
+      kept.push_back(pair);
+    }
+    if (amp == std::string_view::npos) {
+      break;
+    }
+    pos = amp + 1;
+  }
+
+  if (!removed) {
+    return std::string(url);
+  }
+
+  std::string out;
+  out.reserve(url.size());
+  out.append(prefix);
+  if (!kept.empty()) {
+    out.push_back('?');
+    for (size_t i = 0; i < kept.size(); ++i) {
+      if (i > 0) {
+        out.push_back('&');
+      }
+      out.append(kept[i]);
+    }
+  }
+  out.append(fragment);
+  return out;
 }
 
 bool IsSameSite(const GURL& a, const GURL& b) {
