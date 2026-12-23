@@ -3,15 +3,23 @@
 #include "chrome/browser/autocomplete/boring_bar_provider.h"
 
 #include <string_view>
+#include <utility>
 
+#include "base/files/file_path.h"
+#include "base/functional/bind.h"
 #include "base/i18n/case_conversion.h"
+#include "base/location.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/task_traits.h"
+#include "base/task/thread_pool.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
+#include "components/boring/search/search_bangs.h"
 #include "components/omnibox/browser/actions/tab_switch_action.h"
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_match.h"
@@ -23,9 +31,11 @@
 #include "third_party/metrics_proto/omnibox_event.pb.h"
 #include "third_party/omnibox_proto/groups.pb.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/native_theme/native_theme.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+#include "url/url_constants.h"
 
 namespace {
 
@@ -115,6 +125,9 @@ constexpr SettingsRow kSettingsRows[] = {
      "chrome://settings/help"},
 };
 
+constexpr int kBangDefaultRelevance = 1450;
+constexpr int kBangDiscoveryRelevance = 1250;
+constexpr size_t kMaxBangDiscoveryRows = 6;
 constexpr int kDoDefaultRelevance = 1350;
 constexpr int kDoRelevance = 700;
 // Never default, and below what the person typed as an address. When the
@@ -266,14 +279,58 @@ BoringBarProvider::BoringBarProvider(AutocompleteProviderClient* client,
                                      Profile* profile)
     : AutocompleteProvider(AutocompleteProvider::Type::kBoringBar),
       client_(client),
-      profile_(profile) {}
+      profile_(profile) {
+  ScheduleCustomBangsLoad();
+}
 
 BoringBarProvider::~BoringBarProvider() = default;
+
+void BoringBarProvider::ScheduleCustomBangsLoad() {
+  if (custom_bangs_load_started_ || !profile_ ||
+      !base::ThreadPoolInstance::Get()) {
+    return;
+  }
+  custom_bangs_load_started_ = true;
+  const bool is_otr = profile_->IsOffTheRecord();
+  const base::FilePath profile_path = profile_->GetPath();
+  if (profile_path.empty()) {
+    custom_bangs_loaded_ = true;
+    return;
+  }
+  if (!bang_io_task_runner_) {
+    bang_io_task_runner_ = base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN});
+  }
+  const std::string store_path =
+      boring::CustomBangsPathUtf8(profile_path.AsUTF8Unsafe());
+  bang_io_task_runner_->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(
+          [](std::string path, bool off_the_record) {
+            boring::BangStoreLoadOptions options;
+            options.is_off_the_record = off_the_record;
+            options.quarantine_corrupt_file = !off_the_record;
+            return boring::LoadCustomBangsFile(path, options);
+          },
+          store_path, is_otr),
+      base::BindOnce(&BoringBarProvider::OnCustomBangsLoaded,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void BoringBarProvider::OnCustomBangsLoaded(
+    boring::BangStoreLoadResult result) {
+  custom_bangs_loaded_ = true;
+  custom_bangs_ = std::move(result.store);
+}
 
 void BoringBarProvider::Start(const AutocompleteInput& input,
                               bool minimal_changes) {
   matches_.clear();
   done_ = true;
+  if (!custom_bangs_load_started_) {
+    ScheduleCustomBangsLoad();
+  }
   // Typed text only: not on focus, not in a keyword mode, and not for the
   // classifier (paste and go, drops), which asks for synchronous results
   // only and must keep treating text as a search or an address.
@@ -292,6 +349,11 @@ void BoringBarProvider::Start(const AutocompleteInput& input,
       input.scheme() != u"https") {
     return;
   }
+  // Local zero-telemetry !bang search shortcuts run before the two-character
+  // Words() filter so typing "!" immediately surfaces bang discovery.
+  if (AddSearchBangRows(input)) {
+    return;
+  }
   const std::vector<std::u16string> words = Words(input.text());
   if (base::TrimWhitespace(input.text(), base::TRIM_ALL).size() <
           kMinInputLength ||
@@ -301,6 +363,83 @@ void BoringBarProvider::Start(const AutocompleteInput& input,
   AddDoRows(words);
   AddOpenTabRows(input, words);
   AddSettingsRows(words);
+}
+
+bool BoringBarProvider::AddSearchBangRows(const AutocompleteInput& input) {
+  const std::u16string_view trimmed =
+      base::TrimWhitespace(input.text(), base::TRIM_LEADING);
+  if (trimmed.empty() || trimmed.front() != u'!') {
+    return false;
+  }
+
+  const std::string utf8_input = base::UTF16ToUTF8(input.text());
+  const boring::ParsedBangInput parsed = boring::ParseBangInput(utf8_input);
+  if (parsed.kind == boring::BangInputKind::kQuery) {
+    const boring::BangExpansionResult expanded = boring::ExpandBangQuery(
+        parsed.trigger, parsed.query, &custom_bangs_);
+    if (!expanded.ok) {
+      return false;
+    }
+    const GURL destination(expanded.expanded_url);
+    if (!destination.is_valid() || !destination.SchemeIs(url::kHttpsScheme)) {
+      return false;
+    }
+    AutocompleteMatch match(
+        this, kBangDefaultRelevance, /*deletable=*/false,
+        omnibox::AutocompleteMatchType::kSearchWhatYouTyped);
+    match.destination_url = destination;
+    match.stripped_destination_url = destination;
+    match.fill_into_edit = input.text();
+    match.allowed_to_be_default_match = true;
+    match.suggestion_group_id = omnibox::GROUP_SEARCH;
+    match.transition = ui::PAGE_TRANSITION_GENERATED;
+    const std::u16string query_u16 = base::UTF8ToUTF16(expanded.query);
+    const std::u16string name_u16 = base::UTF8ToUTF16(expanded.bang.name);
+    const std::u16string contents =
+        u"!" + base::UTF8ToUTF16(expanded.bang.trigger) + u" " + query_u16;
+    const std::u16string description =
+        u"Search " + name_u16 + u" for " + query_u16;
+    SetPlainText(match, contents, description);
+    match.RecordAdditionalInfo(kIconKey, "find");
+    matches_.push_back(std::move(match));
+    return true;
+  }
+
+  if (parsed.kind == boring::BangInputKind::kPrefix) {
+    const std::vector<boring::SearchBang> suggestions = boring::MatchBangPrefix(
+        utf8_input, &custom_bangs_, kMaxBangDiscoveryRows);
+    if (suggestions.empty()) {
+      return false;
+    }
+    for (size_t i = 0; i < suggestions.size(); ++i) {
+      const boring::SearchBang& bang = suggestions[i];
+      const GURL home_url(std::string("https://") + bang.host + "/");
+      if (!home_url.is_valid() || !home_url.SchemeIs(url::kHttpsScheme)) {
+        continue;
+      }
+      AutocompleteMatch match(
+          this, kBangDiscoveryRelevance - static_cast<int>(i),
+          /*deletable=*/false,
+          omnibox::AutocompleteMatchType::kSearchWhatYouTyped);
+      match.destination_url = home_url;
+      match.stripped_destination_url = home_url;
+      const std::u16string bang_token =
+          u"!" + base::UTF8ToUTF16(bang.trigger);
+      match.fill_into_edit = bang_token + u" ";
+      match.allowed_to_be_default_match = false;
+      match.suggestion_group_id = omnibox::GROUP_SEARCH;
+      match.transition = ui::PAGE_TRANSITION_GENERATED;
+      const std::u16string description =
+          u"Search " + base::UTF8ToUTF16(bang.name) + u" (" +
+          base::UTF8ToUTF16(bang.host) + u")";
+      SetPlainText(match, bang_token, description);
+      match.RecordAdditionalInfo(kIconKey, "find");
+      matches_.push_back(std::move(match));
+    }
+    return !matches_.empty();
+  }
+
+  return false;
 }
 
 void BoringBarProvider::AddDoRows(const std::vector<std::u16string>& words) {
