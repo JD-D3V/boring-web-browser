@@ -1,14 +1,19 @@
 // Copyright 2026 boring. BSD style license.
 
 #include <string>
+#include <vector>
 
 #include "build/build_config.h"
 #include "components/boring/accessibility/a11y_prefs.h"
 #include "components/boring/command_palette/command_palette_model.h"
+#include "components/boring/command_palette/tab_cleanup_planner.h"
 #include "components/boring/downloads/download_hygiene.h"
+#include "components/boring/i18n/i18n.h"
 #include "components/boring/password_hygiene/password_strength.h"
 #include "components/boring/reader/reader_prefs.h"
 #include "components/boring/session_guard/session_snapshot.h"
+#include "components/boring/shortcuts/shortcut_model.h"
+#include "components/boring/shortcuts/shortcut_store.h"
 #include "components/boring/webstore/webstore_integrity.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -299,6 +304,124 @@ TEST(BoringWebstoreIntegrityTest, Sha256VerificationAndConstantTimeCompare) {
 
   EXPECT_TRUE(ws::ConstantTimeEquals("abcdef", "abcdef"));
   EXPECT_FALSE(ws::ConstantTimeEquals("abcdef", "abcdeg"));
+}
+
+TEST(BoringI18nTest, LocaleResolutionFormattingAndWebUiEscaping) {
+  namespace i18n = boring::i18n;
+
+  EXPECT_EQ(i18n::ResolveBoringLocale("en-US"), i18n::Locale::kEn);
+  EXPECT_EQ(i18n::ResolveBoringLocale("es-MX"), i18n::Locale::kEs);
+  EXPECT_EQ(i18n::ResolveBoringLocale("fr_CA"), i18n::Locale::kFr);
+  EXPECT_EQ(i18n::ResolveBoringLocale("de-AT"), i18n::Locale::kDe);
+  EXPECT_EQ(i18n::ResolveBoringLocale("pt-PT"), i18n::Locale::kPtBr);
+  EXPECT_EQ(i18n::ResolveBoringLocale("ja-JP"), i18n::Locale::kJa);
+  EXPECT_EQ(i18n::ResolveBoringLocale("unknown-ZZ"), i18n::Locale::kEn);
+  EXPECT_EQ(i18n::LocaleTag(i18n::Locale::kPtBr), "pt-BR");
+
+  EXPECT_FALSE(
+      i18n::GetString(i18n::StringId::kProtectionTitle, i18n::Locale::kJa)
+          .empty());
+  EXPECT_FALSE(
+      i18n::GetString16(i18n::StringId::kWelcomeTitle, i18n::Locale::kFr)
+          .empty());
+
+  // Single-pass placeholder substitution must not re-scan substituted tokens.
+  const std::string formatted = i18n::FormatString(
+      i18n::StringId::kMediaAutoplayA11y, i18n::Locale::kEn, {"{1}", "Site"});
+  EXPECT_EQ(formatted, "{1} for Site");
+
+  // WebUI JSON escaping neutralizes closing script tags and HTML chars.
+  const std::string escaped =
+      i18n::EscapeJsonStringForWebUi("a</script>\"&b");
+  EXPECT_EQ(escaped.find("</script>"), std::string::npos);
+  EXPECT_NE(escaped.find("\\u003c"), std::string::npos);
+
+  const std::string json =
+      i18n::SerializeWebUiStringsJson(i18n::Locale::kDe, "protection.");
+  EXPECT_NE(json.find("\"protection.title\""), std::string::npos);
+  EXPECT_EQ(json.find("\"welcome.title\""), std::string::npos);
+
+  const std::string localized_html =
+      i18n::LocalizeHtmlLang("<html lang=\"en\">", i18n::Locale::kPtBr);
+  EXPECT_EQ(localized_html, "<html lang=\"pt-BR\">");
+}
+
+TEST(BoringShortcutsTest, WindowsSafetyValidationAndStoreRoundTrip) {
+  namespace sc = boring::shortcuts;
+
+  const auto ctrl_alt = sc::ParseShortcutChord("Ctrl+Alt+P");
+  ASSERT_TRUE(ctrl_alt.has_value());
+  EXPECT_EQ(sc::ValidateShortcutBinding(*ctrl_alt).error,
+            sc::ShortcutValidationError::kForbiddenCtrlAlt);
+
+  const auto bare = sc::ParseShortcutChord("K");
+  ASSERT_TRUE(bare.has_value());
+  EXPECT_EQ(sc::ValidateShortcutBinding(*bare).error,
+            sc::ShortcutValidationError::kMissingSafeModifier);
+
+  const auto reserved = sc::ParseShortcutChord("Ctrl+W");
+  ASSERT_TRUE(reserved.has_value());
+  EXPECT_EQ(sc::ValidateShortcutBinding(*reserved).error,
+            sc::ShortcutValidationError::kReservedChord);
+
+  const auto safe_chord = sc::ParseShortcutChord("alt+shift+k");
+  ASSERT_TRUE(safe_chord.has_value());
+  EXPECT_EQ(sc::FormatShortcutChord(*safe_chord), "Alt+Shift+K");
+  EXPECT_TRUE(sc::ValidateShortcutBinding(*safe_chord).ok());
+
+  sc::ShortcutOverrideMap overrides;
+  overrides["boring.command_palette"] = *safe_chord;
+  EXPECT_TRUE(sc::ValidateShortcutMap(overrides).ok());
+
+  const std::string serialized = sc::SerializeShortcutStore(overrides);
+  const sc::ShortcutParseResult reparsed = sc::ParseShortcutStore(serialized);
+  EXPECT_TRUE(reparsed.ok());
+  EXPECT_EQ(reparsed.overrides, overrides);
+
+  // Off-the-record shortcut store must refuse disk writes cleanly.
+  const sc::ShortcutStore otr_store("", /*is_off_the_record=*/true);
+  EXPECT_EQ(otr_store.Save(overrides).status,
+            sc::ShortcutStoreStatus::kReadOnlyOtr);
+  EXPECT_EQ(otr_store.ResetToDefaults().status,
+            sc::ShortcutStoreStatus::kReadOnlyOtr);
+}
+
+TEST(BoringCommandPaletteTest, TabCleanupPlannerDedupSleepAndMute) {
+  namespace cp = boring::command_palette;
+
+  EXPECT_EQ(cp::CanonicalizeTabUrlForDedup(
+                "HTTPS://Example.Invalid:443/docs/?a=1#frag"),
+            "https://example.invalid/docs?a=1");
+  EXPECT_TRUE(cp::CanonicalizeTabUrlForDedup("chrome://settings").empty());
+
+  const std::vector<cp::TabCleanupEntry> entries = {
+      {0, "https://example.invalid/page#top", "example.invalid", false, false,
+       false, false, false, false, false, false},
+      {1, "https://example.invalid/page#mid", "example.invalid", true, false,
+       true, false, false, false, false, false},
+      {2, "https://example.invalid/app", "sub.keep.example.invalid", false,
+       false, false, false, false, false, false, false},
+      {3, "https://example.invalid/news", "idle.example.invalid", false, false,
+       false, false, false, false, false, false},
+      {4, "https://example.invalid/live", "music.example.invalid", false, false,
+       true, false, false, false, false, false},
+      {5, "chrome://boring-protection", "", false, false, false, false, false,
+       false, false, true},
+  };
+
+  // Duplicate closes index 0 because index 1 is active.
+  EXPECT_EQ(cp::PlanCloseDuplicateTabs(entries), std::vector<int>({0}));
+
+  // Sleep selects only index 0 and 3 (skips active 1, never-sleep subdomain 2,
+  // audible 4, and internal 5).
+  const std::vector<std::string> never_sleep = {"keep.example.invalid"};
+  EXPECT_TRUE(
+      cp::HostMatchesNeverSleepSites("sub.keep.example.invalid", never_sleep));
+  EXPECT_EQ(cp::PlanSleepBackgroundTabs(entries, never_sleep),
+            std::vector<int>({0, 3}));
+
+  // Mute-others selects only non-active audible unmuted tab 4.
+  EXPECT_EQ(cp::PlanMuteOtherTabs(entries), std::vector<int>({4}));
 }
 
 }  // namespace

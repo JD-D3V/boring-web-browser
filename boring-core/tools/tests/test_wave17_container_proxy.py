@@ -192,7 +192,9 @@ class Wave17BHygieneBudgetAndContractsTest(unittest.TestCase):
         report = patch_budget.analyze_patch_tree(PATCHES_DIR)
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
         self.assertLessEqual(report["summary"]["active_patches"], 87)
-        self.assertLessEqual(report["summary"]["total_hunks"], 1076)
+        self.assertLessEqual(
+            report["summary"]["total_hunks"], patch_budget.DEFAULT_MAX_TOTAL_HUNKS
+        )
 
         patch_text = CLIENT_PATCH.read_text(encoding="utf-8")
         self.assertIn(

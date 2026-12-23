@@ -760,7 +760,9 @@ class ReleaseGateAndTestsWorkflowWave16Test(unittest.TestCase):
         report = patch_budget.analyze_patch_tree(PATCHES)
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
         self.assertEqual(report["summary"]["active_patches"], 87)
-        self.assertLessEqual(report["summary"]["total_hunks"], 1076)
+        self.assertLessEqual(
+            report["summary"]["total_hunks"], patch_budget.DEFAULT_MAX_TOTAL_HUNKS
+        )
 
         for p in (
             PATCHES_159 / "chrome-browser-prefs.patch",

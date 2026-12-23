@@ -111,6 +111,21 @@ binary, or a clean Windows Sandbox install/upgrade test:**
   `WebAppInstallation`, default off in Settings, System with restart prompt),
   local PDF Ink2 extra text styles (underline and strikethrough), and the
   split-view side-tab mini-toolbar and Acrylic backing corner fix.
+- GPU resilience diagnostics (`components/boring/performance/gpu_diagnostics.*`
+  and `chrome://boring-protection` Graphics and hardware acceleration card
+  with feature pills and restart-aware hardware acceleration toggle) plus
+  the 11-kernel Rust/C++20 hot-path micro-benchmark harness
+  (`boring-core/tools/bench/run_microbench.py`).
+- Zero-bloat compile-time UI localization (`components/boring/i18n/`) across
+  6 built-in locales (`en`, `es`, `fr`, `de`, `pt-BR`, `ja`) wired into
+  Boring WebUI pages (`welcome`, `crashes`, `ai`, `newtab`, `protection`),
+  Guard/DRM infobars, and native Views surfaces (`Passport`, `Workspaces`,
+  `Media Hub`, `Translate`), Windows-safe custom keyboard shortcut remapping
+  (`components/boring/shortcuts/`, `BrowserView::LoadAccelerators()`, and
+  `chrome://boring-protection`), Command Palette tab hygiene actions
+  (`tab_cleanup_planner.*`), custom Memory Saver idle discard timeout
+  tuning (`5..720` minutes), and the Reader Mode appearance preferences UI
+  (`<Profile>/Boring Reader Prefs`).
 
 Until Chromium `159.0.8154.112` compiles with these modules linked and
 passes the full headless, headful real-window, network audit, performance
@@ -280,6 +295,15 @@ an independent third-party security audit.
   with "Forget this site", and never disable scam or notification guards.
 - UI alignment checks run against off-screen windows at tested scales, so
   unusual DPI scales or monitor layouts can still show spacing quirks.
+- Boring UI localization (staged in Release 6) ships 6 compile-time locales
+  (`en`, `es`, `fr`, `de`, `pt-BR`, `ja`) for Boring-owned surfaces; other
+  application locales fall back cleanly to English on Boring-specific pages
+  while upstream Chromium menus and dialogs follow Chromium's locale packs.
+- Custom keyboard shortcuts (staged in Release 6) strictly forbid Windows
+  `Ctrl+Alt` (AltGr), bare/Shift-only printable keys, critical reserved
+  browser/OS chords, and duplicate bindings; newly saved overrides take
+  effect on newly opened browser windows and are read-only in private
+  windows.
 
 ## Privacy is measured, not promised
 

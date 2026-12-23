@@ -12,9 +12,10 @@ sandbox and site isolation are all upstream and untouched.
   `159.0.8154.58-1.1`, shipped with 110 patches on Chromium 159).
 - Release 6 staging branch: **87 active Chromium 159 patches** (consolidated
   down from 110 in Release 5, zero new patch files added, enforced under a
-  110-patch / 1,100-hunk ceiling by `patch_budget.py --check`) plus 40
-  feature modules and native `boring_unittests` ahead of final PGO compile
-  and release-gate verification on Chromium `159.0.8154.112`.
+  110-patch / 1,100-hunk ceiling by `patch_budget.py --check`) plus 42
+  feature modules (expanding Release 6's baseline 40 feature modules with
+  Wave 18's `i18n` and `shortcuts`) and native `boring_unittests` ahead of
+  final PGO compile and release-gate verification on Chromium `159.0.8154.112`.
   See [LIMITATIONS.md](LIMITATIONS.md) for what is shipped versus staged.
 
 ## The layers
@@ -37,7 +38,8 @@ the built browser
   `boring-core/patches/series`, resolved via `boring-core/patches/159/`
   overrides and shared `boring-core/patches/`), applied in order by
   `boring-core/tools/apply.py`.
-- Feature code lives in **40 feature modules** under
+- Feature code lives in **42 feature modules** (expanding the baseline
+  40 feature modules with Wave 18's `i18n` and `shortcuts`) under
   `boring-core/components/boring/*` (plus `unittests/` backing the native
   `test("boring_unittests")` GN target in `boring-core/components/boring/BUILD.gn`)
   and overlay files under `boring-core/chromium_src/`, wired via GN targets
@@ -49,9 +51,11 @@ the built browser
   impersonation/notification/QR guards, Passport risk explainer, translation
   language/model/bar state, DRM handoff rules, Cookie Containers, Workspaces
   model, Media Hub model, Reader prefs, update policy, Windows GPO policy
-  mapping, crash log parser, and screenshot geometry) is kept free of
-  Chromium headers so standalone C++20 probes and native `boring_unittests`
-  compile and test production code directly.
+  mapping, crash log parser, GPU resilience diagnostics, screenshot geometry,
+  compile-time UI i18n catalog, Windows-safe keyboard shortcut model/store,
+  and Command Palette tab hygiene planner) is kept free of Chromium headers
+  so standalone C++20 probes and native `boring_unittests` compile and test
+  production code directly.
 
 Keeping the patch surface small matters for one practical reason: Chromium
 ships security fixes on its own schedule, and a smaller patch set is faster
@@ -204,14 +208,15 @@ to rebase onto each new upstream point release.
 
 ## Daily-driver, sync, and enterprise modules (staged in Release 6)
 
-The 40 feature modules under `boring-core/components/boring/` (`accessibility`,
+The 42 feature modules under `boring-core/components/boring/` (`accessibility`,
 `accounts`, `adblock`, `ai`, `assistance`, `branding`, `clipboard_shield`,
 `command_palette`, `containers`, `core`, `crashes`, `downloads`, `drm_handoff`,
-`earlier`, `folder_copy`, `guards`, `importer`, `lists`, `media`, `newtab`,
-`notices`, `passport`, `password_hygiene`, `performance`, `policy`, `popunder`,
-`privacy`, `protection`, `reader`, `scam`, `screenshot`, `search`, `serp`,
-`session_guard`, `sync`, `translate`, `update`, `webstore`, `welcome`,
-`workspaces`) plus `unittests/` add the following staged capabilities:
+`earlier`, `folder_copy`, `guards`, `i18n`, `importer`, `lists`, `media`,
+`newtab`, `notices`, `passport`, `password_hygiene`, `performance`, `policy`,
+`popunder`, `privacy`, `protection`, `reader`, `scam`, `screenshot`, `search`,
+`serp`, `session_guard`, `shortcuts`, `sync`, `translate`, `update`,
+`webstore`, `welcome`, `workspaces`) plus `unittests/` add the following staged
+capabilities:
 
 - **Multi-browser and Windows Firefox importer + extension assistant**
   (`components/boring/importer/`):
@@ -302,13 +307,51 @@ The 40 feature modules under `boring-core/components/boring/` (`accessibility`,
   - `ReaderScrollKeeper` restores scroll anchors and injects saved
     `ReaderPrefs` typography/palette/column-width CSS (`GenerateReaderStylesheet`)
     into `chrome-distiller://` pages inside `kBoringWorldId`, paired with
-    offline outline and local OS-only TTS helpers.
+    offline outline, local OS-only TTS helpers, and a dedicated Reader Mode
+    appearance card on `chrome://boring-protection` that atomically persists
+    `<Profile>/Boring Reader Prefs` (honoring newer-schema and off-the-record
+    read-only guards).
+  - `performance/gpu_diagnostics.*` surfaces live graphics adapter, Skia
+    backend, Canvas 2D, WebGL/WebGL 2, hardware video decode, GPU raster,
+    and SkiaGraphite feature status on `chrome://boring-protection` with a
+    restart-aware hardware acceleration switch (managed-policy and
+    off-the-record safe).
+  - `command_palette` adds deterministic tab hygiene power actions
+    (`tab_cleanup_planner.{h,cc}`: Close duplicate tabs, Sleep background
+    tabs respecting `Never sleep` sites and active/pinned/audible/media/form
+    guards, and Mute other tabs) alongside custom Memory Saver idle discard
+    timeout tuning (`5..720` min backed by Local State
+    `kMemorySaverModeTimeBeforeDiscardInMinutes` in
+    `boring_memory_saver_bridge.cc` and `chrome://boring-protection`).
   - `password_hygiene` provides opt-in Have I Been Pwned k-anonymity
     (`hibp_breach_check` in `connections.json`), `clipboard_shield` guards
     sensitive clipboard handling, `downloads` hardens download hygiene,
     `popunder` blocks pop-under abuse, `session_guard` protects session
-    recovery, `command_palette` powers keyboard actions, and `accessibility`
-    provides high-contrast and focus-trap helpers.
+    recovery, and `accessibility` provides high-contrast and focus-trap
+    helpers.
+- **Zero-bloat compile-time UI localization (`components/boring/i18n/`)**:
+  - `tools/gen_i18n_catalog.py` compiles 6 locale JSON catalogs (`en`, `es`,
+    `fr`, `de`, `pt-BR`, `ja`) with strict key/placeholder parity and XSS
+    validation into a static C++20 lookup table (`catalog_data.inc`, zero
+    runtime disk I/O, zero `//chrome/` or `//content/` dependencies).
+  - Resolves Chromium's active application locale (`g_browser_process->GetApplicationLocale()`)
+    with clean BCP-47 fallback (`es-MX` -> `es`, `pt-PT` -> `pt-BR`, unknown
+    -> `en`), hydrates all 5 Boring WebUI pages (`welcome`, `crashes`, `ai`,
+    `newtab`, `protection`) via script-escaped `i18n.js` and `textContent`
+    only (never `innerHTML`), and localizes Guard/DRM infobars and native
+    Views bubbles/menus (`Passport`, `Workspaces`, `Media Hub`, `Translate`).
+- **Windows-safe custom keyboard shortcut remapper (`components/boring/shortcuts/`)**:
+  - Pure C++20 `shortcut_model.{h,cc}` and `shortcut_store.{h,cc}` validate
+    and atomically persist `<Profile>/boring_shortcuts.json` (with
+    `.corrupt.bak` quarantine and strict off-the-record read-only protection),
+    explicitly forbidding Windows AltGr conflicts (`Ctrl+Alt`), bare or
+    Shift-only printable keys, critical reserved browser/OS chords, and
+    duplicate effective bindings.
+  - `shortcut_registry.{h,cc}` applies validated overrides inside
+    `BrowserView::LoadAccelerators()` without clobbering unrelated Chromium
+    shortcuts and backs live management cards and handlers on
+    `chrome://boring-protection` and `SiteRulesHandler` (`getShortcuts`,
+    `saveShortcut`, `resetShortcuts`).
 - **Private on-device translation and signed spellcheck packs**
   (`components/boring/translate/`):
   - `language_detector.*`, `model_registry.*`, `model_store.*`,
@@ -388,6 +431,11 @@ maintainable and measurable:
   `--stage perf` / `--perf-report`).
 - **Automated performance, protection, compatibility, and scorecard
   harnesses:**
+  - `tools/bench/run_microbench.py`: offline deterministic Rust and C++20
+    hot-path micro-benchmark harness covering 11 core kernels (adblock engine
+    matching, scam host index lookup, lookalike brand scoring, tracking-param
+    stripping, clipboard command screening, sync encryption, and command
+    palette ranking) with `--check` sanity verification.
   - `bench_compare.py` and `perf_regression_gate.py`: interleaved local
     loopback benchmark comparing Boring Browser against installed Chrome and
     Edge across cold startup, warm startup, multi-tab memory, settled idle

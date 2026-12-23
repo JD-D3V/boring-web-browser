@@ -3,14 +3,19 @@
 #include "components/boring/protection/site_rules_handler.h"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 
+#include "base/files/file_util.h"
+#include "base/files/important_file_writer.h"
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
 #include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "base/task/thread_pool.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
@@ -25,6 +30,10 @@
 #include "components/boring/importer/extension_inventory.h"
 #include "components/boring/performance/never_sleep_sites.h"
 #include "components/boring/privacy/privacy_state.h"
+#include "components/boring/reader/reader_prefs.h"
+#include "components/boring/shortcuts/shortcut_model.h"
+#include "components/boring/shortcuts/shortcut_registry.h"
+#include "components/boring/shortcuts/shortcut_store.h"
 #include "components/boring/sync/self_host_sync_client.h"
 #include "components/boring/sync/self_host_sync_config.h"
 #include "components/prefs/pref_change_registrar.h"
@@ -88,6 +97,95 @@ constexpr char kSelfHostSyncTestConnectionMessage[] =
     "boringSelfHostSyncTestConnection";
 constexpr char kSelfHostSyncPushVaultMessage[] = "boringSelfHostSyncPushVault";
 constexpr char kSelfHostSyncPullVaultMessage[] = "boringSelfHostSyncPullVault";
+
+constexpr char kGetShortcutsMessage[] = "getShortcuts";
+constexpr char kSaveShortcutMessage[] = "saveShortcut";
+constexpr char kResetShortcutsMessage[] = "resetShortcuts";
+
+constexpr char kGetReaderAppearanceMessage[] = "getReaderAppearance";
+constexpr char kSaveReaderAppearanceMessage[] = "saveReaderAppearance";
+constexpr char kResetReaderAppearanceMessage[] = "resetReaderAppearance";
+
+const char* ShortcutStoreStatusName(shortcuts::ShortcutStoreStatus status) {
+  switch (status) {
+    case shortcuts::ShortcutStoreStatus::kOk:
+      return "ok";
+    case shortcuts::ShortcutStoreStatus::kNotFound:
+      return "not_found";
+    case shortcuts::ShortcutStoreStatus::kRecoveredPartial:
+      return "recovered_partial";
+    case shortcuts::ShortcutStoreStatus::kNewerSchemaVersion:
+      return "newer_schema_version";
+    case shortcuts::ShortcutStoreStatus::kFallbackToDefault:
+      return "fallback_to_default";
+    case shortcuts::ShortcutStoreStatus::kReadOnlyOtr:
+      return "read_only_otr";
+    case shortcuts::ShortcutStoreStatus::kValidationError:
+      return "validation_error";
+    case shortcuts::ShortcutStoreStatus::kIoError:
+      return "io_error";
+  }
+  return "io_error";
+}
+
+const char* ReaderPrefsStatusName(reader::ReaderPrefsParseStatus status) {
+  switch (status) {
+    case reader::ReaderPrefsParseStatus::kOk:
+      return "ok";
+    case reader::ReaderPrefsParseStatus::kRecoveredPartial:
+      return "recovered_partial";
+    case reader::ReaderPrefsParseStatus::kNewerSchemaVersion:
+      return "newer_schema_version";
+    case reader::ReaderPrefsParseStatus::kFallbackToDefault:
+      return "fallback_to_default";
+  }
+  return "ok";
+}
+
+base::DictValue BuildReaderAppearanceDict(const reader::ReaderPrefs& prefs,
+                                          bool is_off_the_record,
+                                          bool can_safely_overwrite,
+                                          std::string_view status_code) {
+  const reader::ReaderPrefs safe = reader::SanitizeReaderPrefs(prefs);
+  base::DictValue out;
+  out.Set("fontFamily", std::string(reader::FontFamilyToString(safe.font_family)));
+  out.Set("fontFamilyLabel",
+          std::string(reader::FontFamilyDisplayLabel(safe.font_family)));
+  out.Set("fontSizePx", safe.font_size_px);
+  out.Set("lineHeight", safe.line_height);
+  out.Set("columnWidthPx", safe.column_width_px);
+  out.Set("theme", std::string(reader::ThemeToString(safe.theme)));
+  out.Set("themeLabel", std::string(reader::ThemeDisplayLabel(safe.theme)));
+  out.Set("ttsRate", safe.tts_rate);
+  out.Set("minFontSizePx", reader::kMinFontSizePx);
+  out.Set("maxFontSizePx", reader::kMaxFontSizePx);
+  out.Set("minLineHeight", reader::kMinLineHeight);
+  out.Set("maxLineHeight", reader::kMaxLineHeight);
+  out.Set("minColumnWidthPx", reader::kMinColumnWidthPx);
+  out.Set("maxColumnWidthPx", reader::kMaxColumnWidthPx);
+  out.Set("minTtsRate", reader::kMinTtsRate);
+  out.Set("maxTtsRate", reader::kMaxTtsRate);
+  out.Set("isOffTheRecord", is_off_the_record);
+  out.Set("newerSchemaVersion", !can_safely_overwrite);
+  out.Set("canChange", !is_off_the_record && can_safely_overwrite);
+  out.Set("isDefault", safe == reader::ReaderPrefs{});
+  out.Set("status", status_code);
+  return out;
+}
+
+reader::ReaderPrefsParseResult ReadReaderPrefsFileReadOnly(
+    const base::FilePath& path) {
+  reader::ReaderPrefsParseResult res;
+  if (path.empty()) {
+    return res;
+  }
+  std::string contents;
+  if (!base::ReadFileToStringWithMaxSize(path, &contents,
+                                         reader::kMaxJsonPayloadBytes)) {
+    return res;
+  }
+  return reader::ParseReaderPrefs(contents);
+}
 
 struct TokenSaveResult {
   bool ok = false;
@@ -636,6 +734,243 @@ base::DictValue BuildFolderSyncStatusDict(
 SiteRulesHandler::SiteRulesHandler() = default;
 SiteRulesHandler::~SiteRulesHandler() = default;
 
+base::DictValue LoadShortcutsSummaryOnWorker(const base::FilePath& profile_path,
+                                             bool is_off_the_record) {
+  const std::string json =
+      BuildBoringShortcutSummaryJson(profile_path, is_off_the_record);
+  std::optional<base::DictValue> parsed =
+      base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
+  if (parsed.has_value()) {
+    return std::move(*parsed);
+  }
+  base::DictValue fallback;
+  fallback.Set("schema_version", shortcuts::kShortcutSchemaVersion);
+  fallback.Set("is_off_the_record", is_off_the_record);
+  fallback.Set("actions", base::ListValue());
+  return fallback;
+}
+
+base::DictValue SaveShortcutOverrideOnWorker(const base::FilePath& profile_path,
+                                             bool is_off_the_record,
+                                             std::string action_id,
+                                             std::string chord_text) {
+  base::DictValue reply;
+  if (is_off_the_record) {
+    reply.Set("ok", false);
+    reply.Set("status", "read_only_otr");
+    reply.Set("errorCode", "");
+    reply.Set("conflictActionId", "");
+    reply.Set("error", "Keyboard shortcuts cannot be changed in a private window.");
+    reply.Set("state", LoadShortcutsSummaryOnWorker(profile_path, true));
+    return reply;
+  }
+  if (profile_path.empty()) {
+    reply.Set("ok", false);
+    reply.Set("status", "io_error");
+    reply.Set("errorCode", "");
+    reply.Set("conflictActionId", "");
+    reply.Set("error", "Profile path is unavailable.");
+    reply.Set("state", LoadShortcutsSummaryOnWorker(profile_path, false));
+    return reply;
+  }
+
+  const shortcuts::ShortcutStore store(profile_path.AsUTF8Unsafe(),
+                                       /*is_off_the_record=*/false);
+  const shortcuts::ShortcutLoadResult loaded = store.Load();
+  if (!loaded.can_safely_overwrite()) {
+    reply.Set("ok", false);
+    reply.Set("status", "newer_schema_version");
+    reply.Set("errorCode", "");
+    reply.Set("conflictActionId", "");
+    reply.Set("error",
+              "Shortcuts were saved by a newer version of Boring Browser and "
+              "are read-only.");
+    reply.Set("state", LoadShortcutsSummaryOnWorker(profile_path, false));
+    return reply;
+  }
+
+  if (shortcuts::FindShortcutActionById(action_id) == nullptr) {
+    reply.Set("ok", false);
+    reply.Set("status", "validation_error");
+    reply.Set("errorCode",
+              shortcuts::ShortcutValidationErrorToString(
+                  shortcuts::ShortcutValidationError::kUnknownAction));
+    reply.Set("conflictActionId", "");
+    reply.Set("error", "Unknown shortcut action.");
+    reply.Set("state", LoadShortcutsSummaryOnWorker(profile_path, false));
+    return reply;
+  }
+
+  std::map<std::string, std::string> action_chords;
+  for (const auto& [existing_id, existing_chord] : loaded.overrides) {
+    action_chords.emplace(existing_id,
+                          shortcuts::FormatShortcutChord(existing_chord));
+  }
+  std::string trimmed;
+  base::TrimWhitespaceASCII(chord_text, base::TRIM_ALL, &trimmed);
+  if (trimmed.empty()) {
+    action_chords.erase(action_id);
+  } else {
+    action_chords[action_id] = trimmed;
+  }
+
+  const shortcuts::ShortcutSaveResult saved = SaveBoringShortcutOverrides(
+      profile_path, /*is_off_the_record=*/false, action_chords);
+  reply.Set("ok", saved.ok());
+  reply.Set("status", ShortcutStoreStatusName(saved.status));
+  reply.Set("errorCode",
+            saved.status == shortcuts::ShortcutStoreStatus::kValidationError
+                ? std::string(shortcuts::ShortcutValidationErrorToString(
+                      saved.validation.error))
+                : std::string());
+  reply.Set("conflictActionId", saved.validation.conflict_action_id);
+  if (saved.ok()) {
+    reply.Set("error", "");
+  } else if (!saved.validation.message.empty()) {
+    reply.Set("error", saved.validation.message);
+  } else if (saved.status == shortcuts::ShortcutStoreStatus::kReadOnlyOtr) {
+    reply.Set("error",
+              "Keyboard shortcuts cannot be changed in a private window.");
+  } else {
+    reply.Set("error", "Could not save keyboard shortcuts.");
+  }
+  reply.Set("state", LoadShortcutsSummaryOnWorker(profile_path, false));
+  return reply;
+}
+
+base::DictValue ResetShortcutsOnWorker(const base::FilePath& profile_path,
+                                       bool is_off_the_record) {
+  base::DictValue reply;
+  if (is_off_the_record) {
+    const shortcuts::ShortcutSaveResult res =
+        ResetBoringShortcutOverrides(profile_path, /*is_off_the_record=*/true);
+    reply.Set("ok", false);
+    reply.Set("status", ShortcutStoreStatusName(res.status));
+    reply.Set("errorCode", "");
+    reply.Set("conflictActionId", "");
+    reply.Set("error",
+              "Keyboard shortcuts cannot be changed in a private window.");
+    reply.Set("state", LoadShortcutsSummaryOnWorker(profile_path, true));
+    return reply;
+  }
+  if (!profile_path.empty()) {
+    const shortcuts::ShortcutStore store(profile_path.AsUTF8Unsafe(),
+                                         /*is_off_the_record=*/false);
+    const shortcuts::ShortcutLoadResult loaded = store.Load();
+    if (!loaded.can_safely_overwrite()) {
+      reply.Set("ok", false);
+      reply.Set("status", "newer_schema_version");
+      reply.Set("errorCode", "");
+      reply.Set("conflictActionId", "");
+      reply.Set("error",
+                "Shortcuts were saved by a newer version of Boring Browser and "
+                "are read-only.");
+      reply.Set("state", LoadShortcutsSummaryOnWorker(profile_path, false));
+      return reply;
+    }
+  }
+  const shortcuts::ShortcutSaveResult res =
+      ResetBoringShortcutOverrides(profile_path, /*is_off_the_record=*/false);
+  reply.Set("ok", res.ok());
+  reply.Set("status", ShortcutStoreStatusName(res.status));
+  reply.Set("errorCode", "");
+  reply.Set("conflictActionId", "");
+  reply.Set("error",
+            res.ok() ? std::string()
+                     : std::string("Could not reset keyboard shortcuts."));
+  reply.Set("state", LoadShortcutsSummaryOnWorker(profile_path, false));
+  return reply;
+}
+
+base::DictValue LoadReaderAppearanceOnWorker(const base::FilePath& profile_path,
+                                             bool is_off_the_record) {
+  const base::FilePath path =
+      profile_path.empty() ? base::FilePath()
+                           : profile_path.AppendASCII(kBoringReaderPrefsFileName);
+  const reader::ReaderPrefsParseResult parsed = ReadReaderPrefsFileReadOnly(path);
+  return BuildReaderAppearanceDict(parsed.prefs, is_off_the_record,
+                                   parsed.can_safely_overwrite(),
+                                   ReaderPrefsStatusName(parsed.status));
+}
+
+base::DictValue SaveReaderAppearanceOnWorker(const base::FilePath& profile_path,
+                                             bool is_off_the_record,
+                                             base::DictValue updates,
+                                             bool reset_to_defaults) {
+  base::DictValue reply;
+  if (is_off_the_record) {
+    reply.Set("ok", false);
+    reply.Set("status", "read_only_otr");
+    reply.Set("error",
+              "Reader Mode appearance cannot be changed in a private window.");
+    reply.Set("state", LoadReaderAppearanceOnWorker(profile_path, true));
+    return reply;
+  }
+  if (profile_path.empty()) {
+    reply.Set("ok", false);
+    reply.Set("status", "io_error");
+    reply.Set("error", "Profile path is unavailable.");
+    reply.Set("state", LoadReaderAppearanceOnWorker(profile_path, false));
+    return reply;
+  }
+
+  const base::FilePath path =
+      profile_path.AppendASCII(kBoringReaderPrefsFileName);
+  const reader::ReaderPrefsParseResult existing =
+      ReadReaderPrefsFileReadOnly(path);
+  if (!existing.can_safely_overwrite()) {
+    reply.Set("ok", false);
+    reply.Set("status", "newer_schema_version");
+    reply.Set("error",
+              "Reader Mode preferences were saved by a newer version of Boring "
+              "Browser and are read-only.");
+    reply.Set("state",
+              BuildReaderAppearanceDict(existing.prefs, false, false,
+                                        "newer_schema_version"));
+    return reply;
+  }
+
+  reader::ReaderPrefs next =
+      reset_to_defaults ? reader::ReaderPrefs{} : existing.prefs;
+  if (!reset_to_defaults) {
+    if (const std::string* font = updates.FindString("fontFamily")) {
+      if (auto parsed_font = reader::FontFamilyFromString(*font)) {
+        next.font_family = *parsed_font;
+      }
+    }
+    if (std::optional<int> size_px = updates.FindInt("fontSizePx")) {
+      next.font_size_px = reader::ClampFontSizePx(*size_px);
+    }
+    if (std::optional<double> lh = updates.FindDouble("lineHeight")) {
+      next.line_height = reader::ClampLineHeight(*lh);
+    }
+    if (std::optional<int> width_px = updates.FindInt("columnWidthPx")) {
+      next.column_width_px = reader::ClampColumnWidthPx(*width_px);
+    }
+    if (const std::string* theme = updates.FindString("theme")) {
+      if (auto parsed_theme = reader::ThemeFromString(*theme)) {
+        next.theme = *parsed_theme;
+      }
+    }
+    if (std::optional<double> rate = updates.FindDouble("ttsRate")) {
+      next.tts_rate = reader::ClampTtsRate(*rate);
+    }
+  }
+
+  next = reader::SanitizeReaderPrefs(next);
+  const std::string payload = reader::SerializeReaderPrefs(next);
+  const bool wrote = base::ImportantFileWriter::WriteFileAtomically(path, payload);
+  reply.Set("ok", wrote);
+  reply.Set("status", wrote ? "ok" : "io_error");
+  reply.Set("error",
+            wrote ? std::string()
+                  : std::string("Could not save Reader Mode preferences."));
+  reply.Set("state",
+            BuildReaderAppearanceDict(wrote ? next : existing.prefs, false, true,
+                                      wrote ? "ok" : "io_error"));
+  return reply;
+}
+
 void SiteRulesHandler::RegisterMessages() {
   web_ui()->RegisterMessageCallback(
       kGetMessage, base::BindRepeating(&SiteRulesHandler::HandleGet,
@@ -747,6 +1082,30 @@ void SiteRulesHandler::RegisterMessages() {
   web_ui()->RegisterMessageCallback(
       kSelfHostSyncPullVaultMessage,
       base::BindRepeating(&SiteRulesHandler::HandleSelfHostSyncPullVault,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kGetShortcutsMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleGetShortcuts,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSaveShortcutMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSaveShortcut,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kResetShortcutsMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleResetShortcuts,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kGetReaderAppearanceMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleGetReaderAppearance,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kSaveReaderAppearanceMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleSaveReaderAppearance,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      kResetReaderAppearanceMessage,
+      base::BindRepeating(&SiteRulesHandler::HandleResetReaderAppearance,
                           base::Unretained(this)));
 }
 
@@ -1651,6 +2010,126 @@ void SiteRulesHandler::OnSelfHostSyncActionDone(
                          self_host_sync_client_ &&
                              self_host_sync_client_->in_flight()));
   ResolveJavascriptCallback(base::Value(callback_id), reply);
+}
+
+// [callback id]
+void SiteRulesHandler::HandleGetShortcuts(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&LoadShortcutsSummaryOnWorker, profile_path, is_otr),
+      base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+// [callback id, action_id, chord]
+void SiteRulesHandler::HandleSaveShortcut(const base::ListValue& args) {
+  if (args.size() != 3 || !args[0].is_string() || !args[1].is_string() ||
+      !args[2].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&SaveShortcutOverrideOnWorker, profile_path, is_otr,
+                     args[1].GetString(), args[2].GetString()),
+      base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+// [callback id]
+void SiteRulesHandler::HandleResetShortcuts(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&ResetShortcutsOnWorker, profile_path, is_otr),
+      base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+// [callback id]
+void SiteRulesHandler::HandleGetReaderAppearance(const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&LoadReaderAppearanceOnWorker, profile_path, is_otr),
+      base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+// [callback id, updates dict]
+void SiteRulesHandler::HandleSaveReaderAppearance(const base::ListValue& args) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_dict()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&SaveReaderAppearanceOnWorker, profile_path, is_otr,
+                     args[1].GetDict().Clone(), /*reset_to_defaults=*/false),
+      base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+// [callback id]
+void SiteRulesHandler::HandleResetReaderAppearance(
+    const base::ListValue& args) {
+  if (args.size() != 1 || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  content::BrowserContext* context =
+      web_ui()->GetWebContents()->GetBrowserContext();
+  const base::FilePath profile_path =
+      context ? context->GetPath() : base::FilePath();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&SaveReaderAppearanceOnWorker, profile_path, is_otr,
+                     base::DictValue(), /*reset_to_defaults=*/true),
+      base::BindOnce(&SiteRulesHandler::OnDictCallbackResult,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+void SiteRulesHandler::OnDictCallbackResult(std::string callback_id,
+                                            base::DictValue result) {
+  if (IsJavascriptAllowed()) {
+    ResolveJavascriptCallback(base::Value(callback_id), result);
+  }
 }
 
 }  // namespace boring

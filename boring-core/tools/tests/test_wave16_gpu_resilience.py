@@ -222,7 +222,9 @@ class HygieneAndBoundaryTest(unittest.TestCase):
         )
         self.assertTrue(report["check"]["passed"], report["check"])
         self.assertLessEqual(report["summary"]["active_patches"], 87)
-        self.assertLessEqual(report["summary"]["total_hunks"], 1076)
+        self.assertLessEqual(
+            report["summary"]["total_hunks"], patch_budget.DEFAULT_MAX_TOTAL_HUNKS
+        )
 
     def test_bridge_and_gn_wiring_and_connections_clean(self) -> None:
         self.assertEqual(check_connections.check(), [])

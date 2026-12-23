@@ -108,6 +108,30 @@ base::DictValue BuildPrivacyControlsDict(content::BrowserContext* context,
 base::DictValue BuildExtensionInventoryDict(
     const std::vector<InstalledExtensionRecord>& records);
 
+// Profile-local JSON filename storing Reader Mode typography, theme,
+// column-width, and TTS preferences read by ReaderScrollKeeper.
+inline constexpr char kBoringReaderPrefsFileName[] = "Boring Reader Prefs";
+
+// Worker-thread helpers backing custom keyboard shortcuts and Reader Mode
+// appearance preferences for both chrome://boring-protection and
+// SiteRulesHandler. Always off-the-record read-only with zero disk writes in
+// private windows.
+base::DictValue LoadShortcutsSummaryOnWorker(const base::FilePath& profile_path,
+                                             bool is_off_the_record);
+base::DictValue SaveShortcutOverrideOnWorker(const base::FilePath& profile_path,
+                                             bool is_off_the_record,
+                                             std::string action_id,
+                                             std::string chord_text);
+base::DictValue ResetShortcutsOnWorker(const base::FilePath& profile_path,
+                                       bool is_off_the_record);
+
+base::DictValue LoadReaderAppearanceOnWorker(const base::FilePath& profile_path,
+                                             bool is_off_the_record);
+base::DictValue SaveReaderAppearanceOnWorker(const base::FilePath& profile_path,
+                                             bool is_off_the_record,
+                                             base::DictValue updates,
+                                             bool reset_to_defaults);
+
 // Builds the non-secret status dictionary for opt-in self-hosted sync setup.
 // Never includes bearer tokens, passphrases, or decrypted vault data.
 base::DictValue BuildSelfHostSyncStatusDict(content::BrowserContext* context,
@@ -155,6 +179,14 @@ base::DictValue BuildSelfHostSyncStatusDict(content::BrowserContext* context,
 //   boringSelfHostSyncTestConnection(url) -> {ok, message, state}
 //   boringSelfHostSyncPushVault(passphrase) -> {ok, message, state}
 //   boringSelfHostSyncPullVault(passphrase) -> {ok, message, state}
+//
+//   getShortcuts() -> ShortcutSummaryDict
+//   saveShortcut(actionId, chord) -> {ok, status, error, state}
+//   resetShortcuts() -> {ok, status, error, state}
+//
+//   getReaderAppearance() -> ReaderAppearanceDict
+//   saveReaderAppearance(updatesDict) -> {ok, status, error, state}
+//   resetReaderAppearance() -> {ok, status, error, state}
 class SiteRulesHandler : public content::WebUIMessageHandler {
  public:
   SiteRulesHandler();
@@ -203,6 +235,14 @@ class SiteRulesHandler : public content::WebUIMessageHandler {
   void HandleSelfHostSyncPushVault(const base::ListValue& args);
   void HandleSelfHostSyncPullVault(const base::ListValue& args);
 
+  void HandleGetShortcuts(const base::ListValue& args);
+  void HandleSaveShortcut(const base::ListValue& args);
+  void HandleResetShortcuts(const base::ListValue& args);
+
+  void HandleGetReaderAppearance(const base::ListValue& args);
+  void HandleSaveReaderAppearance(const base::ListValue& args);
+  void HandleResetReaderAppearance(const base::ListValue& args);
+
   PrefService* GetPrefs();
   folder_copy::FolderSyncService* GetFolderSync();
   sync::SelfHostSyncClient* GetSelfHostSyncClient();
@@ -226,6 +266,7 @@ class SiteRulesHandler : public content::WebUIMessageHandler {
   void OnSelfHostTokenCleared(std::string callback_id, bool cleared);
   void OnSelfHostSyncActionDone(std::string callback_id,
                                 sync::SelfHostSyncResult result);
+  void OnDictCallbackResult(std::string callback_id, base::DictValue result);
 
   std::unique_ptr<PrefChangeRegistrar> a11y_registrar_;
   std::unique_ptr<PrefChangeRegistrar> privacy_registrar_;

@@ -35,10 +35,12 @@ group("wave4_modules") {
     "//components/boring/containers",
     "//components/boring/downloads",
     "//components/boring/drm_handoff",
+    "//components/boring/i18n",
     "//components/boring/media",
     "//components/boring/password_hygiene",
     "//components/boring/screenshot",
     "//components/boring/session_guard",
+    "//components/boring/shortcuts",
     "//components/boring/translate",
     "//components/boring/workspaces",
   ]

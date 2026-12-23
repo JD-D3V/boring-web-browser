@@ -20,6 +20,7 @@
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/values.h"
+#include "chrome/browser/browser_process.h"  // nogncheck
 #include "chrome/browser/extensions/extension_uninstall_dialog.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/boring/accessibility/a11y_prefs.h"
@@ -34,6 +35,7 @@
 #include "components/boring/folder_copy/folder_picker.h"
 #include "components/boring/folder_copy/folder_sync_crypto.h"
 #include "components/boring/folder_copy/folder_sync_service.h"
+#include "components/boring/i18n/i18n.h"
 #include "components/boring/lists/list_paths.h"
 #include "components/boring/lists/list_updater.h"
 #include "components/boring/lists/scriptlet_updater.h"
@@ -89,7 +91,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Protection</title>
+<title data-i18n="protection.title">Protection</title>
 <link rel="icon" type="image/svg+xml" href="brand.svg">
 <link rel="stylesheet" href="chrome://theme/colors.css?sets=ui,chrome">
 <style>
@@ -361,6 +363,48 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
                  line-height: 1.5; }
   .breach-panel { margin-top: 12px; padding-top: 12px;
                   border-top: 1px solid var(--line); }
+  .timeout-card { margin: 8px 0 16px; padding: 14px 16px; border-radius: 10px;
+                  border: 1px solid var(--line); background: var(--glass-soft); }
+  .timeout-presets { display: flex; flex-wrap: wrap; gap: 8px;
+                     margin-top: 10px; }
+  .timeout-preset-btn { min-height: 34px; padding: 6px 12px; border-radius: 7px;
+                        border: 1px solid var(--line); background: var(--paper);
+                        color: var(--ink); font: 600 12px/1.2 inherit;
+                        cursor: pointer;
+                        transition: background-color 150ms ease-out,
+                                    border-color 150ms ease-out,
+                                    transform 150ms ease-out; }
+  .timeout-preset-btn[aria-pressed="true"] { border-color: var(--accent);
+                                             background: var(--soft);
+                                             color: var(--accent); }
+  .timeout-preset-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .timeout-preset-btn:active { transform: scale(0.98); }
+  .timeout-custom-row { display: flex; flex-wrap: wrap; align-items: center;
+                        gap: 10px; margin-top: 10px; }
+  .timeout-input { width: 110px; padding: 7px 10px; border-radius: 8px;
+                   border: 1px solid var(--field); background: var(--paper);
+                   color: var(--ink); font: inherit;
+                   font-variant-numeric: tabular-nums; }
+  .reader-select { min-width: 170px; padding: 7px 10px; border-radius: 8px;
+                   border: 1px solid var(--field); background: var(--paper);
+                   color: var(--ink); font: inherit; }
+  .shortcut-list { list-style: none; margin: 10px 0 0; padding: 0; }
+  .shortcut-row { display: flex; flex-wrap: wrap; align-items: center;
+                  justify-content: space-between; gap: 10px;
+                  padding: 10px 0; border-top: 1px solid var(--line); }
+  .shortcut-row:first-child { border-top: none; }
+  .shortcut-meta { min-width: 180px; flex: 1; }
+  .shortcut-meta strong { font-size: 13px; font-weight: 600; display: block; }
+  .shortcut-sub { font-size: 12px; color: var(--muted); margin: 2px 0 0; }
+  .shortcut-controls { display: flex; flex-wrap: wrap; align-items: center;
+                       gap: 8px; }
+  .shortcut-input { width: 150px; padding: 6px 10px; border-radius: 8px;
+                    border: 1px solid var(--field); background: var(--paper);
+                    color: var(--ink);
+                    font: 12px/1.4 Consolas, "Cascadia Mono", monospace; }
+  .shortcut-status { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+  .shortcut-status.warn { color: var(--warning); }
+  .shortcut-status:empty { margin: 0; }
   @media (max-width: 540px) {
     .comfort-presets { grid-template-columns: 1fr; }
   }
@@ -478,9 +522,10 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
              clip-path: inset(50%); white-space: nowrap; }
   @media (prefers-reduced-motion: reduce) {
     .switch, .switch::before { transition: none; }
-    .primary, .secondary, .text-button, .comfort-preset-btn { transition: none; }
+    .primary, .secondary, .text-button, .comfort-preset-btn,
+    .timeout-preset-btn { transition: none; }
     .primary:active, .secondary:active, .text-button:active,
-    .comfort-preset-btn:active { transform: none; }
+    .comfort-preset-btn:active, .timeout-preset-btn:active { transform: none; }
     .state-value, .site-list li, .problem-list li { animation: none; }
   }
   @media (prefers-reduced-transparency: reduce),
@@ -514,45 +559,45 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 <body>
 <div class="page">
   <header class="page-head">
-    <h1>Protection</h1>
-    <a class="text-button settings-link" href="chrome://settings/protection">Open Protection settings</a>
+    <h1 data-i18n="protection.title">Protection</h1>
+    <a class="text-button settings-link" data-i18n="protection.open_settings" href="chrome://settings/protection">Open Protection settings</a>
   </header>
-  <p class="muted">Useful safeguards. Clear choices.</p>
+  <p class="muted" data-i18n="protection.subtitle">Useful safeguards. Clear choices.</p>
 
   <div id="session-recovery-box" role="region"
       aria-label="Session recovery"></div>
 
   <div class="state-row">
-    <div class="state-line"><strong>Scam &amp; phishing sites</strong>
+    <div class="state-line"><strong data-i18n="protection.scam_sites">Scam &amp; phishing sites</strong>
       <span class="state-value loading" id="scam-state">Starting</span></div>
     <p id="scam-desc"></p>
   </div>
   <div class="state-row">
-    <div class="state-line"><strong>Ads &amp; trackers</strong>
+    <div class="state-line"><strong data-i18n="protection.ads_trackers">Ads &amp; trackers</strong>
       <span class="state-value loading" id="ads-state">Starting</span></div>
     <p id="ads-desc"></p>
   </div>
   <div class="state-row">
-    <div class="state-line"><strong>Sites with blocking off</strong>
+    <div class="state-line"><strong data-i18n="protection.sites_blocking_off">Sites with blocking off</strong>
       <span class="state-value loading" id="off-sites-state">Starting</span></div>
-    <p id="off-sites-desc">Turn blocking off for a site from the shield in
+    <p id="off-sites-desc" data-i18n="protection.sites_blocking_off_desc">Turn blocking off for a site from the shield in
     the toolbar.</p>
     <ul class="site-list" id="off-sites" aria-label="Sites with blocking off"></ul>
   </div>
   <div class="state-row">
-    <div class="state-line"><strong>Secure connections</strong>
+    <div class="state-line"><strong data-i18n="protection.secure_connections">Secure connections</strong>
       <span class="state-value loading" id="https-state">Starting</span></div>
     <p id="https-desc"></p>
   </div>
   <div class="state-row">
-    <div class="state-line"><strong>Your IP address in calls</strong>
+    <div class="state-line"><strong data-i18n="protection.webrtc_ip">Your IP address in calls</strong>
       <span class="state-value loading" id="webrtc-state">Starting</span></div>
     <p id="webrtc-desc"></p>
   </div>
   <div id="webrtc-policy-box" role="region" aria-label="WebRTC call policy"></div>
   <div id="doh-ech-box" role="region" aria-label="Encrypted DNS and ECH status"></div>
   <div class="state-row">
-    <div class="state-line"><strong>Chrome Web Store</strong>
+    <div class="state-line"><strong data-i18n="protection.webstore">Chrome Web Store</strong>
       <span class="state-value loading" id="webstore-state">Starting</span></div>
     <p id="webstore-desc">Built in so you can add extensions from the Chrome
     Web Store. With store extensions installed, it asks Google for updates
@@ -562,18 +607,18 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     <a class="text-button" href="chrome://extensions">Extensions</a>.</p>
   </div>
   <div class="state-row">
-    <div class="state-line"><strong>Blocking lists</strong>
+    <div class="state-line"><strong data-i18n="protection.blocking_lists">Blocking lists</strong>
       <span class="state-value loading" id="lists-state">Starting</span></div>
     <p id="lists-age"></p>
   </div>
   <label class="setting-row" for="scriptlet-updates">
-    <span><strong>Signed scriptlet updates</strong>
+    <span><strong data-i18n="protection.scriptlet_updates">Signed scriptlet updates</strong>
       <p id="scriptlet-updates-desc">Updates uBlock Origin site-fix scriptlets
       between browser releases using signed, reviewed bundles.</p></span>
     <input class="switch" type="checkbox" id="scriptlet-updates">
   </label>
   <div class="state-row" id="scriptlet-status-row">
-    <div class="state-line"><strong>Active scriptlets</strong>
+    <div class="state-line"><strong data-i18n="protection.active_scriptlets">Active scriptlets</strong>
       <span class="state-value loading" id="scriptlet-state">Shipped</span></div>
     <p id="scriptlet-desc"></p>
   </div>
@@ -586,25 +631,25 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   </label>
 
   <fieldset class="regional" id="regional" hidden>
-    <legend>Regional lists</legend>
+    <legend data-i18n="protection.regional_lists">Regional lists</legend>
     <div id="regional-lists"></div>
   </fieldset>
 
   <fieldset class="choice" id="level-choice">
-    <legend>Blocking level</legend>
+    <legend data-i18n="protection.blocking_level">Blocking level</legend>
     <label class="check-row"><input type="radio" name="level" value="0"
-        id="level-standard"> Standard</label>
+        id="level-standard"> <span data-i18n="protection.level_standard">Standard</span></label>
     <label class="check-row"><input type="radio" name="level" value="1"
-        id="level-aggressive"> Aggressive</label>
+        id="level-aggressive"> <span data-i18n="protection.level_aggressive">Aggressive</span></label>
   </fieldset>
 
   <div class="state-row filters">
-    <label for="my-filters"><strong>My filters</strong></label>
-    <p id="my-filters-desc">One rule per line, as in uBlock Origin.</p>
+    <label for="my-filters"><strong data-i18n="protection.my_filters">My filters</strong></label>
+    <p id="my-filters-desc" data-i18n="protection.my_filters_desc">One rule per line, as in uBlock Origin.</p>
     <textarea id="my-filters" rows="6" spellcheck="false"
         autocomplete="off" aria-describedby="my-filters-desc"></textarea>
     <div class="actions">
-      <button class="secondary" id="save-filters">Save</button>
+      <button class="secondary" id="save-filters" data-i18n="protection.save">Save</button>
     </div>
     <p id="my-filters-status" role="status"></p>
     <div id="filter-problems" hidden>
@@ -615,21 +660,21 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   </div>
 
   <div class="state-row">
-    <div class="state-line"><strong>Browser updates</strong>
+    <div class="state-line"><strong data-i18n="protection.browser_updates">Browser updates</strong>
       <span class="state-value loading" id="update-state">Starting</span></div>
     <p id="update-desc"></p>
   </div>
 
   <div class="setting-row" id="check-update-row" hidden>
-    <span><strong>Check now</strong>
+    <span><strong data-i18n="protection.check_now">Check now</strong>
       <p id="check-update-desc">Look for a new version straight away.</p></span>
-    <button class="secondary" id="check-update">Check for updates</button>
+    <button class="secondary" id="check-update" data-i18n="protection.check_for_updates">Check for updates</button>
   </div>
   <div id="update-recovery-box" role="region"
       aria-label="Update policy and portable update status"></div>
 
   <label class="setting-row" for="strip-params">
-    <span><strong>Remove tracking from links</strong>
+    <span><strong data-i18n="protection.strip_tracking">Remove tracking from links</strong>
       <p>Takes identifiers such as fbclid and gclid out of an address
       when one site sends you to another, before the request is sent.
       Campaign labels like utm_source are left alone: they name an
@@ -638,7 +683,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   </label>
 
   <label class="setting-row" for="skip-redirects">
-    <span><strong>Skip tracking redirects</strong>
+    <span><strong data-i18n="protection.skip_redirects">Skip tracking redirects</strong>
       <p>Opens the real page when a link goes through a redirect page
       first, such as the ones Facebook and Google use for outside links,
       or through an AMP copy.</p></span>
@@ -646,7 +691,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   </label>
 
   <label class="setting-row" for="fingerprint">
-    <span><strong>Fingerprint noise</strong>
+    <span><strong data-i18n="protection.fingerprint_noise">Fingerprint noise</strong>
       <p>Adds a tiny random change to what pages read back from canvas
       drawing, text sizes, WebAudio output and element sizes, so those
       readings stop identifying this browser. Every page also reads the same
@@ -660,7 +705,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   <div id="lna-allowlist-box" role="region"
       aria-label="Local network access exceptions"></div>
   <label class="setting-row" for="ephemeral-global">
-    <span><strong>Forget sites when closed</strong>
+    <span><strong data-i18n="protection.forget_when_closed">Forget sites when closed</strong>
       <p>Clears cookies, site storage, and cache 5 seconds after the last tab
       for a site closes. Sites in Keep signed in below are left alone.</p></span>
     <input class="switch" type="checkbox" id="ephemeral-global">
@@ -695,8 +740,8 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     <p id="confirm-text">Nobody from a bank or tech company will ever ask
     you to turn this off. If someone is asking, hang up.</p>
     <div class="actions">
-      <button class="primary" id="keep-on">Keep it on</button>
-      <button class="secondary" id="turn-off">Turn it off</button>
+      <button class="primary" id="keep-on" data-i18n="protection.keep_on">Keep it on</button>
+      <button class="secondary" id="turn-off" data-i18n="protection.turn_off">Turn it off</button>
     </div>
   </div>
 
@@ -706,8 +751,8 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     <input class="switch" type="checkbox" id="hide-ads">
   </label>
 
-  <h2 class="section" id="connections-title">What the browser connects to</h2>
-  <p class="muted">Everything this browser reaches on its own. Turn off
+  <h2 class="section" data-i18n="protection.connections_heading" id="connections-title">What the browser connects to</h2>
+  <p class="muted" data-i18n="protection.connections_subtitle">Everything this browser reaches on its own. Turn off
   what you do not want.</p>
   <div class="conn-part" id="connections-own" role="group"
       aria-label="On its own"></div>
@@ -715,7 +760,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
       aria-label="Filter lists you added">
     <div id="user-list-rows"></div>
     <div class="add-list">
-      <label for="user-list-address"><strong>Add a filter list</strong></label>
+      <label for="user-list-address"><strong data-i18n="protection.add_filter_list">Add a filter list</strong></label>
       <p id="user-list-desc">Paste its address. It must start with https://
       and be under 5 MB. Custom filter lists are refreshed about once a week.
       A list can hide or change parts of any site. Add lists only from
@@ -723,7 +768,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
       <div class="actions">
         <input type="text" id="user-list-address" spellcheck="false"
             autocomplete="off" aria-describedby="user-list-desc">
-        <button class="secondary" id="add-user-list">Add</button>
+        <button class="secondary" id="add-user-list" data-i18n="protection.add">Add</button>
       </div>
       <p id="user-list-status" role="status"></p>
     </div>
@@ -733,36 +778,38 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   <div class="conn-part" id="connections-hosts" role="group"
       aria-label="Apps on this computer"></div>
 
-  <h2 class="section">Memory</h2>
+  <h2 class="section" data-i18n="protection.memory_heading">Memory</h2>
   <label class="setting-row" for="memory-saver" id="memory-saver-row">
-    <span><strong>Memory Saver</strong>
+    <span><strong data-i18n="protection.memory_saver">Memory Saver</strong>
       <p id="memory-saver-desc">Tabs you have not used for a while sleep
       to free memory.</p></span>
     <input class="switch" type="checkbox" id="memory-saver">
   </label>
   <fieldset class="choice" id="memory-level">
-    <legend>Memory Saver level</legend>
+    <legend data-i18n="protection.memory_saver_level">Memory Saver level</legend>
     <label class="check-row"><input type="radio" name="memory-level"
-        value="0" id="memory-moderate"> Moderate</label>
+        value="0" id="memory-moderate"> <span data-i18n="protection.memory_moderate">Moderate</span></label>
     <label class="check-row"><input type="radio" name="memory-level"
-        value="1" id="memory-balanced"> Balanced</label>
+        value="1" id="memory-balanced"> <span data-i18n="protection.memory_balanced">Balanced</span></label>
     <label class="check-row"><input type="radio" name="memory-level"
-        value="2" id="memory-maximum"> Maximum</label>
+        value="2" id="memory-maximum"> <span data-i18n="protection.memory_maximum">Maximum</span></label>
   </fieldset>
+  <div id="memory-timeout-box" role="region"
+      aria-label="Idle tab sleep timeout"></div>
   <div class="state-row">
-    <div class="state-line"><strong>Never sleep</strong>
+    <div class="state-line"><strong data-i18n="protection.never_sleep">Never sleep</strong>
       <span class="state-value" id="never-sleep-state">None</span></div>
     <p>Add a site from the shield in the toolbar.</p>
     <ul class="site-list" id="never-sleep" aria-label="Sites that never sleep"></ul>
   </div>
 
-  <h2 class="section" id="graphics-title">Graphics and hardware acceleration</h2>
+  <h2 class="section" data-i18n="protection.graphics_heading" id="graphics-title">Graphics and hardware acceleration</h2>
   <p class="muted">Graphics card acceleration, WebGL resilience, and
   Skia backend status.</p>
   <div id="gpu-diagnostics-box" role="region"
       aria-labelledby="graphics-title"></div>
 
-  <h2 class="section" id="password-health-title">Password and passkey health</h2>
+  <h2 class="section" data-i18n="protection.password_health_heading" id="password-health-title">Password and passkey health</h2>
   <p class="muted">Offline password checks and local Windows Hello diagnostics.
   Nothing leaves this device unless you click Check for breaches.</p>
   <div id="password-health-box" role="region"
@@ -770,14 +817,25 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   <div id="passkey-health-box" role="region"
       aria-label="Passkey and password manager health"></div>
 
-  <h2 class="section" id="reading-comfort-title">Reading comfort</h2>
+  <h2 class="section" data-i18n="protection.reading_comfort_heading" id="reading-comfort-title">Reading comfort</h2>
   <p class="muted">Adjust default text size, motion, and keyboard focus for
   easier reading. Pick a preset or tune individual settings below.</p>
   <div id="reading-comfort-box" role="region"
       aria-labelledby="reading-comfort-title"></div>
 
+  <h2 class="section" data-i18n="protection.reader_appearance_heading" id="reader-appearance-title">Reader Mode appearance</h2>
+  <p class="muted" data-i18n="protection.reader_appearance_subtitle">Typography, theme, width, and read-aloud speed saved locally for Reader Mode.</p>
+  <div id="reader-appearance-box" role="region"
+      aria-labelledby="reader-appearance-title"></div>
+
+  <h2 class="section" data-i18n="protection.shortcuts_heading" id="shortcuts-title">Keyboard shortcuts</h2>
+  <p class="muted" data-i18n="protection.shortcuts_subtitle">Customize Boring Browser shortcuts. Windows AltGr (Ctrl+Alt), bare keys, and reserved browser shortcuts are blocked for safety.</p>
+  <div id="shortcuts-box" role="region"
+      aria-labelledby="shortcuts-title"></div>
+
   <div id="status" class="sr-only" role="status"></div>
 </div>
+<script src="i18n.js"></script>
 <script src="protection.js"></script>
 </body>
 </html>
@@ -785,6 +843,41 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 
 constexpr char kScript[] = R"SCRIPT(
 function el(id) { return document.getElementById(id); }
+
+function t(key, fallback) {
+  var map = window.BORING_I18N;
+  return (map && typeof map[key] === 'string') ? map[key] : fallback;
+}
+
+function applyI18n() {
+  var map = window.BORING_I18N;
+  if (!map || !document.querySelectorAll) { return; }
+  var nodes = document.querySelectorAll('[data-i18n]');
+  for (var i = 0; i < nodes.length; i++) {
+    var key = nodes[i].getAttribute('data-i18n');
+    if (key && typeof map[key] === 'string') {
+      nodes[i].textContent = map[key];
+    }
+  }
+  if (document.querySelector) {
+    var switchMap = [
+      ['label[for="hide-cookies"] strong', 'protection.block_cookie_banners'],
+      ['label[for="stop-takeovers"] strong', 'protection.stop_takeovers'],
+      ['label[for="warn-scam-tricks"] strong', 'protection.warn_scam_tricks'],
+      ['label[for="no-bypass"] strong', 'protection.no_bypass'],
+      ['label[for="hide-ads"] strong', 'protection.hide_sponsored'],
+    ];
+    for (var j = 0; j < switchMap.length; j++) {
+      var target = document.querySelector(switchMap[j][0]);
+      var text = map[switchMap[j][1]];
+      if (target && typeof text === 'string') {
+        target.textContent = text;
+      }
+    }
+  }
+}
+
+applyI18n();
 
 // A failure is shown as a failure, with the reason, in the row's own
 // description line rather than a separate element.
@@ -2333,6 +2426,140 @@ function showFilterProblems(problems) {
       'Saved. ' + problems.length + ' lines not used.';
 }
 
+var MEMORY_TIMEOUT_PRESETS = [15, 30, 60, 120, 240];
+
+function clampTimeoutMinutes(val, minVal, maxVal) {
+  var n = Math.round(Number(val));
+  if (!isFinite(n)) { return 120; }
+  if (n < minVal) { return minVal; }
+  if (n > maxVal) { return maxVal; }
+  return n;
+}
+
+function buildMemoryTimeout(box) {
+  var card = document.createElement('div');
+  card.id = 'memory-timeout-card';
+  card.className = 'timeout-card';
+
+  var head = document.createElement('div');
+  head.className = 'comfort-card-head';
+  var title = document.createElement('strong');
+  title.id = 'memory-timeout-title';
+  title.textContent = t('protection.memory_timeout_label',
+                        'Idle tab sleep timeout (minutes)');
+  var badge = document.createElement('span');
+  badge.id = 'memory-timeout-value';
+  badge.className = 'state-value';
+  badge.textContent = '120 min';
+  head.append(title, badge);
+
+  var presets = document.createElement('div');
+  presets.id = 'memory-timeout-presets';
+  presets.className = 'timeout-presets';
+  presets.setAttribute('role', 'group');
+  presets.setAttribute('aria-label', 'Idle tab sleep presets');
+  MEMORY_TIMEOUT_PRESETS.forEach(function(mins) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'memory-timeout-preset-' + mins;
+    btn.className = 'timeout-preset-btn';
+    btn.dataset.minutes = String(mins);
+    btn.setAttribute('aria-pressed', 'false');
+    btn.textContent = mins >= 60 ? (mins / 60) + ' h' : mins + ' min';
+    btn.addEventListener('click', function() {
+      chrome.send('setMemorySaverDiscardMinutes', [mins]);
+      say('Idle tab sleep timeout set to ' + mins + ' minutes.');
+    });
+    presets.append(btn);
+  });
+
+  var customRow = document.createElement('div');
+  customRow.className = 'timeout-custom-row';
+  var label = document.createElement('label');
+  label.htmlFor = 'memory-timeout-input';
+  label.className = 'comfort-meta';
+  label.textContent = 'Custom (5 to 720 min):';
+  var input = document.createElement('input');
+  input.type = 'number';
+  input.id = 'memory-timeout-input';
+  input.className = 'timeout-input';
+  input.setAttribute('min', '5');
+  input.setAttribute('max', '720');
+  input.setAttribute('step', '5');
+  input.value = '120';
+  var applyBtn = document.createElement('button');
+  applyBtn.type = 'button';
+  applyBtn.id = 'memory-timeout-apply';
+  applyBtn.className = 'secondary';
+  applyBtn.textContent = t('protection.memory_timeout_apply', 'Apply');
+
+  var submitTimeout = function() {
+    var minVal = Number(input.getAttribute('min')) || 5;
+    var maxVal = Number(input.getAttribute('max')) || 720;
+    var clamped = clampTimeoutMinutes(input.value, minVal, maxVal);
+    input.value = String(clamped);
+    chrome.send('setMemorySaverDiscardMinutes', [clamped]);
+    say('Idle tab sleep timeout set to ' + clamped + ' minutes.');
+  };
+  applyBtn.addEventListener('click', submitTimeout);
+  input.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitTimeout();
+    }
+  });
+  customRow.append(label, input, applyBtn);
+
+  var note = document.createElement('p');
+  note.id = 'memory-timeout-note';
+  note.className = 'comfort-meta';
+  note.setAttribute('role', 'status');
+
+  card.append(head, presets, customRow, note);
+  box.append(card);
+}
+
+function showMemoryTimeout(m) {
+  var box = el('memory-timeout-box');
+  if (!box || !m) { return; }
+  if (!box.firstChild) { buildMemoryTimeout(box); }
+
+  var minVal = Number(m.minDiscardMinutes || 5);
+  var maxVal = Number(m.maxDiscardMinutes || 720);
+  var current = clampTimeoutMinutes(
+      m.discardTimeoutMinutes !== undefined ? m.discardTimeoutMinutes : 120,
+      minVal, maxVal);
+  var disabled = !m.available || !!m.managed || !!m.discardTimeoutManaged ||
+      !m.on || !!m.isOffTheRecord;
+
+  el('memory-timeout-value').textContent = current + ' min';
+  var input = el('memory-timeout-input');
+  input.setAttribute('min', String(minVal));
+  input.setAttribute('max', String(maxVal));
+  input.value = String(current);
+  input.disabled = disabled;
+  el('memory-timeout-apply').disabled = disabled;
+
+  MEMORY_TIMEOUT_PRESETS.forEach(function(mins) {
+    var btn = el('memory-timeout-preset-' + mins);
+    if (!btn) { return; }
+    btn.disabled = disabled;
+    btn.setAttribute('aria-pressed', mins === current ? 'true' : 'false');
+  });
+
+  var note = el('memory-timeout-note');
+  if (m.managed || m.discardTimeoutManaged) {
+    note.textContent = 'Set by your organisation.';
+  } else if (m.isOffTheRecord) {
+    note.textContent = 'Change this in a normal window.';
+  } else if (!m.on) {
+    note.textContent = 'Turn on Memory Saver above to adjust idle timeout.';
+  } else {
+    note.textContent =
+        'Inactive background tabs sleep after ' + current + ' minutes.';
+  }
+}
+
 function showMemory(m) {
   var on = el('memory-saver');
   on.checked = m.on;
@@ -2345,6 +2572,7 @@ function showMemory(m) {
     el(id).checked = m.level === level;
   });
   el('memory-level').disabled = !m.available || m.managed || !m.on;
+  showMemoryTimeout(m);
 }
 
 // Sites whose tabs never sleep, each with a Remove button. Rebuilt from
@@ -2827,6 +3055,394 @@ function showReadingComfort(c) {
   resetBtn.disabled = activePreset === 'standard';
   el('reading-comfort-status').textContent =
       c.hasActiveStylesheet ? 'Page comfort stylesheet active.' : '';
+}
+
+function clampFloatRange(value, minVal, maxVal, fallback) {
+  var n = Number(value);
+  if (!isFinite(n)) { return fallback; }
+  if (n < minVal) { return minVal; }
+  if (n > maxVal) { return maxVal; }
+  return Math.round(n * 100) / 100;
+}
+
+function buildReaderAppearance(box) {
+  var card = document.createElement('div');
+  card.id = 'reader-appearance-card';
+  card.className = 'comfort-card';
+
+  var head = document.createElement('div');
+  head.className = 'comfort-card-head';
+  var title = document.createElement('strong');
+  title.textContent = 'Reader typography and palette';
+  var badge = document.createElement('span');
+  badge.id = 'reader-appearance-badge';
+  badge.className = 'state-value';
+  badge.textContent = 'Auto';
+  head.append(title, badge);
+
+  var status = document.createElement('p');
+  status.id = 'reader-appearance-status';
+  status.className = 'comfort-meta';
+  status.setAttribute('role', 'status');
+
+  var resetRow = document.createElement('div');
+  resetRow.className = 'comfort-actions';
+  var resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.id = 'reader-appearance-reset';
+  resetBtn.className = 'text-button app-remove';
+  resetBtn.textContent = t('protection.reader_appearance_reset',
+                           'Reset Reader defaults');
+  resetBtn.addEventListener('click', function() {
+    chrome.send('resetReaderAppearance', []);
+    say('Resetting Reader Mode defaults.');
+  });
+  resetRow.append(status, resetBtn);
+  card.append(head, resetRow);
+
+  function buildSelectRow(id, labelText, descText, options, fieldKey) {
+    var row = document.createElement('div');
+    row.className = 'setting-row';
+    row.id = id + '-row';
+    var text = document.createElement('span');
+    var label = document.createElement('label');
+    label.htmlFor = id;
+    var strong = document.createElement('strong');
+    strong.textContent = labelText;
+    label.append(strong);
+    var p = document.createElement('p');
+    p.textContent = descText;
+    text.append(label, p);
+    var select = document.createElement('select');
+    select.id = id;
+    select.className = 'reader-select';
+    options.forEach(function(opt) {
+      var o = document.createElement('option');
+      o.value = opt[0];
+      o.textContent = opt[1];
+      select.append(o);
+    });
+    select.addEventListener('change', function(e) {
+      var patch = {};
+      patch[fieldKey] = e.target.value;
+      chrome.send('saveReaderAppearance', [patch]);
+      say('Updated Reader Mode ' + labelText.toLowerCase() + '.');
+    });
+    row.append(text, select);
+    return row;
+  }
+
+  function buildRangeRow(id, labelText, descText, minV, maxV, stepV, formatFn,
+                         fieldKey, isFloat) {
+    var row = document.createElement('div');
+    row.className = 'setting-row';
+    row.id = id + '-row';
+    var text = document.createElement('span');
+    var label = document.createElement('label');
+    label.htmlFor = id;
+    var strong = document.createElement('strong');
+    strong.textContent = labelText;
+    label.append(strong);
+    var p = document.createElement('p');
+    p.textContent = descText;
+    text.append(label, p);
+    var wrap = document.createElement('span');
+    wrap.className = 'comfort-range-wrap';
+    var input = document.createElement('input');
+    input.type = 'range';
+    input.id = id;
+    input.className = 'comfort-range';
+    input.setAttribute('min', String(minV));
+    input.setAttribute('max', String(maxV));
+    input.setAttribute('step', String(stepV));
+    var out = document.createElement('span');
+    out.id = id + '-value';
+    out.className = 'comfort-readout';
+    input.addEventListener('input', function(e) {
+      var v = isFloat ? clampFloatRange(e.target.value, minV, maxV, minV)
+                      : clampComfortInt(e.target.value, minV, maxV, minV);
+      out.textContent = formatFn(v);
+    });
+    input.addEventListener('change', function(e) {
+      var v = isFloat ? clampFloatRange(e.target.value, minV, maxV, minV)
+                      : clampComfortInt(e.target.value, minV, maxV, minV);
+      e.target.value = String(v);
+      out.textContent = formatFn(v);
+      var patch = {};
+      patch[fieldKey] = v;
+      chrome.send('saveReaderAppearance', [patch]);
+      say('Reader Mode ' + labelText.toLowerCase() + ' set to ' +
+          formatFn(v) + '.');
+    });
+    wrap.append(input, out);
+    row.append(text, wrap);
+    return row;
+  }
+
+  var fontRow = buildSelectRow(
+      'reader-font-family', 'Font family',
+      'Local system font stack used inside Reader Mode.',
+      [
+        ['serif', 'Serif'],
+        ['sans', 'Sans-serif'],
+        ['mono', 'Monospace'],
+        ['dyslexic_friendly', 'High-legibility sans'],
+      ],
+      'fontFamily');
+
+  var themeRow = buildSelectRow(
+      'reader-theme', 'Color theme',
+      'Page surface and ink colors applied in Reader Mode.',
+      [
+        ['auto', 'Auto'],
+        ['light', 'Light'],
+        ['sepia', 'Sepia'],
+        ['dark', 'Dark'],
+        ['high_contrast', 'High contrast'],
+      ],
+      'theme');
+
+  var sizeRow = buildRangeRow(
+      'reader-font-size', 'Text size',
+      'Article body font size (14 px to 32 px).',
+      14, 32, 1, function(v) { return v + ' px'; }, 'fontSizePx', false);
+
+  var lhRow = buildRangeRow(
+      'reader-line-height', 'Line spacing',
+      'Space between lines of text (1.3 to 2.2).',
+      1.3, 2.2, 0.05, function(v) { return v.toFixed(2); }, 'lineHeight', true);
+
+  var widthRow = buildRangeRow(
+      'reader-column-width', 'Column width',
+      'Maximum article column width (520 px to 920 px).',
+      520, 920, 20, function(v) { return v + ' px'; }, 'columnWidthPx', false);
+
+  var ttsRow = buildRangeRow(
+      'reader-tts-rate', 'Read-aloud speed',
+      'Local speech rate for Reader Mode (0.6x to 2.0x).',
+      0.6, 2.0, 0.1, function(v) { return v.toFixed(1) + 'x'; },
+      'ttsRate', true);
+
+  box.append(card, fontRow, themeRow, sizeRow, lhRow, widthRow, ttsRow);
+}
+
+function showReaderAppearance(r) {
+  var box = el('reader-appearance-box');
+  if (!box || !r) { return; }
+  if (!box.firstChild) { buildReaderAppearance(box); }
+
+  var disabled = !r.canChange;
+  el('reader-appearance-badge').textContent = r.themeLabel || 'Auto';
+
+  var fontSel = el('reader-font-family');
+  fontSel.value = r.fontFamily || 'serif';
+  fontSel.disabled = disabled;
+
+  var themeSel = el('reader-theme');
+  themeSel.value = r.theme || 'auto';
+  themeSel.disabled = disabled;
+
+  var sizePx = clampComfortInt(r.fontSizePx, 14, 32, 19);
+  var sizeIn = el('reader-font-size');
+  sizeIn.value = String(sizePx);
+  sizeIn.disabled = disabled;
+  el('reader-font-size-value').textContent = sizePx + ' px';
+
+  var lh = clampFloatRange(r.lineHeight, 1.3, 2.2, 1.65);
+  var lhIn = el('reader-line-height');
+  lhIn.value = String(lh);
+  lhIn.disabled = disabled;
+  el('reader-line-height-value').textContent = lh.toFixed(2);
+
+  var widthPx = clampComfortInt(r.columnWidthPx, 520, 920, 680);
+  var widthIn = el('reader-column-width');
+  widthIn.value = String(widthPx);
+  widthIn.disabled = disabled;
+  el('reader-column-width-value').textContent = widthPx + ' px';
+
+  var tts = clampFloatRange(r.ttsRate, 0.6, 2.0, 1.0);
+  var ttsIn = el('reader-tts-rate');
+  ttsIn.value = String(tts);
+  ttsIn.disabled = disabled;
+  el('reader-tts-rate-value').textContent = tts.toFixed(1) + 'x';
+
+  var resetBtn = el('reader-appearance-reset');
+  resetBtn.disabled = disabled || !!r.isDefault;
+
+  var status = el('reader-appearance-status');
+  if (r.isOffTheRecord) {
+    status.textContent = 'Read-only in a private window.';
+  } else if (r.newerSchemaVersion) {
+    status.textContent =
+        'Saved by a newer version of Boring Browser (read-only).';
+  } else {
+    status.textContent = '';
+  }
+}
+
+function showReaderAppearanceSaveResult(reply) {
+  if (!reply) { return; }
+  if (reply.state) { showReaderAppearance(reply.state); }
+  var status = el('reader-appearance-status');
+  if (status) {
+    status.textContent = reply.ok ? 'Saved locally for Reader Mode.'
+                                  : (reply.error || 'Could not save.');
+  }
+}
+
+function buildShortcuts(box) {
+  var card = document.createElement('div');
+  card.id = 'shortcuts-card';
+  card.className = 'comfort-card';
+
+  var head = document.createElement('div');
+  head.className = 'comfort-card-head';
+  var title = document.createElement('strong');
+  title.textContent = 'Boring Browser shortcuts';
+  var badge = document.createElement('span');
+  badge.id = 'shortcuts-count-badge';
+  badge.className = 'state-value';
+  badge.textContent = 'Default';
+  head.append(title, badge);
+
+  var actions = document.createElement('div');
+  actions.className = 'comfort-actions';
+  var status = document.createElement('p');
+  status.id = 'shortcuts-status';
+  status.className = 'shortcut-status';
+  status.setAttribute('role', 'status');
+  var resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.id = 'shortcuts-reset';
+  resetBtn.className = 'text-button app-remove';
+  resetBtn.textContent = t('protection.shortcuts_reset', 'Reset to defaults');
+  resetBtn.addEventListener('click', function() {
+    chrome.send('resetShortcuts', []);
+    say('Resetting keyboard shortcuts to defaults.');
+  });
+  actions.append(status, resetBtn);
+
+  var list = document.createElement('ul');
+  list.id = 'shortcuts-list';
+  list.className = 'shortcut-list';
+  list.setAttribute('aria-label', 'Remappable keyboard shortcuts');
+
+  card.append(head, actions, list);
+  box.append(card);
+}
+
+function showShortcuts(data) {
+  var box = el('shortcuts-box');
+  if (!box || !data) { return; }
+  if (!box.firstChild) { buildShortcuts(box); }
+
+  var isOtr = !!data.is_off_the_record;
+  var actions = data.actions || [];
+  var customCount = 0;
+  actions.forEach(function(item) {
+    if (item && item.customized) { customCount++; }
+  });
+
+  el('shortcuts-count-badge').textContent = isOtr ? 'Read-only' :
+      (customCount === 0 ? 'Default' :
+       customCount === 1 ? '1 custom' : customCount + ' custom');
+
+  var resetBtn = el('shortcuts-reset');
+  resetBtn.disabled = isOtr || customCount === 0;
+
+  var status = el('shortcuts-status');
+  if (isOtr && !status.textContent) {
+    status.className = 'shortcut-status';
+    status.textContent =
+        'Keyboard shortcuts cannot be changed in a private window.';
+  }
+
+  var list = el('shortcuts-list');
+  list.textContent = '';
+  actions.forEach(function(item) {
+    if (!item || !item.action_id) { return; }
+    var row = document.createElement('li');
+    row.className = 'shortcut-row';
+
+    var meta = document.createElement('div');
+    meta.className = 'shortcut-meta';
+    var name = document.createElement('strong');
+    name.textContent = item.label || item.action_id;
+    var sub = document.createElement('p');
+    sub.className = 'shortcut-sub';
+    var defText = item.default_chord ? ('Default: ' + item.default_chord)
+                                     : 'Default: Unbound';
+    sub.textContent = (item.category ? (item.category + ' | ') : '') + defText;
+    meta.append(name, sub);
+
+    var controls = document.createElement('div');
+    controls.className = 'shortcut-controls';
+
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.id = 'shortcut-input-' + item.action_id;
+    input.className = 'shortcut-input';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.value = item.current_chord || '';
+    input.placeholder = item.default_chord || 'e.g. Alt+Shift+K';
+    input.disabled = isOtr;
+    input.setAttribute('aria-label', 'Shortcut for ' +
+                       (item.label || item.action_id));
+
+    var saveAction = function() {
+      chrome.send('saveShortcut', [item.action_id, (input.value || '').trim()]);
+    };
+    input.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveAction();
+      }
+    });
+
+    var saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.id = 'shortcut-save-' + item.action_id;
+    saveBtn.className = 'secondary';
+    saveBtn.textContent = t('protection.shortcuts_save', 'Save');
+    saveBtn.disabled = isOtr;
+    saveBtn.addEventListener('click', saveAction);
+
+    controls.append(input, saveBtn);
+
+    if (item.customized) {
+      var clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.id = 'shortcut-clear-' + item.action_id;
+      clearBtn.className = 'text-button app-remove';
+      clearBtn.textContent = 'Default';
+      clearBtn.disabled = isOtr;
+      clearBtn.addEventListener('click', function() {
+        chrome.send('saveShortcut', [item.action_id, '']);
+      });
+      controls.append(clearBtn);
+    }
+
+    row.append(meta, controls);
+    list.append(row);
+  });
+}
+
+function showShortcutSaveResult(reply) {
+  if (!reply) { return; }
+  if (reply.state) { showShortcuts(reply.state); }
+  var status = el('shortcuts-status');
+  if (!status) { return; }
+  if (reply.ok) {
+    status.className = 'shortcut-status';
+    status.textContent =
+        'Shortcut saved. New windows use the updated binding immediately.';
+    say('Keyboard shortcut saved.');
+  } else {
+    status.className = 'shortcut-status warn';
+    status.textContent = reply.error || 'Shortcut could not be saved.';
+    say(status.textContent);
+  }
 }
 
 // WebRTC policy selector, Encrypted DNS (DoH) + ECH status with captive-portal
@@ -3337,6 +3953,12 @@ function load(s) {
   if (s.ephemeralStorage) {
     showEphemeralStorage(s.ephemeralStorage);
   }
+  if (s.readerAppearance) {
+    showReaderAppearance(s.readerAppearance);
+  }
+  if (s.shortcuts) {
+    showShortcuts(s.shortcuts);
+  }
 
   el('stop-takeovers').checked = s.stopTakeovers;
   el('warn-scam-tricks').checked = s.warnScamTricks;
@@ -3521,19 +4143,35 @@ window.showScriptletStatus = showScriptletStatus;
 window.showEphemeralStorage = showEphemeralStorage;
 window.showEphemeralSiteStatus = showEphemeralSiteStatus;
 window.showEphemeralKeepSiteStatus = showEphemeralKeepSiteStatus;
+window.showReaderAppearance = showReaderAppearance;
+window.showReaderAppearanceSaveResult = showReaderAppearanceSaveResult;
+window.showShortcuts = showShortcuts;
+window.showShortcutSaveResult = showShortcutSaveResult;
+window.applyProtectionI18n = applyI18n;
 chrome.send('getProtection');
 )SCRIPT";
 
 // My filters is a text box, not a file; far more than anyone types.
 constexpr size_t kMaxCustomRulesLength = 256 * 1024;
 
-base::DictValue MemoryDict() {
+i18n::Locale CurrentProtectionLocale() {
+  const std::string locale =
+      g_browser_process ? g_browser_process->GetApplicationLocale() : "en";
+  return i18n::ResolveLocaleOrDefault(locale);
+}
+
+base::DictValue MemoryDict(bool is_off_the_record) {
   const MemorySaverState state = GetMemorySaverState();
   return base::DictValue()
       .Set("available", state.available)
       .Set("on", state.on)
       .Set("level", static_cast<int>(state.level))
-      .Set("managed", state.managed);
+      .Set("managed", state.managed)
+      .Set("discardTimeoutMinutes", state.discard_timeout_minutes)
+      .Set("discardTimeoutManaged", state.discard_timeout_managed)
+      .Set("minDiscardMinutes", kMinDiscardTimeoutMinutes)
+      .Set("maxDiscardMinutes", kMaxDiscardTimeoutMinutes)
+      .Set("isOffTheRecord", is_off_the_record);
 }
 
 const char* UpdateStateName(BrowserUpdater::State state) {
@@ -3697,6 +4335,11 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         "setMemorySaverLevel",
         base::BindRepeating(
             &ProtectionMessageHandler::HandleSetMemorySaverLevel,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "setMemorySaverDiscardMinutes",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleSetMemorySaverDiscardMinutes,
             base::Unretained(this)));
     web_ui()->RegisterMessageCallback(
         "setNeverSleep",
@@ -3904,6 +4547,33 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
         "removeEphemeralKeepSite",
         base::BindRepeating(
             &ProtectionMessageHandler::HandleRemoveEphemeralKeepSite,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "getShortcuts",
+        base::BindRepeating(&ProtectionMessageHandler::HandleGetShortcuts,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "saveShortcut",
+        base::BindRepeating(&ProtectionMessageHandler::HandleSaveShortcut,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "resetShortcuts",
+        base::BindRepeating(&ProtectionMessageHandler::HandleResetShortcuts,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "getReaderAppearance",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleGetReaderAppearance,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "saveReaderAppearance",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleSaveReaderAppearance,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "resetReaderAppearance",
+        base::BindRepeating(
+            &ProtectionMessageHandler::HandleResetReaderAppearance,
             base::Unretained(this)));
   }
 
@@ -5084,7 +5754,7 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
             prefs ? prefs->GetInteger(prefs::kBoringBlockingLevel) : 0);
     out.Set("customRules", prefs ? prefs->GetString(prefs::kBoringCustomRules)
                                  : std::string());
-    out.Set("memory", MemoryDict());
+    out.Set("memory", MemoryDict(context->IsOffTheRecord()));
     out.Set("neverSleep", NeverSleepSites());
     out.Set("gpuDiagnostics", GpuDiagnosticsDict());
     out.Set("readingComfort", ReadingComfortValue());
@@ -5095,6 +5765,8 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     web_ui()->CallJavascriptFunctionUnsafe("loadProtection", out);
     LoadRegionalIndex();
     RequestScriptletStatus();
+    RequestShortcuts();
+    RequestReaderAppearance();
     if (!password_health_requested_) {
       password_health_requested_ = true;
       RequestPasswordAuditInternal();
@@ -5511,6 +6183,18 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     if (args.size() == 1 && args[0].is_int() && args[0].GetInt() >= 0 &&
         args[0].GetInt() <= static_cast<int>(MemorySaverLevel::kMaximum)) {
       SetMemorySaverLevel(static_cast<MemorySaverLevel>(args[0].GetInt()));
+    }
+    HandleGet(args);
+  }
+
+  // [minutes]: Clamped custom idle discard timeout in Local State.
+  // Ignored when managed by enterprise policy or in Off-The-Record windows.
+  void HandleSetMemorySaverDiscardMinutes(const base::ListValue& args) {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    if (args.size() == 1 && args[0].is_int() && context) {
+      SetMemorySaverDiscardMinutes(args[0].GetInt(),
+                                   context->IsOffTheRecord());
     }
     HandleGet(args);
   }
@@ -5978,6 +6662,134 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
     HandleRemoveEphemeralSiteFromPref(args, prefs::kBoringEphemeralKeepSites);
   }
 
+  void RequestShortcuts() {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&LoadShortcutsSummaryOnWorker, profile_path, is_otr),
+        base::BindOnce(&ProtectionMessageHandler::OnShortcutsLoaded,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void OnShortcutsLoaded(base::DictValue summary) {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showShortcuts", summary);
+    }
+  }
+
+  void HandleGetShortcuts(const base::ListValue& args) {
+    AllowJavascript();
+    RequestShortcuts();
+  }
+
+  void HandleSaveShortcut(const base::ListValue& args) {
+    AllowJavascript();
+    if (args.size() != 2 || !args[0].is_string() || !args[1].is_string()) {
+      RequestShortcuts();
+      return;
+    }
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&SaveShortcutOverrideOnWorker, profile_path, is_otr,
+                       args[0].GetString(), args[1].GetString()),
+        base::BindOnce(&ProtectionMessageHandler::OnShortcutSaved,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void HandleResetShortcuts(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&ResetShortcutsOnWorker, profile_path, is_otr),
+        base::BindOnce(&ProtectionMessageHandler::OnShortcutSaved,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void OnShortcutSaved(base::DictValue reply) {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showShortcutSaveResult", reply);
+    }
+  }
+
+  void RequestReaderAppearance() {
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&LoadReaderAppearanceOnWorker, profile_path, is_otr),
+        base::BindOnce(&ProtectionMessageHandler::OnReaderAppearanceLoaded,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void OnReaderAppearanceLoaded(base::DictValue state) {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showReaderAppearance", state);
+    }
+  }
+
+  void HandleGetReaderAppearance(const base::ListValue& args) {
+    AllowJavascript();
+    RequestReaderAppearance();
+  }
+
+  void HandleSaveReaderAppearance(const base::ListValue& args) {
+    AllowJavascript();
+    if (args.size() != 1 || !args[0].is_dict()) {
+      RequestReaderAppearance();
+      return;
+    }
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&SaveReaderAppearanceOnWorker, profile_path, is_otr,
+                       args[0].GetDict().Clone(), /*reset_to_defaults=*/false),
+        base::BindOnce(&ProtectionMessageHandler::OnReaderAppearanceSaved,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void HandleResetReaderAppearance(const base::ListValue& args) {
+    AllowJavascript();
+    content::BrowserContext* context =
+        web_ui()->GetWebContents()->GetBrowserContext();
+    const base::FilePath profile_path =
+        context ? context->GetPath() : base::FilePath();
+    const bool is_otr = !context || context->IsOffTheRecord();
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&SaveReaderAppearanceOnWorker, profile_path, is_otr,
+                       base::DictValue(), /*reset_to_defaults=*/true),
+        base::BindOnce(&ProtectionMessageHandler::OnReaderAppearanceSaved,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void OnReaderAppearanceSaved(base::DictValue reply) {
+    if (IsJavascriptAllowed()) {
+      web_ui()->CallJavascriptFunctionUnsafe("showReaderAppearanceSaveResult",
+                                             reply);
+    }
+  }
+
   PrefChangeRegistrar registrar_;
   base::ScopedObservation<extensions::ExtensionRegistry,
                           extensions::ExtensionRegistryObserver>
@@ -6004,7 +6816,8 @@ class ProtectionMessageHandler : public content::WebUIMessageHandler,
 };
 
 bool ShouldHandle(const std::string& path) {
-  return path.empty() || path == "protection.js" || path == "brand.svg";
+  return path.empty() || path == "protection.js" || path == "i18n.js" ||
+         path == "brand.svg";
 }
 
 void Handle(const std::string& path,
@@ -6013,13 +6826,17 @@ void Handle(const std::string& path,
   // strict about inline script.
   // brand.svg is the tab icon; its type comes from the .svg ending
   // (WebUIDataSourceImpl::GetMimeType).
+  const i18n::Locale locale = CurrentProtectionLocale();
   std::string body;
   if (path == "protection.js") {
     body = kScript;
+  } else if (path == "i18n.js") {
+    body = "window.BORING_I18N = " +
+           i18n::SerializeWebUiStringsJson(locale, "protection.") + ";\n";
   } else if (path == "brand.svg") {
     body = branding::kBrandTileSvg;
   } else {
-    body = kPage;
+    body = i18n::LocalizeHtmlLang(kPage, locale);
   }
   std::move(callback).Run(
       base::MakeRefCounted<base::RefCountedString>(std::move(body)));
