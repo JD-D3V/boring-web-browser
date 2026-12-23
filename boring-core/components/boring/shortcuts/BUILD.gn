@@ -1,0 +1,34 @@
+# Copyright 2026 boring. BSD style license.
+
+# Pure C++20 Windows-safe custom keyboard shortcut model, parser/formatter,
+# conflict/safety validator, and atomic JSON store.
+# Kept free of //content/ and //chrome/ headers so offline unit probes compile
+# and exercise the exact production sources directly.
+source_set("shortcuts_core") {
+  sources = [
+    "shortcut_model.cc",
+    "shortcut_model.h",
+    "shortcut_store.cc",
+    "shortcut_store.h",
+  ]
+}
+
+# Chromium-facing accelerator override applicator and Settings UI JSON helpers.
+# Zero //chrome/ or //content/ dependencies.
+source_set("shortcuts") {
+  sources = [
+    "shortcut_registry.cc",
+    "shortcut_registry.h",
+  ]
+
+  public_deps = [
+    ":shortcuts_core",
+    "//base",
+    "//ui/base",
+  ]
+
+  deps = [
+    "//ui/events",
+    "//ui/views",
+  ]
+}

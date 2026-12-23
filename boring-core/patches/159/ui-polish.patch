@@ -772,7 +772,15 @@ diff --git a/chrome/browser/ui/views/extensions/extensions_menu_view.cc b/chrome
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
-@@ -960,8 +960,10 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+@@ -258,6 +258,7 @@
+ #include "chrome/grit/generated_resources.h"
+ #include "chrome/grit/theme_resources.h"
+ #include "components/autofill/core/common/autofill_payments_features.h"
++#include "components/boring/shortcuts/shortcut_registry.h"
+ #include "components/browser_apis/ui_controllers/bookmark_bar/bookmark_bar_ui_controller.h"
+ #include "components/collaboration/public/messaging/message.h"
+ #include "components/enterprise/buildflags/buildflags.h"
+@@ -960,8 +961,10 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
    toolbar_ = top_container_->AddChildView(
        std::make_unique<ToolbarView>(browser_.get(), this));
  
@@ -784,6 +792,22 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/v
    top_container_separator_->SetProperty(views::kElementIdentifierKey,
                                          kContentsSeparatorTopEdgeElementId);
  
+@@ -5852,6 +5855,14 @@ void BrowserView::LoadAccelerators() {
+     focus_manager->RegisterAccelerator(
+         escape_released, ui::AcceleratorManager::kNormalPriority, this);
+   }
+ #endif
++
++  // boring: apply validated Windows-safe user shortcut overrides.
++  if (!is_app_mode && browser_ && browser_->GetProfile()) {
++    boring::ApplyBoringAcceleratorOverrides(
++        browser_->GetProfile()->GetPath(),
++        browser_->GetProfile()->IsOffTheRecord(), &accelerator_table_,
++        focus_manager, this);
++  }
+ }
+ 
+ int BrowserView::GetCommandIDForAppCommandID(int app_command_id) const {
 diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
 --- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
 +++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc

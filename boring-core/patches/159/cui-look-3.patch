@@ -300,6 +300,14 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
    ]
  }
  
+@@ -950,6 +1008,7 @@ source_set("browser_view") {
+     "//chrome/common:constants",
+     "//chrome/common:non_code_constants",
+     "//components/autofill/core/common:features",
++    "//components/boring/shortcuts",
+     "//components/collaboration/public",
+     "//components/content_settings/core/common:features",
+     "//components/enterprise/buildflags",
 diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
 --- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
 +++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
