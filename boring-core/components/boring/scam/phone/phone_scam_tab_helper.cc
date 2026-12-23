@@ -24,6 +24,7 @@
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/guards/guard_infobar.h"
 #include "components/boring/guards/guards_policy.h"
+#include "components/boring/scam/bitb_oauth_guard.h"
 #include "components/boring/scam/login_impersonation.h"
 #include "components/boring/scam/phone/phone_scam_scripts.h"
 #include "components/boring/scam/safety_log.h"
@@ -35,6 +36,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/isolated_world_ids.h"
+#include "content/public/common/referrer.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/base/url_util.h"
 #include "ui/display/types/display_constants.h"
@@ -49,6 +51,15 @@ namespace boring_fake_update_fallback {
 inline constexpr char kFakeUpdateDetectScript[] =
     "(() => Object.freeze({scanDocument: () => ({lure: false})}))()";
 }  // namespace boring_fake_update_fallback
+
+namespace boring_bitb_detect_fallback {
+// Fallback selected only if an older offline test harness invokes
+// embed_scripts.py without kBitbDetectScript. In real GN builds
+// (scam/phone/BUILD.gn), boring::kBitbDetectScript is defined in
+// phone_scam_scripts.h and wins unqualified lookup inside namespace boring.
+inline constexpr char kBitbDetectScript[] =
+    "(() => Object.freeze({extractSignals: () => ({hasFloatingOverlay: false})}))()";
+}  // namespace boring_bitb_detect_fallback
 
 namespace boring {
 
@@ -75,6 +86,11 @@ constexpr char16_t kFakeUpdateNotice[] =
 std::string_view ResolveFakeUpdateDetectScript() {
   using namespace boring_fake_update_fallback;
   return kFakeUpdateDetectScript;
+}
+
+std::string_view ResolveBitbDetectScript() {
+  using namespace boring_bitb_detect_fallback;
+  return kBitbDetectScript;
 }
 
 std::string NormalizeSafetyLogProfileKey(const base::FilePath& profile_path) {
@@ -113,15 +129,16 @@ void RecordSafetyLogEventOnWorker(base::FilePath profile_path,
 }
 
 // Coalesced isolated-world bundle cached on `globalThis.__boringScamBundle`.
-// On first look, installs the phone-scam, fake-update, and login-impersonation
-// detectors once and runs them in a single ExecuteJavaScriptInIsolatedWorld
-// IPC. On the t+3s second look, invokes the cached functions directly without
-// recompiling any detector in V8. Scripts are pre-built once as UTF-16 via
-// base::NoDestructor to avoid repeated concatenation and UTF-8->UTF-16 work.
+// On first look, installs the phone-scam, fake-update, login-impersonation,
+// and BitB popup detectors once and runs them in a single
+// ExecuteJavaScriptInIsolatedWorld IPC. On the t+3s second look, invokes the
+// cached functions directly without recompiling any detector in V8. Scripts
+// are pre-built once as UTF-16 via base::NoDestructor to avoid repeated
+// concatenation and UTF-8->UTF-16 work.
 const std::u16string& GetCombinedScamBootstrapScript(bool tab_suspicious,
                                                      bool include_login) {
   auto make_script = [](const char* suspicious_lit, const char* login_expr,
-                        bool embed_login) {
+                        const char* bitb_expr, bool embed_untrusted) {
     return base::UTF8ToUTF16(base::StrCat({
         "(function() {\n"
         "var b = globalThis.__boringScamBundle || "
@@ -132,26 +149,33 @@ const std::u16string& GetCombinedScamBootstrapScript(bool tab_suspicious,
         "if (!b.fakeUpdate) { b.fakeUpdate =\n",
         ResolveFakeUpdateDetectScript(),
         "\n; }\n",
-        embed_login ? "if (!b.login) { b.login =\n" : "",
-        embed_login ? kLoginImpersonationDetectScript : "",
-        embed_login ? "\n; }\n" : "",
+        embed_untrusted ? "if (!b.login) { b.login =\n" : "",
+        embed_untrusted ? kLoginImpersonationDetectScript : "",
+        embed_untrusted ? "\n; }\n" : "",
+        embed_untrusted ? "if (!b.bitb) { b.bitb =\n" : "",
+        embed_untrusted ? ResolveBitbDetectScript() : "",
+        embed_untrusted ? "\n; }\n" : "",
         "return { phone: b.phone.scanDocument(document, window, ",
         suspicious_lit,
         "), fakeUpdate: b.fakeUpdate.scanDocument(document, window, ",
         suspicious_lit,
         "), login: ",
         login_expr,
+        ", bitb: ",
+        bitb_expr,
         " };\n})()",
     }));
   };
   static const base::NoDestructor<std::u16string> kNormalWithLogin(
-      make_script("false", "b.login.extractSignals(document, window)", true));
+      make_script("false", "b.login.extractSignals(document, window)",
+                  "b.bitb.extractSignals(document, window)", true));
   static const base::NoDestructor<std::u16string> kSuspiciousWithLogin(
-      make_script("true", "b.login.extractSignals(document, window)", true));
+      make_script("true", "b.login.extractSignals(document, window)",
+                  "b.bitb.extractSignals(document, window)", true));
   static const base::NoDestructor<std::u16string> kSuspiciousPhoneOnly(
-      make_script("true", "null", false));
+      make_script("true", "null", "null", false));
   static const base::NoDestructor<std::u16string> kNormalPhoneOnly(
-      make_script("false", "null", false));
+      make_script("false", "null", "null", false));
   if (include_login) {
     return tab_suspicious ? *kSuspiciousWithLogin : *kNormalWithLogin;
   }
@@ -166,7 +190,8 @@ const std::u16string& GetCombinedScamInvokeScript(bool tab_suspicious,
       u"if (!b || !b.phone) return null;\n"
       u"return { phone: b.phone.scanDocument(document, window, false), "
       u"fakeUpdate: b.fakeUpdate ? b.fakeUpdate.scanDocument(document, window, false) : null, "
-      u"login: b.login ? b.login.extractSignals(document, window) : null };\n"
+      u"login: b.login ? b.login.extractSignals(document, window) : null, "
+      u"bitb: b.bitb ? b.bitb.extractSignals(document, window) : null };\n"
       u"})()");
   static const base::NoDestructor<std::u16string> kSuspiciousWithLogin(
       u"(function() {\n"
@@ -174,7 +199,8 @@ const std::u16string& GetCombinedScamInvokeScript(bool tab_suspicious,
       u"if (!b || !b.phone) return null;\n"
       u"return { phone: b.phone.scanDocument(document, window, true), "
       u"fakeUpdate: b.fakeUpdate ? b.fakeUpdate.scanDocument(document, window, true) : null, "
-      u"login: b.login ? b.login.extractSignals(document, window) : null };\n"
+      u"login: b.login ? b.login.extractSignals(document, window) : null, "
+      u"bitb: b.bitb ? b.bitb.extractSignals(document, window) : null };\n"
       u"})()");
   static const base::NoDestructor<std::u16string> kSuspiciousPhoneOnly(
       u"(function() {\n"
@@ -182,7 +208,7 @@ const std::u16string& GetCombinedScamInvokeScript(bool tab_suspicious,
       u"if (!b || !b.phone) return null;\n"
       u"return { phone: b.phone.scanDocument(document, window, true), "
       u"fakeUpdate: b.fakeUpdate ? b.fakeUpdate.scanDocument(document, window, true) : null, "
-      u"login: null };\n"
+      u"login: null, bitb: null };\n"
       u"})()");
   static const base::NoDestructor<std::u16string> kNormalPhoneOnly(
       u"(function() {\n"
@@ -190,7 +216,7 @@ const std::u16string& GetCombinedScamInvokeScript(bool tab_suspicious,
       u"if (!b || !b.phone) return null;\n"
       u"return { phone: b.phone.scanDocument(document, window, false), "
       u"fakeUpdate: b.fakeUpdate ? b.fakeUpdate.scanDocument(document, window, false) : null, "
-      u"login: null };\n"
+      u"login: null, bitb: null };\n"
       u"})()");
   if (include_login) {
     return tab_suspicious ? *kSuspiciousWithLogin : *kNormalWithLogin;
@@ -269,14 +295,116 @@ PhoneScamTabHelper::PhoneScamTabHelper(content::WebContents* web_contents)
 
 PhoneScamTabHelper::~PhoneScamTabHelper() = default;
 
+void PhoneScamTabHelper::DidRedirectNavigation(
+    content::NavigationHandle* handle) {
+  if (!handle || !handle->IsInPrimaryMainFrame()) {
+    return;
+  }
+  CheckOAuthNavigation(handle, /*is_committed=*/false);
+}
+
 void PhoneScamTabHelper::DidFinishNavigation(content::NavigationHandle* handle) {
-  if (handle->IsInPrimaryMainFrame() && handle->HasCommitted() &&
-      !handle->IsSameDocument()) {
+  if (!handle || !handle->IsInPrimaryMainFrame() || !handle->HasCommitted()) {
+    return;
+  }
+  if (!handle->IsSameDocument()) {
     ++document_;
     warned_ = false;
     bundle_installed_for_document_ = false;
     should_scan_dom_for_document_.reset();
     second_look_timer_.Stop();
+  }
+  if (!handle->IsErrorPage()) {
+    CheckOAuthNavigation(handle, /*is_committed=*/true);
+  }
+  if (pending_oauth_warning_.has_value() &&
+      (!handle->IsSameDocument() ||
+       pending_oauth_warning_->navigation_id == handle->GetNavigationId())) {
+    pending_oauth_warning_.reset();
+  }
+}
+
+void PhoneScamTabHelper::CheckOAuthNavigation(content::NavigationHandle* handle,
+                                              bool is_committed) {
+  if (!handle || (is_committed && warned_)) {
+    return;
+  }
+  content::WebContents* contents = web_contents();
+  if (!contents || !guards::IsEnabled(contents->GetBrowserContext())) {
+    return;
+  }
+
+  const GURL& nav_url = handle->GetURL();
+  if (!nav_url.is_valid() || !nav_url.SchemeIsHTTPOrHTTPS()) {
+    return;
+  }
+
+  OAuthNavigationContext ctx;
+  const content::Referrer referrer(handle->GetReferrer());
+  if (referrer.url.is_valid() && referrer.url.SchemeIsHTTPOrHTTPS()) {
+    ctx.referrer_url = referrer.url.spec();
+  }
+  const GURL& prev_url = handle->GetPreviousPrimaryMainFrameURL();
+  if (prev_url.is_valid() && prev_url.SchemeIsHTTPOrHTTPS()) {
+    ctx.previous_url = prev_url.spec();
+  }
+  ctx.was_server_redirect = handle->WasServerRedirect();
+  ctx.is_renderer_initiated = handle->IsRendererInitiated();
+
+  const std::vector<GURL>& chain = handle->GetRedirectChain();
+  const size_t chain_limit = std::min(chain.size(), kMaxOAuthRedirectChainHops);
+  ctx.redirect_chain.reserve(chain_limit);
+  for (size_t i = 0; i < chain_limit; ++i) {
+    if (chain[i].is_valid() && chain[i].SchemeIsHTTPOrHTTPS()) {
+      ctx.redirect_chain.push_back(chain[i].spec());
+    }
+  }
+
+  OAuthAnalysisVerdict verdict =
+      AnalyzeOAuthAuthorizationUrl(nav_url.spec(), ctx);
+  if (!verdict.is_phishing) {
+    // Also inspect earlier hops in the redirect chain in case the IdP
+    // redirected immediately from /oauth2/v2.0/authorize to a sign-in step.
+    for (size_t i = 0; i < chain_limit; ++i) {
+      if (!chain[i].is_valid() || !chain[i].SchemeIsHTTPOrHTTPS() ||
+          chain[i] == nav_url) {
+        continue;
+      }
+      OAuthAnalysisVerdict hop_verdict =
+          AnalyzeOAuthAuthorizationUrl(chain[i].spec(), ctx);
+      if (hop_verdict.is_phishing) {
+        verdict = std::move(hop_verdict);
+        break;
+      }
+    }
+  }
+
+  if (verdict.is_phishing && !verdict.warning_message.empty()) {
+    const std::string action =
+        verdict.kind == OAuthThreatKind::kDeviceCodePhishing
+            ? "oauth_device_code_warning"
+            : "oauth_consent_warning";
+    if (!is_committed) {
+      pending_oauth_warning_ = PendingOAuthWarning{
+          .navigation_id = handle->GetNavigationId(),
+          .action = action,
+          .warning_message = std::move(verdict.warning_message),
+      };
+      return;
+    }
+    WarnWithMessage(base::UTF8ToUTF16(verdict.warning_message));
+    // RecordSafetyEvent passes ONLY url.GetHost() off-UI-thread (non-OTR),
+    // ensuring zero OAuth query/token PII is ever persisted.
+    RecordSafetyEvent(SafetyEventCategory::kLoginImpersonation, nav_url,
+                      action);
+    return;
+  }
+
+  if (is_committed && !warned_ && pending_oauth_warning_.has_value() &&
+      pending_oauth_warning_->navigation_id == handle->GetNavigationId()) {
+    WarnWithMessage(base::UTF8ToUTF16(pending_oauth_warning_->warning_message));
+    RecordSafetyEvent(SafetyEventCategory::kLoginImpersonation, nav_url,
+                      pending_oauth_warning_->action);
   }
 }
 
@@ -389,6 +517,11 @@ void PhoneScamTabHelper::OnCombinedScanned(int document,
     OnScanned(document, scanned_url, *phone_dict);
   }
   if (!warned_ && scan_untrusted_dom) {
+    if (const base::DictValue* bitb_dict = dict->FindDict("bitb")) {
+      OnBitbScanned(document, scanned_url, *bitb_dict);
+    }
+  }
+  if (!warned_ && scan_untrusted_dom) {
     if (const base::DictValue* login_dict = dict->FindDict("login")) {
       OnLoginScanned(document, scanned_url, *login_dict);
     }
@@ -464,6 +597,55 @@ void PhoneScamTabHelper::OnLoginScanned(int document,
     WarnWithMessage(base::UTF8ToUTF16(verdict.warning_message));
     RecordSafetyEvent(SafetyEventCategory::kLoginImpersonation, current_url,
                       "banner_shown");
+  }
+}
+
+void PhoneScamTabHelper::OnBitbScanned(int document,
+                                       const GURL& scanned_url,
+                                       const base::DictValue& dict) {
+  if (document != document_ || warned_) {
+    return;
+  }
+  if (!dict.FindBool("hasFloatingOverlay").value_or(false)) {
+    return;
+  }
+  content::WebContents* contents = web_contents();
+  if (!contents || !guards::IsEnabled(contents->GetBrowserContext())) {
+    return;
+  }
+  const GURL current_url = contents->GetLastCommittedURL();
+  if (!current_url.SchemeIsHTTPOrHTTPS() ||
+      !url::Origin::Create(current_url)
+           .IsSameOriginWith(url::Origin::Create(scanned_url))) {
+    return;
+  }
+
+  BitbSignal signal;
+  signal.page_host = current_url.GetHost();
+  signal.page_registrable_domain = GetBlockingSite(current_url);
+  signal.has_floating_overlay =
+      dict.FindBool("hasFloatingOverlay").value_or(false);
+  signal.has_titlebar = dict.FindBool("hasTitlebar").value_or(false);
+  signal.has_window_controls =
+      dict.FindBool("hasWindowControls").value_or(false);
+  signal.has_fake_address_bar =
+      dict.FindBool("hasFakeAddressBar").value_or(false);
+  signal.has_fake_https_lock =
+      dict.FindBool("hasFakeHttpsLock").value_or(false);
+  signal.has_signin_surface =
+      dict.FindBool("hasSigninSurface").value_or(false);
+  signal.has_signin_iframe = dict.FindBool("hasSigninIframe").value_or(false);
+  signal.is_code_or_article_context =
+      dict.FindBool("isCodeOrArticleContext").value_or(false);
+  signal.spoofed_url_text = ClampedString(dict, "spoofedUrlText");
+  signal.fake_title_text = ClampedString(dict, "fakeTitleText");
+  signal.overlay_z_index = dict.FindInt("overlayZIndex").value_or(0);
+
+  const BitbVerdict verdict = AnalyzeBitbSignal(signal);
+  if (verdict.is_bitb && !verdict.warning_message.empty()) {
+    WarnWithMessage(base::UTF8ToUTF16(verdict.warning_message));
+    RecordSafetyEvent(SafetyEventCategory::kLoginImpersonation, current_url,
+                      "bitb_banner_shown");
   }
 }
 

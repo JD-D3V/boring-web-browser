@@ -7,6 +7,7 @@
 action("scripts") {
   script = "//components/boring/assistance/embed_scripts.py"
   sources = [
+    "../bitb_detect.js",
     "../login_impersonation_detect.js",
     "fake_update_detect.js",
     "phone_scam_detect.js",
@@ -20,6 +21,7 @@ action("scripts") {
         rebase_path("../login_impersonation_detect.js", root_build_dir),
     "kFakeUpdateDetectScript=" +
         rebase_path("fake_update_detect.js", root_build_dir),
+    "kBitbDetectScript=" + rebase_path("../bitb_detect.js", root_build_dir),
   ]
 }
 
@@ -37,6 +39,7 @@ static_library("phone") {
     "//chrome/browser/profiles:profile",
     "//components/boring/core",
     "//components/boring/guards",
+    "//components/boring/scam:bitb_oauth_guard",
     "//components/boring/scam:family_safety",
     "//components/boring/scam:login_impersonation",
     "//components/boring/scam/takeover",

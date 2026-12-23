@@ -3,6 +3,7 @@
 #ifndef COMPONENTS_BORING_SCAM_PHONE_PHONE_SCAM_TAB_HELPER_H_
 #define COMPONENTS_BORING_SCAM_PHONE_PHONE_SCAM_TAB_HELPER_H_
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -47,6 +48,10 @@ void RecordSafetyLogEventAsync(const base::FilePath& profile_path,
 //      impersonation, via login_impersonation_detect.js + login_impersonation.h.
 //   3. ClearFake / SocGholish fake browser update overlays (without needing a
 //      phone number), via fake_update_detect.js.
+//   4. Browser-in-the-Browser (BitB) fake OS login popups, via bitb_detect.js
+//      + bitb_oauth_guard.h.
+//   5. OAuth/SSO over-privileged consent phishing and device-code phishing
+//      lures on real identity-provider navigation URLs, via bitb_oauth_guard.h.
 //
 // When any fires it puts a quiet bar on the tab before the user acts, marks
 // the tab as one that looked like a scam (so the scam guards and Passport risk
@@ -64,10 +69,17 @@ class PhoneScamTabHelper
 
   // content::WebContentsObserver:
   void DocumentOnLoadCompletedInPrimaryMainFrame() override;
+  void DidRedirectNavigation(content::NavigationHandle* handle) override;
   void DidFinishNavigation(content::NavigationHandle* handle) override;
 
  private:
   friend class content::WebContentsUserData<PhoneScamTabHelper>;
+
+  struct PendingOAuthWarning {
+    int64_t navigation_id = 0;
+    std::string action;
+    std::string warning_message;
+  };
 
   explicit PhoneScamTabHelper(content::WebContents* web_contents);
 
@@ -75,6 +87,8 @@ class PhoneScamTabHelper
   // after the tab has moved on is dropped.
   void Scan(int document, bool is_second_look);
   bool ResolveShouldScanDom(content::WebContents* contents, const GURL& url);
+  void CheckOAuthNavigation(content::NavigationHandle* handle,
+                            bool is_committed);
   void OnCombinedScanned(int document,
                          GURL scanned_url,
                          bool scan_untrusted_dom,
@@ -85,6 +99,9 @@ class PhoneScamTabHelper
   void OnLoginScanned(int document,
                       const GURL& scanned_url,
                       const base::DictValue& dict);
+  void OnBitbScanned(int document,
+                     const GURL& scanned_url,
+                     const base::DictValue& dict);
   void OnFakeUpdateScanned(int document,
                            const GURL& scanned_url,
                            const base::DictValue& dict);
@@ -99,11 +116,15 @@ class PhoneScamTabHelper
   bool warned_ = false;
   // True once the isolated-world globalThis.__boringScamBundle has been
   // bootstrapped for this document so the t+3s second look invokes cached
-  // functions instead of recompiling both detector scripts.
+  // functions instead of recompiling any detector scripts.
   bool bundle_installed_for_document_ = false;
   // Cached cheap/engaged-site pre-check result for the current document so the
   // second look never deep-copies GetLatestEngagedSites() twice.
   std::optional<bool> should_scan_dom_for_document_;
+  // High-risk OAuth/device-code verdict seen on a redirect hop before commit
+  // (holds only sanitized action and plain-language warning, zero query/token
+  // PII) so the bar appears cleanly once the navigation commits.
+  std::optional<PendingOAuthWarning> pending_oauth_warning_;
   base::OneShotTimer second_look_timer_;
 
   base::WeakPtrFactory<PhoneScamTabHelper> weak_factory_{this};
