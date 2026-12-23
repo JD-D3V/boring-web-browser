@@ -329,6 +329,19 @@ class FolderSyncService : public base::SupportsUserData::Data,
   const SyncStatus& last_status() const { return last_status_; }
   const SyncAuditMetadata& audit() const { return last_status_.audit; }
 
+  // Returns the single MayBlock SequencedTaskRunner that serializes all reads
+  // and writes of <profile>/boring-sync-state.json and in-memory
+  // FolderSyncEngine operations. External sync clients (such as
+  // SelfHostSyncClient) must run local state operations on this sequence.
+  scoped_refptr<base::SequencedTaskRunner> io_task_runner() const {
+    return io_task_runner_;
+  }
+
+  // Reloads the in-memory FolderSyncEngine from <profile>/boring-sync-state.json
+  // on io_task_runner_ after an external sync client (e.g. SelfHostSyncClient)
+  // merged and persisted updated CRDT state on the same sequence.
+  void ReloadStateFromDiskAfterExternalMerge();
+
  private:
   struct LocalBookmarkRecord {
     std::string id;
@@ -373,6 +386,7 @@ class FolderSyncService : public base::SupportsUserData::Data,
 
   void Init();
   void OnLocalStateLoaded(LocalStateLoadReply loaded);
+  void OnExternalStateReloaded(LocalStateLoadReply loaded);
   void Notify();
   void ScheduleSync(base::TimeDelta delay);
   void OnAutoSyncPrefChanged();

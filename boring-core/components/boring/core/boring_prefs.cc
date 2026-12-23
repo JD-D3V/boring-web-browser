@@ -96,6 +96,7 @@ void ResetRetiredColourPrefs(PrefService* prefs) {
 
 void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
   registry->RegisterBooleanPref(prefs::kBoringWebAppInstallApis, false);
+  registry->RegisterBooleanPref(prefs::kBoringUpdatesEnabled, true);
 }
 
 void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
@@ -176,6 +177,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   registry->RegisterBooleanPref(prefs::kBoringSelfHostSyncEnabled, false);
   registry->RegisterStringPref(prefs::kBoringSelfHostSyncLastStatus,
                                std::string());
+  registry->RegisterBooleanPref(prefs::kBoringContainerProxyAllowed, true);
 }
 
 void MigrateObsoleteProfilePrefs(PrefService* prefs) {

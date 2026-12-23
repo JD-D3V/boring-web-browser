@@ -42,7 +42,8 @@ class SpellcheckPackInstaller {
   using InstallDoneCallback =
       base::OnceCallback<void(StoreError error, std::string locale)>;
 
-  explicit SpellcheckPackInstaller(PackDownloader* downloader);
+  explicit SpellcheckPackInstaller(PackDownloader* downloader,
+                                   PrefService* prefs = nullptr);
   ~SpellcheckPackInstaller();
 
   SpellcheckPackInstaller(const SpellcheckPackInstaller&) = delete;
@@ -84,31 +85,45 @@ class SpellcheckPackInstaller {
 
   // Explicit user-click opt-in install: downloads the signed .bdic pack via
   // PackDownloader, verifies BDic magic + SHA-256, writes atomically to
-  // |target_dir|, and adds |locale| to prefs::kSpellCheckDictionaries.
+  // |target_dir|, and adds |locale| to prefs::kSpellCheckDictionaries using
+  // the guarded |prefs_| member (never capturing a raw PrefService pointer
+  // across async callbacks).
   void InstallPack(std::string_view locale_or_lang,
                    const DownloadRequest& request,
                    const base::FilePath& target_dir,
                    PrefService* prefs,
                    InstallDoneCallback done_cb);
 
+  // Updates the non-owning PrefService* used on install completion (ignored
+  // once DetachPrefService() has marked profile teardown).
+  void SetPrefService(PrefService* prefs);
+
   // Cancels any pending download/disk install callbacks (used during profile
   // shutdown so PrefService* is never touched after teardown starts).
   void CancelPending();
 
+  // Called from TranslateRuntimeBinder::OnProfileWillBeDestroyed BEFORE
+  // ProfileImpl::~ProfileImpl() frees PrefService: nulls |prefs_|, marks
+  // teardown, and invalidates all pending async callbacks.
+  void DetachPrefService();
+
+  bool has_valid_prefs() const { return !profile_shutting_down_ && prefs_; }
+  bool is_shutting_down() const { return profile_shutting_down_; }
+
  private:
   void OnPackBytesDownloaded(base::FilePath target_dir,
-                             PrefService* prefs,
                              InstallDoneCallback done_cb,
                              StoreError error,
                              SpellcheckPackSpec spec,
                              std::vector<uint8_t> bytes);
 
-  void OnPackInstalledToDisk(PrefService* prefs,
-                             std::string locale,
+  void OnPackInstalledToDisk(std::string locale,
                              InstallDoneCallback done_cb,
                              StoreError error);
 
   raw_ptr<PackDownloader> downloader_ = nullptr;
+  raw_ptr<PrefService> prefs_ = nullptr;
+  bool profile_shutting_down_ = false;
   SEQUENCE_CHECKER(sequence_checker_);
   base::WeakPtrFactory<SpellcheckPackInstaller> weak_factory_{this};
 };

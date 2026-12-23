@@ -14,7 +14,7 @@ namespace {
 // Every policy_name must match a Category 2 <policy> under
 // Software\Policies\BoringBrowser in packaging/enterprise/boring-browser.admx,
 // and every pref_path must match boring_prefs.h.
-inline constexpr std::array<BoringPolicySpec, 13> kBoringPolicySpecs = {{
+inline constexpr std::array<BoringPolicySpec, 15> kBoringPolicySpecs = {{
     {"BoringStopTakeovers", "boring.protection.stop_takeovers",
      PolicyValueType::kBoolean, PolicyScope::kProfile, 0, 1},
     {"BoringWarnScamTricks", "boring.protection.warn_scam_tricks",
@@ -41,6 +41,10 @@ inline constexpr std::array<BoringPolicySpec, 13> kBoringPolicySpecs = {{
      PolicyValueType::kBoolean, PolicyScope::kLocalState, 0, 1},
     {"BoringSelfHostSyncAllowed", "boring.sync.self_host_enabled",
      PolicyValueType::kBoolean, PolicyScope::kProfile, 0, 1},
+    {"BoringContainerProxyAllowed", "boring.containers.proxy_allowed",
+     PolicyValueType::kBoolean, PolicyScope::kProfile, 0, 1},
+    {"BoringUpdatesEnabled", "boring.updates.enabled",
+     PolicyValueType::kBoolean, PolicyScope::kLocalState, 0, 1},
 }};
 
 }  // namespace

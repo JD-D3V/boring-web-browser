@@ -2,6 +2,7 @@
 
 #include "components/boring/containers/container_service.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "base/files/file_path.h"
@@ -16,8 +17,15 @@
 #include "components/boring/containers/container_partition_router.h"
 #include "components/boring/containers/container_proxy.h"
 #include "components/boring/containers/container_store.h"
+#include "components/boring/core/boring_prefs.h"
+#include "components/prefs/pref_service.h"
+#include "components/proxy_config/proxy_config_pref_names.h"
+#include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
+#include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/bindings/remote.h"
 #include "net/proxy_resolution/proxy_config.h"
 #include "net/proxy_resolution/proxy_config_with_annotation.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
@@ -36,6 +44,13 @@ void PersistModelOnBackgroundSequence(std::string store_path,
     return;
   }
   SaveContainerStoreFile(store_path, snapshot, can_safely_overwrite);
+}
+
+void QuarantineStoreOnBackgroundSequence(std::string store_path) {
+  if (store_path.empty()) {
+    return;
+  }
+  QuarantineContainerStoreFile(store_path);
 }
 
 net::NetworkTrafficAnnotationTag ContainerProxyTrafficAnnotation() {
@@ -95,6 +110,143 @@ net::ProxyConfigWithAnnotation BuildProxyConfigWithAnnotation(
 
 }  // namespace
 
+// Forwarding ProxyConfigClient bridge sitting between the profile's
+// ProxyConfigMonitor (upstream_receiver_) and a non-default container
+// NetworkContext (downstream_remote_).
+//
+// Invariants:
+//   - Always records the latest profile/OS ProxyConfigWithAnnotation received
+//     from ProxyConfigMonitor so switching back to kInherit forwards the live
+//     OS/VPN proxy config instead of forcing DIRECT.
+//   - Forwards upstream updates directly to downstream when the container is
+//     in kInherit mode OR when enterprise proxy policy forbids container proxy
+//     overrides.
+//   - Absorbs upstream updates while an allowed container override
+//     (kFixedServer or kDirect) is active so OS proxy updates cannot clobber
+//     container isolation.
+//   - Automatically removes itself from ContainerService when the downstream
+//     NetworkContext pipe closes.
+class ContainerService::ContainerProxyBridge
+    : public network::mojom::ProxyConfigClient {
+ public:
+  ContainerProxyBridge(
+      ContainerService* owner,
+      std::string container_id,
+      mojo::PendingReceiver<network::mojom::ProxyConfigClient>
+          upstream_receiver,
+      mojo::PendingRemote<network::mojom::ProxyConfigClient> downstream_remote,
+      std::optional<net::ProxyConfigWithAnnotation> initial_profile_config)
+      : owner_(owner),
+        container_id_(std::move(container_id)),
+        latest_profile_config_(std::move(initial_profile_config)) {
+    if (upstream_receiver.is_valid()) {
+      upstream_receiver_.Bind(std::move(upstream_receiver));
+      upstream_receiver_.set_disconnect_handler(
+          base::BindOnce(&ContainerProxyBridge::OnUpstreamDisconnected,
+                         base::Unretained(this)));
+    }
+    if (downstream_remote.is_valid()) {
+      downstream_remote_.Bind(std::move(downstream_remote));
+      downstream_remote_.set_disconnect_handler(
+          base::BindOnce(&ContainerProxyBridge::OnDownstreamDisconnected,
+                         base::Unretained(this)));
+    }
+  }
+
+  ContainerProxyBridge(const ContainerProxyBridge&) = delete;
+  ContainerProxyBridge& operator=(const ContainerProxyBridge&) = delete;
+  ~ContainerProxyBridge() override = default;
+
+  const std::string& container_id() const { return container_id_; }
+  bool is_downstream_bound() const { return downstream_remote_.is_bound(); }
+
+  // network::mojom::ProxyConfigClient:
+  void OnProxyConfigUpdated(
+      const net::ProxyConfigWithAnnotation& proxy_config) override {
+    latest_profile_config_ = proxy_config;
+    if (owner_) {
+      owner_->RecordLatestProfileProxyConfig(proxy_config);
+    }
+    if (owner_ && owner_->ShouldForwardProfileProxy(container_id_) &&
+        downstream_remote_.is_bound()) {
+      downstream_remote_->OnProxyConfigUpdated(proxy_config);
+    }
+  }
+
+  void FlushProxyConfig(FlushProxyConfigCallback callback) override {
+    if (downstream_remote_.is_bound()) {
+      downstream_remote_->FlushProxyConfig(std::move(callback));
+    } else if (callback) {
+      std::move(callback).Run();
+    }
+  }
+
+  void ApplyEffectiveProxy(const ContainerProxyConfig& config,
+                           bool policy_disallows_override) {
+    if (!downstream_remote_.is_bound()) {
+      return;
+    }
+    if (policy_disallows_override ||
+        config.mode == ContainerProxyMode::kInherit) {
+      if (latest_profile_config_.has_value()) {
+        downstream_remote_->OnProxyConfigUpdated(*latest_profile_config_);
+      } else if (owner_ && owner_->last_profile_proxy_config_.has_value()) {
+        downstream_remote_->OnProxyConfigUpdated(
+            *owner_->last_profile_proxy_config_);
+      } else {
+        downstream_remote_->OnProxyConfigUpdated(
+            net::ProxyConfigWithAnnotation::CreateDirect());
+      }
+      return;
+    }
+    if (ValidateContainerProxyConfig(config).ok()) {
+      downstream_remote_->OnProxyConfigUpdated(
+          BuildProxyConfigWithAnnotation(config));
+    }
+  }
+
+ private:
+  void OnUpstreamDisconnected() { upstream_receiver_.reset(); }
+
+  void OnDownstreamDisconnected() {
+    downstream_remote_.reset();
+    if (owner_) {
+      // Erases `this` from owner_->proxy_bridges_; do not access members after.
+      owner_->RemoveBridge(this);
+    }
+  }
+
+  raw_ptr<ContainerService> owner_;
+  std::string container_id_;
+  mojo::Receiver<network::mojom::ProxyConfigClient> upstream_receiver_{this};
+  mojo::Remote<network::mojom::ProxyConfigClient> downstream_remote_;
+  std::optional<net::ProxyConfigWithAnnotation> latest_profile_config_;
+};
+
+// static
+bool ContainerService::IsContainerProxyDisallowedByPolicy(
+    const PrefService* prefs) {
+  if (!prefs) {
+    return false;
+  }
+  if (prefs->IsManagedPreference(proxy_config::prefs::kProxy)) {
+    return true;
+  }
+  if (prefs->FindPreference(boring::prefs::kBoringContainerProxyAllowed) &&
+      !prefs->GetBoolean(boring::prefs::kBoringContainerProxyAllowed)) {
+    return true;
+  }
+  return false;
+}
+
+bool ContainerService::IsContainerProxyDisallowedByPolicy() const {
+  return IsContainerProxyDisallowedByPolicy(ResolvePrefs());
+}
+
+void ContainerService::SetPrefServiceForTesting(const PrefService* prefs) {
+  prefs_override_for_testing_ = prefs;
+}
+
 // static
 ContainerService* ContainerService::GetForBrowserContext(
     content::BrowserContext* browser_context) {
@@ -123,33 +275,43 @@ std::string ContainerService::ContainerIdForStoragePartitionConfig(
 }
 
 ContainerService::ContainerService(content::BrowserContext* browser_context)
-    : is_off_the_record_(browser_context->IsOffTheRecord()) {
+    : browser_context_(browser_context),
+      is_off_the_record_(browser_context->IsOffTheRecord()) {
   const int64_t now_ms = base::Time::Now().InMillisecondsSinceUnixEpoch();
   const base::FilePath profile_path = browser_context->GetPath();
   if (!profile_path.empty()) {
     store_path_ = ProfileStorePathUtf8(profile_path.AsUTF8Unsafe());
   }
 
+  bool needs_async_quarantine = false;
   if (!store_path_.empty()) {
     LoadOptions options;
-    // Never write a `.corrupt.bak` quarantine file from an off-the-record
-    // profile.
-    options.quarantine_corrupt_file = !is_off_the_record_;
+    // Never execute synchronous std::filesystem::copy_file on the UI thread
+    // during construction; defer corrupt-file quarantine onto the MayBlock
+    // ThreadPool sequence below (and never quarantine from OTR profiles).
+    options.quarantine_corrupt_file = false;
     options.seed_default_presets_if_missing = true;
     options.now_ms = now_ms;
     StoreLoadResult loaded = LoadContainerStoreFile(store_path_, options);
     model_ = std::move(loaded.model);
     can_safely_overwrite_ =
         !is_off_the_record_ && loaded.can_safely_overwrite();
+    needs_async_quarantine =
+        !is_off_the_record_ &&
+        (loaded.status == StoreIoStatus::kRecoveredPartial ||
+         loaded.status == StoreIoStatus::kFallbackToDefault);
   } else {
     model_ = ContainerModel::CreateWithDefaultPresets(now_ms);
     can_safely_overwrite_ = false;
   }
   RebuildPartitionHashIndex();
+  if (needs_async_quarantine) {
+    ScheduleQuarantineAsync();
+  }
 }
 
 ContainerService::~ContainerService() {
-  proxy_clients_.clear();
+  proxy_bridges_.clear();
 }
 
 content::StoragePartitionConfig ContainerService::ResolvePartitionConfigForSite(
@@ -209,8 +371,14 @@ ContainerProxyConfig ContainerService::GetContainerProxy(
 }
 
 bool ContainerService::SetContainerProxy(std::string_view container_id,
-                                         const ContainerProxyConfig& config) {
+                                         const ContainerProxyConfig& config,
+                                         const PrefService* prefs) {
   if (is_off_the_record_) {
+    return false;
+  }
+  const PrefService* effective_prefs = ResolvePrefs(prefs);
+  if (config.mode != ContainerProxyMode::kInherit &&
+      IsContainerProxyDisallowedByPolicy(effective_prefs)) {
     return false;
   }
   const int64_t now_ms = base::Time::Now().InMillisecondsSinceUnixEpoch();
@@ -223,21 +391,24 @@ bool ContainerService::SetContainerProxy(std::string_view container_id,
     return false;
   }
   PersistAsync();
-  PushLiveProxyConfigUpdate(updated->id, updated->proxy);
+  PushLiveProxyConfigUpdate(updated->id, updated->proxy, effective_prefs);
   return true;
 }
 
 bool ContainerService::MaybeApplyContainerProxyToNetworkContextParams(
     const base::FilePath& relative_partition_path,
-    network::mojom::NetworkContextParams* network_context_params) {
+    network::mojom::NetworkContextParams* network_context_params,
+    const PrefService* prefs) {
   if (!network_context_params || relative_partition_path.empty()) {
     return false;
   }
 
-  // Capture the profile's initial proxy config before overriding so a live
-  // switch back to kInherit can restore it without waiting for restart.
+  // Capture the profile's initial proxy config before potentially overriding
+  // it so live kInherit transitions have the latest known profile config.
+  std::optional<net::ProxyConfigWithAnnotation> initial_profile_config;
   if (network_context_params->initial_proxy_config.has_value()) {
-    last_profile_proxy_config_ = network_context_params->initial_proxy_config;
+    initial_profile_config = network_context_params->initial_proxy_config;
+    last_profile_proxy_config_ = initial_profile_config;
   }
 
   const std::optional<std::string> container_id =
@@ -247,37 +418,56 @@ bool ContainerService::MaybeApplyContainerProxyToNetworkContextParams(
   }
 
   const Container* container = model_.FindContainer(*container_id);
-  if (!container || container->is_default ||
-      container->proxy.mode == ContainerProxyMode::kInherit) {
-    return false;
-  }
-  if (!ValidateContainerProxyConfig(container->proxy).ok()) {
+  if (!container || container->is_default) {
     return false;
   }
 
   PruneEmptyProxyClients();
 
-  const net::ProxyConfigWithAnnotation proxy_config =
-      BuildProxyConfigWithAnnotation(container->proxy);
-  network_context_params->initial_proxy_config = proxy_config;
-  // Stop OS/profile proxy polling so OS proxy changes never clobber this
-  // container's explicit routing policy.
-  network_context_params->proxy_config_poller_client.reset();
-
-  mojo::PendingRemote<network::mojom::ProxyConfigClient> proxy_client;
+  // Interpose a forwarding ContainerProxyBridge on EVERY non-default container
+  // partition (including containers starting in kInherit) while keeping
+  // proxy_config_poller_client intact so Windows OS/VPN proxy polling stays
+  // alive and live kInherit <-> kFixedServer/kDirect switches work immediately.
+  mojo::PendingReceiver<network::mojom::ProxyConfigClient> upstream_receiver =
+      std::move(network_context_params->proxy_config_client_receiver);
+  mojo::PendingRemote<network::mojom::ProxyConfigClient> downstream_remote;
   network_context_params->proxy_config_client_receiver =
-      proxy_client.InitWithNewPipeAndPassReceiver();
-  proxy_clients_[*container_id].Add(std::move(proxy_client));
+      downstream_remote.InitWithNewPipeAndPassReceiver();
+
+  auto bridge = std::make_unique<ContainerProxyBridge>(
+      this, *container_id, std::move(upstream_receiver),
+      std::move(downstream_remote),
+      initial_profile_config.has_value() ? initial_profile_config
+                                         : last_profile_proxy_config_);
+  proxy_bridges_[*container_id].push_back(std::move(bridge));
+
+  const PrefService* effective_prefs = ResolvePrefs(prefs);
+  const bool policy_disallows =
+      IsContainerProxyDisallowedByPolicy(effective_prefs);
+  if (policy_disallows ||
+      container->proxy.mode == ContainerProxyMode::kInherit ||
+      !ValidateContainerProxyConfig(container->proxy).ok()) {
+    return false;
+  }
+
+  network_context_params->initial_proxy_config =
+      BuildProxyConfigWithAnnotation(container->proxy);
   return true;
 }
 
 size_t ContainerService::ActiveProxyClientCount(
     std::string_view container_id) const {
-  const auto it = proxy_clients_.find(std::string(container_id));
-  if (it == proxy_clients_.end()) {
+  const auto it = proxy_bridges_.find(std::string(container_id));
+  if (it == proxy_bridges_.end()) {
     return 0;
   }
-  return it->second.size();
+  size_t count = 0;
+  for (const auto& bridge : it->second) {
+    if (bridge && bridge->is_downstream_bound()) {
+      ++count;
+    }
+  }
+  return count;
 }
 
 bool ContainerService::SetSiteRule(std::string_view raw_host,
@@ -316,6 +506,46 @@ bool ContainerService::ClearContainerData(
           (browser_context && browser_context->IsOffTheRecord()));
 }
 
+const PrefService* ContainerService::ResolvePrefs(
+    const PrefService* explicit_prefs) const {
+  if (explicit_prefs) {
+    return explicit_prefs;
+  }
+  if (prefs_override_for_testing_) {
+    return prefs_override_for_testing_.get();
+  }
+  if (browser_context_ &&
+      user_prefs::UserPrefs::IsInitialized(browser_context_.get())) {
+    return user_prefs::UserPrefs::Get(browser_context_.get());
+  }
+  return nullptr;
+}
+
+bool ContainerService::EnsureIoTaskRunner() {
+  if (io_task_runner_) {
+    return true;
+  }
+  if (!base::ThreadPoolInstance::Get()) {
+    return false;
+  }
+  io_task_runner_ = base::ThreadPool::CreateSequencedTaskRunner(
+      {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+       base::TaskShutdownBehavior::BLOCK_SHUTDOWN});
+  return static_cast<bool>(io_task_runner_);
+}
+
+void ContainerService::ScheduleQuarantineAsync() {
+  if (is_off_the_record_ || store_path_.empty()) {
+    return;
+  }
+  if (!EnsureIoTaskRunner()) {
+    return;
+  }
+  io_task_runner_->PostTask(
+      FROM_HERE,
+      base::BindOnce(&QuarantineStoreOnBackgroundSequence, store_path_));
+}
+
 void ContainerService::RebuildPartitionHashIndex() {
   partition_hash_to_container_id_.clear();
   for (const Container& container : model_.containers()) {
@@ -330,30 +560,69 @@ void ContainerService::RebuildPartitionHashIndex() {
 }
 
 void ContainerService::PruneEmptyProxyClients() {
-  for (auto it = proxy_clients_.begin(); it != proxy_clients_.end();) {
-    if (it->second.empty()) {
-      it = proxy_clients_.erase(it);
+  for (auto it = proxy_bridges_.begin(); it != proxy_bridges_.end();) {
+    auto& bridges = it->second;
+    std::erase_if(bridges, [](const std::unique_ptr<ContainerProxyBridge>& b) {
+      return !b || !b->is_downstream_bound();
+    });
+    if (bridges.empty()) {
+      it = proxy_bridges_.erase(it);
     } else {
       ++it;
     }
   }
 }
 
-void ContainerService::PushLiveProxyConfigUpdate(
-    const std::string& container_id,
-    const ContainerProxyConfig& config) {
-  PruneEmptyProxyClients();
-  const auto it = proxy_clients_.find(container_id);
-  if (it == proxy_clients_.end() || it->second.empty()) {
+void ContainerService::RemoveBridge(ContainerProxyBridge* bridge) {
+  if (!bridge) {
     return;
   }
-  const net::ProxyConfigWithAnnotation next_config =
-      (config.mode == ContainerProxyMode::kInherit)
-          ? last_profile_proxy_config_.value_or(
-                net::ProxyConfigWithAnnotation::CreateDirect())
-          : BuildProxyConfigWithAnnotation(config);
-  for (const auto& proxy_client : it->second) {
-    proxy_client->OnProxyConfigUpdated(next_config);
+  auto it = proxy_bridges_.find(bridge->container_id());
+  if (it == proxy_bridges_.end()) {
+    return;
+  }
+  auto& bridges = it->second;
+  std::erase_if(bridges,
+                [bridge](const std::unique_ptr<ContainerProxyBridge>& entry) {
+                  return entry.get() == bridge;
+                });
+  if (bridges.empty()) {
+    proxy_bridges_.erase(it);
+  }
+}
+
+bool ContainerService::ShouldForwardProfileProxy(
+    std::string_view container_id,
+    const PrefService* explicit_prefs) const {
+  if (IsContainerProxyDisallowedByPolicy(ResolvePrefs(explicit_prefs))) {
+    return true;
+  }
+  const Container* container = model_.FindContainer(container_id);
+  return !container || container->is_default ||
+         container->proxy.mode == ContainerProxyMode::kInherit ||
+         !ValidateContainerProxyConfig(container->proxy).ok();
+}
+
+void ContainerService::RecordLatestProfileProxyConfig(
+    const net::ProxyConfigWithAnnotation& config) {
+  last_profile_proxy_config_ = config;
+}
+
+void ContainerService::PushLiveProxyConfigUpdate(
+    const std::string& container_id,
+    const ContainerProxyConfig& config,
+    const PrefService* explicit_prefs) {
+  PruneEmptyProxyClients();
+  const auto it = proxy_bridges_.find(container_id);
+  if (it == proxy_bridges_.end() || it->second.empty()) {
+    return;
+  }
+  const bool policy_disallows =
+      IsContainerProxyDisallowedByPolicy(ResolvePrefs(explicit_prefs));
+  for (const auto& bridge : it->second) {
+    if (bridge) {
+      bridge->ApplyEffectiveProxy(config, policy_disallows);
+    }
   }
 }
 
@@ -361,13 +630,8 @@ void ContainerService::PersistAsync() {
   if (is_off_the_record_ || !can_safely_overwrite_ || store_path_.empty()) {
     return;
   }
-  if (!io_task_runner_) {
-    if (!base::ThreadPoolInstance::Get()) {
-      return;
-    }
-    io_task_runner_ = base::ThreadPool::CreateSequencedTaskRunner(
-        {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
-         base::TaskShutdownBehavior::BLOCK_SHUTDOWN});
+  if (!EnsureIoTaskRunner()) {
+    return;
   }
   io_task_runner_->PostTask(
       FROM_HERE,

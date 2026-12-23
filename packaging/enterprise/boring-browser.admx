@@ -397,5 +397,31 @@
       <enabledValue><decimal value="1"/></enabledValue>
       <disabledValue><decimal value="0"/></disabledValue>
     </policy>
+
+    <policy name="BoringContainerProxyAllowed"
+            class="Both"
+            displayName="$(string.BoringContainerProxyAllowed)"
+            explainText="$(string.BoringContainerProxyAllowed_Explain)"
+            presentation="$(presentation.BoringContainerProxyAllowed)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringContainerProxyAllowed">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+
+    <policy name="BoringUpdatesEnabled"
+            class="Both"
+            displayName="$(string.BoringUpdatesEnabled)"
+            explainText="$(string.BoringUpdatesEnabled_Explain)"
+            presentation="$(presentation.BoringUpdatesEnabled)"
+            key="Software\Policies\BoringBrowser"
+            valueName="BoringUpdatesEnabled">
+      <parentCategory ref="BoringSpecific"/>
+      <supportedOn ref="SUPPORTED_WIN10_PLUS"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
   </policies>
 </policyDefinitions>

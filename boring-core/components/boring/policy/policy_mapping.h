@@ -58,6 +58,12 @@ struct ResolvedPolicyValue {
   bool from_machine = false;
 };
 
+// Authoritative registry policy names referenced by runtime policy enforcers.
+inline constexpr std::string_view kPolicyNameContainerProxyAllowed =
+    "BoringContainerProxyAllowed";
+inline constexpr std::string_view kPolicyNameUpdatesEnabled =
+    "BoringUpdatesEnabled";
+
 // Returns the authoritative 1:1 table of Boring-specific GPO policies.
 // Must match packaging/enterprise/boring-browser.admx (verified by
 // boring-core/tools/validate_admx.py).

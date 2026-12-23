@@ -356,7 +356,7 @@ class ValidateAdmxToolTest(unittest.TestCase):
         result = validate_admx.validate_all()
         self.assertTrue(result["ok"], result["errors"])
         self.assertEqual(len(result["chromium_policies"]), 10)
-        self.assertEqual(len(result["boring_policies"]), 13)
+        self.assertEqual(len(result["boring_policies"]), 15)
         self.assertEqual(set(result["boring_policies"]), set(result["cpp_policies"]))
 
     def test_validate_admx_catches_drift_and_bad_registry_paths(self) -> None:
@@ -647,7 +647,7 @@ using namespace boring::policy;
 
 int main() {
   auto specs = GetBoringPolicySpecs();
-  assert(specs.size() == 13u);
+  assert(specs.size() == 15u);
 
   const BoringPolicySpec* pwa = FindBoringPolicyByName("BoringWebAppInstallApis");
   assert(pwa != nullptr);

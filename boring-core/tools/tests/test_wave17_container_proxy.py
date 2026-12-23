@@ -212,7 +212,7 @@ class Wave17BHygieneBudgetAndContractsTest(unittest.TestCase):
             patch_text,
         )
         self.assertIn(
-            "relative_partition_path, network_context_params);",
+            "relative_partition_path, network_context_params,",
             patch_text,
         )
 
@@ -688,6 +688,8 @@ def _write_live_proxy_service_stubs(root: Path) -> None:
             #include <utility>
             #include "base/functional/callback.h"
             namespace base {
+            template <typename T>
+            T* Unretained(T* ptr) { return ptr; }
             template <typename Fn, typename... Args>
             OnceClosure BindOnce(Fn fn, Args&&... args) {
               auto bound = std::make_tuple(std::forward<Args>(args)...);
@@ -695,7 +697,34 @@ def _write_live_proxy_service_stubs(root: Path) -> None:
                 std::apply(fn, std::move(bound));
               });
             }
+            template <typename Obj, typename... Args>
+            OnceClosure BindOnce(void (Obj::*method)(Args...), Obj* obj, Args... args) {
+              return OnceClosure([method, obj, args...]() mutable {
+                (obj->*method)(std::move(args)...);
+              });
+            }
             }  // namespace base
+            """
+        ),
+        "base/memory/raw_ptr.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <cstddef>
+            template <typename T>
+            class raw_ptr {
+             public:
+              raw_ptr() = default;
+              raw_ptr(std::nullptr_t) : ptr_(nullptr) {}
+              raw_ptr(T* p) : ptr_(p) {}
+              raw_ptr& operator=(T* p) { ptr_ = p; return *this; }
+              raw_ptr& operator=(std::nullptr_t) { ptr_ = nullptr; return *this; }
+              T* get() const { return ptr_; }
+              T* operator->() const { return ptr_; }
+              T& operator*() const { return *ptr_; }
+              explicit operator bool() const { return ptr_ != nullptr; }
+             private:
+              T* ptr_ = nullptr;
+            };
             """
         ),
         "base/memory/ptr_util.h": textwrap.dedent(
@@ -1008,66 +1037,166 @@ def _write_live_proxy_service_stubs(root: Path) -> None:
             }  // namespace net
             """
         ),
-        "mojo/public/cpp/bindings/pending_remote.h": textwrap.dedent(
+        "components/prefs/pref_service.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <map>
+            #include <set>
+            #include <string>
+            class PrefService {
+             public:
+              struct Preference {};
+              const Preference* FindPreference(const std::string& path) const {
+                return bool_prefs_.contains(path) ? &dummy_pref_ : nullptr;
+              }
+              bool GetBoolean(const std::string& path) const {
+                auto it = bool_prefs_.find(path);
+                return it == bool_prefs_.end() ? false : it->second;
+              }
+              bool IsManagedPreference(const std::string& path) const {
+                return managed_prefs_.contains(path);
+              }
+              void SetBooleanPref(const std::string& path, bool value) {
+                bool_prefs_[path] = value;
+              }
+              void SetManagedPref(const std::string& path, bool managed) {
+                if (managed) managed_prefs_.insert(path);
+                else managed_prefs_.erase(path);
+              }
+             private:
+              Preference dummy_pref_;
+              std::map<std::string, bool> bool_prefs_;
+              std::set<std::string> managed_prefs_;
+            };
+            """
+        ),
+        "components/proxy_config/proxy_config_pref_names.h": textwrap.dedent(
+            """\
+            #pragma once
+            namespace proxy_config::prefs {
+            inline constexpr char kProxy[] = "proxy";
+            }  // namespace proxy_config::prefs
+            """
+        ),
+        "components/user_prefs/user_prefs.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include "base/supports_user_data.h"
+            class PrefService;
+            namespace user_prefs {
+            class UserPrefs {
+             public:
+              static bool IsInitialized(base::SupportsUserData*) { return false; }
+              static PrefService* Get(base::SupportsUserData*) { return nullptr; }
+            };
+            }  // namespace user_prefs
+            """
+        ),
+        "mojo/public/cpp/bindings/pending_receiver.h": textwrap.dedent(
             """\
             #pragma once
             #include <memory>
-            #include <vector>
             namespace mojo {
+            template <typename T>
+            struct PipeState {
+              T* impl = nullptr;
+              std::shared_ptr<T> owned_sink;
+            };
             template <typename T>
             class PendingReceiver {
              public:
-              bool is_valid() const { return static_cast<bool>(sink_); }
-              void reset() { sink_.reset(); }
-              std::shared_ptr<T> sink() const { return sink_; }
-              std::shared_ptr<T> sink_;
-            };
-            template <typename T>
-            class PendingRemote {
-             public:
-              bool is_valid() const { return static_cast<bool>(sink_); }
-              void reset() { sink_.reset(); }
-              PendingReceiver<T> InitWithNewPipeAndPassReceiver() {
-                sink_ = std::make_shared<T>();
-                PendingReceiver<T> r;
-                r.sink_ = sink_;
-                return r;
-              }
-              std::shared_ptr<T> sink_;
+              bool is_valid() const { return static_cast<bool>(pipe_); }
+              void reset() { pipe_.reset(); }
+              std::shared_ptr<T> sink() const { return pipe_ ? pipe_->owned_sink : nullptr; }
+              std::shared_ptr<PipeState<T>> pipe_;
             };
             }  // namespace mojo
             """
         ),
-        "mojo/public/cpp/bindings/remote_set.h": textwrap.dedent(
+        "mojo/public/cpp/bindings/pending_remote.h": textwrap.dedent(
             """\
             #pragma once
             #include <memory>
-            #include <vector>
+            #include "mojo/public/cpp/bindings/pending_receiver.h"
+            namespace mojo {
+            template <typename T>
+            class PendingRemote {
+             public:
+              bool is_valid() const { return static_cast<bool>(pipe_); }
+              void reset() { pipe_.reset(); }
+              PendingReceiver<T> InitWithNewPipeAndPassReceiver() {
+                pipe_ = std::make_shared<PipeState<T>>();
+                pipe_->owned_sink = std::make_shared<T>();
+                pipe_->impl = pipe_->owned_sink.get();
+                PendingReceiver<T> r;
+                r.pipe_ = pipe_;
+                return r;
+              }
+              T* operator->() const { return pipe_ ? pipe_->impl : nullptr; }
+              std::shared_ptr<PipeState<T>> pipe_;
+            };
+            }  // namespace mojo
+            """
+        ),
+        "mojo/public/cpp/bindings/receiver.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <memory>
+            #include <utility>
+            #include "base/functional/callback.h"
+            #include "mojo/public/cpp/bindings/pending_receiver.h"
+            namespace mojo {
+            template <typename T>
+            class Receiver {
+             public:
+              explicit Receiver(T* impl) : impl_(impl) {}
+              ~Receiver() { reset(); }
+              void Bind(PendingReceiver<T> pending) {
+                pipe_ = std::move(pending.pipe_);
+                if (pipe_) {
+                  pipe_->impl = impl_;
+                }
+              }
+              void set_disconnect_handler(base::OnceClosure cb) {
+                disconnect_cb_ = std::move(cb);
+              }
+              void reset() {
+                if (pipe_ && pipe_->impl == impl_) {
+                  pipe_->impl = nullptr;
+                }
+                pipe_.reset();
+              }
+              bool is_bound() const { return static_cast<bool>(pipe_); }
+             private:
+              T* impl_ = nullptr;
+              std::shared_ptr<PipeState<T>> pipe_;
+              base::OnceClosure disconnect_cb_;
+            };
+            }  // namespace mojo
+            """
+        ),
+        "mojo/public/cpp/bindings/remote.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <memory>
+            #include <utility>
+            #include "base/functional/callback.h"
             #include "mojo/public/cpp/bindings/pending_remote.h"
             namespace mojo {
             template <typename T>
             class Remote {
              public:
-              explicit Remote(std::shared_ptr<T> sink) : sink_(std::move(sink)) {}
-              T* operator->() const { return sink_.get(); }
-             private:
-              std::shared_ptr<T> sink_;
-            };
-            template <typename T>
-            class RemoteSet {
-             public:
-              RemoteSet() = default;
-              RemoteSet(const RemoteSet&) = delete;
-              RemoteSet& operator=(const RemoteSet&) = delete;
-              void Add(PendingRemote<T> pending) {
-                items_.emplace_back(std::move(pending.sink_));
+              Remote() = default;
+              void Bind(PendingRemote<T> pending) { pipe_ = std::move(pending.pipe_); }
+              void set_disconnect_handler(base::OnceClosure cb) {
+                disconnect_cb_ = std::move(cb);
               }
-              bool empty() const { return items_.empty(); }
-              size_t size() const { return items_.size(); }
-              auto begin() const { return items_.begin(); }
-              auto end() const { return items_.end(); }
+              bool is_bound() const { return static_cast<bool>(pipe_); }
+              void reset() { pipe_.reset(); }
+              T* operator->() const { return pipe_ ? pipe_->impl : nullptr; }
              private:
-              std::vector<Remote<T>> items_;
+              std::shared_ptr<PipeState<T>> pipe_;
+              base::OnceClosure disconnect_cb_;
             };
             }  // namespace mojo
             """
@@ -1076,14 +1205,19 @@ def _write_live_proxy_service_stubs(root: Path) -> None:
             """\
             #pragma once
             #include <vector>
+            #include "base/functional/callback.h"
             #include "net/proxy_resolution/proxy_config_with_annotation.h"
             namespace network::mojom {
             class ProxyConfigClient {
              public:
+              using FlushProxyConfigCallback = base::OnceClosure;
               virtual ~ProxyConfigClient() = default;
               virtual void OnProxyConfigUpdated(
                   const net::ProxyConfigWithAnnotation& proxy_config) {
                 updates_.push_back(proxy_config);
+              }
+              virtual void FlushProxyConfig(FlushProxyConfigCallback callback) {
+                if (callback) std::move(callback).Run();
               }
               std::vector<net::ProxyConfigWithAnnotation> updates_;
             };
@@ -1160,10 +1294,12 @@ class Wave17BLiveProxyServiceProbeTest(unittest.TestCase):
                       const base::FilePath work_win_path("Storage\\\\ext\\\\boring_container\\\\" + work_hex);
                       const base::FilePath bank_posix_path("Storage/ext/boring_container/" + bank_hex);
 
-                      // 1. Inherit container leaves NetworkContextParams untouched (OS/profile monitor stays bound).
+                      // 1. Inherit container attaches a live forwarding ContainerProxyBridge
+                      //    while keeping initial_proxy_config and proxy_config_poller_client intact.
+                      mojo::PendingRemote<network::mojom::ProxyConfigClient> os_client;
+                      std::shared_ptr<network::mojom::ProxyConfigClient> inherit_downstream;
                       {
                         network::mojom::NetworkContextParams params;
-                        mojo::PendingRemote<network::mojom::ProxyConfigClient> os_client;
                         params.proxy_config_client_receiver = os_client.InitWithNewPipeAndPassReceiver();
                         auto orig_sink = params.proxy_config_client_receiver.sink();
                         mojo::PendingRemote<network::mojom::ProxyConfigPollerClient> poller;
@@ -1177,16 +1313,34 @@ class Wave17BLiveProxyServiceProbeTest(unittest.TestCase):
 
                         assert(!svc->MaybeApplyContainerProxyToNetworkContextParams(
                             work_win_path, &params));
-                        assert(params.proxy_config_client_receiver.sink() == orig_sink);
+                        assert(params.proxy_config_client_receiver.is_valid());
+                        assert(params.proxy_config_client_receiver.sink() != orig_sink);
                         assert(params.proxy_config_poller_client.is_valid());
-                        assert(svc->ActiveProxyClientCount("work") == 0);
+                        assert(params.initial_proxy_config.has_value());
+                        assert(params.initial_proxy_config->value().proxy_rules().rules_str ==
+                               "http://127.0.0.1:9999");
+                        assert(svc->ActiveProxyClientCount("work") == 1);
+                        inherit_downstream = params.proxy_config_client_receiver.sink();
+
+                        // Live OS/VPN update from ProxyConfigMonitor forwards directly in kInherit.
+                        net::ProxyConfig vpn_cfg;
+                        vpn_cfg.proxy_rules().ParseFromString("http://127.0.0.1:8888");
+                        os_client->OnProxyConfigUpdated(net::ProxyConfigWithAnnotation(
+                            vpn_cfg, net::DefineNetworkTrafficAnnotation("os_vpn", "")));
+                        assert(inherit_downstream->updates_.size() == 1);
+                        assert(inherit_downstream->updates_.back().value().proxy_rules().rules_str ==
+                               "http://127.0.0.1:8888");
                       }
 
-                      // 2. Configure SOCKS5 IPv6 proxy on Work -> persists to disk and applies on Windows path.
+                      // 2. Configure SOCKS5 IPv6 proxy on Work -> pushes immediately to already-open
+                      //    kInherit NetworkContext, persists to disk, and applies on new NetworkContexts.
                       auto s5 = ParseContainerProxySpec("socks5://[::1]:1080", "localhost, .local");
                       assert(s5.ok());
                       assert(svc->SetContainerProxy("work", s5.config));
                       assert(std::filesystem::exists(ProfileStorePathUtf8(reg_dir)));
+                      assert(inherit_downstream->updates_.size() == 2);
+                      assert(inherit_downstream->updates_.back().value().proxy_rules().rules_str ==
+                             "socks5://[::1]:1080");
 
                       network::mojom::NetworkContextParams work_params;
                       mojo::PendingRemote<network::mojom::ProxyConfigClient> os_client2;
@@ -1198,10 +1352,10 @@ class Wave17BLiveProxyServiceProbeTest(unittest.TestCase):
 
                       assert(svc->MaybeApplyContainerProxyToNetworkContextParams(
                           work_win_path, &work_params));
-                      // Receiver swapped (OS monitor disconnected), poller cleared, initial config set!
+                      // Bridge interposed, poller preserved for OS/VPN updates, initial config set!
                       assert(work_params.proxy_config_client_receiver.is_valid());
                       assert(work_params.proxy_config_client_receiver.sink() != old_os_sink);
-                      assert(!work_params.proxy_config_poller_client.is_valid());
+                      assert(work_params.proxy_config_poller_client.is_valid());
                       assert(work_params.initial_proxy_config.has_value());
                       assert(work_params.initial_proxy_config->value().proxy_rules().rules_str ==
                              "socks5://[::1]:1080");
@@ -1209,10 +1363,18 @@ class Wave17BLiveProxyServiceProbeTest(unittest.TestCase):
                              "localhost;.local");
                       assert(work_params.initial_proxy_config->traffic_annotation().unique_id ==
                              "boring_container_proxy");
-                      assert(svc->ActiveProxyClientCount("work") == 1);
+                      assert(svc->ActiveProxyClientCount("work") == 2);
 
-                      // 3. Live updates push OnProxyConfigUpdated without restart!
+                      // 3. Live updates push OnProxyConfigUpdated without restart, while OS updates
+                      //    are absorbed during active override and forwarded upon reverting to kInherit!
                       auto bound_client = work_params.proxy_config_client_receiver.sink();
+                      assert(bound_client->updates_.empty());
+
+                      net::ProxyConfig os_latest;
+                      os_latest.proxy_rules().ParseFromString("http://127.0.0.1:7777");
+                      os_client2->OnProxyConfigUpdated(net::ProxyConfigWithAnnotation(
+                          os_latest, net::DefineNetworkTrafficAnnotation("os_latest", "")));
+                      // Absorbed while in kFixedServer mode.
                       assert(bound_client->updates_.empty());
 
                       auto http_cfg = ParseContainerProxySpec("http://127.0.0.1:8080");
@@ -1226,11 +1388,11 @@ class Wave17BLiveProxyServiceProbeTest(unittest.TestCase):
                       assert(bound_client->updates_.size() == 2);
                       assert(bound_client->updates_.back().value().is_direct_);
 
-                      // Switching back to kInherit restores captured profile proxy config live!
+                      // Switching back to kInherit immediately forwards the latest live profile proxy!
                       assert(svc->SetContainerProxy("work", MakeInheritProxyConfig()));
                       assert(bound_client->updates_.size() == 3);
                       assert(bound_client->updates_.back().value().proxy_rules().rules_str ==
-                             "http://127.0.0.1:9999");
+                             "http://127.0.0.1:7777");
 
                       // 4. Direct mode on Banking (POSIX path).
                       assert(svc->SetContainerProxy("banking", MakeDirectProxyConfig()));

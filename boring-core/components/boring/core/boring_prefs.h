@@ -276,6 +276,17 @@ inline constexpr char kBoringSelfHostSyncEnabled[] =
 inline constexpr char kBoringSelfHostSyncLastStatus[] =
     "boring.sync.self_host_last_status";
 
+// Enterprise GPO-controlled toggle allowing or disabling per-container proxy
+// overrides on Cookie Containers. Default true (allowed unless corporate
+// proxy_config::prefs::kProxy is managed or this pref is locked false).
+// Per profile and never synced.
+inline constexpr char kBoringContainerProxyAllowed[] =
+    "boring.containers.proxy_allowed";
+
+// Local State enterprise GPO-controlled toggle allowing or disabling automatic
+// and manual browser update checks and installer launches. Default true.
+inline constexpr char kBoringUpdatesEnabled[] = "boring.updates.enabled";
+
 }  // namespace prefs
 
 // Maximum entries stored in each per-site privacy allowlist pref.

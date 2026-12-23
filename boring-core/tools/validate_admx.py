@@ -80,6 +80,8 @@ EXPECTED_BORING_POLICIES: tuple[str, ...] = (
     "BoringEphemeralGlobal",
     "BoringWebAppInstallApis",
     "BoringSelfHostSyncAllowed",
+    "BoringContainerProxyAllowed",
+    "BoringUpdatesEnabled",
 )
 
 STRING_REF_RE = re.compile(r"\$\(string\.([A-Za-z0-9_.-]+)\)")

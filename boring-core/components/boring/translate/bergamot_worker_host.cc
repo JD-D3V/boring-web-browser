@@ -20,6 +20,7 @@
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/location.h"
+#include "base/no_destructor.h"
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/task_traits.h"
@@ -53,6 +54,12 @@ std::unique_ptr<ModelStore> LoadSharedModelStore(ModelStoreConfig cfg) {
   auto store = std::make_unique<ModelStore>(std::move(cfg));
   store->LoadIndexFromDisk();
   return store;
+}
+
+const PackCatalog& SharedBakedInCatalog() {
+  static const base::NoDestructor<PackCatalog> kCatalog(
+      PackDownloader::LoadBakedInCatalog());
+  return *kCatalog;
 }
 
 TranslateNeverPrefs MergeTranslatePrefs(const TranslateNeverPrefs& a,
@@ -589,8 +596,8 @@ TranslateRuntimeBinder* TranslateRuntimeBinder::GetForBrowserContext(
     return existing;
   }
   auto created = base::WrapUnique(new TranslateRuntimeBinder(
-      context->GetPath(), context->IsOffTheRecord(),
-      std::move(url_loader_factory)));
+      Profile::FromBrowserContext(context), context->GetPath(),
+      context->IsOffTheRecord(), std::move(url_loader_factory)));
   TranslateRuntimeBinder* raw = created.get();
   context->SetUserData(kTranslateRuntimeBinderUserDataKey, std::move(created));
   return raw;
@@ -632,16 +639,22 @@ void TranslateRuntimeBinder::BindToTabHelper(
 }
 
 TranslateRuntimeBinder::TranslateRuntimeBinder(
+    Profile* profile,
     const base::FilePath& profile_path,
     bool is_off_the_record,
     scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory)
     : is_off_the_record_(is_off_the_record),
-      offline_catalog_(PackDownloader::LoadBakedInCatalog()),
+      prefs_(profile ? profile->GetPrefs() : nullptr),
+      offline_catalog_(SharedBakedInCatalog()),
       pack_downloader_(
           std::make_unique<PackDownloader>(std::move(url_loader_factory))),
-      spellcheck_installer_(
-          std::make_unique<SpellcheckPackInstaller>(pack_downloader_.get())),
+      spellcheck_installer_(std::make_unique<SpellcheckPackInstaller>(
+          pack_downloader_.get(),
+          prefs_.get())),
       worker_host_(std::make_unique<BergamotWorkerHost>()) {
+  if (profile) {
+    profile_observation_.Observe(profile);
+  }
   // Populate store_root_utf8 and translate_prefs_path_ for both regular AND
   // off-the-record profiles (OffTheRecordProfileImpl::GetPath() points to the
   // original profile directory). OTR profiles open both strictly read-only:
@@ -669,12 +682,28 @@ TranslateRuntimeBinder::TranslateRuntimeBinder(
 
 TranslateRuntimeBinder::~TranslateRuntimeBinder() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  ShutdownForProfileTeardown();
+}
+
+void TranslateRuntimeBinder::OnProfileWillBeDestroyed(Profile* /*profile*/) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // Runs BEFORE ProfileImpl::~ProfileImpl() destroys PrefService so pending
+  // SpellcheckPackInstaller callbacks are cancelled and raw_ptr<PrefService>
+  // is nulled before prefs_ is freed.
+  ShutdownForProfileTeardown();
+}
+
+void TranslateRuntimeBinder::ShutdownForProfileTeardown() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  profile_shutting_down_ = true;
+  profile_observation_.Reset();
+  prefs_ = nullptr;
   // Invalidate weak pointers FIRST so shutting down in-flight worker or pack
   // jobs cannot re-enter this binder or touch tearing-down Profile/PrefService
-  // state during BrowserContext destruction.
+  // state during Profile/BrowserContext destruction.
   weak_factory_.InvalidateWeakPtrs();
   if (spellcheck_installer_) {
-    spellcheck_installer_->CancelPending();
+    spellcheck_installer_->DetachPrefService();
   }
   if (worker_host_) {
     worker_host_->CancelAllJobs();
@@ -815,7 +844,12 @@ void TranslateRuntimeBinder::HandleExplicitModelDownload(
     base::OnceCallback<void(StoreError)> done) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  // Never persist downloaded models from an Off-the-Record session.
+  // Never persist downloaded models from an Off-the-Record session or during
+  // Profile teardown.
+  if (profile_shutting_down_) {
+    std::move(done).Run(StoreError::kDownloadFailed);
+    return;
+  }
   if (is_off_the_record_ || !pack_downloader_) {
     std::move(done).Run(StoreError::kDownloadFailed);
     return;
@@ -856,7 +890,7 @@ void TranslateRuntimeBinder::HandleRuntimeTranslate(
     base::OnceCallback<void(std::optional<std::vector<TranslatedSegment>>,
                             TranslateBarError)> done) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!worker_host_ || !web_contents) {
+  if (profile_shutting_down_ || !worker_host_ || !web_contents) {
     std::move(done).Run(std::nullopt, TranslateBarError::kRuntimeUnavailable);
     return;
   }

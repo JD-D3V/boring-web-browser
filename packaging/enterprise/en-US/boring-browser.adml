@@ -104,6 +104,12 @@
 
       <string id="BoringSelfHostSyncAllowed">Control self-hosted vault sync</string>
       <string id="BoringSelfHostSyncAllowed_Explain">Enforces boring.sync.self_host_enabled. Set to Disabled to lock self-hosted sync off for managed profiles; set to Enabled to force self-hosted sync enabled; leave Not Configured to let users opt in manually (default off).</string>
+
+      <string id="BoringContainerProxyAllowed">Allow per-container proxy overrides</string>
+      <string id="BoringContainerProxyAllowed_Explain">Enforces boring.containers.proxy_allowed. Set to Disabled to prevent Cookie Containers from overriding proxy routing with Direct or custom proxy servers. When corporate ProxyMode or ProxyServer policies are enforced under Software\Policies\Chromium, per-container proxy overrides are always refused regardless of this setting.</string>
+
+      <string id="BoringUpdatesEnabled">Allow automatic browser updates</string>
+      <string id="BoringUpdatesEnabled_Explain">Enforces Local State preference boring.updates.enabled. Set to Disabled to prevent automatic and manual update feed checks, delta patch downloads, and WinSparkle updates in managed environments; set to Enabled to keep automatic update checks active; leave Not Configured to let users control automatic checks.</string>
     </stringTable>
 
     <presentationTable>
@@ -153,6 +159,8 @@
       <presentation id="BoringEphemeralGlobal"/>
       <presentation id="BoringWebAppInstallApis"/>
       <presentation id="BoringSelfHostSyncAllowed"/>
+      <presentation id="BoringContainerProxyAllowed"/>
+      <presentation id="BoringUpdatesEnabled"/>
     </presentationTable>
   </resources>
 </policyDefinitionResources>

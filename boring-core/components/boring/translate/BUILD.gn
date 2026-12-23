@@ -101,6 +101,8 @@ source_set("translate_runtime") {
   deps = [
     ":scripts",
     "//base",
+    "//chrome/browser/profiles:profile",
+    "//components/prefs",
     "//content/public/browser",
     "//services/network/public/cpp",
     "//url",

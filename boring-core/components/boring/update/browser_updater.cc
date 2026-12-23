@@ -4,11 +4,14 @@
 
 #include <windows.h>
 
+#include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -34,6 +37,9 @@
 #include "base/time/time.h"
 #include "base/win/registry.h"
 #include "components/boring/core/boring_release.h"
+#include "components/boring/policy/boring_policy_pref_store.h"
+#include "components/boring/policy/policy_mapping.h"
+#include "components/boring/update/delta_patch.h"
 #include "components/boring/update/update_policy.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/browser_context.h"
@@ -43,11 +49,13 @@
 #include "net/base/load_flags.h"
 #include "net/base/url_util.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "net/url_request/redirect_info.h"
 #include "net/url_request/referrer_policy.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/fetch_api.mojom.h"
+#include "services/network/public/mojom/url_response_head.mojom.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
@@ -97,6 +105,8 @@ constexpr wchar_t kAutomaticValue[] = L"CheckForUpdates";
 constexpr size_t kMaxAppcastBytes = 64 * 1024;
 constexpr size_t kMaxAppcastDeltas = 32;
 constexpr base::TimeDelta kPreflightTimeout = base::Seconds(15);
+constexpr base::TimeDelta kDeltaDownloadTimeout = base::Minutes(5);
+constexpr char kUpdatesSubdirName[] = "Updates";
 
 // The part of WinSparkle's API we call, from include/winsparkle.h.
 struct Api {
@@ -139,8 +149,17 @@ struct Updater {
   bool preflight_user_initiated = false;
   bool held_by_policy = false;
   bool has_update = false;
+  bool delta_in_flight = false;
+  bool staged_delta_ready = false;
+  bool delta_fell_back_to_full = false;
+  std::optional<bool> platform_updates_policy;
   std::string latest_version;
   std::string portable_release_url;
+  std::string staged_delta_from_version;
+  std::string staged_delta_target_version;
+  base::FilePath user_data_dir;
+  base::FilePath staged_delta_path;
+  update::DeltaApplyStatus delta_last_status = update::DeltaApplyStatus::kOk;
   update::UpdatePolicyDecision last_decision =
       update::UpdatePolicyDecision::kAllow;
   update::UpdateRecoveryState recovery_state;
@@ -149,7 +168,9 @@ struct Updater {
   base::RepeatingClosure request_exit;
   scoped_refptr<base::SequencedTaskRunner> ui_task_runner;
   scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory;
+  scoped_refptr<network::SharedURLLoaderFactory> delta_url_loader_factory;
   std::unique_ptr<network::SimpleURLLoader> preflight_loader;
+  std::unique_ptr<network::SimpleURLLoader> delta_loader;
   base::RepeatingClosureList listeners;
 };
 
@@ -164,6 +185,150 @@ void NotifyListeners() {
 
 int64_t NowUnixSeconds() {
   return (base::Time::Now() - base::Time::UnixEpoch()).InSeconds();
+}
+
+std::optional<bool> GetManagedUpdatesPolicy() {
+  if (const std::optional<bool> live =
+          policy::BoringPolicyPrefStore::GetActiveLocalStateBooleanPolicy(
+              policy::kPolicyNameUpdatesEnabled)) {
+    return live;
+  }
+  return Get().platform_updates_policy;
+}
+
+bool IsUpdatesDisabledByPolicy() {
+  const std::optional<bool> managed = GetManagedUpdatesPolicy();
+  return managed.has_value() && !*managed;
+}
+
+bool IsUpdatesForcedEnabledByPolicy() {
+  const std::optional<bool> managed = GetManagedUpdatesPolicy();
+  return managed.has_value() && *managed;
+}
+
+template <size_t N>
+bool DecodeBase64Fixed(std::string_view encoded, std::array<uint8_t, N>* out) {
+  const std::optional<std::vector<uint8_t>> raw = base::Base64Decode(encoded);
+  if (!raw || raw->size() != N) {
+    return false;
+  }
+  std::copy_n(raw->begin(), N, out->begin());
+  return true;
+}
+
+bool DecodeSha256Hex(std::string_view hex,
+                     std::array<uint8_t, update::kDeltaSha256Bytes>* out) {
+  if (!update::IsValidSha256Hex(hex)) {
+    return false;
+  }
+  auto hex_nibble = [](char c) -> uint8_t {
+    if (c >= '0' && c <= '9') {
+      return static_cast<uint8_t>(c - '0');
+    }
+    if (c >= 'a' && c <= 'f') {
+      return static_cast<uint8_t>(c - 'a' + 10);
+    }
+    return static_cast<uint8_t>(c - 'A' + 10);
+  };
+  for (size_t i = 0; i < update::kDeltaSha256Bytes; ++i) {
+    (*out)[i] = static_cast<uint8_t>((hex_nibble(hex[i * 2]) << 4) |
+                                     hex_nibble(hex[i * 2 + 1]));
+  }
+  return true;
+}
+
+base::FilePath ResolveDeltaDownloadPartPath(const base::FilePath& user_data_dir,
+                                            std::string_view from_version,
+                                            std::string_view target_version) {
+  if (user_data_dir.empty() ||
+      !update::ParseBoringVersion(from_version).has_value() ||
+      !update::ParseBoringVersion(target_version).has_value()) {
+    return base::FilePath();
+  }
+  return user_data_dir.AppendASCII(kUpdatesSubdirName)
+      .AppendASCII("delta-" + std::string(from_version) + "-to-" +
+                   std::string(target_version) + ".bdelta.part");
+}
+
+void DeleteTempFilesOnWorker(std::vector<base::FilePath> paths) {
+  for (const base::FilePath& path : paths) {
+    if (!path.empty()) {
+      base::DeleteFile(path);
+    }
+  }
+}
+
+void ScheduleTempFileCleanup(std::vector<base::FilePath> paths) {
+  if (paths.empty()) {
+    return;
+  }
+  base::ThreadPool::PostTask(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+      base::BindOnce(&DeleteTempFilesOnWorker, std::move(paths)));
+}
+
+struct BaseInstallerCheckResult {
+  bool exists = false;
+  bool updates_dir_ready = false;
+};
+
+BaseInstallerCheckResult CheckCachedBaseInstallerOnWorker(
+    base::FilePath base_path) {
+  BaseInstallerCheckResult out;
+  if (base_path.empty() || !base::PathExists(base_path) ||
+      base::DirectoryExists(base_path)) {
+    return out;
+  }
+  const std::optional<int64_t> size = base::GetFileSize(base_path);
+  if (!size.has_value() || *size <= 0 ||
+      static_cast<uint64_t>(*size) > update::kMaxDeltaFromBytes) {
+    return out;
+  }
+  out.exists = true;
+  out.updates_dir_ready = base::CreateDirectory(base_path.DirName());
+  return out;
+}
+
+struct DeltaApplyJobInput {
+  base::FilePath base_path;
+  base::FilePath delta_part_path;
+  base::FilePath staged_output_path;
+  std::array<uint8_t, update::kDeltaEd25519PublicKeyBytes> public_key{};
+  std::array<uint8_t, update::kDeltaEd25519SignatureBytes> delta_signature{};
+  std::array<uint8_t, update::kDeltaEd25519SignatureBytes>
+      target_installer_signature{};
+  std::optional<std::array<uint8_t, update::kDeltaSha256Bytes>>
+      expected_delta_sha256;
+  std::optional<std::array<uint8_t, update::kDeltaSha256Bytes>>
+      expected_target_sha256;
+};
+
+update::DeltaApplyResult ApplyVerifiedDeltaOnWorker(DeltaApplyJobInput input) {
+  const std::string base_utf8 = input.base_path.AsUTF8Unsafe();
+  const std::string delta_utf8 = input.delta_part_path.AsUTF8Unsafe();
+  const std::string out_utf8 = input.staged_output_path.AsUTF8Unsafe();
+
+  update::VerifiedDeltaRequest req{
+      .base_installer_path_utf8 = base_utf8,
+      .delta_file_path_utf8 = delta_utf8,
+      .output_installer_path_utf8 = out_utf8,
+      .public_key = input.public_key,
+      .delta_signature = input.delta_signature,
+      .target_installer_signature = input.target_installer_signature,
+      .expected_delta_sha256 = input.expected_delta_sha256,
+      .expected_target_sha256 = input.expected_target_sha256,
+  };
+  const update::DeltaApplyResult result = update::ApplyVerifiedDelta(req);
+
+  // Always clean up the downloaded temporary .bdelta.part file after applying.
+  if (!input.delta_part_path.empty()) {
+    base::DeleteFile(input.delta_part_path);
+  }
+  if (!result.ok() && !input.staged_output_path.empty()) {
+    base::DeleteFile(input.staged_output_path);
+    base::DeleteFile(input.staged_output_path.AddExtensionASCII(".part"));
+  }
+  return result;
 }
 
 template <typename Fn>
@@ -513,14 +678,18 @@ void RegisterLoaderCleanupOnce(Updater& updater) {
   base::AtExitManager::RegisterTask(base::BindOnce([] {
     Updater& u = Get();
     u.preflight_loader.reset();
+    u.delta_loader.reset();
     u.url_loader_factory.reset();
+    u.delta_url_loader_factory.reset();
     u.preflight_in_flight = false;
+    u.delta_in_flight = false;
   }));
 }
 
 void EnsureWinSparkleInitialized(Updater& updater) {
   if (!updater.winsparkle_configured || updater.winsparkle_initialized ||
-      updater.state != BrowserUpdater::State::kReady) {
+      updater.state != BrowserUpdater::State::kReady ||
+      IsUpdatesDisabledByPolicy()) {
     return;
   }
   updater.api.init();
@@ -536,6 +705,252 @@ void EnsureWinSparkleInitialized(Updater& updater) {
       u.winsparkle_initialized = false;
     }
   }));
+}
+
+void FallbackToWinSparkleFullUpdate(Updater& updater, bool trigger_ui) {
+  updater.delta_in_flight = false;
+  updater.delta_loader.reset();
+  updater.delta_url_loader_factory.reset();
+  updater.staged_delta_ready = false;
+  updater.staged_delta_path.clear();
+  updater.delta_fell_back_to_full = true;
+  if (IsUpdatesDisabledByPolicy()) {
+    updater.state = BrowserUpdater::State::kDisabled;
+    NotifyListeners();
+    return;
+  }
+  if (updater.state == BrowserUpdater::State::kReady) {
+    EnsureWinSparkleInitialized(updater);
+    if (trigger_ui && updater.winsparkle_initialized &&
+        updater.api.check_update_with_ui) {
+      updater.api.check_update_with_ui();
+    }
+  }
+  NotifyListeners();
+}
+
+std::unique_ptr<network::SimpleURLLoader> MakeDeltaLoader(
+    const GURL& delta_url) {
+  const net::NetworkTrafficAnnotationTag annotation =
+      net::DefineNetworkTrafficAnnotation("boring_browser_update_delta", R"(
+        semantics {
+          sender: "Boring Browser delta updater"
+          description:
+            "Downloads a cryptographically signed BDELTA1 binary delta patch "
+            "from a policy-pinned enclosure host when a matching cached base "
+            "installer is present locally, then verifies Ed25519 signatures "
+            "and SHA-256 digests before staging the reconstructed installer."
+          trigger:
+            "After appcast XML pre-flight validates a newer update offer that "
+            "includes a matching delta for the currently installed version."
+          data:
+            "None. No cookies, no account identifier, and no referrer are sent."
+          destination: OTHER
+          destination_other:
+            "A pinned Boring Browser release host validated by update_policy."
+        }
+        policy {
+          cookies_allowed: NO
+          setting:
+            "Controlled by the Browser updates switch on "
+            "chrome://boring-protection, BoringUpdatesEnabled GPO, or "
+            "--disable-boring-updates."
+          policy_exception_justification:
+            "Can be disabled per user, via enterprise GPO, or on the command "
+            "line with --disable-boring-updates."
+        })");
+
+  auto request = std::make_unique<network::ResourceRequest>();
+  request->url = delta_url;
+  request->method = "GET";
+  request->credentials_mode = network::mojom::CredentialsMode::kOmit;
+  request->referrer_policy = net::ReferrerPolicy::NO_REFERRER;
+  request->load_flags = net::LOAD_DISABLE_CACHE;
+  request->headers.SetHeader("Accept", "application/octet-stream");
+
+  auto loader =
+      network::SimpleURLLoader::Create(std::move(request), annotation);
+  loader->SetTimeoutDuration(kDeltaDownloadTimeout);
+  return loader;
+}
+
+void OnDeltaApplied(std::string current_version,
+                    std::string target_version,
+                    base::FilePath staged_output_path,
+                    bool trigger_ui,
+                    update::DeltaApplyResult result) {
+  Updater& updater = Get();
+  updater.delta_in_flight = false;
+  updater.delta_last_status = result.status;
+
+  if (IsUpdatesDisabledByPolicy()) {
+    ScheduleTempFileCleanup({staged_output_path});
+    updater.staged_delta_ready = false;
+    updater.staged_delta_path.clear();
+    updater.state = BrowserUpdater::State::kDisabled;
+    NotifyListeners();
+    return;
+  }
+
+  if (result.ok()) {
+    updater.staged_delta_ready = true;
+    updater.staged_delta_from_version = std::move(current_version);
+    updater.staged_delta_target_version = std::move(target_version);
+    updater.staged_delta_path = std::move(staged_output_path);
+    updater.delta_fell_back_to_full = false;
+    NotifyListeners();
+    return;
+  }
+
+  LOG(WARNING) << "boring: verified delta apply failed ("
+               << update::DeltaApplyStatusToString(result.status)
+               << "); falling back to full installer enclosure";
+  FallbackToWinSparkleFullUpdate(updater, trigger_ui);
+}
+
+void OnDeltaDownloaded(GURL feed,
+                       std::string current_version,
+                       BrowserUpdater::ParsedAppcastItem parsed_item,
+                       update::DeltaOffer delta_offer,
+                       base::FilePath base_path,
+                       base::FilePath delta_part_path,
+                       base::FilePath staged_output_path,
+                       bool trigger_ui,
+                       base::FilePath downloaded_path) {
+  Updater& updater = Get();
+  updater.delta_loader.reset();
+  updater.delta_url_loader_factory.reset();
+
+  if (downloaded_path.empty() || IsUpdatesDisabledByPolicy() ||
+      updater.state != BrowserUpdater::State::kReady) {
+    ScheduleTempFileCleanup({delta_part_path});
+    updater.delta_last_status = update::DeltaApplyStatus::kDeltaReadFailed;
+    FallbackToWinSparkleFullUpdate(updater, trigger_ui);
+    return;
+  }
+
+  DeltaApplyJobInput input;
+  input.base_path = std::move(base_path);
+  input.delta_part_path = std::move(downloaded_path);
+  input.staged_output_path = staged_output_path;
+
+  const std::string key_b64 = KeyToTrust(feed);
+  bool decoded_ok =
+      DecodeBase64Fixed(key_b64, &input.public_key) &&
+      DecodeBase64Fixed(delta_offer.ed_signature_b64, &input.delta_signature) &&
+      DecodeBase64Fixed(parsed_item.ed_signature,
+                        &input.target_installer_signature);
+  if (decoded_ok && !delta_offer.sha256_hex.empty()) {
+    std::array<uint8_t, update::kDeltaSha256Bytes> delta_sha{};
+    decoded_ok = DecodeSha256Hex(delta_offer.sha256_hex, &delta_sha);
+    if (decoded_ok) {
+      input.expected_delta_sha256 = delta_sha;
+    }
+  }
+  if (decoded_ok && !parsed_item.sha256.empty()) {
+    std::array<uint8_t, update::kDeltaSha256Bytes> target_sha{};
+    decoded_ok = DecodeSha256Hex(parsed_item.sha256, &target_sha);
+    if (decoded_ok) {
+      input.expected_target_sha256 = target_sha;
+    }
+  }
+
+  if (!decoded_ok) {
+    ScheduleTempFileCleanup({input.delta_part_path});
+    updater.delta_last_status = update::DeltaApplyStatus::kInvalidArguments;
+    FallbackToWinSparkleFullUpdate(updater, trigger_ui);
+    return;
+  }
+
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+      base::BindOnce(&ApplyVerifiedDeltaOnWorker, std::move(input)),
+      base::BindOnce(&OnDeltaApplied, std::move(current_version),
+                     parsed_item.version, std::move(staged_output_path),
+                     trigger_ui));
+}
+
+void OnDeltaRedirect(bool allow_local_feed,
+                     base::FilePath delta_part_path,
+                     bool trigger_ui,
+                     const GURL& /*url_before_redirect*/,
+                     const net::RedirectInfo& redirect_info,
+                     const network::mojom::URLResponseHead& /*response_head*/,
+                     std::vector<std::string>* /*removed_headers*/) {
+  if (update::ValidateEnclosureUrl(redirect_info.new_url.spec(),
+                                   allow_local_feed) ==
+      update::UpdatePolicyDecision::kAllow) {
+    return;
+  }
+  LOG(WARNING) << "boring: blocked delta redirect to unpinned host";
+  Updater& updater = Get();
+  updater.delta_last_status = update::DeltaApplyStatus::kDeltaReadFailed;
+  ScheduleTempFileCleanup({std::move(delta_part_path)});
+  FallbackToWinSparkleFullUpdate(updater, trigger_ui);
+}
+
+void OnBaseInstallerChecked(GURL feed,
+                            std::string current_version,
+                            BrowserUpdater::ParsedAppcastItem parsed_item,
+                            update::DeltaOffer delta_offer,
+                            base::FilePath base_path,
+                            bool allow_local_feed,
+                            bool trigger_ui,
+                            BaseInstallerCheckResult check) {
+  Updater& updater = Get();
+  if (!check.exists || !check.updates_dir_ready ||
+      IsUpdatesDisabledByPolicy() ||
+      updater.state != BrowserUpdater::State::kReady ||
+      !updater.delta_url_loader_factory) {
+    updater.delta_last_status = update::DeltaApplyStatus::kBaseReadFailed;
+    FallbackToWinSparkleFullUpdate(updater, trigger_ui);
+    return;
+  }
+
+  update::UpdatePolicyConfig delta_cfg;
+  delta_cfg.allow_localhost_http = allow_local_feed;
+  const GURL delta_url(delta_offer.url);
+  if (!delta_url.is_valid() ||
+      !update::ValidateDeltaOffer(delta_offer, current_version,
+                                  parsed_item.version, delta_cfg)
+           .allowed()) {
+    updater.delta_last_status = update::DeltaApplyStatus::kInvalidArguments;
+    FallbackToWinSparkleFullUpdate(updater, trigger_ui);
+    return;
+  }
+
+  const base::FilePath delta_part_path = ResolveDeltaDownloadPartPath(
+      updater.user_data_dir, current_version, parsed_item.version);
+  const base::FilePath staged_output_path =
+      BrowserUpdater::ResolveStagedInstallerPath(updater.user_data_dir,
+                                                 parsed_item.version);
+  if (delta_part_path.empty() || staged_output_path.empty()) {
+    updater.delta_last_status = update::DeltaApplyStatus::kInvalidArguments;
+    FallbackToWinSparkleFullUpdate(updater, trigger_ui);
+    return;
+  }
+
+  const uint64_t max_delta_download =
+      std::min<uint64_t>(delta_offer.length_bytes,
+                         update::kMaxDeltaCompressedBytes);
+  if (max_delta_download == 0) {
+    updater.delta_last_status = update::DeltaApplyStatus::kDeltaTooLarge;
+    FallbackToWinSparkleFullUpdate(updater, trigger_ui);
+    return;
+  }
+
+  RegisterLoaderCleanupOnce(updater);
+  updater.delta_loader = MakeDeltaLoader(delta_url);
+  updater.delta_loader->SetOnRedirectCallback(base::BindRepeating(
+      &OnDeltaRedirect, allow_local_feed, delta_part_path, trigger_ui));
+  updater.delta_loader->DownloadToFile(
+      updater.delta_url_loader_factory.get(),
+      base::BindOnce(&OnDeltaDownloaded, std::move(feed),
+                     std::move(current_version), std::move(parsed_item),
+                     std::move(delta_offer), std::move(base_path),
+                     delta_part_path, std::move(staged_output_path),
+                     trigger_ui),
+      delta_part_path, static_cast<int64_t>(max_delta_download));
 }
 
 std::unique_ptr<network::SimpleURLLoader> MakePreflightLoader(
@@ -587,12 +1002,22 @@ void OnPreflightComplete(GURL feed,
                          bool user_initiated,
                          std::optional<std::string> body) {
   Updater& updater = Get();
+  scoped_refptr<network::SharedURLLoaderFactory> delta_factory =
+      std::move(updater.url_loader_factory);
   updater.preflight_loader.reset();
   updater.url_loader_factory.reset();
   updater.preflight_in_flight = false;
   updater.preflight_checked = true;
   const bool trigger_ui = user_initiated || updater.preflight_user_initiated;
   updater.preflight_user_initiated = false;
+
+  if (IsUpdatesDisabledByPolicy()) {
+    delta_factory.reset();
+    updater.state = BrowserUpdater::State::kDisabled;
+    updater.has_update = false;
+    NotifyListeners();
+    return;
+  }
 
   const int64_t now_secs = NowUnixSeconds();
   const std::string current_version = BrowserUpdater::BuildVersion();
@@ -736,8 +1161,39 @@ void OnPreflightComplete(GURL feed,
                               parsed->published_unix_seconds, now_secs);
 
   if (updater.state == BrowserUpdater::State::kReady) {
-    // Installed copy: only initialize/trigger WinSparkle after
-    // ValidateUpdateOffer succeeds.
+    // Installed copy: attempt cryptographically verified BDELTA1 binary delta
+    // update when the appcast offers a matching delta for our current version
+    // AND a cached base installer exists under <UserData>/Updates/base-<ver>.exe.
+    // Disk existence checks and ApplyVerifiedDelta() always run off the UI
+    // thread on MayBlock ThreadPool, with clean fallback to WinSparkle's full
+    // <enclosure> on any missing base, download error, or verification failure.
+    const std::optional<update::DeltaOffer> delta_offer =
+        BrowserUpdater::SelectDeltaOfferForVersion(*parsed, current_version,
+                                                   allow_local_feed);
+    const base::FilePath base_path =
+        BrowserUpdater::ResolveCachedBaseInstallerPath(updater.user_data_dir,
+                                                       current_version);
+    if (delta_offer.has_value() && !base_path.empty() && delta_factory &&
+        !updater.delta_in_flight) {
+      updater.delta_in_flight = true;
+      updater.staged_delta_ready = false;
+      updater.staged_delta_path.clear();
+      updater.delta_fell_back_to_full = false;
+      updater.delta_url_loader_factory = std::move(delta_factory);
+      RegisterLoaderCleanupOnce(updater);
+      base::ThreadPool::PostTaskAndReplyWithResult(
+          FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+          base::BindOnce(&CheckCachedBaseInstallerOnWorker, base_path),
+          base::BindOnce(&OnBaseInstallerChecked, std::move(feed),
+                         current_version, *parsed, *delta_offer, base_path,
+                         allow_local_feed, trigger_ui));
+      NotifyListeners();
+      return;
+    }
+
+    delta_factory.reset();
+    // No matching delta offer (or no cached base dir): initialize/trigger
+    // WinSparkle's full installer path after ValidateUpdateOffer succeeds.
     EnsureWinSparkleInitialized(updater);
     if (trigger_ui && updater.winsparkle_initialized &&
         updater.api.check_update_with_ui) {
@@ -757,15 +1213,16 @@ void StartPreflight(bool user_initiated) {
   if (updater.state == BrowserUpdater::State::kStarting) {
     return;
   }
-  if (updater.state != BrowserUpdater::State::kReady &&
-      updater.state != BrowserUpdater::State::kNotInstalled) {
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch(kDisableSwitch) ||
+      IsUpdatesDisabledByPolicy()) {
+    updater.state = BrowserUpdater::State::kDisabled;
     if (!updater.preflight_in_flight) {
       updater.url_loader_factory.reset();
     }
     return;
   }
-  if (base::CommandLine::ForCurrentProcess()->HasSwitch(kDisableSwitch)) {
-    updater.state = BrowserUpdater::State::kDisabled;
+  if (updater.state != BrowserUpdater::State::kReady &&
+      updater.state != BrowserUpdater::State::kNotInstalled) {
     if (!updater.preflight_in_flight) {
       updater.url_loader_factory.reset();
     }
@@ -784,10 +1241,12 @@ void StartPreflight(bool user_initiated) {
   }
   if (!user_initiated) {
     const bool auto_allowed =
-        updater.state == BrowserUpdater::State::kReady
-            ? (updater.winsparkle_configured &&
-               updater.api.get_automatic_check_for_updates() == 1)
-            : updater.portable_automatic_enabled;
+        IsUpdatesForcedEnabledByPolicy()
+            ? true
+            : (updater.state == BrowserUpdater::State::kReady
+                   ? (updater.winsparkle_configured &&
+                      updater.api.get_automatic_check_for_updates() == 1)
+                   : updater.portable_automatic_enabled);
     if (!auto_allowed) {
       if (!updater.preflight_in_flight) {
         updater.url_loader_factory.reset();
@@ -829,12 +1288,21 @@ struct Loaded {
   Api api;
   bool first_run = false;
   bool portable_automatic_enabled = true;
+  std::optional<bool> platform_updates_policy;
 };
 
 // Blocking work, on a pool thread: find out whether this copy can update
 // at all, and load the library if it can.
 Loaded Load() {
   Loaded loaded;
+  loaded.platform_updates_policy =
+      policy::BoringPolicyPrefStore::ReadPlatformBooleanPolicy(
+          policy::kPolicyNameUpdatesEnabled);
+  if (loaded.platform_updates_policy.has_value() &&
+      !*loaded.platform_updates_policy) {
+    loaded.state = BrowserUpdater::State::kDisabled;
+    return loaded;
+  }
   base::FilePath dir;
   if (!base::PathService::Get(base::DIR_MODULE, &dir)) {
     return loaded;
@@ -897,6 +1365,15 @@ Loaded Load() {
 
 void Configure(Loaded loaded) {
   Updater& updater = Get();
+  updater.platform_updates_policy = loaded.platform_updates_policy;
+  if (IsUpdatesDisabledByPolicy()) {
+    updater.state = BrowserUpdater::State::kDisabled;
+    if (!updater.preflight_in_flight) {
+      updater.url_loader_factory.reset();
+    }
+    NotifyListeners();
+    return;
+  }
   updater.state = loaded.state;
   updater.portable_automatic_enabled = loaded.portable_automatic_enabled;
   updater.recovery_state.last_known_good_version =
@@ -961,7 +1438,8 @@ void Configure(Loaded loaded) {
 // The part of StartOnce() that waits for the browser to finish starting.
 void Start(base::RepeatingClosure request_exit) {
   Updater& updater = Get();
-  if (base::CommandLine::ForCurrentProcess()->HasSwitch(kDisableSwitch)) {
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch(kDisableSwitch) ||
+      IsUpdatesDisabledByPolicy()) {
     updater.state = BrowserUpdater::State::kDisabled;
     updater.url_loader_factory.reset();
     NotifyListeners();
@@ -1004,11 +1482,22 @@ void BrowserUpdater::AttachBrowserContext(content::BrowserContext* context) {
   if (!context || context->IsOffTheRecord()) {
     return;
   }
+  Updater& updater = Get();
+  if (IsUpdatesDisabledByPolicy()) {
+    updater.state = State::kDisabled;
+    if (!updater.preflight_in_flight) {
+      updater.url_loader_factory.reset();
+    }
+    return;
+  }
+  const base::FilePath profile_path = context->GetPath();
+  if (!profile_path.empty()) {
+    updater.user_data_dir = profile_path.DirName();
+  }
   content::StoragePartition* partition = context->GetDefaultStoragePartition();
   if (!partition) {
     return;
   }
-  Updater& updater = Get();
   if (updater.preflight_in_flight) {
     return;
   }
@@ -1031,18 +1520,40 @@ void BrowserUpdater::AttachBrowserContext(content::BrowserContext* context) {
 
 // static
 BrowserUpdater::State BrowserUpdater::GetState() {
+  if (IsUpdatesDisabledByPolicy()) {
+    return State::kDisabled;
+  }
   return Get().state;
 }
 
 // static
+bool BrowserUpdater::IsDisabledByPolicy() {
+  return IsUpdatesDisabledByPolicy();
+}
+
+// static
 bool BrowserUpdater::IsAutomatic() {
+  if (IsUpdatesDisabledByPolicy()) {
+    return false;
+  }
   Updater& updater = Get();
-  return updater.state == State::kReady && updater.winsparkle_configured &&
-         updater.api.get_automatic_check_for_updates() == 1;
+  if (updater.state != State::kReady || !updater.winsparkle_configured) {
+    return false;
+  }
+  if (IsUpdatesForcedEnabledByPolicy()) {
+    return true;
+  }
+  return updater.api.get_automatic_check_for_updates() == 1;
 }
 
 // static
 void BrowserUpdater::SetAutomatic(bool automatic) {
+  if (IsUpdatesDisabledByPolicy()) {
+    return;
+  }
+  if (IsUpdatesForcedEnabledByPolicy() && !automatic) {
+    return;
+  }
   Updater& updater = Get();
   if (updater.state == State::kReady && updater.winsparkle_configured) {
     updater.api.set_automatic_check_for_updates(automatic ? 1 : 0);
@@ -1055,6 +1566,12 @@ void BrowserUpdater::SetAutomatic(bool automatic) {
 
 // static
 void BrowserUpdater::CheckNow() {
+  if (IsUpdatesDisabledByPolicy()) {
+    Updater& updater = Get();
+    updater.state = State::kDisabled;
+    NotifyListeners();
+    return;
+  }
   Updater& updater = Get();
   if (updater.state == State::kReady || updater.state == State::kNotInstalled) {
     StartPreflight(/*user_initiated=*/true);
@@ -1066,11 +1583,20 @@ void BrowserUpdater::CheckNowForContext(content::BrowserContext* context) {
   if (!context || context->IsOffTheRecord()) {
     return;
   }
+  Updater& updater = Get();
+  if (IsUpdatesDisabledByPolicy()) {
+    updater.state = State::kDisabled;
+    NotifyListeners();
+    return;
+  }
+  const base::FilePath profile_path = context->GetPath();
+  if (!profile_path.empty()) {
+    updater.user_data_dir = profile_path.DirName();
+  }
   content::StoragePartition* partition = context->GetDefaultStoragePartition();
   if (!partition) {
     return;
   }
-  Updater& updater = Get();
   if (updater.state != State::kReady && updater.state != State::kNotInstalled) {
     return;
   }
@@ -1123,6 +1649,44 @@ BrowserUpdater::RecoveryStatus BrowserUpdater::GetRecoveryStatus() {
   status.guidance = update::FormatRecoveryGuidance(updater.recovery_state);
   status.consecutive_failures = updater.recovery_state.consecutive_failures;
   return status;
+}
+
+// static
+BrowserUpdater::StagedDeltaUpdate BrowserUpdater::GetStagedDeltaUpdate() {
+  const Updater& updater = Get();
+  StagedDeltaUpdate status;
+  status.in_flight = updater.delta_in_flight;
+  status.ready_to_launch = updater.staged_delta_ready;
+  status.fell_back_to_full = updater.delta_fell_back_to_full;
+  status.from_version = updater.staged_delta_from_version;
+  status.target_version = updater.staged_delta_target_version;
+  status.installer_path = updater.staged_delta_path;
+  status.last_status = updater.delta_last_status;
+  return status;
+}
+
+// static
+base::FilePath BrowserUpdater::ResolveCachedBaseInstallerPath(
+    const base::FilePath& user_data_dir,
+    std::string_view installed_version) {
+  if (user_data_dir.empty() ||
+      !update::ParseBoringVersion(installed_version).has_value()) {
+    return base::FilePath();
+  }
+  return user_data_dir.AppendASCII(kUpdatesSubdirName)
+      .AppendASCII("base-" + std::string(installed_version) + ".exe");
+}
+
+// static
+base::FilePath BrowserUpdater::ResolveStagedInstallerPath(
+    const base::FilePath& user_data_dir,
+    std::string_view target_version) {
+  if (user_data_dir.empty() ||
+      !update::ParseBoringVersion(target_version).has_value()) {
+    return base::FilePath();
+  }
+  return user_data_dir.AppendASCII(kUpdatesSubdirName)
+      .AppendASCII("staged-" + std::string(target_version) + ".exe");
 }
 
 // static

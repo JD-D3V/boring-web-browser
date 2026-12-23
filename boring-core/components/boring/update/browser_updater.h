@@ -10,7 +10,9 @@
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/files/file_path.h"
 #include "base/functional/callback_forward.h"
+#include "components/boring/update/delta_patch.h"
 #include "components/boring/update/update_policy.h"
 
 namespace content {
@@ -89,6 +91,20 @@ class BrowserUpdater {
     uint32_t consecutive_failures = 0;
   };
 
+  // Status of the verified BDELTA1 binary delta staging pipeline for installed
+  // copies (State::kReady). When ready_to_launch is true, installer_path points
+  // to a full installer reconstructed and 3-stage verified via
+  // ApplyVerifiedDelta().
+  struct StagedDeltaUpdate {
+    bool in_flight = false;
+    bool ready_to_launch = false;
+    bool fell_back_to_full = false;
+    std::string from_version;
+    std::string target_version;
+    base::FilePath installer_path;
+    update::DeltaApplyStatus last_status = update::DeltaApplyStatus::kOk;
+  };
+
   // Starts the updater once per browser process; later calls do nothing.
   // |request_exit| closes the browser when WinSparkle has started an
   // installer and wants the old version out of the way.
@@ -112,6 +128,22 @@ class BrowserUpdater {
 
   static PortableUpdateStatus GetPortableUpdateStatus();
   static RecoveryStatus GetRecoveryStatus();
+  static StagedDeltaUpdate GetStagedDeltaUpdate();
+
+  // True when enterprise GPO (BoringUpdatesEnabled = 0) disables updates.
+  static bool IsDisabledByPolicy();
+
+  // Resolves <user_data_dir>/Updates/base-<installed_version>.exe (or empty if
+  // inputs fail strict Boring version validation).
+  static base::FilePath ResolveCachedBaseInstallerPath(
+      const base::FilePath& user_data_dir,
+      std::string_view installed_version);
+
+  // Resolves <user_data_dir>/Updates/staged-<target_version>.exe (or empty if
+  // inputs fail strict Boring version validation).
+  static base::FilePath ResolveStagedInstallerPath(
+      const base::FilePath& user_data_dir,
+      std::string_view target_version);
 
   // Subscribe to pre-flight status changes (notified on UI thread).
   static base::CallbackListSubscription Subscribe(

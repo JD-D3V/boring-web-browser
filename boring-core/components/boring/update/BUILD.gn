@@ -53,6 +53,7 @@ static_library("update") {
   deps = [
     "//base",
     "//components/boring/core",
+    "//components/boring/policy",
     "//components/version_info",
     "//content/public/browser",
     "//net",

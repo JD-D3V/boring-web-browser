@@ -2026,6 +2026,39 @@ void FolderSyncService::OnLocalStateLoaded(LocalStateLoadReply loaded) {
   }
 }
 
+void FolderSyncService::ReloadStateFromDiskAfterExternalMerge() {
+  if (!browser_context_ || browser_context_->GetPath().empty() ||
+      !io_task_runner_ || !engine_) {
+    return;
+  }
+  const std::string state_path =
+      browser_context_->GetPath()
+          .AppendASCII(kSyncLocalStateFileName)
+          .AsUTF8Unsafe();
+  io_task_runner_->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(
+          [](FolderSyncEngine* engine, std::string path) {
+            engine->SetLocalStatePath(path);
+            engine->LoadLocalState(path);
+            LocalStateLoadReply reply;
+            reply.audit = engine->audit();
+            reply.remote_device_tabs = engine->GetRemoteDeviceTabs();
+            return reply;
+          },
+          base::Unretained(engine_.get()), state_path),
+      base::BindOnce(&FolderSyncService::OnExternalStateReloaded,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void FolderSyncService::OnExternalStateReloaded(LocalStateLoadReply loaded) {
+  last_status_.audit = std::move(loaded.audit);
+  if (unlocked_ && !sync_dir_.empty()) {
+    remote_device_tabs_ = std::move(loaded.remote_device_tabs);
+  }
+  Notify();
+}
+
 base::DictValue FolderSyncService::UiState() const {
   base::DictValue state;
   state.Set("available", true);

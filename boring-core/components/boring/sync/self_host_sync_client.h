@@ -15,7 +15,9 @@
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/task/sequenced_task_runner.h"
 #include "components/boring/folder_copy/folder_sync_merge.h"
 #include "components/boring/sync/self_host_sync_config.h"
 
@@ -292,9 +294,19 @@ class SelfHostSyncClient {
                              SelfHostSyncResult result,
                              ActionCallback callback);
 
+  // Resolves the serialized MayBlock SequencedTaskRunner used for all
+  // boring-sync-state.json and boring-sync-birthday.json access: reuses
+  // FolderSyncService::io_task_runner() when active on |context|, falling back
+  // to |fallback_io_task_runner_| otherwise.
+  scoped_refptr<base::SequencedTaskRunner> ResolveStateTaskRunner(
+      content::BrowserContext* context);
+  void PersistStoreBirthdaySerialized(content::BrowserContext* context,
+                                      std::string birthday);
+
   bool in_flight_ = false;
   raw_ptr<content::BrowserContext> active_context_ = nullptr;
   std::string store_birthday_;
+  scoped_refptr<base::SequencedTaskRunner> fallback_io_task_runner_;
   std::unique_ptr<network::SimpleURLLoader> active_loader_;
   base::WeakPtrFactory<SelfHostSyncClient> weak_factory_{this};
 };

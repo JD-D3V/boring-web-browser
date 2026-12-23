@@ -354,20 +354,23 @@ void RecordLastStatusPref(content::BrowserContext* context,
   }
 }
 
-void PersistStoreBirthdayAsync(content::BrowserContext* context,
-                               std::string birthday) {
-  if (!context || context->IsOffTheRecord() || context->GetPath().empty()) {
+void PersistStoreBirthdayAsync(
+    scoped_refptr<base::SequencedTaskRunner> state_runner,
+    content::BrowserContext* context,
+    std::string birthday) {
+  if (!context || context->IsOffTheRecord() || context->GetPath().empty() ||
+      !state_runner) {
     return;
   }
   const base::FilePath profile_dir = context->GetPath();
   if (birthday.empty()) {
-    base::ThreadPool::PostTask(
-        FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
-        base::BindOnce(
-            [](base::FilePath dir) { ClearStoreBirthday(dir); }, profile_dir));
+    state_runner->PostTask(
+        FROM_HERE,
+        base::BindOnce([](base::FilePath dir) { ClearStoreBirthday(dir); },
+                       profile_dir));
   } else {
-    base::ThreadPool::PostTask(
-        FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+    state_runner->PostTask(
+        FROM_HERE,
         base::BindOnce(
             [](base::FilePath dir, std::string value) {
               SaveStoreBirthday(dir, value);
@@ -1216,8 +1219,10 @@ void SelfHostSyncClient::PushEncryptedVault(content::BrowserContext* context,
   in_flight_ = true;
   active_context_ = context;
   const int64_t now_ms = base::Time::Now().InMillisecondsSinceUnixEpoch();
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+  scoped_refptr<base::SequencedTaskRunner> state_runner =
+      ResolveStateTaskRunner(context);
+  state_runner->PostTaskAndReplyWithResult(
+      FROM_HERE,
       base::BindOnce(&SelfHostSyncClient::PreparePushOnWorker,
                      context->GetPath(), std::move(live_snapshot),
                      store_birthday_, std::move(passphrase), now_ms),
@@ -1241,6 +1246,15 @@ void SelfHostSyncClient::OnPushPrepared(std::string command_url,
     res.message = prepared.error;
     FinishAndRecordStatus(context, std::move(res), std::move(callback));
     return;
+  }
+
+  // Refresh FolderSyncService's in-memory CRDT engine so any revisions
+  // reconciled and persisted by PreparePushOnWorker stay coherent.
+  if (context && !context->IsOffTheRecord()) {
+    if (auto* folder_sync =
+            folder_copy::FolderSyncService::GetForBrowserContext(context)) {
+      folder_sync->ReloadStateFromDiskAfterExternalMerge();
+    }
   }
 
   const GURL target(command_url);
@@ -1315,14 +1329,14 @@ void SelfHostSyncClient::OnPushResponse(
             response_body->size()));
     if (parsed.birthday_mismatch) {
       store_birthday_.clear();
-      PersistStoreBirthdayAsync(context, std::string());
+      PersistStoreBirthdaySerialized(context, std::string());
       res.message =
           "Sync chain was reset on the server. Click Push again to re-seed.";
     } else if (parsed.ok && parsed.commit_success) {
       if (!parsed.store_birthday.empty() &&
           parsed.store_birthday != store_birthday_) {
         store_birthday_ = parsed.store_birthday;
-        PersistStoreBirthdayAsync(context, store_birthday_);
+        PersistStoreBirthdaySerialized(context, store_birthday_);
       }
       res.ok = true;
       res.remote_version = parsed.committed_version;
@@ -1426,8 +1440,10 @@ void SelfHostSyncClient::PullEncryptedVault(content::BrowserContext* context,
 
   in_flight_ = true;
   active_context_ = context;
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+  scoped_refptr<base::SequencedTaskRunner> state_runner =
+      ResolveStateTaskRunner(context);
+  state_runner->PostTaskAndReplyWithResult(
+      FROM_HERE,
       base::BindOnce(&SelfHostSyncClient::PreparePullOnWorker,
                      context->GetPath(), store_birthday_),
       base::BindOnce(&SelfHostSyncClient::OnPullPrepared,
@@ -1528,7 +1544,7 @@ void SelfHostSyncClient::OnPullResponse(
           response_body->size()));
   if (parsed.birthday_mismatch) {
     store_birthday_.clear();
-    PersistStoreBirthdayAsync(context, std::string());
+    PersistStoreBirthdaySerialized(context, std::string());
     passphrase.Scrub();
     active_context_ = nullptr;
     in_flight_ = false;
@@ -1558,7 +1574,7 @@ void SelfHostSyncClient::OnPullResponse(
   }
   if (!parsed.has_vault) {
     if (birthday_changed) {
-      PersistStoreBirthdayAsync(context, store_birthday_);
+      PersistStoreBirthdaySerialized(context, store_birthday_);
     }
     passphrase.Scrub();
     active_context_ = nullptr;
@@ -1573,8 +1589,10 @@ void SelfHostSyncClient::OnPullResponse(
   }
 
   LiveBrowserSnapshot live_snapshot = CaptureLiveBrowserSnapshot(context);
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+  scoped_refptr<base::SequencedTaskRunner> state_runner =
+      ResolveStateTaskRunner(context);
+  state_runner->PostTaskAndReplyWithResult(
+      FROM_HERE,
       base::BindOnce(&SelfHostSyncClient::VerifyAndMergePullOnWorker,
                      context->GetPath(), std::move(live_snapshot),
                      parsed.vault_blob_base64, store_birthday_,
@@ -1701,9 +1719,40 @@ void SelfHostSyncClient::OnPullVerified(int64_t remote_version,
 
   if (outcome.ok && context && !context->IsOffTheRecord()) {
     ApplyMergedDocumentToProfile(context, outcome.merged_document);
+    // Refresh FolderSyncService's in-memory FolderSyncEngine on the same
+    // serialized io_task_runner_ so subsequent folder sync cycles observe the
+    // pulled CRDT revisions and tombstones immediately.
+    if (auto* folder_sync =
+            folder_copy::FolderSyncService::GetForBrowserContext(context)) {
+      folder_sync->ReloadStateFromDiskAfterExternalMerge();
+    }
   }
 
   FinishAndRecordStatus(context, std::move(res), std::move(callback));
+}
+
+scoped_refptr<base::SequencedTaskRunner>
+SelfHostSyncClient::ResolveStateTaskRunner(content::BrowserContext* context) {
+  if (context) {
+    if (auto* folder_sync =
+            folder_copy::FolderSyncService::GetForBrowserContext(context);
+        folder_sync && folder_sync->io_task_runner()) {
+      return folder_sync->io_task_runner();
+    }
+  }
+  if (!fallback_io_task_runner_) {
+    fallback_io_task_runner_ = base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN});
+  }
+  return fallback_io_task_runner_;
+}
+
+void SelfHostSyncClient::PersistStoreBirthdaySerialized(
+    content::BrowserContext* context,
+    std::string birthday) {
+  PersistStoreBirthdayAsync(ResolveStateTaskRunner(context), context,
+                            std::move(birthday));
 }
 
 void SelfHostSyncClient::FinishAndRecordStatus(content::BrowserContext* context,

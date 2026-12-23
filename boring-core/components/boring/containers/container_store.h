@@ -108,6 +108,12 @@ StoreIoStatus SaveContainerStoreFile(std::string_view file_path_utf8,
 StoreLoadResult LoadContainerStoreFile(std::string_view file_path_utf8,
                                        const LoadOptions& options = {});
 
+// Copies a damaged store file at |file_path_utf8| to `<path>.corrupt.bak`.
+// Blocking disk copy; callers on the UI thread should schedule this on a
+// MayBlock ThreadPool sequence.
+bool QuarantineContainerStoreFile(std::string_view file_path_utf8,
+                                  std::string* out_backup_path = nullptr);
+
 }  // namespace boring::containers
 
 #endif  // COMPONENTS_BORING_CONTAINERS_CONTAINER_STORE_H_

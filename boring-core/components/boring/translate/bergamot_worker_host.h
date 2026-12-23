@@ -17,16 +17,21 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/sequence_checker.h"
 #include "base/supports_user_data.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_observer.h"
 #include "components/boring/translate/model_registry.h"
 #include "components/boring/translate/model_store.h"
 #include "components/boring/translate/pack_downloader.h"
 #include "components/boring/translate/spellcheck_pack_installer.h"
 #include "components/boring/translate/translate_bar_state.h"
 #include "components/boring/translate/translate_tab_helper.h"
+
+class PrefService;
 
 namespace content {
 class BrowserContext;
@@ -165,7 +170,8 @@ class BergamotWorkerHost {
 // In off-the-record profiles, loads the original profile's installed
 // ModelStore and never-translate lists strictly read-only (zero disk writes
 // and zero model downloads).
-class TranslateRuntimeBinder : public base::SupportsUserData::Data {
+class TranslateRuntimeBinder : public base::SupportsUserData::Data,
+                               public ProfileObserver {
  public:
   ~TranslateRuntimeBinder() override;
 
@@ -197,12 +203,20 @@ class TranslateRuntimeBinder : public base::SupportsUserData::Data {
     return never_translate_prefs_;
   }
   bool is_off_the_record() const { return is_off_the_record_; }
+  PrefService* prefs() const { return prefs_.get(); }
+  bool is_profile_shutting_down() const { return profile_shutting_down_; }
+
+  // ProfileObserver:
+  void OnProfileWillBeDestroyed(Profile* profile) override;
 
  private:
   TranslateRuntimeBinder(
+      Profile* profile,
       const base::FilePath& profile_path,
       bool is_off_the_record,
       scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory);
+
+  void ShutdownForProfileTeardown();
 
   void TrackBoundHelper(TranslateTabHelper* tab_helper);
   void SwapModelStore(std::unique_ptr<ModelStore> new_store);
@@ -232,6 +246,9 @@ class TranslateRuntimeBinder : public base::SupportsUserData::Data {
                               TranslateBarError)> done);
 
   const bool is_off_the_record_;
+  bool profile_shutting_down_ = false;
+  raw_ptr<PrefService> prefs_ = nullptr;
+  base::ScopedObservation<Profile, ProfileObserver> profile_observation_{this};
   ModelStoreConfig store_config_;
   base::FilePath translate_prefs_path_;
   TranslateNeverPrefs never_translate_prefs_;

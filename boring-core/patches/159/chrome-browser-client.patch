@@ -104,25 +104,28 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    auto* web_request_api =
        extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(
-@@ -7322,6 +7383,17 @@ void ChromeContentBrowserClient::ConfigureNetworkContextParams(
+@@ -7322,6 +7383,20 @@ void ChromeContentBrowserClient::ConfigureNetworkContextParams(
      network_context_params->accept_language =
          std::string(GetApplicationLocale().tag_string());
    }
 +
-+  // boring: apply per-container proxy routing and live ProxyConfigClient
-+  // isolation for boring_container StoragePartitions.
++  // boring: apply per-container proxy routing, live forwarding
++  // ProxyConfigClient isolation, and enterprise Proxy GPO enforcement for
++  // boring_container StoragePartitions.
 +  if (context && !relative_partition_path.empty()) {
 +    if (auto* container_service =
 +            boring::containers::ContainerService::GetForBrowserContext(
 +                context)) {
++      Profile* profile = Profile::FromBrowserContext(context);
 +      container_service->MaybeApplyContainerProxyToNetworkContextParams(
-+          relative_partition_path, network_context_params);
++          relative_partition_path, network_context_params,
++          profile ? profile->GetPrefs() : nullptr);
 +    }
 +  }
  }
  
  std::vector<base::FilePath>
-@@ -8469,6 +8541,22 @@ void ChromeContentBrowserClient::IsClipboardCopyAllowedByPolicy(
+@@ -8469,6 +8544,22 @@ void ChromeContentBrowserClient::IsClipboardCopyAllowedByPolicy(
    callback =
        glic::WrapClipboardCopyAllowedCallback(source, data, std::move(callback));
  

@@ -111,6 +111,19 @@ base::FilePath ResolveSpellcheckTargetDir() {
       user_data_dir);
 }
 
+// Caches the parsed baked-in kDefaultPackCatalogJson spellcheck catalog once
+// per process via base::NoDestructor so opening the translate bubble never
+// re-parses the full catalog JSON on the UI thread.
+const std::vector<boring::translate::SpellcheckPackSpec>&
+CachedBakedInSpellcheckPacks() {
+  static const base::NoDestructor<
+      std::vector<boring::translate::SpellcheckPackSpec>>
+      kCachedSpellcheckPacks(
+          boring::translate::PackDownloader::LoadBakedInCatalog()
+              .spellcheck_packs);
+  return *kCachedSpellcheckPacks;
+}
+
 boring::i18n::Locale CurrentTranslateLocale() {
   return boring::i18n::ResolveLocaleOrDefault(
       g_browser_process ? g_browser_process->GetApplicationLocale()
@@ -264,8 +277,7 @@ BoringTranslateBubble::BoringTranslateBubble(
   contents_ = contents.get();
   delegate_->SetContentsView(std::move(contents));
 
-  spellcheck_packs_ =
-      boring::translate::PackDownloader::LoadBakedInCatalog().spellcheck_packs;
+  spellcheck_packs_ = CachedBakedInSpellcheckPacks();
 
   if (tab_helper_) {
     translate_observation_.Observe(tab_helper_.get());

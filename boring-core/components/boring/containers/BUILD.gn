@@ -36,5 +36,11 @@ source_set("containers") {
     "//url",
   ]
 
-  deps = [ "//third_party/blink/public/common" ]
+  deps = [
+    "//components/boring/core",
+    "//components/prefs",
+    "//components/proxy_config",
+    "//components/user_prefs",
+    "//third_party/blink/public/common",
+  ]
 }

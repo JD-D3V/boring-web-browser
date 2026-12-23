@@ -2,6 +2,8 @@
 
 #include "components/boring/policy/boring_policy_pref_store.h"
 
+#include <atomic>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,6 +22,31 @@
 namespace boring::policy {
 
 namespace {
+
+// Lock-free cache for Local State boolean policies observed by the active
+// Local State BoringPolicyPrefStore (-1 = unset, 0 = false, 1 = true).
+// Trivially destructible (zero exit-time destructors).
+std::atomic<int> g_local_state_updates_enabled_policy{-1};
+std::atomic<int> g_local_state_web_app_install_apis_policy{-1};
+
+void UpdateLocalStateBooleanCache(const PrefValueMap& prefs_map) {
+  auto encode = [&](std::string_view pref_path) -> int {
+    const base::Value* val = nullptr;
+    if (prefs_map.GetValue(pref_path, &val) && val && val->is_bool()) {
+      return val->GetBool() ? 1 : 0;
+    }
+    return -1;
+  };
+  const BoringPolicySpec* updates_spec =
+      FindBoringPolicyByName(kPolicyNameUpdatesEnabled);
+  g_local_state_updates_enabled_policy.store(
+      updates_spec ? encode(updates_spec->pref_path) : -1,
+      std::memory_order_release);
+  const BoringPolicySpec* pwa_spec =
+      FindBoringPolicyByName("BoringWebAppInstallApis");
+  g_local_state_web_app_install_apis_policy.store(
+      pwa_spec ? encode(pwa_spec->pref_path) : -1, std::memory_order_release);
+}
 
 #if BUILDFLAG(IS_WIN)
 constexpr wchar_t kWindowsPoliciesParentPathWide[] = L"Software\\Policies";
@@ -144,6 +171,9 @@ void BoringPolicyPrefStore::ApplyResolvedPolicies(
     next_prefs.GetDifferingKeys(&boring_prefs_, &changed_keys);
   }
   boring_prefs_.Swap(&next_prefs);
+  if (scope_ == PolicyScope::kLocalState) {
+    UpdateLocalStateBooleanCache(boring_prefs_);
+  }
 
   if (notify_observers) {
     for (const std::string& key : changed_keys) {
@@ -253,6 +283,51 @@ void BoringPolicyPrefStore::OnInitializationCompleted(bool succeeded) {
   for (PrefStore::Observer& observer : observers_) {
     observer.OnInitializationCompleted(succeeded);
   }
+}
+
+// static
+std::optional<bool> BoringPolicyPrefStore::ReadPlatformBooleanPolicy(
+    std::string_view policy_name) {
+  const BoringPolicySpec* spec = FindBoringPolicyByName(policy_name);
+  if (!spec || spec->type != PolicyValueType::kBoolean) {
+    return std::nullopt;
+  }
+  const std::vector<ResolvedPolicyValue> resolved =
+      ReadPlatformBoringPolicies(spec->scope);
+  for (const ResolvedPolicyValue& entry : resolved) {
+    if (entry.policy_name == policy_name) {
+      return entry.bool_value;
+    }
+  }
+  return std::nullopt;
+}
+
+// static
+std::optional<bool> BoringPolicyPrefStore::GetActiveLocalStateBooleanPolicy(
+    std::string_view policy_name) {
+  int raw = -1;
+  if (policy_name == kPolicyNameUpdatesEnabled) {
+    raw = g_local_state_updates_enabled_policy.load(std::memory_order_acquire);
+  } else if (policy_name == "BoringWebAppInstallApis") {
+    raw = g_local_state_web_app_install_apis_policy.load(
+        std::memory_order_acquire);
+  } else {
+    return std::nullopt;
+  }
+  if (raw == 0) {
+    return false;
+  }
+  if (raw == 1) {
+    return true;
+  }
+  return std::nullopt;
+}
+
+// static
+void BoringPolicyPrefStore::ResetActiveLocalStatePolicyCacheForTesting() {
+  g_local_state_updates_enabled_policy.store(-1, std::memory_order_release);
+  g_local_state_web_app_install_apis_policy.store(-1,
+                                                  std::memory_order_release);
 }
 
 }  // namespace boring::policy

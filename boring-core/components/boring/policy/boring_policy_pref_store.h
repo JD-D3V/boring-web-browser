@@ -4,6 +4,7 @@
 #define COMPONENTS_BORING_POLICY_BORING_POLICY_PREF_STORE_H_
 
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -77,6 +78,22 @@ class BoringPolicyPrefStore : public PrefStore, public PrefStore::Observer {
   // updates that are not shadowed by a Boring policy):
   void OnPrefValueChanged(std::string_view key) override;
   void OnInitializationCompleted(bool succeeded) override;
+
+  // Reads a single Boring-specific boolean GPO directly from HKLM > HKCU
+  // Software\Policies\BoringBrowser. Returns std::nullopt when Not Configured
+  // or on non-Windows platforms.
+  static std::optional<bool> ReadPlatformBooleanPolicy(
+      std::string_view policy_name);
+
+  // Returns the latest managed boolean policy observed by the active Local
+  // State BoringPolicyPrefStore for |policy_name| (such as
+  // kPolicyNameUpdatesEnabled), or std::nullopt if Not Configured or no Local
+  // State store has been initialized yet. Lock-free and UI-thread safe.
+  static std::optional<bool> GetActiveLocalStateBooleanPolicy(
+      std::string_view policy_name);
+
+  // Resets the lock-free Local State policy cache (for unit tests).
+  static void ResetActiveLocalStatePolicyCacheForTesting();
 
  private:
   struct ForTestingTag {};

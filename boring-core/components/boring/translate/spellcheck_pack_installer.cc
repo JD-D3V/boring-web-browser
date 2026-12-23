@@ -31,17 +31,34 @@ constexpr uint8_t kBdicMagic[4] = {'B', 'D', 'i', 'c'};
 
 }  // namespace
 
-SpellcheckPackInstaller::SpellcheckPackInstaller(PackDownloader* downloader)
-    : downloader_(downloader) {}
+SpellcheckPackInstaller::SpellcheckPackInstaller(PackDownloader* downloader,
+                                                 PrefService* prefs)
+    : downloader_(downloader), prefs_(prefs) {}
 
 SpellcheckPackInstaller::~SpellcheckPackInstaller() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  CancelPending();
+  DetachPrefService();
+}
+
+void SpellcheckPackInstaller::SetPrefService(PrefService* prefs) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (profile_shutting_down_) {
+    prefs_ = nullptr;
+    return;
+  }
+  prefs_ = prefs;
 }
 
 void SpellcheckPackInstaller::CancelPending() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   weak_factory_.InvalidateWeakPtrs();
+}
+
+void SpellcheckPackInstaller::DetachPrefService() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  profile_shutting_down_ = true;
+  prefs_ = nullptr;
+  CancelPending();
 }
 
 // static
@@ -221,6 +238,11 @@ void SpellcheckPackInstaller::InstallPack(std::string_view locale_or_lang,
                                           InstallDoneCallback done_cb) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
+  if (profile_shutting_down_) {
+    std::move(done_cb).Run(StoreError::kDownloadFailed,
+                           std::string(locale_or_lang));
+    return;
+  }
   // Strictly require explicit user click + confirmed gesture.
   if (request.trigger != DownloadTrigger::kExplicitUserRequest ||
       !request.user_gesture_confirmed) {
@@ -234,21 +256,28 @@ void SpellcheckPackInstaller::InstallPack(std::string_view locale_or_lang,
     return;
   }
 
+  if (prefs) {
+    prefs_ = prefs;
+  }
+
   downloader_->DownloadSpellcheckPack(
       locale_or_lang, request,
       base::BindOnce(&SpellcheckPackInstaller::OnPackBytesDownloaded,
                      weak_factory_.GetWeakPtr(), target_dir,
-                     base::Unretained(prefs), std::move(done_cb)));
+                     std::move(done_cb)));
 }
 
 void SpellcheckPackInstaller::OnPackBytesDownloaded(
     base::FilePath target_dir,
-    PrefService* prefs,
     InstallDoneCallback done_cb,
     StoreError error,
     SpellcheckPackSpec spec,
     std::vector<uint8_t> bytes) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (profile_shutting_down_) {
+    std::move(done_cb).Run(StoreError::kDownloadFailed, spec.locale);
+    return;
+  }
   if (error != StoreError::kOk) {
     std::move(done_cb).Run(error, spec.locale);
     return;
@@ -263,17 +292,15 @@ void SpellcheckPackInstaller::OnPackBytesDownloaded(
           },
           std::move(spec), std::move(bytes), std::move(target_dir)),
       base::BindOnce(&SpellcheckPackInstaller::OnPackInstalledToDisk,
-                     weak_factory_.GetWeakPtr(), base::Unretained(prefs),
-                     locale, std::move(done_cb)));
+                     weak_factory_.GetWeakPtr(), locale, std::move(done_cb)));
 }
 
-void SpellcheckPackInstaller::OnPackInstalledToDisk(PrefService* prefs,
-                                                    std::string locale,
+void SpellcheckPackInstaller::OnPackInstalledToDisk(std::string locale,
                                                     InstallDoneCallback done_cb,
                                                     StoreError error) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (error == StoreError::kOk && prefs) {
-    EnableLocaleInPrefs(prefs, locale);
+  if (error == StoreError::kOk && !profile_shutting_down_ && prefs_) {
+    EnableLocaleInPrefs(prefs_.get(), locale);
   }
   std::move(done_cb).Run(error, std::move(locale));
 }

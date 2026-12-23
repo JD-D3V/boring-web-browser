@@ -1002,4 +1002,17 @@ StoreLoadResult LoadContainerStoreFile(std::string_view file_path_utf8,
   return out;
 }
 
+bool QuarantineContainerStoreFile(std::string_view file_path_utf8,
+                                  std::string* out_backup_path) {
+  if (file_path_utf8.empty()) {
+    return false;
+  }
+  const std::filesystem::path path = Utf8ToPath(file_path_utf8);
+  std::error_code ec;
+  if (!std::filesystem::exists(path, ec) || ec) {
+    return false;
+  }
+  return QuarantineCorruptFile(path, out_backup_path);
+}
+
 }  // namespace boring::containers

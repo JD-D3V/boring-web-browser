@@ -9,18 +9,21 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/functional/callback_forward.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/supports_user_data.h"
 #include "components/boring/containers/container_model.h"
 #include "components/boring/containers/container_proxy.h"
 #include "content/public/browser/storage_partition_config.h"
-#include "mojo/public/cpp/bindings/remote_set.h"
 #include "net/proxy_resolution/proxy_config_with_annotation.h"
 #include "services/network/public/mojom/network_context.mojom-forward.h"
 #include "services/network/public/mojom/proxy_config_with_annotation.mojom.h"
 #include "url/gurl.h"
+
+class PrefService;
 
 namespace base {
 class FilePath;
@@ -95,27 +98,47 @@ class ContainerService : public base::SupportsUserData::Data {
   // Returns the configured proxy for |container_id|, or kInherit when unknown.
   ContainerProxyConfig GetContainerProxy(std::string_view container_id) const;
 
-  // Updates |container_id|'s proxy configuration, persists atomically on
-  // regular profiles, and pushes a live OnProxyConfigUpdated() message to all
-  // bound ProxyConfigClient remotes for that container.
-  // Rejects all mutations when off-the-record or when |config| fails strict
-  // validation (e.g. embedded credentials, PAC URLs, invalid ports).
-  bool SetContainerProxy(std::string_view container_id,
-                         const ContainerProxyConfig& config);
+  // Returns true when enterprise policy forbids per-container proxy overrides
+  // (either Chromium's corporate proxy pref `proxy_config::prefs::kProxy` is
+  // managed OR `BoringContainerProxyAllowed` / `boring.containers.proxy_allowed`
+  // is locked/set to false).
+  static bool IsContainerProxyDisallowedByPolicy(const PrefService* prefs);
+  bool IsContainerProxyDisallowedByPolicy() const;
 
-  // Applies per-container proxy routing to |network_context_params| when
-  // |relative_partition_path| matches a non-default boring_container partition
-  // whose proxy mode is not kInherit:
-  //   - Sets initial_proxy_config with a validated ProxyConfigWithAnnotation.
-  //   - Resets proxy_config_poller_client so OS proxy polling stops.
-  //   - Replaces proxy_config_client_receiver with a new remote tracked in
-  //     proxy_clients_[container_id] for live OnProxyConfigUpdated pushes.
-  // Returns true iff a container proxy override was applied.
+  // Attaches an explicit PrefService* for unit tests (production callers pass
+  // PrefService* directly or resolve via user_prefs::UserPrefs::Get()).
+  void SetPrefServiceForTesting(const PrefService* prefs);
+
+  // Updates |container_id|'s proxy configuration, persists atomically on
+  // regular profiles, and pushes a live OnProxyConfigUpdated() message through
+  // all bound ContainerProxyBridge instances for that container.
+  // Rejects all mutations when off-the-record, when |config| fails strict
+  // validation (e.g. embedded credentials, PAC URLs, invalid ports), or when
+  // enterprise proxy policy forbids container proxy overrides.
+  bool SetContainerProxy(std::string_view container_id,
+                         const ContainerProxyConfig& config,
+                         const PrefService* prefs = nullptr);
+
+  // Interposes a live forwarding ContainerProxyBridge on
+  // |network_context_params| for EVERY non-default boring_container partition
+  // (including containers starting in kInherit) while preserving
+  // |proxy_config_poller_client| so Windows OS/VPN proxy polling stays alive:
+  //   - In kInherit mode (or when enterprise proxy GPO disallows overrides),
+  //     leaves initial_proxy_config untouched and forwards every live
+  //     ProxyConfigMonitor::OnProxyConfigUpdated directly to the
+  //     NetworkContext.
+  //   - In kFixedServer / kDirect mode (when allowed by policy), sets
+  //     initial_proxy_config and absorbs upstream OS proxy updates while
+  //     caching them so reverting to kInherit immediately forwards the latest
+  //     live profile proxy config.
+  // Returns true iff a container proxy override was applied to
+  // |network_context_params->initial_proxy_config|.
   bool MaybeApplyContainerProxyToNetworkContextParams(
       const base::FilePath& relative_partition_path,
-      network::mojom::NetworkContextParams* network_context_params);
+      network::mojom::NetworkContextParams* network_context_params,
+      const PrefService* prefs = nullptr);
 
-  // Returns the number of live ProxyConfigClient remotes bound to
+  // Returns the number of live ContainerProxyBridge clients bound to
   // |container_id|.
   size_t ActiveProxyClientCount(std::string_view container_id) const;
 
@@ -134,14 +157,29 @@ class ContainerService : public base::SupportsUserData::Data {
                           base::OnceClosure callback);
 
  private:
+  class ContainerProxyBridge;
+
   explicit ContainerService(content::BrowserContext* browser_context);
 
+  const PrefService* ResolvePrefs(
+      const PrefService* explicit_prefs = nullptr) const;
+  bool EnsureIoTaskRunner();
+  void ScheduleQuarantineAsync();
   void RebuildPartitionHashIndex();
   void PruneEmptyProxyClients();
+  void RemoveBridge(ContainerProxyBridge* bridge);
+  bool ShouldForwardProfileProxy(std::string_view container_id,
+                                 const PrefService* explicit_prefs = nullptr)
+      const;
+  void RecordLatestProfileProxyConfig(
+      const net::ProxyConfigWithAnnotation& config);
   void PushLiveProxyConfigUpdate(const std::string& container_id,
-                                 const ContainerProxyConfig& config);
+                                 const ContainerProxyConfig& config,
+                                 const PrefService* explicit_prefs = nullptr);
   void PersistAsync();
 
+  raw_ptr<content::BrowserContext> browser_context_ = nullptr;
+  raw_ptr<const PrefService> prefs_override_for_testing_ = nullptr;
   ContainerModel model_;
   std::string store_path_;
   bool is_off_the_record_ = false;
@@ -150,11 +188,13 @@ class ContainerService : public base::SupportsUserData::Data {
 
   // UPPER_HEX_12(SHA256(container_id)[0..6]) -> container_id.
   std::map<std::string, std::string> partition_hash_to_container_id_;
-  // Per-container live NetworkContext ProxyConfigClient remotes.
-  std::map<std::string, mojo::RemoteSet<network::mojom::ProxyConfigClient>>
-      proxy_clients_;
-  // Last observed profile/OS initial proxy config used when an already-bound
-  // container switches back to kInherit at runtime.
+  // Per-container live forwarding ProxyConfigClient bridges (one per active
+  // NetworkContext created for that non-default container partition).
+  std::map<std::string, std::vector<std::unique_ptr<ContainerProxyBridge>>>
+      proxy_bridges_;
+  // Last observed profile/OS proxy config from ProxyConfigMonitor or initial
+  // NetworkContextParams, forwarded live whenever a container is in kInherit
+  // mode or reverts from an override back to kInherit.
   std::optional<net::ProxyConfigWithAnnotation> last_profile_proxy_config_;
 };
 
