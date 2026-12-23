@@ -2,19 +2,35 @@
 
 #include "components/boring/welcome/welcome_ui.h"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted_memory.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
+#include "base/time/time.h"
 #include "base/values.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"  // nogncheck
+#include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/browser/bookmark_node.h"
 #include "components/boring/branding/brand_mark.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/i18n/i18n.h"
+#include "components/boring/importer/bookmarks_html_importer.h"
 #include "components/boring/importer/chromium_profiles.h"
 #include "components/boring/importer/extension_inventory.h"
 #include "components/boring/importer/firefox_profile_discovery.h"
@@ -27,6 +43,9 @@
 #include "content/public/browser/web_ui_data_source.h"
 #include "content/public/browser/web_ui_message_handler.h"
 #include "content/public/common/url_constants.h"
+#include "ui/shell_dialogs/select_file_dialog.h"
+#include "ui/shell_dialogs/selected_file_info.h"
+#include "url/gurl.h"
 
 namespace boring {
 
@@ -149,6 +168,9 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
       text-underline-offset: 3px; }
   .links { display: grid; gap: 0.7em; }
   .links button { justify-self: start; }
+  .import-html-block { display: grid; gap: 0.35em; justify-items: start;
+                       padding-top: 0.35em;
+                       border-top: 1px solid var(--line); }
   .guide-title { margin: 0 0 0.35em; font-size: 14px; font-weight: 600; }
   .steps { margin: 0.45em 0 0.9em; padding-left: 1.3em; font-size: 13px;
            color: var(--muted); }
@@ -220,6 +242,16 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     <a id="import-other" href="chrome://settings/importData"
         data-i18n="welcome.import_other">Import bookmarks,
     history, and search engines</a>
+    <div class="import-html-block">
+      <button class="secondary" id="import-bookmarks-html"
+          data-i18n="welcome.import_bookmarks_html">Import
+      bookmarks.html</button>
+      <p class="why" data-i18n="welcome.import_bookmarks_html_why">Import
+      bookmarks or a Reading List HTML export from Firefox, Safari, Chrome,
+      Edge, Arc, or Zen.</p>
+      <p class="why hidden" id="bookmarks-html-status" role="status"
+          aria-live="polite"></p>
+    </div>
     <a href="chrome://settings/defaultBrowser"
         data-i18n="welcome.make_default">Make Boring Browser your
     default browser</a>
@@ -227,19 +259,21 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 
   <div class="panel" id="csv-password-guide">
     <p class="guide-title" data-i18n="welcome.csv_title">Move saved passwords with a CSV file</p>
-    <p class="why" data-i18n="welcome.csv_why">Other browsers lock saved passwords to their own app, so
-    moving them takes two quick steps using Chromium's built-in Password
-    Manager:</p>
+    <p class="why" data-i18n="welcome.csv_why_3step">Other browsers lock saved passwords to their own app, and
+    Boring Browser never reads or decrypts another browser's password database.
+    Move saved passwords safely in three quick steps:</p>
     <ol class="steps">
       <li data-i18n="welcome.csv_step1">Export your passwords as a CSV file from Chrome, Edge, Brave, or
       Firefox password settings.</li>
-      <li data-i18n="welcome.csv_step2">Open Password Manager below, choose Import passwords, pick the CSV
-      file, then delete the temporary CSV file afterward.</li>
+      <li data-i18n="welcome.csv_step2_import">Select Import passwords (CSV) below, then choose Import
+      passwords in Password Manager and pick your CSV file.</li>
+      <li data-i18n="welcome.csv_step3_delete">Delete the temporary CSV file afterward so your passwords are
+      not left on disk in plain text.</li>
     </ol>
     <div class="guide-actions">
       <button class="secondary" id="open-password-manager"
-          data-i18n="welcome.open_password_manager">Open Password
-      Manager</button>
+          data-i18n="welcome.import_passwords_csv">Import passwords
+      (CSV)</button>
       <a href="chrome://settings/importData"
           data-i18n="welcome.open_import_settings">Open Import Bookmarks and
       Settings</a>
@@ -355,6 +389,89 @@ el('open-password-manager').addEventListener('click', function() {
   location.href = 'chrome://password-manager/settings';
 });
 
+var importHtmlBtn = el('import-bookmarks-html');
+if (importHtmlBtn) {
+  importHtmlBtn.addEventListener('click', function() {
+    var status = el('bookmarks-html-status');
+    importHtmlBtn.disabled = true;
+    if (status) {
+      status.className = 'why';
+      status.textContent = t(
+          'welcome.import_bookmarks_html_picking',
+          'Choose a bookmarks.html file to import...');
+    }
+    chrome.send('importBookmarksHtml');
+  });
+}
+
+window.loadBookmarksHtmlImportResult = function(data) {
+  var btn = el('import-bookmarks-html');
+  var status = el('bookmarks-html-status');
+  var isOtr = !!(data && data.error === 'off_the_record');
+  if (btn) {
+    btn.disabled = isOtr;
+  }
+  if (!status) {
+    return;
+  }
+  if (data && data.canceled) {
+    status.textContent = '';
+    status.className = 'why hidden';
+    return;
+  }
+  if (!data || !data.ok) {
+    status.className = 'why';
+    status.textContent = (data && typeof data.message === 'string' &&
+                          data.message.length > 0)
+        ? data.message
+        : t('welcome.import_bookmarks_html_error',
+            'Could not import that bookmarks.html file.');
+    return;
+  }
+  var imported = Number(data.imported || 0);
+  var skippedDuplicates = Number(data.skippedDuplicates || 0);
+  var readingListCount = Number(data.readingListCount || 0);
+  if (imported > 0) {
+    status.className = 'done';
+    var msg = imported === 1
+        ? tFmt('welcome.import_bookmarks_html_one',
+               'Imported {0} bookmark into Imported Bookmarks.', [imported])
+        : tFmt('welcome.import_bookmarks_html_many',
+               'Imported {0} bookmarks into Imported Bookmarks.', [imported]);
+    if (readingListCount > 0) {
+      msg += ' ' + (readingListCount === 1
+          ? tFmt('welcome.import_bookmarks_html_rl_one',
+                 'Includes {0} Reading List item.', [readingListCount])
+          : tFmt('welcome.import_bookmarks_html_rl_many',
+                 'Includes {0} Reading List items.', [readingListCount]));
+    }
+    if (skippedDuplicates > 0) {
+      msg += ' ' + (skippedDuplicates === 1
+          ? tFmt('welcome.import_bookmarks_html_dup_one',
+                 'Skipped {0} duplicate.', [skippedDuplicates])
+          : tFmt('welcome.import_bookmarks_html_dup_many',
+                 'Skipped {0} duplicates.', [skippedDuplicates]));
+    }
+    status.textContent = msg;
+  } else if (skippedDuplicates > 0) {
+    status.className = 'why';
+    status.textContent = skippedDuplicates === 1
+        ? tFmt('welcome.import_bookmarks_html_all_dup_one',
+               'All {0} bookmark in that file is already in Imported Bookmarks.',
+               [skippedDuplicates])
+        : tFmt('welcome.import_bookmarks_html_all_dup_many',
+               'All {0} bookmarks in that file are already in Imported Bookmarks.',
+               [skippedDuplicates]);
+  } else {
+    status.className = 'why';
+    status.textContent = (typeof data.message === 'string' &&
+                          data.message.length > 0)
+        ? data.message
+        : t('welcome.import_bookmarks_html_empty',
+            'No web bookmarks were found in that file.');
+  }
+};
+
 el('scan-extensions').addEventListener('click', function() {
   var btn = el('scan-extensions');
   var status = el('ext-status');
@@ -464,6 +581,17 @@ window.loadWelcome = function(state) {
   }
   btn.classList.toggle('hidden', !hasAny);
   el('import-other').classList.toggle('hidden', hasAny);
+  var htmlBtn = el('import-bookmarks-html');
+  var htmlStatus = el('bookmarks-html-status');
+  if (htmlBtn && state && state.offTheRecord) {
+    htmlBtn.disabled = true;
+    if (htmlStatus) {
+      htmlStatus.className = 'why';
+      htmlStatus.textContent = t(
+          'welcome.import_bookmarks_html_otr',
+          'Switch to a regular window to import bookmarks.');
+    }
+  }
 };
 var colorSeq = 0;
 function refreshThemeColors() {
@@ -490,11 +618,50 @@ window.refreshThemeColors = refreshThemeColors;
 chrome.send('getWelcome');
 )SCRIPT";
 
+constexpr char16_t kImportedBookmarksFolderTitle[] = u"Imported Bookmarks";
+
+class ScopedExtensiveBookmarkChanges {
+ public:
+  explicit ScopedExtensiveBookmarkChanges(bookmarks::BookmarkModel* model)
+      : model_(model) {
+    if (model_) {
+      model_->BeginExtensiveChanges();
+    }
+  }
+  ScopedExtensiveBookmarkChanges(const ScopedExtensiveBookmarkChanges&) =
+      delete;
+  ScopedExtensiveBookmarkChanges& operator=(
+      const ScopedExtensiveBookmarkChanges&) = delete;
+  ~ScopedExtensiveBookmarkChanges() {
+    if (model_) {
+      model_->EndExtensiveChanges();
+    }
+  }
+
+ private:
+  raw_ptr<bookmarks::BookmarkModel> model_;
+};
+
+const bookmarks::BookmarkNode* FindChildFolderByTitle(
+    const bookmarks::BookmarkNode* parent,
+    const std::u16string& title) {
+  if (!parent) {
+    return nullptr;
+  }
+  for (const auto& child : parent->children()) {
+    if (child->is_folder() && child->GetTitle() == title) {
+      return child.get();
+    }
+  }
+  return nullptr;
+}
+
 class WelcomeMessageHandler : public content::WebUIMessageHandler,
-                              public content::WebContentsObserver {
+                              public content::WebContentsObserver,
+                              public ui::SelectFileDialog::Listener {
  public:
   WelcomeMessageHandler() = default;
-  ~WelcomeMessageHandler() override = default;
+  ~WelcomeMessageHandler() override { CancelPendingFileDialog(); }
 
   void OnJavascriptAllowed() override {
     Observe(web_ui()->GetWebContents());
@@ -520,12 +687,22 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
         "getExtensionInventory",
         base::BindRepeating(&WelcomeMessageHandler::HandleGetExtensionInventory,
                             base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "importBookmarksHtml",
+        base::BindRepeating(&WelcomeMessageHandler::HandleImportBookmarksHtml,
+                            base::Unretained(this)));
   }
 
  private:
   struct DetectedBrowsers {
     bool chromium = false;
     bool firefox = false;
+  };
+
+  struct BookmarksHtmlFileLoadResult {
+    bool read_ok = false;
+    bool too_large = false;
+    BookmarksHtmlParseResult parsed;
   };
 
   static DetectedBrowsers DetectAvailableBrowsers() {
@@ -535,9 +712,309 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
     return found;
   }
 
+  static BookmarksHtmlFileLoadResult ReadAndParseBookmarksHtmlFile(
+      base::FilePath path) {
+    BookmarksHtmlFileLoadResult out;
+    if (path.empty() || path.ReferencesParent()) {
+      return out;
+    }
+    if (std::optional<int64_t> file_size = base::GetFileSize(path);
+        file_size.has_value() &&
+        *file_size > static_cast<int64_t>(kMaxBookmarksHtmlBytes)) {
+      out.too_large = true;
+      out.parsed.input_too_large = true;
+      return out;
+    }
+    std::string raw_html;
+    if (!base::ReadFileToStringWithMaxSize(path, &raw_html,
+                                           kMaxBookmarksHtmlBytes)) {
+      if (raw_html.size() >= kMaxBookmarksHtmlBytes) {
+        out.too_large = true;
+        out.parsed.input_too_large = true;
+      }
+      return out;
+    }
+    out.read_ok = true;
+    out.parsed = ParseBookmarksHtml(raw_html);
+    out.too_large = out.parsed.input_too_large;
+    return out;
+  }
+
+  void CancelPendingFileDialog() {
+    if (select_file_dialog_) {
+      select_file_dialog_->ListenerDestroyed();
+      select_file_dialog_.reset();
+    }
+  }
+
+  bool IsOffTheRecord() {
+    content::WebContents* contents = web_ui()->GetWebContents();
+    content::BrowserContext* context =
+        contents ? contents->GetBrowserContext() : nullptr;
+    return !context || context->IsOffTheRecord();
+  }
+
   PrefService* GetPrefs() {
     return user_prefs::UserPrefs::Get(
         web_ui()->GetWebContents()->GetBrowserContext());
+  }
+
+  void SendBookmarksHtmlImportError(const std::string& code,
+                                    const std::string& message) {
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    base::DictValue out;
+    out.Set("ok", false);
+    out.Set("canceled", false);
+    out.Set("error", code);
+    out.Set("message", message);
+    web_ui()->CallJavascriptFunctionUnsafe("loadBookmarksHtmlImportResult",
+                                           out);
+  }
+
+  void HandleImportBookmarksHtml(const base::ListValue& args) {
+    AllowJavascript();
+    if (IsOffTheRecord()) {
+      SendBookmarksHtmlImportError(
+          "off_the_record", "Switch to a regular window to import bookmarks.");
+      return;
+    }
+    if (select_file_dialog_ || importing_bookmarks_html_) {
+      return;
+    }
+    content::WebContents* contents = web_ui()->GetWebContents();
+    if (!contents) {
+      SendBookmarksHtmlImportError("no_window",
+                                   "Could not open the file picker.");
+      return;
+    }
+    select_file_dialog_ = ui::SelectFileDialog::Create(
+        this, std::make_unique<ChromeSelectFilePolicy>(contents));
+    if (!select_file_dialog_) {
+      SendBookmarksHtmlImportError("no_dialog",
+                                   "Could not open the file picker.");
+      return;
+    }
+    ui::SelectFileDialog::FileTypeInfo file_types;
+    file_types.extensions = {
+        {FILE_PATH_LITERAL("html"), FILE_PATH_LITERAL("htm")}};
+    file_types.extension_description_overrides = {u"HTML Bookmarks File"};
+    file_types.include_all_files = false;
+    file_types.allowed_paths = ui::SelectFileDialog::FileTypeInfo::NATIVE_PATH;
+    select_file_dialog_->SelectFile(
+        ui::SelectFileDialog::SELECT_OPEN_FILE, u"Import bookmarks.html",
+        base::FilePath(), &file_types, 1, FILE_PATH_LITERAL("html"),
+        contents->GetTopLevelNativeWindow(), nullptr);
+  }
+
+  // ui::SelectFileDialog::Listener:
+  void FileSelected(const ui::SelectedFileInfo& file, int index) override {
+    CancelPendingFileDialog();
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    if (IsOffTheRecord()) {
+      SendBookmarksHtmlImportError(
+          "off_the_record", "Switch to a regular window to import bookmarks.");
+      return;
+    }
+    const base::FilePath selected_path = file.path();
+    if (selected_path.empty()) {
+      FileSelectionCanceled();
+      return;
+    }
+    importing_bookmarks_html_ = true;
+    // File reads and HTML parsing happen strictly off the UI thread.
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&WelcomeMessageHandler::ReadAndParseBookmarksHtmlFile,
+                       selected_path),
+        base::BindOnce(&WelcomeMessageHandler::OnBookmarksHtmlParsed,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void FileSelectionCanceled() override {
+    CancelPendingFileDialog();
+    importing_bookmarks_html_ = false;
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    base::DictValue out;
+    out.Set("ok", false);
+    out.Set("canceled", true);
+    web_ui()->CallJavascriptFunctionUnsafe("loadBookmarksHtmlImportResult",
+                                           out);
+  }
+
+  void OnBookmarksHtmlParsed(BookmarksHtmlFileLoadResult load_result) {
+    importing_bookmarks_html_ = false;
+    if (!IsJavascriptAllowed()) {
+      return;
+    }
+    if (IsOffTheRecord()) {
+      SendBookmarksHtmlImportError(
+          "off_the_record", "Switch to a regular window to import bookmarks.");
+      return;
+    }
+    if (load_result.too_large) {
+      SendBookmarksHtmlImportError(
+          "too_large",
+          "That file is larger than 8 MB. Export bookmarks in smaller "
+          "batches.");
+      return;
+    }
+    if (!load_result.read_ok) {
+      SendBookmarksHtmlImportError("read_failed",
+                                   "Could not read that HTML file.");
+      return;
+    }
+
+    content::WebContents* contents = web_ui()->GetWebContents();
+    content::BrowserContext* context =
+        contents ? contents->GetBrowserContext() : nullptr;
+    bookmarks::BookmarkModel* model =
+        context ? BookmarkModelFactory::GetForBrowserContext(context) : nullptr;
+    if (!model || !model->loaded()) {
+      SendBookmarksHtmlImportError(
+          "model_not_ready",
+          "Bookmarks are still loading. Try again in a moment.");
+      return;
+    }
+
+    const bookmarks::BookmarkNode* parent_root =
+        model->other_node() ? model->other_node() : model->bookmark_bar_node();
+    if (!parent_root) {
+      SendBookmarksHtmlImportError("model_not_ready",
+                                   "Bookmarks folder is not available yet.");
+      return;
+    }
+
+    int imported_count = 0;
+    int imported_reading_list_count = 0;
+    int skipped_duplicates =
+        static_cast<int>(load_result.parsed.skipped_duplicates);
+    int skipped_invalid =
+        static_cast<int>(load_result.parsed.skipped_invalid_scheme +
+                         load_result.parsed.skipped_malformed_url);
+
+    if (!load_result.parsed.bookmarks.empty()) {
+      ScopedExtensiveBookmarkChanges extensive_changes(model);
+
+      // Lazily indexed URL set per destination folder for O(1) duplicate checks
+      // without quadratic scans on large imports.
+      std::unordered_map<const bookmarks::BookmarkNode*,
+                         std::unordered_set<std::string>>
+          folder_urls;
+      auto get_folder_urls =
+          [&](const bookmarks::BookmarkNode* folder)
+              -> std::unordered_set<std::string>& {
+        auto it = folder_urls.find(folder);
+        if (it == folder_urls.end()) {
+          std::unordered_set<std::string> urls;
+          if (folder) {
+            urls.reserve(folder->children().size());
+            for (const auto& child : folder->children()) {
+              if (child->is_url()) {
+                urls.insert(child->url().spec());
+              }
+            }
+          }
+          it = folder_urls.emplace(folder, std::move(urls)).first;
+        }
+        return it->second;
+      };
+
+      const bookmarks::BookmarkNode* imported_root = FindChildFolderByTitle(
+          parent_root, std::u16string(kImportedBookmarksFolderTitle));
+
+      for (const ImportedBookmark& entry : load_result.parsed.bookmarks) {
+        const GURL gurl(entry.url);
+        if (!gurl.is_valid() || !gurl.SchemeIsHTTPOrHTTPS()) {
+          ++skipped_invalid;
+          continue;
+        }
+
+        // Check existing folder chain first so we never create empty folders
+        // when every entry in a folder is already present.
+        const bookmarks::BookmarkNode* existing_target = imported_root;
+        for (const std::string& folder_utf8 : entry.folder_path) {
+          if (!existing_target) {
+            break;
+          }
+          existing_target = FindChildFolderByTitle(
+              existing_target, base::UTF8ToUTF16(folder_utf8));
+        }
+        if (existing_target &&
+            get_folder_urls(existing_target).contains(gurl.spec())) {
+          ++skipped_duplicates;
+          continue;
+        }
+
+        if (!imported_root) {
+          imported_root = model->AddFolder(
+              parent_root, parent_root->children().size(),
+              std::u16string(kImportedBookmarksFolderTitle));
+          if (!imported_root) {
+            break;
+          }
+          model->ResetDateFolderModified(imported_root);
+        }
+
+        const bookmarks::BookmarkNode* target_folder = imported_root;
+        for (const std::string& folder_utf8 : entry.folder_path) {
+          const std::u16string folder_title = base::UTF8ToUTF16(folder_utf8);
+          const bookmarks::BookmarkNode* next =
+              FindChildFolderByTitle(target_folder, folder_title);
+          if (!next) {
+            next = model->AddFolder(target_folder,
+                                    target_folder->children().size(),
+                                    folder_title);
+            if (!next) {
+              break;
+            }
+            model->ResetDateFolderModified(next);
+          }
+          target_folder = next;
+        }
+        if (!target_folder) {
+          continue;
+        }
+
+        auto& urls = get_folder_urls(target_folder);
+        if (!urls.insert(gurl.spec()).second) {
+          ++skipped_duplicates;
+          continue;
+        }
+
+        std::optional<base::Time> creation_time;
+        if (entry.add_date > 0) {
+          creation_time = base::Time::FromSecondsSinceUnixEpoch(
+              static_cast<double>(entry.add_date));
+        }
+        model->AddURL(target_folder, target_folder->children().size(),
+                      base::UTF8ToUTF16(entry.title), gurl,
+                      /*meta_info=*/nullptr, creation_time,
+                      /*uuid=*/std::nullopt, /*added_by_user=*/true);
+        ++imported_count;
+        if (entry.is_reading_list) {
+          ++imported_reading_list_count;
+        }
+      }
+    }
+
+    base::DictValue out;
+    out.Set("ok", true);
+    out.Set("canceled", false);
+    out.Set("imported", imported_count);
+    out.Set("readingListCount", imported_reading_list_count);
+    out.Set("skippedDuplicates", skipped_duplicates);
+    out.Set("skippedInvalid", skipped_invalid);
+    out.Set("truncatedDepth",
+            static_cast<int>(load_result.parsed.truncated_depth_count));
+    out.Set("bookmarkLimitReached", load_result.parsed.bookmark_limit_reached);
+    web_ui()->CallJavascriptFunctionUnsafe("loadBookmarksHtmlImportResult",
+                                           out);
   }
 
   void HandleGet(const base::ListValue& args) {
@@ -609,14 +1086,17 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
     out.Set("earlier", prefs && prefs->GetBoolean(prefs::kEarlierEnabled));
     out.Set("chromium", detected_ ? detected_->chromium : false);
     out.Set("firefox", detected_ ? detected_->firefox : false);
+    out.Set("offTheRecord", IsOffTheRecord());
     web_ui()->CallJavascriptFunctionUnsafe("loadWelcome", out);
   }
 
   void OnJavascriptDisallowed() override {
     Observe(nullptr);
+    CancelPendingFileDialog();
     weak_factory_.InvalidateWeakPtrs();
     detecting_ = false;
     scanning_extensions_ = false;
+    importing_bookmarks_html_ = false;
   }
 
   void HandleTurnOn(const base::ListValue& args) {
@@ -638,6 +1118,8 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
   std::optional<DetectedBrowsers> detected_;
   bool detecting_ = false;
   bool scanning_extensions_ = false;
+  bool importing_bookmarks_html_ = false;
+  scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
   base::WeakPtrFactory<WelcomeMessageHandler> weak_factory_{this};
 };
 

@@ -7,6 +7,8 @@
 # //chrome/utility rather than here.
 static_library("importer") {
   sources = [
+    "bookmarks_html_importer.cc",
+    "bookmarks_html_importer.h",
     "chromium_profile_rules.cc",
     "chromium_profile_rules.h",
     "chromium_profiles.cc",

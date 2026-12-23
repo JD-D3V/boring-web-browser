@@ -8,6 +8,9 @@ static_library("welcome") {
   public_deps = [ "//components/boring/i18n" ]
   deps = [
     "//base",
+    "//chrome/browser/bookmarks",
+    "//chrome/browser/ui/select_file_policy",
+    "//components/bookmarks/browser",
     "//components/boring/branding",
     "//components/boring/core",
     "//components/boring/importer",
@@ -15,5 +18,7 @@ static_library("welcome") {
     "//components/user_prefs",
     "//content/public/browser",
     "//content/public/common",
+    "//ui/shell_dialogs",
+    "//url",
   ]
 }
