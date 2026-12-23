@@ -43,7 +43,10 @@
 #include "content/public/common/isolated_world_ids.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkImage.h"
+#include "third_party/skia/include/core/SkImageInfo.h"
+#include "third_party/skia/include/core/SkPixmap.h"
 #include "third_party/skia/include/core/SkRect.h"
 #include "third_party/skia/include/core/SkSamplingOptions.h"
 #include "ui/base/clipboard/clipboard_buffer.h"
@@ -51,6 +54,26 @@
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
+
+namespace boring_screenshot_annotation_fallback {
+inline constexpr std::string_view kScreenshotAnnotationEditorScript{};
+}  // namespace boring_screenshot_annotation_fallback
+
+namespace boring {
+namespace screenshot_annotation_lookup {
+using namespace ::boring_screenshot_annotation_fallback;
+inline constexpr std::string_view GetAnnotationEditorScript() {
+  return kScreenshotAnnotationEditorScript;
+}
+}  // namespace screenshot_annotation_lookup
+}  // namespace boring
+
+#if defined(BORING_REQUIRE_ANNOTATION_SCRIPT)
+static_assert(
+    !boring::screenshot_annotation_lookup::GetAnnotationEditorScript().empty(),
+    "Expected generated kScreenshotAnnotationEditorScript in "
+    "components/boring/screenshot/screenshot_scripts.h");
+#endif
 
 namespace boring::screenshot {
 
@@ -290,6 +313,86 @@ constexpr char16_t kDestroyRegionSelectorScript[] = uR"((function() {
   return true;
 })())";
 
+std::u16string BuildStartAnnotationEditorScript() {
+  constexpr std::string_view kEmbedded =
+      boring::screenshot_annotation_lookup::GetAnnotationEditorScript();
+  if constexpr (kEmbedded.empty()) {
+    return std::u16string();
+  } else {
+    std::string script = base::StrCat({
+        "(function(){\n"
+        "  try {\n"
+        "    if (globalThis.__boringAnnotationHandle && "
+        "typeof globalThis.__boringAnnotationHandle.destroy === 'function') {\n"
+        "      globalThis.__boringAnnotationHandle.destroy('replaced');\n"
+        "    }\n"
+        "    globalThis.__boringAnnotationResult = null;\n"
+        "    if (!globalThis.__boringAnnotationApi) {\n"
+        "      globalThis.__boringAnnotationApi = ",
+        kEmbedded,
+        ";\n"
+        "    }\n"
+        "    var api = globalThis.__boringAnnotationApi;\n"
+        "    if (!api || typeof api.createAnnotationEditor !== 'function') {\n"
+        "      return false;\n"
+        "    }\n"
+        "    var handle = api.createAnnotationEditor({});\n"
+        "    globalThis.__boringAnnotationHandle = handle;\n"
+        "    handle.promise.then(\n"
+        "      function(res) {\n"
+        "        globalThis.__boringAnnotationResult = res || {status: 'cancelled'};\n"
+        "      },\n"
+        "      function() {\n"
+        "        globalThis.__boringAnnotationResult = {status: 'cancelled'};\n"
+        "      }\n"
+        "    );\n"
+        "    return true;\n"
+        "  } catch (_err) {\n"
+        "    globalThis.__boringAnnotationResult = {status: 'cancelled'};\n"
+        "    return false;\n"
+        "  }\n"
+        "})()",
+    });
+    return base::UTF8ToUTF16(script);
+  }
+}
+
+constexpr char16_t kPollAnnotationEditorScript[] = uR"((function() {
+  var res = globalThis.__boringAnnotationResult;
+  if (!res) {
+    return null;
+  }
+  globalThis.__boringAnnotationResult = null;
+  globalThis.__boringAnnotationHandle = null;
+  return res;
+})())";
+
+constexpr char16_t kDestroyAnnotationEditorScript[] = uR"((function() {
+  try {
+    if (globalThis.__boringAnnotationHandle &&
+        typeof globalThis.__boringAnnotationHandle.destroy === 'function') {
+      globalThis.__boringAnnotationHandle.destroy('cancelled');
+    }
+  } catch (_err) {
+  }
+  globalThis.__boringAnnotationHandle = null;
+  globalThis.__boringAnnotationResult = null;
+  return true;
+})())";
+
+RedactionMode ParseRedactionMode(const std::string* mode_str) {
+  if (!mode_str) {
+    return RedactionMode::kPixelate;
+  }
+  if (*mode_str == "blackout") {
+    return RedactionMode::kBlackout;
+  }
+  if (*mode_str == "highlight") {
+    return RedactionMode::kHighlightBox;
+  }
+  return RedactionMode::kPixelate;
+}
+
 }  // namespace
 
 struct ScreenshotService::ActiveCapture {
@@ -297,6 +400,11 @@ struct ScreenshotService::ActiveCapture {
   CaptureRequest request;
   CaptureCallback callback;
   base::FilePath resolved_output_path;
+  double device_scale_factor = kDefaultDeviceScaleFactor;
+  // Exact clamped region passed to CopyFromSurface in kRegion mode so DIP
+  // redaction origins align 1:1 with the captured surface even when the caller
+  // supplied negative or out-of-bounds region_dip coordinates.
+  Rect effective_region_dip;
 
   // Full-page state.
   FullPagePlan full_page_plan;
@@ -310,9 +418,19 @@ struct ScreenshotService::ActiveCapture {
   // Output metadata carried across async background save.
   Size captured_size_px;
   bool copied_to_clipboard = false;
+  size_t redactions_applied = 0;
 };
 
 struct ScreenshotService::InteractiveRegionSession {
+  uint64_t id = 0;
+  CaptureRequest request;
+  CaptureCallback callback;
+  base::TimeTicks started_at;
+  bool poll_in_flight = false;
+  bool waiting_overlay_clear = false;
+};
+
+struct ScreenshotService::InteractiveAnnotationSession {
   uint64_t id = 0;
   CaptureRequest request;
   CaptureCallback callback;
@@ -359,6 +477,88 @@ base::FilePath ScreenshotService::BuildDefaultOutputPath(
   return output_directory.AppendASCII(filename);
 }
 
+// static
+SkBitmap ScreenshotService::ApplyRedactionsToSkBitmap(
+    const SkBitmap& source,
+    std::span<const RedactionRect> redactions,
+    RedactionApplyStats* out_stats) {
+  RedactionApplyStats local_stats;
+  local_stats.rects_requested = redactions.size();
+  if (source.drawsNothing() || source.width() <= 0 || source.height() <= 0 ||
+      source.width() > kMaxRedactionBufferDim ||
+      source.height() > kMaxRedactionBufferDim) {
+    if (out_stats) {
+      *out_stats = local_stats;
+    }
+    return SkBitmap();
+  }
+
+  const int width = source.width();
+  const int height = source.height();
+  const std::optional<uint64_t> total_bytes =
+      ComputeDecodedBufferBytes(Size{width, height});
+  if (!total_bytes.has_value() || *total_bytes > kMaxDecodedBufferBytes ||
+      static_cast<uint64_t>(width) * 4ull >
+          static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+    if (out_stats) {
+      *out_stats = local_stats;
+    }
+    return SkBitmap();
+  }
+
+  const SkAlphaType alpha_type = (source.alphaType() == kOpaque_SkAlphaType)
+                                     ? kOpaque_SkAlphaType
+                                     : kPremul_SkAlphaType;
+  sk_sp<SkColorSpace> color_space = source.refColorSpace();
+  const SkImageInfo rgba_info = SkImageInfo::Make(
+      width, height, kRGBA_8888_SkColorType, alpha_type, color_space);
+  const int rgba_stride = width * 4;
+
+  std::vector<uint8_t> rgba_pixels(static_cast<size_t>(*total_bytes));
+  if (!source.readPixels(rgba_info, rgba_pixels.data(),
+                         static_cast<size_t>(rgba_stride), 0, 0)) {
+    if (out_stats) {
+      *out_stats = local_stats;
+    }
+    return SkBitmap();
+  }
+
+  local_stats = ApplyRedactionsToRgbaBuffer(rgba_pixels.data(), width, height,
+                                            rgba_stride, redactions);
+  if (!local_stats.ok) {
+    if (out_stats) {
+      *out_stats = local_stats;
+    }
+    return SkBitmap();
+  }
+
+  SkBitmap redacted;
+  const SkImageInfo dst_info =
+      SkImageInfo::MakeN32(width, height, alpha_type, color_space);
+  if (!redacted.tryAllocPixels(dst_info)) {
+    local_stats.ok = false;
+    if (out_stats) {
+      *out_stats = local_stats;
+    }
+    return SkBitmap();
+  }
+
+  const SkPixmap rgba_pixmap(rgba_info, rgba_pixels.data(),
+                             static_cast<size_t>(rgba_stride));
+  if (!redacted.writePixels(rgba_pixmap)) {
+    local_stats.ok = false;
+    if (out_stats) {
+      *out_stats = local_stats;
+    }
+    return SkBitmap();
+  }
+
+  if (out_stats) {
+    *out_stats = local_stats;
+  }
+  return redacted;
+}
+
 void ScreenshotService::Capture(CaptureRequest request,
                                 CaptureCallback callback) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
@@ -366,7 +566,7 @@ void ScreenshotService::Capture(CaptureRequest request,
     return;
   }
 
-  if (active_capture_ || interactive_region_) {
+  if (active_capture_ || interactive_region_ || interactive_annotation_) {
     CaptureResult busy;
     busy.status = CaptureStatus::kCaptureInProgress;
     busy.mode = request.mode;
@@ -417,6 +617,18 @@ void ScreenshotService::Capture(CaptureRequest request,
   }
 }
 
+void ScreenshotService::CaptureWithRedactions(
+    CaptureRequest request,
+    std::vector<RedactionRect> redactions,
+    CaptureCallback callback) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (redactions.size() > kMaxRedactionRects) {
+    redactions.resize(kMaxRedactionRects);
+  }
+  request.redactions = std::move(redactions);
+  Capture(std::move(request), std::move(callback));
+}
+
 void ScreenshotService::StartInteractiveRegionCapture(
     CaptureRequest request,
     CaptureCallback callback) {
@@ -426,7 +638,7 @@ void ScreenshotService::StartInteractiveRegionCapture(
   }
   request.mode = CaptureMode::kRegion;
 
-  if (active_capture_ || interactive_region_) {
+  if (active_capture_ || interactive_region_ || interactive_annotation_) {
     CaptureResult busy;
     busy.status = CaptureStatus::kCaptureInProgress;
     busy.mode = CaptureMode::kRegion;
@@ -658,11 +870,277 @@ void ScreenshotService::DestroyInteractiveRegionOverlay() {
       kBoringScreenshotWorldId);
 }
 
+void ScreenshotService::StartInteractiveAnnotationCapture(
+    CaptureRequest request,
+    CaptureCallback callback) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!callback) {
+    return;
+  }
+  // annotation_editor.js is a position:fixed viewport-only overlay, so
+  // interactive annotation captures always operate on the visible viewport
+  // (or an explicit non-empty region within it), never scrolled full-page.
+  if (request.mode == CaptureMode::kFullPage ||
+      (request.mode == CaptureMode::kRegion && request.region_dip.IsEmpty())) {
+    request.mode = CaptureMode::kVisibleViewport;
+  }
+
+  if (active_capture_ || interactive_region_ || interactive_annotation_) {
+    CaptureResult busy;
+    busy.status = CaptureStatus::kCaptureInProgress;
+    busy.mode = request.mode;
+    busy.error_detail = "capture_already_in_progress";
+    std::move(callback).Run(std::move(busy));
+    return;
+  }
+
+  content::WebContents* contents = web_contents();
+  if (!contents || contents->IsBeingDestroyed()) {
+    CaptureResult invalid;
+    invalid.status = CaptureStatus::kInvalidWebContents;
+    invalid.mode = request.mode;
+    invalid.error_detail = "web_contents_unavailable";
+    std::move(callback).Run(std::move(invalid));
+    return;
+  }
+
+  content::RenderFrameHost* rfh = contents->GetPrimaryMainFrame();
+  content::RenderWidgetHostView* view = contents->GetRenderWidgetHostView();
+  if (!rfh || !rfh->IsRenderFrameLive() || !view ||
+      !view->IsSurfaceAvailableForCopy()) {
+    CaptureResult unavailable;
+    unavailable.status = CaptureStatus::kSurfaceUnavailable;
+    unavailable.mode = request.mode;
+    unavailable.error_detail = "surface_or_frame_unavailable";
+    std::move(callback).Run(std::move(unavailable));
+    return;
+  }
+
+  const std::u16string script = BuildStartAnnotationEditorScript();
+  if (script.empty()) {
+    CaptureResult unavailable;
+    unavailable.status = CaptureStatus::kSurfaceUnavailable;
+    unavailable.mode = request.mode;
+    unavailable.error_detail = "annotation_editor_script_unavailable";
+    std::move(callback).Run(std::move(unavailable));
+    return;
+  }
+
+  auto session = std::make_unique<InteractiveAnnotationSession>();
+  session->id = next_capture_id_++;
+  session->request = std::move(request);
+  session->callback = std::move(callback);
+  session->started_at = base::TimeTicks::Now();
+  const uint64_t session_id = session->id;
+  interactive_annotation_ = std::move(session);
+
+  rfh->ExecuteJavaScriptInIsolatedWorld(
+      script,
+      base::BindOnce(&ScreenshotService::OnInteractiveAnnotationInjected,
+                     weak_factory_.GetWeakPtr(), session_id),
+      kBoringScreenshotWorldId);
+}
+
+void ScreenshotService::OnInteractiveAnnotationInjected(uint64_t session_id,
+                                                        base::Value value) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!interactive_annotation_ || interactive_annotation_->id != session_id) {
+    return;
+  }
+  if (!value.GetIfBool().value_or(false)) {
+    CancelInteractiveAnnotation(CaptureStatus::kCopyFailed,
+                                "annotation_editor_injection_failed",
+                                /*destroy_overlay=*/false);
+    return;
+  }
+
+  interactive_annotation_poll_timer_.Start(
+      FROM_HERE, kInteractiveRegionPollInterval,
+      base::BindRepeating(&ScreenshotService::PollInteractiveAnnotationResult,
+                          weak_factory_.GetWeakPtr(), session_id));
+}
+
+void ScreenshotService::PollInteractiveAnnotationResult(uint64_t session_id) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!interactive_annotation_ || interactive_annotation_->id != session_id ||
+      interactive_annotation_->waiting_overlay_clear) {
+    interactive_annotation_poll_timer_.Stop();
+    return;
+  }
+  if (base::TimeTicks::Now() - interactive_annotation_->started_at >
+      kInteractiveRegionTimeout) {
+    CancelInteractiveAnnotation(CaptureStatus::kCancelled,
+                                "annotation_session_timed_out",
+                                /*destroy_overlay=*/true);
+    return;
+  }
+  if (interactive_annotation_->poll_in_flight) {
+    return;
+  }
+
+  content::WebContents* contents = web_contents();
+  content::RenderFrameHost* rfh =
+      contents ? contents->GetPrimaryMainFrame() : nullptr;
+  if (!rfh || !rfh->IsRenderFrameLive()) {
+    CancelInteractiveAnnotation(CaptureStatus::kSurfaceUnavailable,
+                                "frame_unavailable_during_annotation",
+                                /*destroy_overlay=*/false);
+    return;
+  }
+
+  interactive_annotation_->poll_in_flight = true;
+  rfh->ExecuteJavaScriptInIsolatedWorld(
+      std::u16string(kPollAnnotationEditorScript),
+      base::BindOnce(&ScreenshotService::OnInteractiveAnnotationPolled,
+                     weak_factory_.GetWeakPtr(), session_id),
+      kBoringScreenshotWorldId);
+}
+
+void ScreenshotService::OnInteractiveAnnotationPolled(uint64_t session_id,
+                                                      base::Value value) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!interactive_annotation_ || interactive_annotation_->id != session_id) {
+    return;
+  }
+  interactive_annotation_->poll_in_flight = false;
+  if (interactive_annotation_->waiting_overlay_clear || !value.is_dict()) {
+    return;
+  }
+
+  interactive_annotation_poll_timer_.Stop();
+  const base::DictValue& dict = value.GetDict();
+  const std::string* status = dict.FindString("status");
+  if (!status || *status != "confirmed") {
+    CancelInteractiveAnnotation(CaptureStatus::kCancelled,
+                                "annotation_session_cancelled",
+                                /*destroy_overlay=*/false);
+    return;
+  }
+
+  std::vector<RedactionRect> redactions;
+  if (const base::ListValue* list = dict.FindList("annotations")) {
+    const size_t count = std::min(list->size(), kMaxRedactionRects);
+    redactions.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+      const base::DictValue* item = (*list)[i].GetIfDict();
+      if (!item) {
+        continue;
+      }
+      const int32_t width = ClampPositiveMetric(item->FindDouble("width"));
+      const int32_t height = ClampPositiveMetric(item->FindDouble("height"));
+      if (width <= 0 || height <= 0) {
+        continue;
+      }
+      RedactionRect rect;
+      rect.x = ClampNonNegativeMetric(item->FindDouble("x"));
+      rect.y = ClampNonNegativeMetric(item->FindDouble("y"));
+      rect.width = width;
+      rect.height = height;
+      rect.mode = ParseRedactionMode(item->FindString("mode"));
+      const int32_t raw_block =
+          ClampPositiveMetric(item->FindDouble("blockSize"));
+      rect.block_size =
+          raw_block > 0 ? raw_block : kDefaultPixelateBlockSize;
+      const int32_t raw_border =
+          ClampPositiveMetric(item->FindDouble("borderPx"));
+      rect.border_px =
+          raw_border > 0 ? raw_border : kDefaultHighlightBorderPx;
+      rect.color = (rect.mode == RedactionMode::kHighlightBox)
+                       ? kDefaultHighlightColor
+                       : kDefaultBlackoutColor;
+      redactions.push_back(rect);
+    }
+  }
+
+  content::WebContents* contents = web_contents();
+  content::RenderFrameHost* rfh =
+      contents ? contents->GetPrimaryMainFrame() : nullptr;
+  if (!rfh || !rfh->IsRenderFrameLive()) {
+    CancelInteractiveAnnotation(CaptureStatus::kSurfaceUnavailable,
+                                "frame_unavailable_after_annotation",
+                                /*destroy_overlay=*/false);
+    return;
+  }
+
+  interactive_annotation_->waiting_overlay_clear = true;
+  rfh->InsertVisualStateCallback(base::BindOnce(
+      &ScreenshotService::OnInteractiveAnnotationOverlayCleared,
+      weak_factory_.GetWeakPtr(), session_id, std::move(redactions)));
+}
+
+void ScreenshotService::OnInteractiveAnnotationOverlayCleared(
+    uint64_t session_id,
+    std::vector<RedactionRect> redactions,
+    bool visual_state_ok) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!interactive_annotation_ || interactive_annotation_->id != session_id) {
+    return;
+  }
+  if (!visual_state_ok) {
+    CancelInteractiveAnnotation(CaptureStatus::kCopyFailed,
+                                "annotation_overlay_visual_state_failed",
+                                /*destroy_overlay=*/false);
+    return;
+  }
+
+  std::unique_ptr<InteractiveAnnotationSession> completed =
+      std::move(interactive_annotation_);
+  if (completed->request.mode == CaptureMode::kFullPage ||
+      (completed->request.mode == CaptureMode::kRegion &&
+       completed->request.region_dip.IsEmpty())) {
+    completed->request.mode = CaptureMode::kVisibleViewport;
+  }
+  completed->request.redactions_in_dip = true;
+  CaptureWithRedactions(std::move(completed->request), std::move(redactions),
+                        std::move(completed->callback));
+}
+
+void ScreenshotService::CancelInteractiveAnnotation(CaptureStatus status,
+                                                    std::string error_detail,
+                                                    bool destroy_overlay) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  interactive_annotation_poll_timer_.Stop();
+  if (!interactive_annotation_) {
+    return;
+  }
+  if (destroy_overlay) {
+    DestroyInteractiveAnnotationOverlay();
+  }
+  std::unique_ptr<InteractiveAnnotationSession> cancelled =
+      std::move(interactive_annotation_);
+  if (cancelled->callback) {
+    CaptureResult res;
+    res.status = status;
+    res.mode = cancelled->request.mode;
+    res.error_detail = std::move(error_detail);
+    std::move(cancelled->callback).Run(std::move(res));
+  }
+}
+
+void ScreenshotService::DestroyInteractiveAnnotationOverlay() {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  content::WebContents* contents = web_contents();
+  if (!contents || contents->IsBeingDestroyed()) {
+    return;
+  }
+  content::RenderFrameHost* rfh = contents->GetPrimaryMainFrame();
+  if (!rfh || !rfh->IsRenderFrameLive()) {
+    return;
+  }
+  rfh->ExecuteJavaScriptInIsolatedWorld(
+      std::u16string(kDestroyAnnotationEditorScript), base::NullCallback(),
+      kBoringScreenshotWorldId);
+}
+
 void ScreenshotService::CancelActiveCapture() {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   if (interactive_region_) {
     CancelInteractiveRegion(CaptureStatus::kCancelled, "capture_cancelled",
                             /*destroy_overlay=*/true);
+  }
+  if (interactive_annotation_) {
+    CancelInteractiveAnnotation(CaptureStatus::kCancelled, "capture_cancelled",
+                                /*destroy_overlay=*/true);
   }
   if (!active_capture_) {
     return;
@@ -681,6 +1159,10 @@ void ScreenshotService::PrimaryPageChanged(content::Page& page) {
     CancelInteractiveRegion(CaptureStatus::kCancelled, "page_navigated",
                             /*destroy_overlay=*/false);
   }
+  if (interactive_annotation_) {
+    CancelInteractiveAnnotation(CaptureStatus::kCancelled, "page_navigated",
+                                /*destroy_overlay=*/false);
+  }
   if (active_capture_) {
     // Do not try to restore scroll on the new document after navigation.
     active_capture_->should_restore_scroll = false;
@@ -695,6 +1177,11 @@ void ScreenshotService::PrimaryMainFrameRenderProcessGone(
                             "render_process_gone",
                             /*destroy_overlay=*/false);
   }
+  if (interactive_annotation_) {
+    CancelInteractiveAnnotation(CaptureStatus::kSurfaceUnavailable,
+                                "render_process_gone",
+                                /*destroy_overlay=*/false);
+  }
   if (active_capture_) {
     // The renderer process terminated, so pending isolated-world JS callbacks
     // will never arrive and scroll restoration is impossible.
@@ -708,6 +1195,11 @@ void ScreenshotService::WebContentsDestroyed() {
   if (interactive_region_) {
     CancelInteractiveRegion(CaptureStatus::kCancelled, "web_contents_destroyed",
                             /*destroy_overlay=*/false);
+  }
+  if (interactive_annotation_) {
+    CancelInteractiveAnnotation(CaptureStatus::kCancelled,
+                                "web_contents_destroyed",
+                                /*destroy_overlay=*/false);
   }
   if (active_capture_) {
     active_capture_->should_restore_scroll = false;
@@ -741,6 +1233,7 @@ void ScreenshotService::StartSingleSurfaceCapture() {
   }
 
   const double scale = SanitizeDeviceScaleFactor(view->GetDeviceScaleFactor());
+  active_capture_->device_scale_factor = scale;
   gfx::Rect src_rect;
   Size expected_px;
 
@@ -752,11 +1245,13 @@ void ScreenshotService::StartSingleSurfaceCapture() {
                         "empty_or_out_of_bounds_region");
       return;
     }
+    active_capture_->effective_region_dip = clamped_dip;
     const Rect scaled_px = DipRectToPhysicalPx(clamped_dip, scale);
     expected_px = Size{scaled_px.width, scaled_px.height};
     src_rect = gfx::Rect(clamped_dip.x, clamped_dip.y, clamped_dip.width,
                          clamped_dip.height);
   } else {
+    active_capture_->effective_region_dip = Rect{};
     expected_px = DipSizeToPhysicalPx(viewport_dip, scale);
     src_rect = gfx::Rect();
   }
@@ -845,6 +1340,7 @@ void ScreenshotService::OnFullPageMetricsReceived(uint64_t capture_id,
       ClampNonNegativeMetric(metrics.FindDouble("scrollY"));
 
   const double scale = SanitizeDeviceScaleFactor(view->GetDeviceScaleFactor());
+  active_capture_->device_scale_factor = scale;
   FullPagePlan plan = PlanFullPageCapture(document_dip, viewport_dip, scale,
                                           active_capture_->request.limits);
   if (!plan.ok ||
@@ -1115,6 +1611,72 @@ void ScreenshotService::FinalizeCapturedBitmap(uint64_t capture_id,
 
   active_capture_->captured_size_px = final_px;
 
+  // Apply irreversible privacy redactions / annotations to the captured bitmap
+  // BEFORE writing to the clipboard or encoding the PNG file.
+  if (!active_capture_->request.redactions.empty()) {
+    const size_t cap =
+        std::min(active_capture_->request.redactions.size(), kMaxRedactionRects);
+    std::vector<RedactionRect> resolved_redactions;
+    resolved_redactions.reserve(cap);
+
+    const double scale =
+        SanitizeDeviceScaleFactor(active_capture_->device_scale_factor);
+    const int32_t origin_x_dip =
+        active_capture_->request.mode == CaptureMode::kRegion
+            ? active_capture_->effective_region_dip.x
+            : 0;
+    const int32_t origin_y_dip =
+        active_capture_->request.mode == CaptureMode::kRegion
+            ? active_capture_->effective_region_dip.y
+            : 0;
+
+    for (size_t i = 0; i < cap; ++i) {
+      RedactionRect rect = active_capture_->request.redactions[i];
+      if (active_capture_->request.redactions_in_dip) {
+        const int64_t shifted_x =
+            static_cast<int64_t>(rect.x) - static_cast<int64_t>(origin_x_dip);
+        const int64_t shifted_y =
+            static_cast<int64_t>(rect.y) - static_cast<int64_t>(origin_y_dip);
+        const int32_t clamped_x = static_cast<int32_t>(
+            std::clamp<int64_t>(shifted_x, std::numeric_limits<int32_t>::min(),
+                                std::numeric_limits<int32_t>::max()));
+        const int32_t clamped_y = static_cast<int32_t>(
+            std::clamp<int64_t>(shifted_y, std::numeric_limits<int32_t>::min(),
+                                std::numeric_limits<int32_t>::max()));
+        const Rect px = DipRectToPhysicalPx(
+            Rect{clamped_x, clamped_y, rect.width, rect.height}, scale,
+            final_px);
+        rect.x = px.x;
+        rect.y = px.y;
+        rect.width = px.width;
+        rect.height = px.height;
+        if (rect.mode == RedactionMode::kPixelate && rect.block_size > 0) {
+          const int scaled_block = static_cast<int>(
+              std::llround(static_cast<double>(rect.block_size) * scale));
+          rect.block_size = std::clamp(scaled_block, kMinPixelateBlockSize,
+                                       kMaxPixelateBlockSize);
+        } else if (rect.mode == RedactionMode::kHighlightBox &&
+                   rect.border_px > 0) {
+          const int scaled_border = static_cast<int>(
+              std::llround(static_cast<double>(rect.border_px) * scale));
+          rect.border_px = std::clamp(scaled_border, kMinHighlightBorderPx,
+                                      kMaxHighlightBorderPx);
+        }
+      }
+      resolved_redactions.push_back(rect);
+    }
+
+    RedactionApplyStats redaction_stats;
+    SkBitmap redacted = ApplyRedactionsToSkBitmap(bitmap, resolved_redactions,
+                                                  &redaction_stats);
+    if (!redaction_stats.ok || redacted.drawsNothing()) {
+      FailActiveCapture(CaptureStatus::kCopyFailed, "redaction_apply_failed");
+      return;
+    }
+    bitmap = std::move(redacted);
+    active_capture_->redactions_applied = redaction_stats.rects_applied;
+  }
+
   if (NeedsClipboard(active_capture_->request.destination)) {
     ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
     content::WebContents* contents = web_contents();
@@ -1136,6 +1698,7 @@ void ScreenshotService::FinalizeCapturedBitmap(uint64_t capture_id,
     done.truncated = active_capture_->full_page_plan.truncated;
     done.truncation_reason = active_capture_->full_page_plan.truncation_reason;
     done.tiles_captured = active_capture_->tiles_captured;
+    done.redactions_applied = active_capture_->redactions_applied;
     FinishActiveCapture(std::move(done));
     return;
   }
@@ -1182,6 +1745,7 @@ void ScreenshotService::OnPngEncodedAndSaved(uint64_t capture_id,
   done.truncated = active_capture_->full_page_plan.truncated;
   done.truncation_reason = active_capture_->full_page_plan.truncation_reason;
   done.tiles_captured = active_capture_->tiles_captured;
+  done.redactions_applied = active_capture_->redactions_applied;
   if (io_status == CaptureStatus::kOk) {
     done.saved_file_path = std::move(target_path);
     done.encoded_png_bytes = encoded_bytes;
@@ -1216,6 +1780,7 @@ void ScreenshotService::FailActiveCapture(CaptureStatus status,
   failed.truncated = active_capture_->full_page_plan.truncated;
   failed.truncation_reason = active_capture_->full_page_plan.truncation_reason;
   failed.tiles_captured = active_capture_->tiles_captured;
+  failed.redactions_applied = active_capture_->redactions_applied;
   failed.error_detail = std::move(error_detail);
   FinishActiveCapture(std::move(failed));
 }

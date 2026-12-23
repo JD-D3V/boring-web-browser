@@ -1,23 +1,32 @@
 # Copyright 2026 boring. BSD style license.
 
-# Built-in page capture / screenshot tool (visible viewport, region, and
-# bounded full-page scrolling capture) with zero Chromium patches.
+# Built-in page capture / screenshot tool (visible viewport, region, bounded
+# full-page scrolling capture, and offline quick annotation / PII redaction)
+# with zero Chromium patches.
 
-# Embeds region_selector.js into a generated header so Node.js tests exercise
-# the exact isolated-world overlay script shipped to ScreenshotService.
+# Embeds region_selector.js and annotation_editor.js into a generated header so
+# Node.js tests exercise the exact isolated-world overlay scripts shipped to
+# ScreenshotService.
 action("scripts") {
   script = "../assistance/embed_scripts.py"
-  sources = [ "region_selector.js" ]
+  sources = [
+    "annotation_editor.js",
+    "region_selector.js",
+  ]
   outputs = [ "$target_gen_dir/screenshot_scripts.h" ]
   args = [
     rebase_path(outputs[0], root_build_dir),
     "kScreenshotRegionSelectorScript=" +
         rebase_path("region_selector.js", root_build_dir),
+    "kScreenshotAnnotationEditorScript=" +
+        rebase_path("annotation_editor.js", root_build_dir),
   ]
 }
 
 source_set("screenshot") {
   sources = [
+    "pii_redactor.cc",
+    "pii_redactor.h",
     "screenshot_geometry.cc",
     "screenshot_geometry.h",
     "screenshot_service.cc",

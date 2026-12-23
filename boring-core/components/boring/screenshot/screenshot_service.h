@@ -6,7 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
@@ -14,6 +16,7 @@
 #include "base/process/kill.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "components/boring/screenshot/pii_redactor.h"
 #include "components/boring/screenshot/screenshot_geometry.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -73,6 +76,12 @@ struct CaptureRequest {
   CaptureLimits limits;
   // Passed through to gfx::PNGCodec::EncodeBGRASkBitmap().
   bool discard_transparency = false;
+  // Optional privacy redactions / callout annotations applied irreversibly to
+  // the captured SkBitmap BEFORE PNG encoding and clipboard write.
+  std::vector<RedactionRect> redactions;
+  // When true, `redactions` coordinates are in viewport CSS/DIP space and are
+  // translated (and scaled by device scale factor) into bitmap pixel space.
+  bool redactions_in_dip = false;
 };
 
 struct CaptureResult {
@@ -85,6 +94,7 @@ struct CaptureResult {
   bool truncated = false;
   TruncationReason truncation_reason = TruncationReason::kNone;
   uint32_t tiles_captured = 0;
+  size_t redactions_applied = 0;
   std::string error_detail;
 
   bool ok() const { return status == CaptureStatus::kOk; }
@@ -119,6 +129,14 @@ class ScreenshotService
   // full-page mode. Must be called on the UI thread.
   void Capture(CaptureRequest request, CaptureCallback callback);
 
+  // Starts an asynchronous capture applying `redactions` irreversibly via
+  // ApplyRedactionsToRgbaBuffer() to the captured SkBitmap BEFORE PNG encoding
+  // and clipboard write (preserving ScopedClipboardWriter::MarkAsOffTheRecord()
+  // in Incognito). Must be called on the UI thread.
+  void CaptureWithRedactions(CaptureRequest request,
+                             std::vector<RedactionRect> redactions,
+                             CaptureCallback callback);
+
   // Launches the isolated-world interactive crosshair region selector overlay
   // (embedded region_selector.js) on the active page. On confirmation, waits
   // one compositor visual state commit so the overlay is completely removed
@@ -128,13 +146,29 @@ class ScreenshotService
   void StartInteractiveRegionCapture(CaptureRequest request,
                                      CaptureCallback callback);
 
-  // Cancels any in-progress capture or interactive region selection on this
+  // Launches the isolated-world closed Shadow DOM quick annotation and privacy
+  // redaction overlay (embedded annotation_editor.js). On confirmation, waits
+  // one compositor visual state commit so the overlay is completely removed
+  // before capturing and irreversibly redacting via CaptureWithRedactions().
+  // Must be called on the UI thread.
+  void StartInteractiveAnnotationCapture(CaptureRequest request,
+                                         CaptureCallback callback);
+
+  // Cancels any in-progress capture or interactive overlay session on this
   // WebContents and invokes its callback with CaptureStatus::kCancelled.
   void CancelActiveCapture();
 
   bool has_active_capture() const {
-    return active_capture_ != nullptr || interactive_region_ != nullptr;
+    return active_capture_ != nullptr || interactive_region_ != nullptr ||
+           interactive_annotation_ != nullptr;
   }
+
+  // Applies `redactions` irreversibly to a fresh mutable N32 copy of `source`
+  // via ApplyRedactionsToRgbaBuffer(). Returns an empty SkBitmap on error.
+  static SkBitmap ApplyRedactionsToSkBitmap(
+      const SkBitmap& source,
+      std::span<const RedactionRect> redactions,
+      RedactionApplyStats* out_stats = nullptr);
 
   // Builds a safe default output path under `output_directory`:
   //   <output_directory>/Boring_Screenshot_YYYY-MM-DD_HHMMSS_<sanitized_host>.png
@@ -155,6 +189,7 @@ class ScreenshotService
 
   struct ActiveCapture;
   struct InteractiveRegionSession;
+  struct InteractiveAnnotationSession;
 
   explicit ScreenshotService(content::WebContents* web_contents);
 
@@ -168,6 +203,18 @@ class ScreenshotService
                                std::string error_detail,
                                bool destroy_overlay);
   void DestroyInteractiveRegionOverlay();
+
+  void OnInteractiveAnnotationInjected(uint64_t session_id, base::Value value);
+  void PollInteractiveAnnotationResult(uint64_t session_id);
+  void OnInteractiveAnnotationPolled(uint64_t session_id, base::Value value);
+  void OnInteractiveAnnotationOverlayCleared(
+      uint64_t session_id,
+      std::vector<RedactionRect> redactions,
+      bool visual_state_ok);
+  void CancelInteractiveAnnotation(CaptureStatus status,
+                                   std::string error_detail,
+                                   bool destroy_overlay);
+  void DestroyInteractiveAnnotationOverlay();
 
   void StartSingleSurfaceCapture();
   void StartFullPageCapture();
@@ -199,7 +246,9 @@ class ScreenshotService
   uint64_t next_capture_id_ = 1;
   std::unique_ptr<ActiveCapture> active_capture_;
   std::unique_ptr<InteractiveRegionSession> interactive_region_;
+  std::unique_ptr<InteractiveAnnotationSession> interactive_annotation_;
   base::RepeatingTimer interactive_region_poll_timer_;
+  base::RepeatingTimer interactive_annotation_poll_timer_;
 
   base::WeakPtrFactory<ScreenshotService> weak_factory_{this};
 
