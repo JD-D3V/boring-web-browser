@@ -11,7 +11,7 @@ sandbox and site isolation are all upstream and untouched.
 - Shipped Release 5 base: **Chromium 159.0.8154.58** (ungoogled-chromium tag
   `159.0.8154.58-1.1`, shipped with 110 patches on Chromium 159).
 - Release 6 staging branch: **74 active Chromium 159 patches** (consolidated
-  down from 110 in Release 5, `1,045 / 1,100` hunks, zero new patch files
+  down from 110 in Release 5, `1,051 / 1,100` hunks, zero new patch files
   added, enforced under a 110-patch / 1,100-hunk ceiling by
   `patch_budget.py --check`) plus 42 feature modules (expanding Release 6's
   baseline 40 feature modules with Wave 18's `i18n` and `shortcuts`) and
@@ -329,13 +329,40 @@ capabilities:
     and SkiaGraphite feature status on `chrome://boring-protection` with a
     restart-aware hardware acceleration switch (managed-policy and
     off-the-record safe).
-  - `command_palette` adds deterministic tab hygiene power actions
-    (`tab_cleanup_planner.{h,cc}`: Close duplicate tabs, Sleep background
-    tabs respecting `Never sleep` sites and active/pinned/audible/media/form
-    guards, and Mute other tabs) alongside custom Memory Saver idle discard
+  - `command_palette` adds cross-window open tab search
+    (`GlobalBrowserCollection`), non-OTR live recent history search
+    (`HistoryService` + `CancelableTaskTracker`), live custom containers from
+    `ContainerService`, per-tab RAM badges, per-workspace live RAM summaries
+    (`performance/memory_summary.{h,cc}` on `BoringWorkspaceStrip`), and
+    deterministic tab hygiene power actions (`tab_cleanup_planner.{h,cc}`:
+    Close duplicate tabs, Sleep background tabs, Sleep heavy tabs `>400 MB`,
+    and Mute other tabs, respecting `Never sleep` sites and active/pinned/
+    audible/media/form guards) alongside custom Memory Saver idle discard
     timeout tuning (`5..720` min backed by Local State
     `kMemorySaverModeTimeBeforeDiscardInMinutes` in
     `boring_memory_saver_bridge.cc` and `chrome://boring-protection`).
+  - `privacy/doh_providers.{h,cc}` and `webstore/extension_auditor.{h,cc}` add
+    an opt-in Secure DNS (DoH) Provider Picker (Quad9 Filtered default,
+    Cloudflare, Mullvad, or custom HTTPS RFC 6570 template validated with
+    `net::DnsOverHttpsConfig::FromString()` and disclosed under
+    `doh_provider_picker` in `connections.json`) plus a live local runtime
+    Extension Safety Auditor (`Low`/`Caution`/`High` risk scoring for
+    sideloads, high-risk permission combos, and granted-vs-active
+    escalations) inside `chrome://boring-protection`.
+  - Per-site Shields (`boring_protection_button.{h,cc}`) adds per-site
+    JavaScript blocking, GPO-aware Fingerprint Shield exceptions, Ephemeral
+    forget-on-close toggles, 1-click "Site broken? Relax protections" +
+    restore, and Undo last blocked element, paired with right-click "Block
+    element" and OTR-safe "Copy clean link" (`StripTrackingParamsForCopy`) in
+    both the link context menu and Omnibox context menu.
+  - `downloads/binary_inspector.{h,cc}` (covered by 8/8 standalone +
+    libFuzzer C++ harnesses in `tools/fuzz/run_fuzz.py`) adds offline static
+    analysis for Windows `.lnk` ShellLinks, bounded ISO-9660/Joliet disc
+    images (`<= 256` root entries), PE32/PE32+ Authenticode signature-table
+    presence and disguised-extension mismatches, and bounded streaming FIPS
+    180-4 SHA-256 (`<= 256 MiB`), wired into `download_guard.cc` and an
+    off-UI-thread Boring Shelf Download Safety Inspector with copyable
+    SHA-256, MotW `ZoneId=3/4` status, and 1-click Quarantine (Delete).
   - `password_hygiene` provides opt-in Have I Been Pwned k-anonymity
     (`hibp_breach_check` in `connections.json`), `clipboard_shield` guards
     sensitive clipboard handling, `downloads` hardens download hygiene,

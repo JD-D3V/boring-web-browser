@@ -713,8 +713,11 @@ class NavigationSessionAdblockPerfTest(unittest.TestCase):
         self.assertIn("SnapshotsHaveSameContent(sanitized, latest_snapshot_)", sb_cc)
 
         ws_cc = read(WORKSPACE_STRIP_CC)
-        self.assertIn('tip += u", Alt+Shift+";', ws_cc)
+        mem_cc = read(BORING / "performance" / "memory_summary.cc")
+        self.assertIn("boring::performance::FormatWorkspaceMemoryTooltip(", ws_cc)
+        self.assertIn('out += " (Alt+Shift+";', mem_cc)
         self.assertNotIn("Ctrl+Alt+", ws_cc)
+        self.assertNotIn("Ctrl+Alt+", mem_cc)
         ws_on_tab = ws_cc.split("void BoringWorkspaceStrip::OnTabChangedAt(", 1)[
             1
         ].split("\n}\n", 1)[0]

@@ -51,12 +51,12 @@ Release 5 is the latest compiled, packaged, and gated Windows x64 binary.
 ### 2. Staged in the Release 6 branch (NOT shipped yet)
 
 The Release 6 staging branch consolidates our Chromium 159 patch set from
-`110` down to `74` active patches (`1,045 / 1,100` hunks) and adds modular
+`110` down to `74` active patches (`1,051 / 1,100` hunks) and adds modular
 features and tooling in source, verified offline through `2,400+` Python
 `pytest` unit tests,
 standalone C++20 probes, Chromium 159 `clang-cl /Zs /WX` syntax checks,
 isolated-world Node.js `node --test` suites, Rust `cargo test --locked`, Go
-`go test -race`, standalone C++ fuzzers, and `validate_admx.py` /
+`go test -race`, 8 standalone C++ fuzzers, and `validate_admx.py` /
 `perf_regression_gate.py --self-check` gates (plus the new native Chromium
 `boring_unittests` GN target). **None of the items below has been compiled
 into a Chromium `159.0.8154.112` release binary yet, nor run through a
@@ -134,10 +134,26 @@ binary, or a clean Windows Sandbox install/upgrade test:**
   Guard/DRM infobars, and native Views surfaces (`Passport`, `Workspaces`,
   `Media Hub`, `Translate`), Windows-safe custom keyboard shortcut remapping
   (`components/boring/shortcuts/`, `BrowserView::LoadAccelerators()`, and
-  `chrome://boring-protection`), Command Palette tab hygiene actions
-  (`tab_cleanup_planner.*`), custom Memory Saver idle discard timeout
-  tuning (`5..720` minutes), and the Reader Mode appearance preferences UI
-  (`<Profile>/Boring Reader Prefs`).
+  `chrome://boring-protection`), Command Palette v2 (cross-window tabs,
+  non-OTR live history search, custom containers, per-tab RAM badges,
+  per-workspace live RAM summaries via `performance/memory_summary.*`, and
+  `PlanSleepHeavyTabs` > 400 MB alongside `tab_cleanup_planner.*`), custom
+  Memory Saver idle discard timeout tuning (`5..720` minutes), and the
+  Reader Mode appearance preferences UI (`<Profile>/Boring Reader Prefs`).
+- Opt-in DoH Provider Picker (`privacy/doh_providers.*`, Quad9 Filtered
+  default plus Cloudflare, Mullvad, or custom HTTPS RFC 6570 template
+  disclosed under `doh_provider_picker` in `connections.json`), live runtime
+  Extension Safety Auditor (`webstore/extension_auditor.*` on
+  `chrome://boring-protection`), per-site Shields granularity (JS block,
+  GPO-aware Fingerprint exception, Ephemeral forget-on-close, 1-click
+  Relax/Restore, Undo last picked rule) with right-click "Block element" and
+  OTR-safe "Copy clean link" (`StripTrackingParamsForCopy`) in link and
+  Omnibox context menus, and the offline Download Safety & Quarantine
+  Inspector (`downloads/binary_inspector.*` for `.lnk`, ISO-9660/Joliet
+  `<= 256` root entries, PE32/PE32+ Authenticode signature-table presence vs
+  OS chain verification and disguised PE mismatch, streaming FIPS 180-4
+  SHA-256 `<= 256 MiB`, MotW `ZoneId=3/4` status, and 1-click Quarantine in
+  Boring Shelf, covered by 8/8 C++ fuzzers).
 
 Until Chromium `159.0.8154.112` compiles with these modules linked and
 passes the full headless, headful real-window, network audit, performance

@@ -89,6 +89,13 @@ TARGETS: tuple[FuzzTarget, ...] = (
         windows_defines=("BORING_FUZZ_STANDALONE",),
         posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
     ),
+    FuzzTarget(
+        name="binary_inspector",
+        harness="tools/fuzz/fuzz_binary_inspector.cc",
+        sources=("components/boring/downloads/binary_inspector.cc",),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
 )
 
 TARGETS_BY_NAME: dict[str, FuzzTarget] = {t.name: t for t in TARGETS}
@@ -239,7 +246,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--target",
         action="append",
         dest="targets",
-        help="specific target(s) to run (default: all 7 targets)",
+        help="specific target(s) to run (default: all 8 targets)",
     )
     ap.add_argument("--compiler", default=None, help="override compiler path")
     ap.add_argument(

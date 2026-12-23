@@ -32,6 +32,8 @@ source_set("boring_pure_core_unittests_support") {
     "passport/registry_rules.h",
     "passport/risk_explainer.cc",
     "passport/risk_explainer.h",
+    "privacy/tracking_params.cc",
+    "privacy/tracking_params.h",
     "scam/lookalike_brands.cc",
     "scam/lookalike_brands.h",
     "scam/quad9_answer.cc",
@@ -50,7 +52,9 @@ source_set("boring_pure_core_unittests_support") {
 
   deps = [
     "//base",
+    "//net",
     "//third_party/boringssl",
+    "//url",
   ]
 }
 
@@ -74,15 +78,18 @@ test("boring_unittests") {
     "//components/boring/clipboard_shield",
     "//components/boring/command_palette:command_palette_core",
     "//components/boring/containers:containers_core",
-    "//components/boring/downloads:downloads_core",
+    "//components/boring/downloads",
     "//components/boring/earlier",
     "//components/boring/i18n",
     "//components/boring/password_hygiene",
+    "//components/boring/performance:memory_summary",
+    "//components/boring/privacy:doh_providers",
     "//components/boring/privacy:privacy_shields_v2",
     "//components/boring/reader:reader_prefs",
     "//components/boring/session_guard:session_guard_core",
     "//components/boring/shortcuts:shortcuts_core",
     "//components/boring/translate:translate_core",
+    "//components/boring/webstore:extension_auditor",
     "//components/boring/webstore:webstore_integrity",
     "//testing/gtest",
     "//third_party/boringssl",

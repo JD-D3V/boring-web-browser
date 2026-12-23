@@ -1,5 +1,7 @@
 // Copyright 2026 boring. BSD style license.
 
+#include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -7,13 +9,18 @@
 #include "components/boring/accessibility/a11y_prefs.h"
 #include "components/boring/command_palette/command_palette_model.h"
 #include "components/boring/command_palette/tab_cleanup_planner.h"
+#include "components/boring/downloads/binary_inspector.h"
 #include "components/boring/downloads/download_hygiene.h"
 #include "components/boring/i18n/i18n.h"
 #include "components/boring/password_hygiene/password_strength.h"
+#include "components/boring/performance/memory_summary.h"
+#include "components/boring/privacy/doh_providers.h"
+#include "components/boring/privacy/tracking_params.h"
 #include "components/boring/reader/reader_prefs.h"
 #include "components/boring/session_guard/session_snapshot.h"
 #include "components/boring/shortcuts/shortcut_model.h"
 #include "components/boring/shortcuts/shortcut_store.h"
+#include "components/boring/webstore/extension_auditor.h"
 #include "components/boring/webstore/webstore_integrity.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -396,17 +403,17 @@ TEST(BoringCommandPaletteTest, TabCleanupPlannerDedupSleepAndMute) {
 
   const std::vector<cp::TabCleanupEntry> entries = {
       {0, "https://example.invalid/page#top", "example.invalid", false, false,
-       false, false, false, false, false, false},
+       false, false, false, false, false, false, 0},
       {1, "https://example.invalid/page#mid", "example.invalid", true, false,
-       true, false, false, false, false, false},
+       true, false, false, false, false, false, 0},
       {2, "https://example.invalid/app", "sub.keep.example.invalid", false,
-       false, false, false, false, false, false, false},
+       false, false, false, false, false, false, false, 0},
       {3, "https://example.invalid/news", "idle.example.invalid", false, false,
-       false, false, false, false, false, false},
+       false, false, false, false, false, false, 0},
       {4, "https://example.invalid/live", "music.example.invalid", false, false,
-       true, false, false, false, false, false},
+       true, false, false, false, false, false, 0},
       {5, "chrome://boring-protection", "", false, false, false, false, false,
-       false, false, true},
+       false, false, true, 0},
   };
 
   // Duplicate closes index 0 because index 1 is active.
@@ -422,6 +429,134 @@ TEST(BoringCommandPaletteTest, TabCleanupPlannerDedupSleepAndMute) {
 
   // Mute-others selects only non-active audible unmuted tab 4.
   EXPECT_EQ(cp::PlanMuteOtherTabs(entries), std::vector<int>({4}));
+}
+
+TEST(BoringPerformanceTest, MemorySummaryAndPlanSleepHeavyTabs) {
+  namespace perf = boring::performance;
+  namespace cp = boring::command_palette;
+
+  EXPECT_EQ(perf::FormatMemoryBytes(0), "");
+  EXPECT_EQ(perf::FormatMemoryBytes(42ULL * perf::kMiB), "42 MB");
+  EXPECT_EQ(perf::FormatMemoryBytes(1181116006ULL), "1.1 GB");
+
+  const std::array<uint64_t, 3> tab_ram = {
+      100ULL * perf::kMiB,
+      500ULL * perf::kMiB,
+      600ULL * perf::kMiB,
+  };
+  const perf::WorkspaceMemorySummary summary =
+      perf::SummarizeWorkspaceMemory(tab_ram);
+  EXPECT_EQ(summary.tab_count, 3u);
+  EXPECT_EQ(summary.heavy_tab_count, 2u);
+  EXPECT_EQ(perf::FormatCompactBadge(summary), "1.2 GB");
+  const std::string tooltip =
+      perf::FormatWorkspaceMemoryTooltip("Work", summary, 1);
+  EXPECT_NE(tooltip.find("Work"), std::string::npos);
+  EXPECT_NE(tooltip.find("1.2 GB"), std::string::npos);
+
+  const std::vector<cp::TabCleanupEntry> tabs = {
+      {0, "https://example.invalid/light", "light.example.invalid", false,
+       false, false, false, false, false, false, false, 120ULL * perf::kMiB},
+      {1, "https://example.invalid/heavy", "heavy.example.invalid", false,
+       false, false, false, false, false, false, false, 520ULL * perf::kMiB},
+      {2, "https://example.invalid/active", "active.example.invalid", true,
+       false, false, false, false, false, false, false, 900ULL * perf::kMiB},
+      {3, "https://example.invalid/keep", "sub.keep.example.invalid", false,
+       false, false, false, false, false, false, false, 700ULL * perf::kMiB},
+  };
+  const std::vector<std::string> never_sleep = {"keep.example.invalid"};
+  EXPECT_EQ(cp::PlanSleepHeavyTabs(tabs, never_sleep), std::vector<int>({1}));
+}
+
+TEST(BoringPrivacyTest, DohProvidersAndTrackingParamsForCopy) {
+  const boring::DohProviderPreset* quad9 =
+      boring::LookupDohProviderById("quad9");
+  ASSERT_NE(quad9, nullptr);
+  EXPECT_TRUE(quad9->is_default);
+  EXPECT_EQ(boring::IdentifyDohProviderFromTemplate(quad9->uri_template),
+            "quad9");
+
+  const boring::DohTemplateValidationResult valid_custom =
+      boring::ValidateCustomDohTemplate(
+          "https://example.invalid/resolve{?dns}");
+  EXPECT_TRUE(valid_custom.valid);
+  EXPECT_EQ(valid_custom.host, "example.invalid");
+
+  EXPECT_FALSE(
+      boring::ValidateCustomDohTemplate("http://example.invalid/resolve")
+          .valid);
+  EXPECT_FALSE(
+      boring::ValidateCustomDohTemplate("https://127.0.0.1/resolve").valid);
+
+  EXPECT_EQ(
+      boring::StripTrackingParamsForCopy(
+          "https://example.invalid/watch?v=123&utm_source=x&fbclid=y&si=z#t=9"),
+      "https://example.invalid/watch?v=123#t=9");
+  EXPECT_EQ(boring::StripTrackingParamsForCopy("chrome://settings"),
+            "chrome://settings");
+}
+
+TEST(BoringWebstoreAuditorTest, SideloadHighRiskCombosAndEscalation) {
+  namespace ws = boring::webstore;
+
+  ws::ExtensionAuditInput safe_ext;
+  safe_ext.extension_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  safe_ext.extension_name = "Simple Reader";
+  safe_ext.install_source = ws::ExtensionInstallSource::kInternal;
+  safe_ext.active_api_permissions = {"storage"};
+  const ws::ExtensionAuditReport safe_rep =
+      ws::AuditInstalledExtension(safe_ext);
+  EXPECT_EQ(safe_rep.risk_level, ws::ExtensionRiskLevel::kLow);
+
+  ws::ExtensionAuditInput risky_ext;
+  risky_ext.extension_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  risky_ext.extension_name = "Sideloaded Inspector";
+  risky_ext.install_source = ws::ExtensionInstallSource::kUnpacked;
+  risky_ext.from_webstore = false;
+  risky_ext.active_api_permissions = {"cookies", "scripting", "debugger"};
+  risky_ext.active_host_permissions = {"<all_urls>"};
+  risky_ext.has_granted_permissions = true;
+  risky_ext.granted_api_permissions = {"storage"};
+  const ws::ExtensionAuditReport risky_rep =
+      ws::AuditInstalledExtension(risky_ext);
+  EXPECT_EQ(risky_rep.risk_level, ws::ExtensionRiskLevel::kHigh);
+  EXPECT_TRUE(risky_rep.is_sideloaded);
+  EXPECT_TRUE(risky_rep.has_high_risk_combo);
+  EXPECT_TRUE(risky_rep.has_permission_escalation);
+}
+
+TEST(BoringDownloadBinaryInspectorTest, LnkIsoPeAndSha256) {
+  namespace dl = boring::downloads;
+
+  EXPECT_EQ(dl::ComputeSha256Hex("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+  // Minimal PE32+ executable disguised with a .jpg extension.
+  std::vector<uint8_t> pe(512u, 0u);
+  pe[0] = 'M';
+  pe[1] = 'Z';
+  pe[0x3C] = 0x80u;
+  pe[0x80] = 'P';
+  pe[0x81] = 'E';
+  pe[0x80 + 4] = 0x64u;
+  pe[0x80 + 5] = 0x86u;
+  pe[0x80 + 20] = 240u;
+  pe[0x80 + 24] = 0x0Bu;
+  pe[0x80 + 25] = 0x02u;
+  pe[0x80 + 24 + 108] = 16u;
+
+  const dl::BinaryInspectionReport disguised =
+      dl::InspectBinaryBytes(pe, "vacation_photo.jpg");
+  EXPECT_EQ(disguised.kind, dl::BinaryFileKind::kPeBinary);
+  EXPECT_TRUE(disguised.is_pe64);
+  EXPECT_TRUE(disguised.extension_mismatch);
+  EXPECT_EQ(disguised.risk_level, dl::BinaryRiskLevel::kDangerous);
+
+  const dl::BinaryInspectionReport unsigned_exe =
+      dl::InspectBinaryBytes(pe, "tool.exe");
+  EXPECT_EQ(unsigned_exe.kind, dl::BinaryFileKind::kPeBinary);
+  EXPECT_FALSE(unsigned_exe.has_authenticode_table);
+  EXPECT_EQ(unsigned_exe.risk_level, dl::BinaryRiskLevel::kCaution);
 }
 
 }  // namespace
