@@ -10,13 +10,31 @@ source_set("reader_prefs") {
   ]
 }
 
+# Pure C++20 offline article archiver & web clipper (Markdown + CSP-sandboxed
+# single-file offline HTML + strict allowlist HTML sanitizer). Kept free of
+# Chromium headers so standalone tests, libFuzzer, and Chromium 159 share it.
+source_set("article_archiver") {
+  sources = [
+    "article_archiver.cc",
+    "article_archiver.h",
+  ]
+
+  public_deps = [ ":reader_prefs" ]
+}
+
 static_library("reader") {
   sources = [
     "reader_scroll_keeper.cc",
     "reader_scroll_keeper.h",
   ]
 
-  public_deps = [ ":reader_prefs" ]
+  public_deps = [
+    ":article_archiver",
+    ":reader_prefs",
+    "//ui/base/clipboard",
+    "//ui/base/data_transfer_policy",
+    "//ui/shell_dialogs",
+  ]
 
   deps = [
     "//base",
@@ -27,6 +45,7 @@ static_library("reader") {
   ]
 
   data = [
+    "article_extract.js",
     "reader_outline.js",
     "reader_tts.js",
   ]
