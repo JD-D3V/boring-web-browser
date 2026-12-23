@@ -9,6 +9,7 @@ static_library("ai") {
     "ai_ui.cc",
     "ai_ui.h",
   ]
+  public_deps = [ "//components/boring/i18n" ]
   deps = [
     "//base",
     "//components/boring/branding",

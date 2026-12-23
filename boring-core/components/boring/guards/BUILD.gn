@@ -35,6 +35,7 @@ static_library("guards") {
     "shell_command.h",
   ]
   inputs = [ "remote_access_tools.inc" ]
+  public_deps = [ "//components/boring/i18n" ]
   deps = [
     ":scripts",
     "//base",

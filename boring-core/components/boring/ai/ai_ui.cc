@@ -9,9 +9,11 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/values.h"
+#include "chrome/browser/browser_process.h"  // nogncheck
 #include "components/boring/ai/ai_prefs.h"
 #include "components/boring/ai/ai_summary_service.h"
 #include "components/boring/branding/brand_mark.h"
+#include "components/boring/i18n/i18n.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
@@ -33,7 +35,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>AI summaries</title>
+<title data-i18n="ai.title">AI summaries</title>
 <link rel="icon" type="image/svg+xml" href="brand.svg">
 <link rel="stylesheet" href="chrome://theme/colors.css?sets=ui,chrome">
 <style>
@@ -230,22 +232,22 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
        rebuilt on every change and would repeat itself if it spoke. -->
   <div id="summary-status" class="sr-only" role="status"></div>
   <button class="secondary hidden" id="summary-settings" aria-expanded="false"
-      aria-controls="settings-panel">Settings</button>
+      aria-controls="settings-panel" data-i18n="ai.settings_button">Settings</button>
   <section id="settings-panel">
-  <div class="eyebrow">Only when you ask</div>
-  <h1 id="settings-heading" tabindex="-1">Page summaries</h1>
-  <p class="muted" style="margin: 0 0 1.6em;">Choose a service. Nothing is
+  <div class="eyebrow" data-i18n="ai.eyebrow">Only when you ask</div>
+  <h1 id="settings-heading" tabindex="-1" data-i18n="ai.settings_heading">Page summaries</h1>
+  <p class="muted" style="margin: 0 0 1.6em;" data-i18n="ai.settings_subtitle">Choose a service. Nothing is
   sent until you ask.</p>
 
   <div class="panel">
-    <h2>Service</h2>
+    <h2 data-i18n="ai.service_heading">Service</h2>
     <div class="radio">
       <input type="radio" name="provider" id="p-off" value="off">
-      <label for="p-off">Off</label>
+      <label for="p-off" data-i18n="ai.provider_off">Off</label>
     </div>
     <div class="radio">
       <input type="radio" name="provider" id="p-ollama" value="ollama">
-      <label for="p-ollama">Ollama on this computer</label>
+      <label for="p-ollama" data-i18n="ai.provider_ollama">Ollama on this computer</label>
     </div>
     <div class="radio">
       <input type="radio" name="provider" id="p-gemini" value="gemini">
@@ -266,39 +268,41 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   </div>
 
   <div class="panel" id="local-box">
-    <h2>Ollama</h2>
-    <label class="field-row">Address
+    <h2 data-i18n="ai.ollama_heading">Ollama</h2>
+    <label class="field-row"><span data-i18n="ai.address_label">Address</span>
       <input type="text" id="ollama-url" placeholder="http://localhost:11434">
     </label>
   </div>
 
   <div class="panel" id="key-box">
-    <h2>API key</h2>
-    <label class="field-row">Key
+    <h2 data-i18n="ai.api_key_heading">API key</h2>
+    <label class="field-row"><span data-i18n="ai.key_label">Key</span>
       <input type="password" id="api-key" placeholder="Paste your key"
+          data-i18n-placeholder="ai.key_placeholder"
           aria-describedby="key-bad">
     </label>
-    <p class="why">Stored encrypted on this device.</p>
-    <p id="key-bad" class="warn-text hidden">Key not saved: it contains
+    <p class="why" data-i18n="ai.key_stored_note">Stored encrypted on this device.</p>
+    <p id="key-bad" class="warn-text hidden" data-i18n="ai.key_bad">Key not saved: it contains
     spaces or invalid characters.</p>
-    <button class="secondary" id="forget-key">Remove key</button>
+    <button class="secondary" id="forget-key" data-i18n="ai.forget_key">Remove key</button>
   </div>
 
   <div class="panel">
-    <h2>Model</h2>
-    <label class="field-row">Name
+    <h2 data-i18n="ai.model_heading">Model</h2>
+    <label class="field-row"><span data-i18n="ai.model_name_label">Name</span>
       <input type="text" id="model" placeholder="llama3.2">
     </label>
   </div>
 
   <div class="actions">
-    <button class="primary" id="save">Save</button>
+    <button class="primary" id="save" data-i18n="ai.save">Save</button>
     <span id="saved" class="saved" role="status"></span>
   </div>
 
   <div class="information" id="dest-note"></div>
   </section>
 </div>
+<script src="i18n.js"></script>
 <script src="ai.js"></script>
 </body>
 </html>
@@ -306,6 +310,41 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 
 constexpr char kScript[] = R"SCRIPT(
 function el(id) { return document.getElementById(id); }
+
+function t(key, fallback) {
+  var map = window.BORING_I18N;
+  return (map && typeof map[key] === 'string') ? map[key] : fallback;
+}
+
+function tFmt(key, fallback, args) {
+  var text = t(key, fallback);
+  if (!args) return text;
+  return text.replace(/\{(\d+)\}/g, function(m, idx) {
+    var i = Number(idx);
+    return (i >= 0 && i < args.length) ? String(args[i]) : m;
+  });
+}
+
+function applyI18n() {
+  var map = window.BORING_I18N;
+  if (!map || !document.querySelectorAll) return;
+  var nodes = document.querySelectorAll('[data-i18n]');
+  for (var i = 0; i < nodes.length; i++) {
+    var key = nodes[i].getAttribute('data-i18n');
+    if (key && typeof map[key] === 'string') {
+      nodes[i].textContent = map[key];
+    }
+  }
+  var placeholders = document.querySelectorAll('[data-i18n-placeholder]');
+  for (var j = 0; j < placeholders.length; j++) {
+    var pKey = placeholders[j].getAttribute('data-i18n-placeholder');
+    if (pKey && typeof map[pKey] === 'string') {
+      placeholders[j].setAttribute('placeholder', map[pKey]);
+    }
+  }
+}
+
+applyI18n();
 
 function currentProvider() {
   var picked = document.querySelector('input[name=provider]:checked');
@@ -320,12 +359,15 @@ function refresh() {
   var note = el('dest-note');
   note.classList.toggle('hidden', provider === 'off');
   if (provider === 'ollama') {
-    note.textContent = 'Summaries run on this computer.';
+    note.textContent = t('ai.dest_local_note',
+                         'Summaries run on this computer.');
   } else if (provider !== 'off') {
     var names = {gemini: 'Google Gemini', openai: 'OpenAI',
                  openrouter: 'OpenRouter', groq: 'Groq'};
-    note.textContent = 'Page text is sent to ' + names[provider] +
-        ' when you ask for a summary.';
+    note.textContent = tFmt(
+        'ai.dest_remote_note',
+        'Page text is sent to {0} when you ask for a summary.',
+        [names[provider] || provider]);
   }
 }
 
@@ -343,9 +385,10 @@ function showNotice(text) {
 function load(settings) {
   if (pendingNotice === 'save') {
     showNotice(settings.keyRejected
-        ? 'Saved, except the key' : 'Saved');
+        ? t('ai.notice_saved_except_key', 'Saved, except the key')
+        : t('ai.notice_saved', 'Saved'));
   } else if (pendingNotice === 'forget') {
-    showNotice('Key removed');
+    showNotice(t('ai.notice_key_removed', 'Key removed'));
   }
   pendingNotice = null;
   var id = 'p-' + (settings.provider || 'off');
@@ -357,8 +400,8 @@ function load(settings) {
   var key = el('api-key');
   key.value = '';
   key.placeholder = settings.hasApiKey
-      ? 'Saved. Type to replace'
-      : 'Paste your key';
+      ? t('ai.key_saved_placeholder', 'Saved. Type to replace')
+      : t('ai.key_placeholder', 'Paste your key');
   el('forget-key').classList.toggle('hidden', !settings.hasApiKey);
   el('key-bad').classList.toggle('hidden', !settings.keyRejected);
   key.setAttribute('aria-invalid', String(!!settings.keyRejected));
@@ -393,9 +436,13 @@ el('forget-key').addEventListener('click', function() {
 // The summary side of the page. Asking for a summary only puts the page
 // aside. Nothing is sent until the person reads where it is going and
 // says send.
-var PROVIDER_NAMES = {ollama: 'Ollama on your own computer',
-                      gemini: 'Google Gemini', openai: 'OpenAI',
-                      openrouter: 'OpenRouter', groq: 'Groq'};
+var PROVIDER_NAMES = {
+  ollama: t('ai.provider_ollama_own', 'Ollama on your own computer'),
+  gemini: 'Google Gemini',
+  openai: 'OpenAI',
+  openrouter: 'OpenRouter',
+  groq: 'Groq'
+};
 
 // WebUI requires TrustedHTML. Build nodes directly instead of weakening
 // that policy or treating page titles, model output, or errors as markup.
@@ -417,7 +464,9 @@ var summarySettings = el('summary-settings');
 summarySettings.addEventListener('click', function() {
   var hidden = el('settings-panel').classList.toggle('hidden');
   this.setAttribute('aria-expanded', String(!hidden));
-  this.textContent = hidden ? 'Settings' : 'Hide settings';
+  this.textContent = hidden
+      ? t('ai.settings_button', 'Settings')
+      : t('ai.hide_settings_button', 'Hide settings');
 });
 
 function showSummaryState(s) {
@@ -435,7 +484,7 @@ function showSummaryState(s) {
     el('settings-panel').classList.remove('hidden');
     summaryState = 'nothing';
     if (previous !== 'nothing') {
-      el('summary-status').textContent = 'Summary closed';
+      el('summary-status').textContent = t('ai.summary_closed', 'Summary closed');
       el('settings-heading').focus();
     }
     return;
@@ -443,7 +492,7 @@ function showSummaryState(s) {
   if (previous === 'nothing') {
     el('settings-panel').classList.add('hidden');
     summarySettings.setAttribute('aria-expanded', 'false');
-    summarySettings.textContent = 'Settings';
+    summarySettings.textContent = t('ai.settings_button', 'Settings');
   }
   summaryState = s.state;
   summarySettings.classList.remove('hidden');
@@ -453,14 +502,14 @@ function showSummaryState(s) {
   // The browser tells us where this would really go. Ollama pointed at
   // another machine is named as such rather than called local.
   var name = s.destination || PROVIDER_NAMES[s.provider] ||
-             'the service you picked';
-  box.append(summaryNode('div', 'Only when you ask', 'eyebrow'));
+             t('ai.picked_service', 'the service you picked');
+  box.append(summaryNode('div', t('ai.eyebrow', 'Only when you ask'), 'eyebrow'));
   var heading = summaryNode('h1', '');
   heading.id = 'summary-heading';
   heading.tabIndex = -1;
   box.append(heading);
   var source = summaryNode('div', '', 'summary-source');
-  source.append(summaryNode('strong', s.title || 'This page'));
+  source.append(summaryNode('strong', s.title || t('ai.this_page', 'This page')));
   source.append(summaryNode('p', s.url || ''));
   box.append(source);
   var buttons = summaryNode('div', '', 'actions');
@@ -473,49 +522,60 @@ function showSummaryState(s) {
   }
 
   if (s.state === 'waiting') {
-    heading.textContent = s.local ? 'Summarize this page?'
-                                  : 'Send this page to ' + name + '?';
+    heading.textContent = s.local
+        ? t('ai.confirm_local_heading', 'Summarize this page?')
+        : tFmt('ai.confirm_remote_heading', 'Send this page to {0}?', [name]);
     var dest = summaryNode('div', '', 'summary-destination');
     dest.append(summaryNode('strong',
-        s.local ? 'Runs on this computer' : 'Destination: ' + name));
+        s.local
+            ? t('ai.confirm_local_dest', 'Runs on this computer')
+            : tFmt('ai.confirm_remote_dest', 'Destination: {0}', [name])));
+    var pageLang = (document.documentElement && document.documentElement.lang) || 'en';
+    var charCount = (s.textLength || 0).toLocaleString(pageLang);
     dest.append(summaryNode('p',
-        (s.local ? 'Nothing leaves this computer. '
-                 : 'The page text will leave your device and be sent to ' +
-                       name + '. ') +
-        'About ' + (s.textLength || 0).toLocaleString('en') +
-        ' characters would be shared.'));
+        s.local
+            ? tFmt('ai.confirm_local_detail',
+                   'Nothing leaves this computer. About {0} characters would be shared.',
+                   [charCount])
+            : tFmt('ai.confirm_remote_detail',
+                   'The page text will leave your device and be sent to {0}. About {1} characters would be shared.',
+                   [name, charCount])));
     box.append(dest);
     box.append(summaryNode('p',
-        'Nothing has been sent. You can cancel and keep reading.', 'muted'));
-    addButton('Send and summarize', 'do-send', false, function() {
+        t('ai.confirm_nothing_sent',
+          'Nothing has been sent. You can cancel and keep reading.'), 'muted'));
+    addButton(t('ai.send_and_summarize', 'Send and summarize'), 'do-send', false, function() {
       chrome.send('sendSummary');
       chrome.send('getSummaryState');
     });
-    addButton('Cancel', 'do-cancel', true, function() {
+    addButton(t('ai.cancel', 'Cancel'), 'do-cancel', true, function() {
       chrome.send('forgetSummary');
     });
   } else if (s.state === 'working') {
-    heading.textContent = 'Summarizing';
-    box.append(summaryNode('p', 'This can take a few seconds.', 'muted'));
+    heading.textContent = t('ai.summarizing', 'Summarizing');
+    box.append(summaryNode('p',
+        t('ai.summarizing_wait', 'This can take a few seconds.'), 'muted'));
   } else if (s.state === 'done') {
-    heading.textContent = 'Summary';
+    heading.textContent = t('ai.summary_heading', 'Summary');
     var result = summaryNode('div', s.summary || '');
     result.id = 'summary';
     box.append(result);
-    addButton('Close', 'do-cancel', true, function() {
+    addButton(t('ai.close', 'Close'), 'do-cancel', true, function() {
       chrome.send('forgetSummary');
     });
   } else if (s.state === 'failed') {
-    heading.textContent = 'Summary failed';
+    heading.textContent = t('ai.summary_failed', 'Summary failed');
     var note = document.createElement('div');
     note.className = 'information warning-note';
-    note.append(summaryNode('strong', 'The service could not be reached.'));
+    note.append(summaryNode('strong',
+        t('ai.service_unreachable', 'The service could not be reached.')));
     note.append(document.createElement('br'));
     note.append(document.createTextNode(s.error ||
-        'Your article is still here. Check the service settings before ' +
-        'trying again.'));
+        t('ai.fallback_error',
+          'Your article is still here. Check the service settings before ' +
+          'trying again.')));
     box.append(note);
-    addButton('Close', 'do-cancel', true, function() {
+    addButton(t('ai.close', 'Close'), 'do-cancel', true, function() {
       chrome.send('forgetSummary');
     });
   }
@@ -529,9 +589,9 @@ function showSummaryState(s) {
   if (s.state !== previous) {
     var said = {
       waiting: heading.textContent,
-      working: 'Summarizing',
-      done: 'Summary ready',
-      failed: 'Summary failed'
+      working: t('ai.summarizing', 'Summarizing'),
+      done: t('ai.summary_ready', 'Summary ready'),
+      failed: t('ai.summary_failed', 'Summary failed')
     };
     el('summary-status').textContent = said[s.state] || '';
     heading.focus();
@@ -765,9 +825,10 @@ class AiMessageHandler : public content::WebUIMessageHandler,
 };
 
 bool ShouldHandle(const std::string& path) {
-  // Only the page itself, its script and its tab icon. Anything else is
-  // not ours.
-  return path.empty() || path == "ai.js" || path == "brand.svg";
+  // Only the page itself, its script, localized catalog, and tab icon.
+  // Anything else is not ours.
+  return path.empty() || path == "ai.js" || path == "i18n.js" ||
+         path == "brand.svg";
 }
 
 void Handle(const std::string& path,
@@ -776,13 +837,19 @@ void Handle(const std::string& path,
   // the page's security rules, which we are not going to weaken.
   // brand.svg is the tab icon; its type comes from the .svg ending
   // (WebUIDataSourceImpl::GetMimeType).
+  const boring::i18n::Locale locale = boring::i18n::ResolveLocaleOrDefault(
+      g_browser_process ? g_browser_process->GetApplicationLocale()
+                        : std::string_view("en"));
   std::string body;
   if (path == "ai.js") {
     body = kScript;
+  } else if (path == "i18n.js") {
+    body = "window.BORING_I18N = " +
+           boring::i18n::SerializeWebUiStringsJson(locale, "ai.") + ";\n";
   } else if (path == "brand.svg") {
     body = branding::kBrandTileSvg;
   } else {
-    body = kPage;
+    body = boring::i18n::LocalizeHtmlLang(kPage, locale);
   }
   std::move(callback).Run(
       base::MakeRefCounted<base::RefCountedString>(std::move(body)));

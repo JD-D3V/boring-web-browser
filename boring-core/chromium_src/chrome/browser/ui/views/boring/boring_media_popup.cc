@@ -10,12 +10,14 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/app/vector_icons/vector_icons.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/views/boring/boring_popup.h"
+#include "components/boring/i18n/i18n.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/web_contents.h"
@@ -68,24 +70,48 @@ boring::media::TabId TabIdFromInterface(const tabs::TabInterface* tab) {
                  : boring::media::kInvalidTabId;
 }
 
-std::u16string FormatCountSubtitle(size_t total) {
-  if (total == 0) {
-    return u"No active media";
+boring::i18n::Locale CurrentMediaLocale() {
+  return boring::i18n::ResolveLocaleOrDefault(
+      g_browser_process ? g_browser_process->GetApplicationLocale()
+                        : std::string_view("en"));
+}
+
+std::u16string LocalizedMediaLabel(boring::i18n::StringId id,
+                                   std::u16string_view en_fallback) {
+  const boring::i18n::Locale locale = CurrentMediaLocale();
+  if (locale == boring::i18n::Locale::kEn) {
+    return std::u16string(en_fallback);
   }
-  return base::NumberToString16(total) +
-         (total == 1 ? u" active tab" : u" active tabs");
+  return boring::i18n::GetString16(id, locale);
+}
+
+std::u16string FormatCountSubtitle(size_t total) {
+  const boring::i18n::Locale locale = CurrentMediaLocale();
+  if (total == 0) {
+    return LocalizedMediaLabel(boring::i18n::StringId::kMediaNoActiveMedia,
+                               u"No active media");
+  }
+  const std::u16string count = base::NumberToString16(total);
+  return boring::i18n::FormatString16(
+      total == 1 ? boring::i18n::StringId::kMediaActiveTabOne
+                 : boring::i18n::StringId::kMediaActiveTabMany,
+      locale, {std::u16string_view(count)});
 }
 
 std::u16string FormatAutoplayButtonText(boring::media::AutoplayPolicy policy) {
   switch (policy) {
     case boring::media::AutoplayPolicy::kAllow:
-      return u"Autoplay: Allow";
+      return LocalizedMediaLabel(boring::i18n::StringId::kMediaAutoplayAllow,
+                                 u"Autoplay: Allow");
     case boring::media::AutoplayPolicy::kMuteAutoplay:
-      return u"Autoplay: Mute";
+      return LocalizedMediaLabel(boring::i18n::StringId::kMediaAutoplayMute,
+                                 u"Autoplay: Mute");
     case boring::media::AutoplayPolicy::kBlockAutoplay:
-      return u"Autoplay: Block";
+      return LocalizedMediaLabel(boring::i18n::StringId::kMediaAutoplayBlock,
+                                 u"Autoplay: Block");
   }
-  return u"Autoplay: Allow";
+  return LocalizedMediaLabel(boring::i18n::StringId::kMediaAutoplayAllow,
+                             u"Autoplay: Allow");
 }
 
 struct StatusBadgeSpec {
@@ -97,18 +123,28 @@ struct StatusBadgeSpec {
 StatusBadgeSpec BuildStatusBadgeSpec(
     const boring::media::MediaTabRowSummary& row) {
   if (row.muted) {
-    return {u"Muted", &vector_icons::kVolumeOffIcon, kColorBoringShelfHeading};
+    return {LocalizedMediaLabel(boring::i18n::StringId::kMediaStatusMuted,
+                                u"Muted"),
+            &vector_icons::kVolumeOffIcon, kColorBoringShelfHeading};
   }
   if (row.in_pip && row.is_playing()) {
-    return {u"PiP", &kPictureInPictureAltIcon, kColorBoringOk};
+    return {
+        LocalizedMediaLabel(boring::i18n::StringId::kMediaStatusPip, u"PiP"),
+        &kPictureInPictureAltIcon, kColorBoringOk};
   }
   if (row.is_playing()) {
-    return {u"Playing", &kPlayCircleIcon, kColorBoringOk};
+    return {LocalizedMediaLabel(boring::i18n::StringId::kMediaStatusPlaying,
+                                u"Playing"),
+            &kPlayCircleIcon, kColorBoringOk};
   }
   if (row.is_paused()) {
-    return {u"Paused", &kPauseCircleIcon, kColorBoringShelfHeading};
+    return {LocalizedMediaLabel(boring::i18n::StringId::kMediaStatusPaused,
+                                u"Paused"),
+            &kPauseCircleIcon, kColorBoringShelfHeading};
   }
-  return {u"Stopped", &vector_icons::kVolumeUpIcon, kColorBoringShelfHeading};
+  return {LocalizedMediaLabel(boring::i18n::StringId::kMediaStatusStopped,
+                              u"Stopped"),
+          &vector_icons::kVolumeUpIcon, kColorBoringShelfHeading};
 }
 
 std::unique_ptr<views::MdTextButton> MakeActionPillButton(
@@ -145,7 +181,8 @@ BoringMediaPopup::BoringMediaPopup(views::View* anchor,
       closed_(std::move(closed)) {
   delegate_ = std::make_unique<views::BubbleDialogDelegate>(
       anchor, views::BubbleBorder::TOP_RIGHT);
-  delegate_->SetAccessibleTitle(u"Media controls");
+  delegate_->SetAccessibleTitle(LocalizedMediaLabel(
+      boring::i18n::StringId::kMediaPopupA11yTitle, u"Media controls"));
   delegate_->SetShowTitle(false);
   delegate_->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   delegate_->SetEnableArrowKeyTraversal(true);
@@ -238,7 +275,8 @@ void BoringMediaPopup::Rebuild() {
   header->SetBetweenChildSpacing(8);
   header->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(2, 4)));
 
-  auto* title = header->AddChildView(std::make_unique<views::Label>(u"Media"));
+  auto* title = header->AddChildView(std::make_unique<views::Label>(
+      LocalizedMediaLabel(boring::i18n::StringId::kMediaPopupTitle, u"Media")));
   title->SetEnabledColor(kColorBoringShelfText);
   title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   SetLabelFont(title, 14, gfx::Font::Weight::SEMIBOLD);
@@ -252,7 +290,8 @@ void BoringMediaPopup::Rebuild() {
 
   if (rows.empty()) {
     auto* empty = contents_->AddChildView(std::make_unique<views::Label>(
-        u"No tabs are playing media right now."));
+        LocalizedMediaLabel(boring::i18n::StringId::kMediaEmptyState,
+                            u"No tabs are playing media right now.")));
     empty->SetEnabledColor(kColorBoringShelfHeading);
     empty->SetHorizontalAlignment(gfx::ALIGN_LEFT);
     empty->SetMultiLine(true);
@@ -299,7 +338,11 @@ void BoringMediaPopup::Rebuild() {
   auto* mute_all_btn = footer->AddChildView(MakeActionPillButton(
       base::BindRepeating(&BoringMediaPopup::OnMuteAllPressed,
                           weak_factory_.GetWeakPtr()),
-      u"Mute all", u"Mute all media tabs", u"Mute every active media tab"));
+      LocalizedMediaLabel(boring::i18n::StringId::kMediaMuteAll, u"Mute all"),
+      LocalizedMediaLabel(boring::i18n::StringId::kMediaMuteAllA11y,
+                          u"Mute all media tabs"),
+      LocalizedMediaLabel(boring::i18n::StringId::kMediaMuteAllTooltip,
+                          u"Mute every active media tab")));
   mute_all_btn->SetEnabled(controller_ != nullptr && any_unmuted);
 
   auto* spacer = footer->AddChildView(std::make_unique<views::View>());
@@ -307,11 +350,14 @@ void BoringMediaPopup::Rebuild() {
 
   const bool can_restore =
       controller_ != nullptr && controller_->CanRestorePreviousMuteState();
+  const std::u16string restore_label = LocalizedMediaLabel(
+      boring::i18n::StringId::kMediaRestoreMutes, u"Restore mutes");
   auto* restore_btn = footer->AddChildView(MakeActionPillButton(
       base::BindRepeating(&BoringMediaPopup::OnRestoreMutesPressed,
                           weak_factory_.GetWeakPtr()),
-      u"Restore mutes", u"Restore mutes",
-      u"Restore previous tab mute states"));
+      restore_label, restore_label,
+      LocalizedMediaLabel(boring::i18n::StringId::kMediaRestoreMutesTooltip,
+                          u"Restore previous tab mute states")));
   restore_btn->SetEnabled(can_restore);
 
   contents_->InvalidateLayout();
@@ -331,10 +377,15 @@ std::unique_ptr<views::View> BoringMediaPopup::BuildMediaTabCard(
   card->SetBackground(boring_ui::CreateTonalChipBackground(
       owner_widget_.get(), static_cast<float>(boring_ui::kPopupCardRadius)));
 
+  const boring::i18n::Locale locale = CurrentMediaLocale();
   const std::u16string display_title =
       !row.title.empty()
           ? base::UTF8ToUTF16(row.title)
-          : (!row.host.empty() ? base::UTF8ToUTF16(row.host) : u"Untitled tab");
+          : (!row.host.empty()
+                 ? base::UTF8ToUTF16(row.host)
+                 : LocalizedMediaLabel(
+                       boring::i18n::StringId::kMediaUntitledTab,
+                       u"Untitled tab"));
   const std::u16string display_origin =
       !row.host.empty() ? base::UTF8ToUTF16(row.host)
                         : base::UTF8ToUTF16(row.origin);
@@ -405,21 +456,40 @@ std::unique_ptr<views::View> BoringMediaPopup::BuildMediaTabCard(
   primary_actions->AddChildView(MakeActionPillButton(
       base::BindRepeating(&BoringMediaPopup::OnFocusTabPressed,
                           weak_factory_.GetWeakPtr(), row.tab_id),
-      u"Focus tab", u"Focus tab " + display_title,
-      u"Switch to " + display_title));
+      LocalizedMediaLabel(boring::i18n::StringId::kMediaFocusTab, u"Focus tab"),
+      boring::i18n::FormatString16(boring::i18n::StringId::kMediaFocusTabA11y,
+                                   locale, {std::u16string_view(display_title)}),
+      boring::i18n::FormatString16(
+          boring::i18n::StringId::kMediaFocusTabTooltip, locale,
+          {std::u16string_view(display_title)})));
 
-  const std::u16string mute_label = row.muted ? u"Unmute" : u"Mute";
+  const std::u16string mute_label =
+      row.muted ? LocalizedMediaLabel(boring::i18n::StringId::kMediaUnmute,
+                                      u"Unmute")
+                : LocalizedMediaLabel(boring::i18n::StringId::kMediaMute,
+                                      u"Mute");
   primary_actions->AddChildView(MakeActionPillButton(
       base::BindRepeating(&BoringMediaPopup::OnToggleMutePressed,
                           weak_factory_.GetWeakPtr(), row.tab_id),
-      mute_label, mute_label + u" " + display_title,
-      mute_label + u" audio for this tab"));
+      mute_label,
+      boring::i18n::FormatString16(
+          boring::i18n::StringId::kMediaMuteToggleA11y, locale,
+          {std::u16string_view(mute_label), std::u16string_view(display_title)}),
+      boring::i18n::FormatString16(
+          boring::i18n::StringId::kMediaMuteToggleTooltip, locale,
+          {std::u16string_view(mute_label)})));
 
   auto* mute_others_btn = primary_actions->AddChildView(MakeActionPillButton(
       base::BindRepeating(&BoringMediaPopup::OnMuteAllOthersPressed,
                           weak_factory_.GetWeakPtr(), row.tab_id),
-      u"Mute all others", u"Mute all tabs except " + display_title,
-      u"Mute every other media tab and keep this tab audible"));
+      LocalizedMediaLabel(boring::i18n::StringId::kMediaMuteAllOthers,
+                          u"Mute all others"),
+      boring::i18n::FormatString16(
+          boring::i18n::StringId::kMediaMuteAllOthersA11y, locale,
+          {std::u16string_view(display_title)}),
+      LocalizedMediaLabel(
+          boring::i18n::StringId::kMediaMuteAllOthersTooltip,
+          u"Mute every other media tab and keep this tab audible")));
   mute_others_btn->SetEnabled(total_tabs > 1);
 
   // Secondary row: Picture-in-Picture toggle and per-site autoplay policy.
@@ -430,12 +500,21 @@ std::unique_ptr<views::View> BoringMediaPopup::BuildMediaTabCard(
       views::BoxLayout::CrossAxisAlignment::kCenter);
   site_row->SetBetweenChildSpacing(6);
 
-  const std::u16string pip_label = row.in_pip ? u"Exit PiP" : u"PiP";
+  const std::u16string pip_label =
+      row.in_pip ? LocalizedMediaLabel(boring::i18n::StringId::kMediaExitPip,
+                                       u"Exit PiP")
+                 : LocalizedMediaLabel(boring::i18n::StringId::kMediaPip,
+                                       u"PiP");
   site_row->AddChildView(MakeActionPillButton(
       base::BindRepeating(&BoringMediaPopup::OnTogglePipPressed,
                           weak_factory_.GetWeakPtr(), row.tab_id),
-      pip_label, pip_label + u" for " + display_title,
-      u"Toggle Picture-in-Picture controls for " + display_title));
+      pip_label,
+      boring::i18n::FormatString16(
+          boring::i18n::StringId::kMediaPipA11y, locale,
+          {std::u16string_view(pip_label), std::u16string_view(display_title)}),
+      boring::i18n::FormatString16(boring::i18n::StringId::kMediaPipTooltip,
+                                   locale,
+                                   {std::u16string_view(display_title)})));
 
   if (!row.host.empty()) {
     const std::u16string autoplay_text =
@@ -444,8 +523,14 @@ std::unique_ptr<views::View> BoringMediaPopup::BuildMediaTabCard(
     site_row->AddChildView(MakeActionPillButton(
         base::BindRepeating(&BoringMediaPopup::OnCycleAutoplayPressed,
                             weak_factory_.GetWeakPtr(), row.host),
-        autoplay_text, autoplay_text + u" for " + host_u16,
-        u"Cycle autoplay policy for " + host_u16 + u" (Allow, Mute, Block)"));
+        autoplay_text,
+        boring::i18n::FormatString16(
+            boring::i18n::StringId::kMediaAutoplayA11y, locale,
+            {std::u16string_view(autoplay_text),
+             std::u16string_view(host_u16)}),
+        boring::i18n::FormatString16(
+            boring::i18n::StringId::kMediaAutoplayTooltip, locale,
+            {std::u16string_view(host_u16)})));
   }
 
   return card;

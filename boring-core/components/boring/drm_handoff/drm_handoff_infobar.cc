@@ -16,8 +16,12 @@
 
 #include "base/logging.h"
 #include "base/strings/utf_string_conversions.h"
+#if __has_include("chrome/browser/browser_process.h")
+#include "chrome/browser/browser_process.h"  // nogncheck
+#endif
 #include "chrome/browser/infobars/confirm_infobar_creator.h"  // nogncheck
 #include "components/boring/core/boring_capabilities.h"
+#include "components/boring/i18n/i18n.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/infobars/core/infobar.h"
 #include "components/vector_icons/vector_icons.h"
@@ -139,7 +143,15 @@ void DrmHandoffInfoBarDelegate::InfoBarDismissed() {
 }
 
 std::u16string DrmHandoffInfoBarDelegate::GetMessageText() const {
+#if __has_include("chrome/browser/browser_process.h")
+  const boring::i18n::Locale locale = boring::i18n::ResolveLocaleOrDefault(
+      g_browser_process ? g_browser_process->GetApplicationLocale()
+                        : std::string_view("en"));
+  return boring::i18n::GetString16(
+      boring::i18n::StringId::kDrmInfobarMessage, locale);
+#else
   return std::u16string(kDrmInfoBarMessage);
+#endif
 }
 
 int DrmHandoffInfoBarDelegate::GetButtons() const {
@@ -148,6 +160,23 @@ int DrmHandoffInfoBarDelegate::GetButtons() const {
 
 std::u16string DrmHandoffInfoBarDelegate::GetButtonLabel(
     InfoBarButton button) const {
+#if __has_include("chrome/browser/browser_process.h")
+  const boring::i18n::Locale locale = boring::i18n::ResolveLocaleOrDefault(
+      g_browser_process ? g_browser_process->GetApplicationLocale()
+                        : std::string_view("en"));
+  switch (button) {
+    case BUTTON_OK:
+      return boring::i18n::GetString16(boring::i18n::StringId::kDrmOpenInEdge,
+                                       locale);
+    case BUTTON_CANCEL:
+      return boring::i18n::GetString16(
+          boring::i18n::StringId::kDrmNeverAskSite, locale);
+    case BUTTON_EXTRA:
+    case BUTTON_NONE:
+      return std::u16string();
+  }
+  return std::u16string();
+#else
   switch (button) {
     case BUTTON_OK:
       return std::u16string(kDrmOpenInEdgeLabel);
@@ -158,6 +187,7 @@ std::u16string DrmHandoffInfoBarDelegate::GetButtonLabel(
       return std::u16string();
   }
   return std::u16string();
+#endif
 }
 
 bool DrmHandoffInfoBarDelegate::Accept() {

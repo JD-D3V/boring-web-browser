@@ -25,10 +25,12 @@
 #include "base/task/cancelable_task_tracker.h"
 #include "base/time/time.h"
 #include "base/values.h"
+#include "chrome/browser/browser_process.h"  // nogncheck
 #include "components/boring/accounts/accounts_store.h"
 #include "components/boring/adblock/adblock_service.h"
 #include "components/boring/branding/brand_mark.h"
 #include "components/boring/core/boring_capabilities.h"
+#include "components/boring/i18n/i18n.h"
 #include "components/boring/newtab/newtab_wallpapers.h"
 #include "components/boring/newtab/search_engine_menu.h"
 #include "components/boring/passport/passport_test.h"   // cui-passport
@@ -96,7 +98,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>New tab</title>
+<title data-i18n="newtab.title">New tab</title>
 <link rel="icon" type="image/svg+xml" href="brand.svg">
 <link rel="stylesheet" href="chrome://theme/colors.css?sets=ui,chrome">
 <style>
@@ -760,21 +762,25 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     <input class="search-input" id="ntp-search" type="text"
            placeholder="Search DuckDuckGo or type a URL"
            aria-label="Search the web or type a URL"
+           data-i18n-aria-label="newtab.search_aria_label"
            autocomplete="off" spellcheck="false">
     <button class="ask-ai-pill" id="ask-ai" type="button"
             title="Ask Google AI Mode or open Gemini"
-            aria-label="AI Mode">
+            data-i18n-title="newtab.ai_mode_title"
+            aria-label="AI Mode"
+            data-i18n-aria-label="newtab.ai_mode">
       <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"
            aria-hidden="true">
         <path d="M12 2.5L14.4 9.6L21.5 12L14.4 14.4L12 21.5L9.6 14.4L2.5 12L9.6 9.6Z"></path>
       </svg>
-      <span>AI Mode</span>
+      <span data-i18n="newtab.ai_mode">AI Mode</span>
     </button>
   </form>
 </main>
-<nav class="ntp-dock" id="ntp-dock" aria-label="New tab dock">
+<nav class="ntp-dock" id="ntp-dock" aria-label="New tab dock"
+     data-i18n-aria-label="newtab.dock_aria_label">
   <section class="dock-pinned" id="pinned" aria-labelledby="pinned-label">
-    <h2 class="sr-only" id="pinned-label">Pinned sites</h2>
+    <h2 class="sr-only" id="pinned-label" data-i18n="newtab.pinned_sites">Pinned sites</h2>
     <ul class="shortcuts" id="shortcuts" aria-labelledby="pinned-label"></ul>
   </section>
   <span class="dock-divider" id="pinned-divider" aria-hidden="true"></span>
@@ -790,17 +796,19 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
       </svg>
       <span class="recent-count" id="recent-count">0</span>
     </span>
-    <span class="dock-label">Recent</span>
+    <span class="dock-label" data-i18n="newtab.recent">Recent</span>
   </button>
   <a class="dock-protection" id="protection" href="chrome://boring-protection"
      hidden role="status">
     <svg viewBox="0 0 24 24" width="16" height="16" fill="none"
          stroke="currentColor" stroke-width="2" stroke-linejoin="round"
          aria-hidden="true"><path d="M12 3l7.5 2.8v5.7c0 4.3-3 7.7-7.5 9-4.5-1.3-7.5-4.7-7.5-9V5.8z"></path></svg>
-    <span id="protection-text">Protected</span>
+    <span id="protection-text" data-i18n="newtab.protected">Protected</span>
   </a>
   <button class="customize-btn" id="customize-btn" type="button"
           title="Customize wallpaper" aria-label="Customize wallpaper"
+          data-i18n-title="newtab.customize_wallpaper"
+          data-i18n-aria-label="newtab.customize_wallpaper"
           aria-haspopup="dialog" aria-expanded="false"
           aria-controls="customize-panel">
     <span class="dock-icon-box" aria-hidden="true">
@@ -812,15 +820,16 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
         <path d="M21 15.5l-4.5-4.5a1.5 1.5 0 0 0-2.1 0L7 18.5"></path>
       </svg>
     </span>
-    <span class="dock-label">Backdrop</span>
+    <span class="dock-label" data-i18n="newtab.backdrop">Backdrop</span>
   </button>
 </nav>
 <div class="recent-panel" id="recent-panel" role="dialog"
      aria-labelledby="recent-label" tabindex="-1" hidden>
   <div class="panel-head">
-    <h2 class="panel-title" id="recent-label">Pick up where you left off</h2>
+    <h2 class="panel-title" id="recent-label" data-i18n="newtab.recent_heading">Pick up where you left off</h2>
     <button class="panel-close" id="recent-close" type="button"
-            aria-label="Close recent pages">
+            aria-label="Close recent pages"
+            data-i18n-aria-label="newtab.recent_close">
       <svg viewBox="0 0 24 24" width="15" height="15" fill="none"
            stroke="currentColor" stroke-width="2" stroke-linecap="round"
            aria-hidden="true">
@@ -831,11 +840,13 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   <ul class="recent-list" id="recent-list" aria-labelledby="recent-label"></ul>
 </div>
 <div class="customize-panel" id="customize-panel" role="dialog"
-     aria-label="Customize New Tab" tabindex="-1" hidden>
+     aria-label="Customize New Tab" data-i18n-aria-label="newtab.customize_heading"
+     tabindex="-1" hidden>
   <div class="panel-head">
-    <h2 class="panel-title">Customize New Tab</h2>
+    <h2 class="panel-title" data-i18n="newtab.customize_heading">Customize New Tab</h2>
     <button class="panel-close" id="customize-close" type="button"
-            aria-label="Close customize panel">
+            aria-label="Close customize panel"
+            data-i18n-aria-label="newtab.customize_close">
       <svg viewBox="0 0 24 24" width="15" height="15" fill="none"
            stroke="currentColor" stroke-width="2" stroke-linecap="round"
            aria-hidden="true">
@@ -846,30 +857,30 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   <div class="wp-grid" id="wp-grid">
     <button class="wp-option" type="button" data-wp="twilight-forest" aria-pressed="true">
       <span class="wp-thumb twilight" aria-hidden="true"></span>
-      <span class="wp-label">Twilight Forest</span>
+      <span class="wp-label" data-i18n="newtab.wp_twilight">Twilight Forest</span>
     </button>
     <button class="wp-option" type="button" data-wp="glacier-dusk" aria-pressed="false">
       <span class="wp-thumb glacier" aria-hidden="true"></span>
-      <span class="wp-label">Glacier Dusk</span>
+      <span class="wp-label" data-i18n="newtab.wp_glacier">Glacier Dusk</span>
     </button>
     <button class="wp-option" type="button" data-wp="alpine-dawn" aria-pressed="false">
       <span class="wp-thumb alpine" aria-hidden="true"></span>
-      <span class="wp-label">Alpine Dawn</span>
+      <span class="wp-label" data-i18n="newtab.wp_alpine">Alpine Dawn</span>
     </button>
     <button class="wp-option" type="button" data-wp="studio-frost" aria-pressed="false">
       <span class="wp-thumb studio" aria-hidden="true"></span>
-      <span class="wp-label">Studio Frost</span>
+      <span class="wp-label" data-i18n="newtab.wp_studio">Studio Frost</span>
     </button>
   </div>
   <div class="wp-actions">
     <input type="file" id="wp-file-input" accept="image/*" hidden>
-    <button class="wp-btn" id="wp-upload-btn" type="button">Upload your own photo</button>
-    <button class="wp-btn danger" id="wp-remove-custom" type="button" hidden>Remove custom photo</button>
+    <button class="wp-btn" id="wp-upload-btn" type="button" data-i18n="newtab.wp_upload">Upload your own photo</button>
+    <button class="wp-btn danger" id="wp-remove-custom" type="button" hidden data-i18n="newtab.wp_remove_custom">Remove custom photo</button>
     <p class="wp-error" id="wp-error" hidden role="alert"></p>
   </div>
   <div class="panel-divider"></div>
   <a class="customize-link" id="appearance-link" href="chrome://settings/appearance">
-    <span>More appearance settings</span>
+    <span data-i18n="newtab.more_appearance">More appearance settings</span>
     <svg viewBox="0 0 24 24" width="14" height="14" fill="none"
          stroke="currentColor" stroke-width="2" stroke-linecap="round"
          stroke-linejoin="round" aria-hidden="true">
@@ -879,18 +890,19 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 </div>
 <div class="modal-backdrop" id="shortcut-modal" hidden>
   <form class="editor" id="add-form" hidden>
-    <h2 class="editor-title" id="add-heading">Add shortcut</h2>
-    <label>Name <input id="add-title" maxlength="40" autocomplete="off"></label>
-    <label>Address <input id="add-url" autocomplete="off"
+    <h2 class="editor-title" id="add-heading" data-i18n="newtab.add_shortcut">Add shortcut</h2>
+    <label><span data-i18n="newtab.shortcut_name">Name</span> <input id="add-title" maxlength="40" autocomplete="off"></label>
+    <label><span data-i18n="newtab.shortcut_address">Address</span> <input id="add-url" autocomplete="off"
            placeholder="example.com" spellcheck="false"></label>
-    <p id="add-bad" class="bad" hidden role="alert">Not a web address.</p>
+    <p id="add-bad" class="bad" hidden role="alert" data-i18n="newtab.shortcut_bad_url">Not a web address.</p>
     <div class="buttons">
-      <button class="primary" id="add-submit" type="submit">Add</button>
-      <button class="secondary" type="button" id="add-cancel">Cancel</button>
-      <button class="danger-link" type="button" id="add-remove" hidden>Remove</button>
+      <button class="primary" id="add-submit" type="submit" data-i18n="newtab.btn_add">Add</button>
+      <button class="secondary" type="button" id="add-cancel" data-i18n="newtab.btn_cancel">Cancel</button>
+      <button class="danger-link" type="button" id="add-remove" hidden data-i18n="newtab.btn_remove">Remove</button>
     </div>
   </form>
 </div>
+<script src="i18n.js"></script>
 <script src="newtab.js"></script>
 </body>
 </html>
@@ -898,6 +910,48 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 
 constexpr char kScript[] = R"SCRIPT(
 function el(id) { return document.getElementById(id); }
+
+function t(key, fallback) {
+  var map = window.BORING_I18N;
+  return (map && typeof map[key] === 'string') ? map[key] : fallback;
+}
+
+function tFmt(key, fallback, args) {
+  var text = t(key, fallback);
+  if (!args) return text;
+  return text.replace(/\{(\d+)\}/g, function(m, idx) {
+    var i = Number(idx);
+    return (i >= 0 && i < args.length) ? String(args[i]) : m;
+  });
+}
+
+function applyI18n() {
+  var map = window.BORING_I18N;
+  if (!map || !document.querySelectorAll) return;
+  var textNodes = document.querySelectorAll('[data-i18n]');
+  for (var i = 0; i < textNodes.length; i++) {
+    var key = textNodes[i].getAttribute('data-i18n');
+    if (key && typeof map[key] === 'string') {
+      textNodes[i].textContent = map[key];
+    }
+  }
+  var attrs = [
+    ['data-i18n-aria-label', 'aria-label'],
+    ['data-i18n-title', 'title'],
+    ['data-i18n-placeholder', 'placeholder']
+  ];
+  for (var a = 0; a < attrs.length; a++) {
+    var attrNodes = document.querySelectorAll('[' + attrs[a][0] + ']');
+    for (var j = 0; j < attrNodes.length; j++) {
+      var aKey = attrNodes[j].getAttribute(attrs[a][0]);
+      if (aKey && typeof map[aKey] === 'string') {
+        attrNodes[j].setAttribute(attrs[a][1], map[aKey]);
+      }
+    }
+  }
+}
+
+applyI18n();
 
 function node(tag, className, text) {
   var n = document.createElement(tag);
@@ -1065,7 +1119,7 @@ el('wp-file-input').addEventListener('change', function() {
       var w = img.naturalWidth || img.width;
       var h = img.naturalHeight || img.height;
       if (!w || !h) {
-        err.textContent = 'Could not read that image.';
+        err.textContent = t('newtab.wp_err_read', 'Could not read that image.');
         err.hidden = false;
         return;
       }
@@ -1081,7 +1135,8 @@ el('wp-file-input').addEventListener('change', function() {
       if (!safeWriteStorage(WP_CUSTOM_KEY, encoded)) {
         encoded = canvas.toDataURL('image/jpeg', 0.72);
         if (!safeWriteStorage(WP_CUSTOM_KEY, encoded)) {
-          err.textContent = 'Photo is too large to save offline.';
+          err.textContent = t('newtab.wp_err_large',
+                              'Photo is too large to save offline.');
           err.hidden = false;
           return;
         }
@@ -1089,7 +1144,7 @@ el('wp-file-input').addEventListener('change', function() {
       selectWallpaper('custom');
     };
     img.onerror = function() {
-      err.textContent = 'Could not read that image.';
+      err.textContent = t('newtab.wp_err_read', 'Could not read that image.');
       err.hidden = false;
     };
     img.src = String(reader.result || '');
@@ -1310,8 +1365,10 @@ window.loadSearch = function(info) {
   var url = info && info.searchEngineUrl ? String(info.searchEngineUrl) : '';
   var input = el('ntp-search');
   input.placeholder = name
-      ? 'Search ' + name + ' or type a URL'
-      : 'Search the web or type a URL';
+      ? tFmt('newtab.search_placeholder_engine',
+             'Search {0} or type a URL', [name])
+      : t('newtab.search_placeholder_generic',
+          'Search the web or type a URL');
   input.dataset.engine = name;
   renderSearchEngineIcon(name, url);
 };
@@ -1652,14 +1709,18 @@ function renderDockShortcuts() {
     var editBtn = node('button', 'tile-action edit-tile');
     editBtn.type = 'button';
     editBtn.append(glyph(PENCIL_ICON, 11));
-    editBtn.setAttribute('aria-label', (item.auto ? 'Pin ' : 'Edit ') + name);
+    editBtn.setAttribute('aria-label',
+        item.auto
+            ? tFmt('newtab.action_pin_item', 'Pin {0}', [name])
+            : tFmt('newtab.action_edit_item', 'Edit {0}', [name]));
     editBtn.addEventListener('click', function() {
       openEditForm(index);
     });
     var remove = node('button', 'tile-action remove');
     remove.type = 'button';
     remove.append(glyph(CROSS_ICON, 12));
-    remove.setAttribute('aria-label', 'Remove ' + name);
+    remove.setAttribute('aria-label',
+                        tFmt('newtab.action_remove_item', 'Remove {0}', [name]));
     remove.addEventListener('click', function() {
       if (item.auto) {
         dismissAutoHost(item.url);
@@ -1677,11 +1738,12 @@ function renderDockShortcuts() {
     var add = node('button', 'shortcut add');
     add.type = 'button';
     add.id = 'add-open';
-    add.title = 'Add shortcut';
-    add.setAttribute('aria-label', 'Add shortcut');
+    var addLabel = t('newtab.add_shortcut', 'Add shortcut');
+    add.title = addLabel;
+    add.setAttribute('aria-label', addLabel);
     var mark = node('span', 'shortcut-mark');
     mark.append(glyph(PLUS_ICON, 14));
-    add.append(mark, node('span', 'name', 'Add'));
+    add.append(mark, node('span', 'name', t('newtab.btn_add', 'Add')));
     add.addEventListener('click', openForm);
     li.append(add);
     ul.append(li);
@@ -1697,8 +1759,8 @@ function showShortcuts(list, autos) {
 function openForm() {
   editingIndex = -1;
   editingAuto = null;
-  el('add-heading').textContent = 'Add shortcut';
-  el('add-submit').textContent = 'Add';
+  el('add-heading').textContent = t('newtab.add_shortcut', 'Add shortcut');
+  el('add-submit').textContent = t('newtab.btn_add', 'Add');
   el('add-remove').hidden = true;
   el('add-title').value = '';
   el('add-url').value = '';
@@ -1714,13 +1776,13 @@ function openEditForm(index) {
   if (item.auto) {
     editingIndex = -1;
     editingAuto = item;
-    el('add-heading').textContent = 'Pin shortcut';
-    el('add-submit').textContent = 'Pin';
+    el('add-heading').textContent = t('newtab.pin_shortcut', 'Pin shortcut');
+    el('add-submit').textContent = t('newtab.btn_pin', 'Pin');
   } else {
     editingIndex = item.pinIndex;
     editingAuto = null;
-    el('add-heading').textContent = 'Edit shortcut';
-    el('add-submit').textContent = 'Save';
+    el('add-heading').textContent = t('newtab.edit_shortcut', 'Edit shortcut');
+    el('add-submit').textContent = t('newtab.btn_save', 'Save');
   }
   el('add-remove').hidden = false;
   el('add-title').value = item.title || '';
@@ -1793,10 +1855,11 @@ function whenText(ms) {
   var today = new Date();
   today.setHours(0, 0, 0, 0);
   var days = Math.round((today - day) / 86400000);
-  if (days <= 0) return 'Today';
-  if (days === 1) return 'Yesterday';
-  if (days < 7) return then.toLocaleDateString(undefined, {weekday: 'long'});
-  return then.toLocaleDateString(undefined, {day: 'numeric', month: 'short'});
+  if (days <= 0) return t('newtab.today', 'Today');
+  if (days === 1) return t('newtab.yesterday', 'Yesterday');
+  var pageLang = (document.documentElement && document.documentElement.lang) || undefined;
+  if (days < 7) return then.toLocaleDateString(pageLang, {weekday: 'long'});
+  return then.toLocaleDateString(pageLang, {day: 'numeric', month: 'short'});
 }
 
 // The last few pages from history. Titles come from the sites, so they
@@ -1846,12 +1909,12 @@ function showProtection(p) {
     document.documentElement.dataset.protectionState = 'failed';
     box.hidden = false;
     box.classList.add('off');
-    text.textContent = 'Needs attention';
+    text.textContent = t('newtab.needs_attention', 'Needs attention');
   } else if (ready) {
     document.documentElement.dataset.protectionState = 'ready';
     box.hidden = true;
     box.classList.remove('off');
-    text.textContent = 'Protected';
+    text.textContent = t('newtab.protected', 'Protected');
   } else {
     document.documentElement.dataset.protectionState = 'loading';
     box.hidden = true;
@@ -1903,7 +1966,7 @@ window.loadAccounts = function(list) {
   add.href = 'chrome://settings/accounts';
   var plus = glyph(PLUS_ICON, 14);
   plus.setAttribute('stroke-width', '1.7');
-  add.append(plus, 'Add account');
+  add.append(plus, t('newtab.add_account', 'Add account'));
   row.append(add);
 };
 // boring: end Accounts.
@@ -2301,6 +2364,17 @@ class NewTabDataSource : public content::URLDataSource {
           base::MakeRefCounted<base::RefCountedString>(std::string(kScript)));
       return;
     }
+    if (path == "i18n.js") {
+      const i18n::Locale locale = i18n::ResolveLocaleOrDefault(
+          g_browser_process ? g_browser_process->GetApplicationLocale()
+                            : std::string_view("en"));
+      std::string payload = "window.BORING_I18N = " +
+                            i18n::SerializeWebUiStringsJson(locale, "newtab.") +
+                            ";\n";
+      std::move(callback).Run(
+          base::MakeRefCounted<base::RefCountedString>(std::move(payload)));
+      return;
+    }
     if (path == "brand.svg") {
       std::move(callback).Run(base::MakeRefCounted<base::RefCountedString>(
           std::string(branding::kBrandTileSvg)));
@@ -2326,8 +2400,11 @@ class NewTabDataSource : public content::URLDataSource {
       return;
     }
     if (path.empty()) {
-      std::move(callback).Run(
-          base::MakeRefCounted<base::RefCountedString>(std::string(kPage)));
+      const i18n::Locale locale = i18n::ResolveLocaleOrDefault(
+          g_browser_process ? g_browser_process->GetApplicationLocale()
+                            : std::string_view("en"));
+      std::move(callback).Run(base::MakeRefCounted<base::RefCountedString>(
+          i18n::LocalizeHtmlLang(kPage, locale)));
       return;
     }
     std::move(callback).Run(nullptr);

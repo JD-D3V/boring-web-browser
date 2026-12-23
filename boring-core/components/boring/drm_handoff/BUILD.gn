@@ -17,6 +17,7 @@ static_library("drm_handoff") {
     "drm_handoff_tab_helper.cc",
     "drm_handoff_tab_helper.h",
   ]
+  public_deps = [ "//components/boring/i18n" ]
   deps = [
     "//base",
     "//components/boring/core",

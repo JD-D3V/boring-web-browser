@@ -21,7 +21,10 @@ static_library("passport") {
     "risk_explainer.h",
   ]
   inputs = [ "rdap_bootstrap.inc" ]
-  public_deps = [ "//components/boring/scam/takeover" ]
+  public_deps = [
+    "//components/boring/i18n",
+    "//components/boring/scam/takeover",
+  ]
   deps = [
     "//base",
     "//components/boring/core",

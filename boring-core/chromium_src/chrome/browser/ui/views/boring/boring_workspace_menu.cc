@@ -9,9 +9,11 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "cc/paint/paint_flags.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/views/boring/boring_glass.h"
 #include "chrome/browser/ui/views/boring/boring_popup.h"
+#include "components/boring/i18n/i18n.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/metadata/metadata_header_macros.h"
@@ -70,6 +72,17 @@ SkColor ResolveAccentColor(std::string_view hex) {
     return parsed;
   }
   return parsed;
+}
+
+std::u16string LocalizedWorkspaceLabel(boring::i18n::StringId id,
+                                       std::u16string_view en_fallback) {
+  const boring::i18n::Locale locale = boring::i18n::ResolveLocaleOrDefault(
+      g_browser_process ? g_browser_process->GetApplicationLocale()
+                        : std::string_view("en"));
+  if (locale == boring::i18n::Locale::kEn) {
+    return std::u16string(en_fallback);
+  }
+  return boring::i18n::GetString16(id, locale);
 }
 
 class WorkspaceAccentSwatchButton : public views::Button {
@@ -266,14 +279,30 @@ void BoringWorkspaceMenu::BuildModels() {
   }
 
   menu_model_ = std::make_unique<ui::SimpleMenuModel>(this);
-  menu_model_->AddItem(kRenameWorkspace, u"Rename");
-  menu_model_->AddSubMenu(kChangeColorSubmenu, u"Change color",
-                          color_submenu_model_.get());
+  menu_model_->AddItem(
+      kRenameWorkspace,
+      LocalizedWorkspaceLabel(boring::i18n::StringId::kWorkspacesMenuRename,
+                              u"Rename"));
+  menu_model_->AddSubMenu(
+      kChangeColorSubmenu,
+      LocalizedWorkspaceLabel(
+          boring::i18n::StringId::kWorkspacesMenuChangeColor, u"Change color"),
+      color_submenu_model_.get());
   menu_model_->AddSeparator(ui::NORMAL_SEPARATOR);
-  menu_model_->AddItem(kMoveCurrentTabHere, u"Move current tab here");
-  menu_model_->AddItem(kArchiveTabs, u"Archive tabs");
+  menu_model_->AddItem(
+      kMoveCurrentTabHere,
+      LocalizedWorkspaceLabel(
+          boring::i18n::StringId::kWorkspacesMenuMoveTabHere,
+          u"Move current tab here"));
+  menu_model_->AddItem(
+      kArchiveTabs,
+      LocalizedWorkspaceLabel(
+          boring::i18n::StringId::kWorkspacesMenuArchiveTabs, u"Archive tabs"));
   menu_model_->AddSeparator(ui::NORMAL_SEPARATOR);
-  menu_model_->AddItem(kDeleteWorkspace, u"Delete workspace");
+  menu_model_->AddItem(
+      kDeleteWorkspace,
+      LocalizedWorkspaceLabel(boring::i18n::StringId::kWorkspacesMenuDelete,
+                              u"Delete workspace"));
 }
 
 void BoringWorkspaceMenu::OnMenuClosed() {
@@ -304,7 +333,13 @@ BoringWorkspaceNamePopup::BoringWorkspaceNamePopup(
   delegate_ = std::make_unique<views::BubbleDialogDelegate>(
       anchor, views::BubbleBorder::LEFT_TOP);
   const std::u16string title =
-      mode_ == Mode::kCreate ? u"New workspace" : u"Rename workspace";
+      mode_ == Mode::kCreate
+          ? LocalizedWorkspaceLabel(
+                boring::i18n::StringId::kWorkspacesNewWorkspace,
+                u"New workspace")
+          : LocalizedWorkspaceLabel(
+                boring::i18n::StringId::kWorkspacesRenameWorkspace,
+                u"Rename workspace");
   delegate_->SetAccessibleTitle(title);
   delegate_->SetShowTitle(false);
   delegate_->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
@@ -327,16 +362,20 @@ BoringWorkspaceNamePopup::BoringWorkspaceNamePopup(
   heading->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   SetLabelFont(heading, 14, gfx::Font::Weight::SEMIBOLD);
 
+  const std::u16string name_placeholder = LocalizedWorkspaceLabel(
+      boring::i18n::StringId::kWorkspacesNamePlaceholder, u"Workspace name");
   name_field_ = contents->AddChildView(std::make_unique<views::Textfield>());
-  name_field_->SetPlaceholderText(u"Workspace name");
+  name_field_->SetPlaceholderText(name_placeholder);
   name_field_->SetText(base::UTF8ToUTF16(initial_name));
   name_field_->SelectAll(false);
   name_field_->SetController(this);
-  name_field_->GetViewAccessibility().SetName(u"Workspace name");
+  name_field_->GetViewAccessibility().SetName(name_placeholder);
 
   if (mode_ == Mode::kCreate) {
-    auto* color_label = contents->AddChildView(
-        std::make_unique<views::Label>(u"Accent color"));
+    const std::u16string accent_label = LocalizedWorkspaceLabel(
+        boring::i18n::StringId::kWorkspacesAccentColor, u"Accent color");
+    auto* color_label =
+        contents->AddChildView(std::make_unique<views::Label>(accent_label));
     color_label->SetEnabledColor(kColorBoringShelfHeading);
     color_label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
     SetLabelFont(color_label, 12, gfx::Font::Weight::MEDIUM);
@@ -346,7 +385,7 @@ BoringWorkspaceNamePopup::BoringWorkspaceNamePopup(
     swatch_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
     swatch_row->SetBetweenChildSpacing(4);
     swatch_row->GetViewAccessibility().SetRole(ax::mojom::Role::kRadioGroup);
-    swatch_row->GetViewAccessibility().SetName(u"Accent color");
+    swatch_row->GetViewAccessibility().SetName(accent_label);
 
     for (const boring::workspaces::AccentSpec& spec :
          boring::workspaces::KnownAccents()) {
@@ -373,13 +412,18 @@ BoringWorkspaceNamePopup::BoringWorkspaceNamePopup(
   auto* cancel_btn = actions->AddChildView(std::make_unique<views::MdTextButton>(
       base::BindRepeating(&BoringWorkspaceNamePopup::OnCancel,
                           base::Unretained(this)),
-      u"Cancel"));
+      LocalizedWorkspaceLabel(boring::i18n::StringId::kWorkspacesBtnCancel,
+                              u"Cancel")));
   cancel_btn->SetCornerRadius(boring_ui::kPopupRowRadius);
 
   auto* submit_btn = actions->AddChildView(std::make_unique<views::MdTextButton>(
       base::BindRepeating(&BoringWorkspaceNamePopup::OnSubmit,
                           base::Unretained(this)),
-      mode_ == Mode::kCreate ? u"Create" : u"Save"));
+      mode_ == Mode::kCreate
+          ? LocalizedWorkspaceLabel(
+                boring::i18n::StringId::kWorkspacesBtnCreate, u"Create")
+          : LocalizedWorkspaceLabel(boring::i18n::StringId::kWorkspacesBtnSave,
+                                    u"Save")));
   submit_btn->SetStyle(ui::ButtonStyle::kProminent);
   submit_btn->SetCornerRadius(boring_ui::kPopupRowRadius);
   submit_button_ = submit_btn;

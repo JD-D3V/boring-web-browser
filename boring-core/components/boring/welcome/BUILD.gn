@@ -5,6 +5,7 @@ static_library("welcome") {
     "welcome_ui.cc",
     "welcome_ui.h",
   ]
+  public_deps = [ "//components/boring/i18n" ]
   deps = [
     "//base",
     "//components/boring/branding",

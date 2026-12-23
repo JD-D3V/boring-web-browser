@@ -17,6 +17,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -25,6 +26,7 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/common/chrome_paths.h"
+#include "components/boring/i18n/i18n.h"
 #include "components/boring/translate/bergamot_worker_host.h"
 #include "components/boring/translate/language_detector.h"
 #include "components/boring/translate/spellcheck_pack_installer.h"
@@ -109,19 +111,30 @@ base::FilePath ResolveSpellcheckTargetDir() {
       user_data_dir);
 }
 
+boring::i18n::Locale CurrentTranslateLocale() {
+  return boring::i18n::ResolveLocaleOrDefault(
+      g_browser_process ? g_browser_process->GetApplicationLocale()
+                        : std::string_view("en"));
+}
+
 std::string DescribeSpellcheckError(boring::translate::StoreError err) {
+  const boring::i18n::Locale locale = CurrentTranslateLocale();
   switch (err) {
     case boring::translate::StoreError::kOk:
-      return "Dictionary installed and enabled.";
+      return std::string(boring::i18n::GetString(
+          boring::i18n::StringId::kTranslateSpellcheckInstalled, locale));
     case boring::translate::StoreError::kDownloadRequiresExplicitUserRequest:
-      return "Click Install to download this dictionary.";
+      return std::string(boring::i18n::GetString(
+          boring::i18n::StringId::kTranslateSpellcheckClickInstall, locale));
     case boring::translate::StoreError::kChecksumInvalid:
     case boring::translate::StoreError::kChecksumMismatch:
     case boring::translate::StoreError::kSizeMismatch:
     case boring::translate::StoreError::kInvalidManifest:
-      return "Dictionary signature or checksum check failed.";
+      return std::string(boring::i18n::GetString(
+          boring::i18n::StringId::kTranslateSpellcheckVerifyFailed, locale));
     default:
-      return "Could not download dictionary right now.";
+      return std::string(boring::i18n::GetString(
+          boring::i18n::StringId::kTranslateSpellcheckDownloadFailed, locale));
   }
 }
 
@@ -231,7 +244,8 @@ BoringTranslateBubble::BoringTranslateBubble(
   }
   delegate_ = std::make_unique<views::BubbleDialogDelegate>(
       anchor, views::BubbleBorder::TOP_RIGHT);
-  delegate_->SetAccessibleTitle(u"Translate this page");
+  delegate_->SetAccessibleTitle(boring::i18n::GetString16(
+      boring::i18n::StringId::kTranslateBubbleTitle, CurrentTranslateLocale()));
   delegate_->SetShowTitle(false);
   delegate_->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   delegate_->SetEnableArrowKeyTraversal(true);
@@ -394,9 +408,12 @@ void BoringTranslateBubble::Rebuild() {
   icon->SetImage(ui::ImageModel::FromVectorIcon(
       vector_icons::kGTranslateIcon, ui::kColorIcon, kHeaderIconSize));
 
+  const boring::i18n::Locale locale = CurrentTranslateLocale();
   const std::u16string headline_text =
-      labels.headline.empty() ? u"Private on-device translation"
-                              : base::UTF8ToUTF16(labels.headline);
+      labels.headline.empty()
+          ? boring::i18n::GetString16(
+                boring::i18n::StringId::kTranslateHeadlineFallback, locale)
+          : base::UTF8ToUTF16(labels.headline);
   auto* title =
       header->AddChildView(std::make_unique<views::Label>(headline_text));
   title->SetEnabledColor(ui::kColorLabelForeground);
@@ -425,8 +442,9 @@ void BoringTranslateBubble::Rebuild() {
         views::BoxLayout::CrossAxisAlignment::kCenter);
     lang_row->SetBetweenChildSpacing(8);
 
-    auto* lang_label =
-        lang_row->AddChildView(std::make_unique<views::Label>(u"Translate to"));
+    auto* lang_label = lang_row->AddChildView(std::make_unique<views::Label>(
+        boring::i18n::GetString16(boring::i18n::StringId::kTranslateTranslateTo,
+                                  locale)));
     lang_label->SetEnabledColor(ui::kColorLabelForegroundSecondary);
     SetLabelFont(lang_label, 12, gfx::Font::Weight::MEDIUM);
 
@@ -445,7 +463,8 @@ void BoringTranslateBubble::Rebuild() {
     auto combo = std::make_unique<views::Combobox>(
         std::make_unique<SimpleStringComboboxModel>(std::move(display_names),
                                                     selected_idx));
-    combo->GetViewAccessibility().SetName(u"Target translation language");
+    combo->GetViewAccessibility().SetName(boring::i18n::GetString16(
+        boring::i18n::StringId::kTranslateTargetA11y, locale));
     combo->SetCallback(
         base::BindRepeating(&BoringTranslateBubble::OnTargetLanguageChanged,
                             weak_factory_.GetWeakPtr()));
@@ -514,8 +533,9 @@ void BoringTranslateBubble::Rebuild() {
   if (profile && !profile->IsOffTheRecord() && !spellcheck_packs_.empty()) {
     contents_->AddChildView(std::make_unique<views::Separator>());
 
-    auto* sp_heading = contents_->AddChildView(
-        std::make_unique<views::Label>(u"Spellcheck dictionaries (opt-in)"));
+    auto* sp_heading = contents_->AddChildView(std::make_unique<views::Label>(
+        boring::i18n::GetString16(
+            boring::i18n::StringId::kTranslateSpellcheckHeading, locale)));
     sp_heading->SetEnabledColor(ui::kColorLabelForeground);
     sp_heading->SetHorizontalAlignment(gfx::ALIGN_LEFT);
     SetLabelFont(sp_heading, 12, gfx::Font::Weight::SEMIBOLD);
@@ -543,7 +563,8 @@ void BoringTranslateBubble::Rebuild() {
     auto sp_combo = std::make_unique<views::Combobox>(
         std::make_unique<SimpleStringComboboxModel>(std::move(sp_labels),
                                                     sp_selected));
-    sp_combo->GetViewAccessibility().SetName(u"Spellcheck dictionary language");
+    sp_combo->GetViewAccessibility().SetName(boring::i18n::GetString16(
+        boring::i18n::StringId::kTranslateSpellcheckA11y, locale));
     sp_combo->SetCallback(base::BindRepeating(
         &BoringTranslateBubble::OnSpellcheckLanguageChanged,
         weak_factory_.GetWeakPtr()));
@@ -558,7 +579,8 @@ void BoringTranslateBubble::Rebuild() {
           base::BindRepeating(
               &BoringTranslateBubble::OnRemoveSpellcheckPackPressed,
               weak_factory_.GetWeakPtr()),
-          u"Remove");
+          boring::i18n::GetString16(
+              boring::i18n::StringId::kTranslateSpellcheckRemove, locale));
       remove_btn->SetStyle(ui::ButtonStyle::kTonal);
       remove_btn->SetCornerRadius(boring_ui::kPopupRowRadius);
       sp_row->AddChildView(std::move(remove_btn));
@@ -567,7 +589,11 @@ void BoringTranslateBubble::Rebuild() {
           base::BindRepeating(
               &BoringTranslateBubble::OnInstallSpellcheckPackPressed,
               weak_factory_.GetWeakPtr()),
-          spellcheck_install_in_flight_ ? u"Installing..." : u"Install");
+          boring::i18n::GetString16(
+              spellcheck_install_in_flight_
+                  ? boring::i18n::StringId::kTranslateSpellcheckInstalling
+                  : boring::i18n::StringId::kTranslateSpellcheckInstall,
+              locale));
       install_btn->SetStyle(ui::ButtonStyle::kTonal);
       install_btn->SetCornerRadius(boring_ui::kPopupRowRadius);
       install_btn->SetEnabled(!spellcheck_install_in_flight_);
@@ -682,8 +708,10 @@ void BoringTranslateBubble::OnInstallSpellcheckPackPressed() {
       boring::translate::TranslateRuntimeBinder::GetForBrowserContext(
           profile, profile->GetDefaultStoragePartition()
                        ->GetURLLoaderFactoryForBrowserProcess());
+  const boring::i18n::Locale locale = CurrentTranslateLocale();
   if (!binder || !binder->spellcheck_installer()) {
-    spellcheck_status_note_ = "Spellcheck pack installer is unavailable.";
+    spellcheck_status_note_ = std::string(boring::i18n::GetString(
+        boring::i18n::StringId::kTranslateSpellcheckUnavailable, locale));
     ScheduleRebuild();
     return;
   }
@@ -694,7 +722,8 @@ void BoringTranslateBubble::OnInstallSpellcheckPackPressed() {
   req.user_gesture_confirmed = true;
 
   spellcheck_install_in_flight_ = true;
-  spellcheck_status_note_ = "Downloading and verifying dictionary...";
+  spellcheck_status_note_ = std::string(boring::i18n::GetString(
+      boring::i18n::StringId::kTranslateSpellcheckDownloading, locale));
   ScheduleRebuild();
 
   binder->spellcheck_installer()->InstallPack(
@@ -724,7 +753,9 @@ void BoringTranslateBubble::OnRemoveSpellcheckPackPressed() {
                     spec, dir, nullptr);
               },
               sp, target_dir));
-      spellcheck_status_note_ = "Dictionary removed.";
+      spellcheck_status_note_ = std::string(boring::i18n::GetString(
+          boring::i18n::StringId::kTranslateSpellcheckRemoved,
+          CurrentTranslateLocale()));
       ScheduleRebuild();
       return;
     }

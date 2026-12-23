@@ -14,6 +14,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/app/vector_icons/vector_icons.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/lookalikes/lookalike_url_service.h"
 #include "chrome/browser/lookalikes/lookalike_url_service_factory.h"
@@ -32,6 +33,7 @@
 #include "components/blocked_content/popup_blocker_tab_helper.h"
 #include "components/boring/adblock/blocked_counts.h"
 #include "components/boring/core/boring_prefs.h"
+#include "components/boring/i18n/i18n.h"
 #include "components/boring/passport/passport_test.h"
 #include "components/boring/passport/registry_answers.h"
 #include "components/boring/passport/registry_check.h"
@@ -204,6 +206,70 @@ bool ConnectionPrivate(content::WebContents* contents) {
   return level == security_state::SECURE;
 }
 
+boring::i18n::Locale CurrentPassportLocale() {
+  return boring::i18n::ResolveLocaleOrDefault(
+      g_browser_process ? g_browser_process->GetApplicationLocale()
+                        : std::string_view("en"));
+}
+
+std::u16string LocalizePassportVerdict(Chip layout,
+                                       boring::i18n::Locale locale) {
+  if (locale == boring::i18n::Locale::kEn) {
+    return boring::passport::Verdict(layout);
+  }
+  switch (layout) {
+    case Chip::kKnown:
+      return boring::i18n::GetString16(
+          boring::i18n::StringId::kPassportVerdictKnown, locale);
+    case Chip::kNewToYou:
+      return boring::i18n::GetString16(
+          boring::i18n::StringId::kPassportVerdictNew, locale);
+    case Chip::kScamList:
+      return boring::i18n::GetString16(
+          boring::i18n::StringId::kPassportVerdictScam, locale);
+    case Chip::kBlocked:
+    case Chip::kNone:
+      break;
+  }
+  return boring::passport::Verdict(layout);
+}
+
+std::u16string LocalizePassportButton(const std::u16string& canonical,
+                                      boring::i18n::Locale locale) {
+  if (locale == boring::i18n::Locale::kEn) {
+    return canonical;
+  }
+  if (canonical == boring::passport::kSiteSettings) {
+    return boring::i18n::GetString16(
+        boring::i18n::StringId::kPassportBtnSiteSettings, locale);
+  }
+  if (canonical == boring::passport::kForgetThisSite) {
+    return boring::i18n::GetString16(
+        boring::i18n::StringId::kPassportBtnForgetThisSite, locale);
+  }
+  if (canonical == boring::passport::kLeaveThisSite) {
+    return boring::i18n::GetString16(
+        boring::i18n::StringId::kPassportBtnLeaveThisSite, locale);
+  }
+  if (canonical == boring::passport::kIKnowThisSite) {
+    return boring::i18n::GetString16(
+        boring::i18n::StringId::kPassportBtnIKnowThisSite, locale);
+  }
+  if (canonical == boring::passport::kCancel) {
+    return boring::i18n::GetString16(
+        boring::i18n::StringId::kPassportBtnCancel, locale);
+  }
+  if (canonical == boring::passport::kForget) {
+    return boring::i18n::GetString16(
+        boring::i18n::StringId::kPassportBtnForget, locale);
+  }
+  if (canonical == boring::passport::kCheckRegistrationDate) {
+    return boring::i18n::GetString16(
+        boring::i18n::StringId::kPassportBtnCheckRegistry, locale);
+  }
+  return canonical;
+}
+
 }  // namespace
 
 BoringPassportBubble::BoringPassportBubble(LocationIconView* icon,
@@ -212,7 +278,8 @@ BoringPassportBubble::BoringPassportBubble(LocationIconView* icon,
     : contents_(contents->GetWeakPtr()), layout_(layout) {
   icon_.SetView(icon);
   url_ = contents->GetLastCommittedURL();
-  verdict_ = boring::passport::Verdict(layout);
+  const boring::i18n::Locale locale = CurrentPassportLocale();
+  verdict_ = LocalizePassportVerdict(layout, locale);
   // The committed origin's host, the way page info and the omnibox show it
   // (IDN spoof checks included). Never the page's title or any page text.
   host_ = url_formatter::FormatUrlForSecurityDisplay(
@@ -232,12 +299,21 @@ BoringPassportBubble::BoringPassportBubble(LocationIconView* icon,
   const boring::BlockedTotals totals = boring::BlockedCounts::Get(url_);
   auto* popups =
       blocked_content::PopupBlockerTabHelper::FromWebContents(contents);
+  const uint32_t popup_count =
+      popups ? static_cast<uint32_t>(popups->GetBlockedPopupsCount()) : 0;
   footer_ = boring::passport::FooterText(
       totals.of(boring::BlockedKind::kAds),
       totals.of(boring::BlockedKind::kTrackers),
       totals.of(boring::BlockedKind::kCookieBanners),
-      totals.of(boring::BlockedKind::kScripts),
-      popups ? static_cast<uint32_t>(popups->GetBlockedPopupsCount()) : 0);
+      totals.of(boring::BlockedKind::kScripts), popup_count);
+  if (locale != boring::i18n::Locale::kEn &&
+      totals.of(boring::BlockedKind::kAds) == 0 &&
+      totals.of(boring::BlockedKind::kTrackers) == 0 &&
+      totals.of(boring::BlockedKind::kCookieBanners) == 0 &&
+      totals.of(boring::BlockedKind::kScripts) == 0 && popup_count == 0) {
+    footer_ = boring::i18n::GetString16(
+        boring::i18n::StringId::kPassportFooterNothingBlocked, locale);
+  }
 }
 
 std::vector<BoringPassportBubble::Row> BoringPassportBubble::MakeRows(
@@ -255,11 +331,16 @@ std::vector<BoringPassportBubble::Row> BoringPassportBubble::MakeRows(
   in.connection_private = ConnectionPrivate(contents);
   in.saved_password = same_page && facts.saved_password;
   in.registry = !registry_domain_.empty();
+  const boring::i18n::Locale locale = CurrentPassportLocale();
   for (Fact fact : boring::passport::FactsFor(layout_, in)) {
     Row row{std::u16string(), IconName(fact), "ink2"};
     switch (fact) {
       case Fact::kScamList:
-        row.text = boring::passport::ScamListFact();
+        row.text = locale == boring::i18n::Locale::kEn
+                       ? boring::passport::ScamListFact()
+                       : boring::i18n::GetString16(
+                             boring::i18n::StringId::kPassportFactScamList,
+                             locale);
         row.color = "bad";
         break;
       case Fact::kVisits: {
@@ -271,36 +352,65 @@ std::vector<BoringPassportBubble::Row> BoringPassportBubble::MakeRows(
         }
         const bool today = facts.first_visit.is_null() ||
                            facts.first_visit >= base::Time::Now().LocalMidnight();
-        row.text = boring::passport::VisitsFact(
-            same_page ? facts.visits_before : 0,
-            same_page ? facts.visits_total : 0, first.year, today, now.year,
-            facts.first_visit.is_null()
-                ? std::u16string()
-                : boring::passport::MonthName(first.month));
+        const int visits_before = same_page ? facts.visits_before : 0;
+        if (visits_before <= 0 && locale != boring::i18n::Locale::kEn) {
+          row.text = boring::i18n::GetString16(
+              boring::i18n::StringId::kPassportFactFirstVisit, locale);
+        } else {
+          row.text = boring::passport::VisitsFact(
+              visits_before, same_page ? facts.visits_total : 0, first.year,
+              today, now.year,
+              facts.first_visit.is_null()
+                  ? std::u16string()
+                  : boring::passport::MonthName(first.month));
+        }
         break;
       }
       case Fact::kTwin:
         // From the person's own site engagement, Chromium's lookalike checks,
         // or our brand list, shown with the same IDN rules as the omnibox.
-        row.text = boring::passport::TwinFact(
-            url_formatter::IDNToUnicode(facts.lookalike_of),
-            facts.lookalike_used_site, same_page && facts.punycode_spoof);
+        if (facts.lookalike_of.empty() && locale != boring::i18n::Locale::kEn) {
+          row.text = boring::i18n::GetString16(
+              boring::i18n::StringId::kPassportFactPunycode, locale);
+        } else {
+          row.text = boring::passport::TwinFact(
+              url_formatter::IDNToUnicode(facts.lookalike_of),
+              facts.lookalike_used_site, same_page && facts.punycode_spoof);
+        }
         row.color = "warnDot";
         break;
       case Fact::kCard:
-        row.text = boring::passport::CardFact();
+        row.text = locale == boring::i18n::Locale::kEn
+                       ? boring::passport::CardFact()
+                       : boring::i18n::GetString16(
+                             boring::i18n::StringId::kPassportFactCard, locale);
         row.color = "warnDot";
         break;
       case Fact::kSignIn:
-        row.text = boring::passport::SignInFact();
+        row.text =
+            locale == boring::i18n::Locale::kEn
+                ? boring::passport::SignInFact()
+                : boring::i18n::GetString16(
+                      boring::i18n::StringId::kPassportFactSignIn, locale);
         row.color = "warnDot";
         break;
       case Fact::kConnection:
-        row.text = boring::passport::ConnectionFact(in.connection_private);
+        row.text =
+            locale == boring::i18n::Locale::kEn
+                ? boring::passport::ConnectionFact(in.connection_private)
+                : boring::i18n::GetString16(
+                      in.connection_private
+                          ? boring::i18n::StringId::kPassportFactConnectionPrivate
+                          : boring::i18n::StringId::kPassportFactConnectionNotPrivate,
+                      locale);
         row.color = in.connection_private ? "ink2" : "warnDot";
         break;
       case Fact::kPassword:
-        row.text = boring::passport::PasswordFact();
+        row.text = locale == boring::i18n::Locale::kEn
+                       ? boring::passport::PasswordFact()
+                       : boring::i18n::GetString16(
+                             boring::i18n::StringId::kPassportFactSavedPassword,
+                             locale);
         break;
       case Fact::kRegistry:
         row = RegistryRow();
@@ -383,6 +493,7 @@ void BoringPassportBubble::PageChangedFor(content::WebContents* contents) {
 }
 
 BoringPassportBubble::Row BoringPassportBubble::RegistryRow() const {
+  const boring::i18n::Locale locale = CurrentPassportLocale();
   Row row{std::u16string(), IconName(Fact::kRegistry), "ink2"};
   if (registry_answer_) {
     const int64_t now =
@@ -393,10 +504,15 @@ BoringPassportBubble::Row BoringPassportBubble::RegistryRow() const {
       row.color = "warnDot";
     }
   } else if (registry_check_) {
-    row.text = boring::passport::kCheckingRegistry;
+    row.text = locale == boring::i18n::Locale::kEn
+                   ? std::u16string(boring::passport::kCheckingRegistry)
+                   : boring::i18n::GetString16(
+                         boring::i18n::StringId::kPassportCheckingRegistry,
+                         locale);
   } else {
     row.text = boring::passport::RegistryNote(registry_ending_);
-    row.button = boring::passport::kCheckRegistrationDate;
+    row.button = LocalizePassportButton(
+        std::u16string(boring::passport::kCheckRegistrationDate), locale);
   }
   return row;
 }
@@ -478,7 +594,8 @@ bool BoringPassportBubble::Show(LocationIconView* icon) {
 
   bubble->delegate_ = std::make_unique<views::BubbleDialogDelegate>(
       icon, views::BubbleBorder::TOP_LEFT);
-  bubble->delegate_->SetTitle(std::u16string(boring::passport::kPassportName));
+  bubble->delegate_->SetTitle(boring::i18n::GetString16(
+      boring::i18n::StringId::kPassportName, CurrentPassportLocale()));
   bubble->delegate_->SetShowTitle(false);
   bubble->delegate_->SetAccessibleWindowRole(ax::mojom::Role::kDialog);
   bubble->delegate_->SetButtons(
@@ -706,13 +823,14 @@ void BoringPassportBubble::FillFacts() {
 void BoringPassportBubble::ShowButtons() {
   asking_ = false;
   button_row_->RemoveAllChildViews();
+  const boring::i18n::Locale locale = CurrentPassportLocale();
   const std::vector<std::u16string> labels =
       boring::passport::ButtonsFor(layout_);
   for (const std::u16string& label : labels) {
     auto* button = button_row_->AddChildView(std::make_unique<views::MdTextButton>(
         base::BindRepeating(&BoringPassportBubble::Press,
                             base::Unretained(this), label),
-        label));
+        LocalizePassportButton(label, locale)));
     // The buttons that share the row ask for no width of their own, so they
     // come out equal; Forget this site is as wide as its words.
     const bool shares_row = label != boring::passport::kForgetThisSite;
@@ -747,19 +865,26 @@ void BoringPassportBubble::ShowButtons() {
 void BoringPassportBubble::ShowQuestion() {
   asking_ = true;
   button_row_->RemoveAllChildViews();
+  const boring::i18n::Locale locale = CurrentPassportLocale();
+  const std::u16string question_text =
+      locale == boring::i18n::Locale::kEn
+          ? std::u16string(boring::passport::kForgetQuestion)
+          : boring::i18n::GetString16(
+                boring::i18n::StringId::kPassportForgetQuestion, locale);
   auto* question = button_row_->AddChildView(
-      MakeLabel(boring::passport::kForgetQuestion, kFactFontSize,
-                gfx::Font::Weight::NORMAL, kColorOmniboxText));
+      MakeLabel(question_text, kFactFontSize, gfx::Font::Weight::NORMAL,
+                kColorOmniboxText));
   question->SetMultiLine(true);
   static_cast<views::BoxLayout*>(button_row_->GetLayoutManager())
       ->SetFlexForView(question, 1);
   for (const char16_t* label :
        {boring::passport::kCancel, boring::passport::kForget}) {
+    const std::u16string canonical(label);
     auto* button = button_row_->AddChildView(std::make_unique<views::MdTextButton>(
         base::BindRepeating(&BoringPassportBubble::Press,
-                            base::Unretained(this), std::u16string(label)),
-        label));
-    if (std::u16string(label) == boring::passport::kForget) {
+                            base::Unretained(this), canonical),
+        LocalizePassportButton(canonical, locale)));
+    if (canonical == boring::passport::kForget) {
       button->SetStyle(ui::ButtonStyle::kProminent);
     }
     // The size and full-pill corners of the buttons these take the place of.

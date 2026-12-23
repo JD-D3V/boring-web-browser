@@ -47,7 +47,10 @@ source_set("translate") {
     "translate_tab_helper.cc",
     "translate_tab_helper.h",
   ]
-  public_deps = [ ":translate_core" ]
+  public_deps = [
+    ":translate_core",
+    "//components/boring/i18n",
+  ]
   deps = [
     ":scripts",
     "//base",

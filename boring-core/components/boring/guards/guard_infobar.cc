@@ -11,7 +11,9 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "chrome/browser/browser_process.h"  // nogncheck
 #include "chrome/browser/infobars/confirm_infobar_creator.h"  // nogncheck
+#include "components/boring/i18n/i18n.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/infobars/core/infobar.h"
 #include "components/vector_icons/vector_icons.h"
@@ -44,6 +46,53 @@ void AnswerForTest(base::WeakPtr<GuardInfoBarDelegate> bar, BarAnswer answer) {
   bar->Close();
 }
 
+std::u16string LocalizeKnownGuardString(const std::u16string& english,
+                                        boring::i18n::Locale locale) {
+  if (english.empty() || locale == boring::i18n::Locale::kEn) {
+    return english;
+  }
+  using boring::i18n::StringId;
+  static constexpr StringId kGuardIds[] = {
+      StringId::kGuardsBtnDontDownload,
+      StringId::kGuardsBtnDownloadAnyway,
+      StringId::kGuardsBtnDeleteFile,
+      StringId::kGuardsBtnKeepAnyway,
+      StringId::kGuardsDlRmmQuestion,
+      StringId::kGuardsDlRmmStrong,
+      StringId::kGuardsDlDoubleExt,
+      StringId::kGuardsDlDoubleExtStrong,
+      StringId::kGuardsDlLure,
+      StringId::kGuardsDlLureStrong,
+      StringId::kGuardsClipCmdNotice,
+      StringId::kGuardsClipCmdStrong,
+      StringId::kGuardsClipHijackCrypto,
+      StringId::kGuardsClipHijackIban,
+      StringId::kGuardsClipHijackHidden,
+      StringId::kGuardsClipHijackSuspicious,
+      StringId::kGuardsNotifTrapNotice,
+  };
+  const std::string utf8 = base::UTF16ToUTF8(english);
+  for (StringId id : kGuardIds) {
+    if (boring::i18n::GetString(id, boring::i18n::Locale::kEn) == utf8) {
+      return boring::i18n::GetString16(id, locale);
+    }
+  }
+  return english;
+}
+
+GuardInfoBarDelegate::Text LocalizeGuardText(GuardInfoBarDelegate::Text text) {
+  const boring::i18n::Locale locale = boring::i18n::ResolveLocaleOrDefault(
+      g_browser_process ? g_browser_process->GetApplicationLocale()
+                        : std::string_view("en"));
+  if (locale == boring::i18n::Locale::kEn) {
+    return text;
+  }
+  text.message = LocalizeKnownGuardString(text.message, locale);
+  text.safe_label = LocalizeKnownGuardString(text.safe_label, locale);
+  text.risk_label = LocalizeKnownGuardString(text.risk_label, locale);
+  return text;
+}
+
 }  // namespace
 
 // static
@@ -60,6 +109,8 @@ base::WeakPtr<GuardInfoBarDelegate> GuardInfoBarDelegate::Show(
   }
   // Said in the log, when logging is on, so a test can read the wording.
   LOG(INFO) << "boring-guards: bar: " << base::UTF16ToUTF8(text.message);
+
+  text = LocalizeGuardText(std::move(text));
 
   std::unique_ptr<GuardInfoBarDelegate> delegate(
       new GuardInfoBarDelegate(std::move(text), std::move(answered)));

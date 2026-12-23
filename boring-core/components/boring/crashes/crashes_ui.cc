@@ -30,10 +30,12 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "base/version_info/version_info.h"
+#include "chrome/browser/browser_process.h"  // nogncheck
 #include "components/boring/branding/brand_mark.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/core/boring_release.h"
 #include "components/boring/crashes/minidump_inspector.h"
+#include "components/boring/i18n/i18n.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
@@ -53,7 +55,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Local Crashes - Boring Browser</title>
+<title data-i18n="crashes.title">Local Crashes - Boring Browser</title>
 <link rel="icon" type="image/svg+xml" href="brand.svg">
 <link rel="stylesheet" href="chrome://theme/colors.css?sets=ui,chrome">
 <style>
@@ -143,8 +145,8 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   <div class="header">
     <img class="brand" src="brand.svg" width="36" height="36" alt="" aria-hidden="true">
     <div>
-      <h1>Local Crash Inspector</h1>
-      <p class="subtitle">
+      <h1 data-i18n="crashes.heading">Local Crash Inspector</h1>
+      <p class="subtitle" data-i18n="crashes.subtitle">
         Crash uploads are permanently off. This page inspects local minidump headers only and never sends data over the network.
       </p>
     </div>
@@ -152,31 +154,32 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 
   <section class="panel" aria-label="Actions">
     <div class="actions">
-      <button class="primary" id="copy-report" type="button">Copy privacy-safe bug report</button>
-      <button class="secondary" id="open-folder" type="button">Open Crashpad folder</button>
-      <button class="secondary" id="refresh" type="button">Refresh</button>
-      <span class="pill" id="upload-pill">Local-only (uploads disabled)</span>
+      <button class="primary" id="copy-report" type="button" data-i18n="crashes.copy_report">Copy privacy-safe bug report</button>
+      <button class="secondary" id="open-folder" type="button" data-i18n="crashes.open_folder">Open Crashpad folder</button>
+      <button class="secondary" id="refresh" type="button" data-i18n="crashes.refresh">Refresh</button>
+      <span class="pill" id="upload-pill" data-i18n="crashes.upload_pill">Local-only (uploads disabled)</span>
     </div>
     <p class="status" id="status" role="status" aria-live="polite"></p>
   </section>
 
   <section class="panel" aria-label="Session Crash-Loop History">
-    <h2>Session Recovery Crash-Loop History</h2>
+    <h2 data-i18n="crashes.session_heading">Session Recovery Crash-Loop History</h2>
     <div class="meta-grid" id="session-summary"></div>
   </section>
 
   <section class="panel" aria-label="Local Crash Dumps">
-    <h2>Local Crashpad Minidumps (<span id="dump-count">0</span>)</h2>
-    <p class="empty" id="dump-empty">No local crash minidumps found.</p>
+    <h2><span data-i18n="crashes.dumps_heading">Local Crashpad Minidumps</span> (<span id="dump-count">0</span>)</h2>
+    <p class="empty" id="dump-empty" data-i18n="crashes.dumps_empty">No local crash minidumps found.</p>
     <ul class="dump-list" id="dump-list"></ul>
   </section>
 
   <section class="panel" aria-label="Privacy-Safe Bug Report Preview">
-    <h2>Privacy-Safe Bug Report Preview</h2>
-    <p class="subtitle">Contains only OS version, build version, architecture, sanitized timestamps, and exception codes. Zero URLs, zero usernames, zero memory dumps.</p>
+    <h2 data-i18n="crashes.preview_heading">Privacy-Safe Bug Report Preview</h2>
+    <p class="subtitle" data-i18n="crashes.preview_subtitle">Contains only OS version, build version, architecture, sanitized timestamps, and exception codes. Zero URLs, zero usernames, zero memory dumps.</p>
     <pre class="report" id="report-preview"></pre>
   </section>
 </main>
+<script src="i18n.js"></script>
 <script src="crashes.js"></script>
 </body>
 </html>
@@ -185,6 +188,25 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 constexpr char kScript[] = R"SCRIPT(
 (function() {
   function el(id) { return document.getElementById(id); }
+
+  function t(key, fallback) {
+    var map = window.BORING_I18N;
+    return (map && typeof map[key] === 'string') ? map[key] : fallback;
+  }
+
+  function applyI18n() {
+    var map = window.BORING_I18N;
+    if (!map || !document.querySelectorAll) return;
+    var nodes = document.querySelectorAll('[data-i18n]');
+    for (var i = 0; i < nodes.length; i++) {
+      var key = nodes[i].getAttribute('data-i18n');
+      if (key && typeof map[key] === 'string') {
+        nodes[i].textContent = map[key];
+      }
+    }
+  }
+
+  applyI18n();
 
   var latestReport = '';
 
@@ -217,14 +239,23 @@ constexpr char kScript[] = R"SCRIPT(
     var box = el('session-summary');
     box.textContent = '';
     if (!session || !session.available) {
-      addMetaItem(box, 'Crash-Loop Guard', 'No unclean startup history');
-      addMetaItem(box, 'Status', 'Healthy');
+      addMetaItem(box, t('crashes.guard_label', 'Crash-Loop Guard'),
+                  t('crashes.no_unclean_history', 'No unclean startup history'));
+      addMetaItem(box, t('crashes.status_label', 'Status'),
+                  t('crashes.status_healthy', 'Healthy'));
       return;
     }
-    addMetaItem(box, 'Recent Unclean Startups', String(session.recentCrashCount || 0));
-    addMetaItem(box, 'Crash Loop Detected', session.crashLoopDetected ? 'Yes (Safe Restore Picker active)' : 'No');
-    addMetaItem(box, 'Last Startup (UTC)', session.lastStartupUtc || 'unknown');
-    addMetaItem(box, 'Last Clean Shutdown (UTC)', session.lastCleanShutdownUtc || 'unknown');
+    addMetaItem(box, t('crashes.recent_unclean', 'Recent Unclean Startups'),
+                String(session.recentCrashCount || 0));
+    addMetaItem(box, t('crashes.loop_detected', 'Crash Loop Detected'),
+                session.crashLoopDetected
+                    ? t('crashes.loop_yes', 'Yes (Safe Restore Picker active)')
+                    : t('crashes.loop_no', 'No'));
+    addMetaItem(box, t('crashes.last_startup', 'Last Startup (UTC)'),
+                session.lastStartupUtc || t('crashes.unknown', 'unknown'));
+    addMetaItem(box,
+                t('crashes.last_clean_shutdown', 'Last Clean Shutdown (UTC)'),
+                session.lastCleanShutdownUtc || t('crashes.unknown', 'unknown'));
   }
 
   function renderDumps(dumps) {
@@ -247,7 +278,7 @@ constexpr char kScript[] = R"SCRIPT(
       var detail = document.createElement('div');
       detail.className = 'dump-detail';
       var parts = [
-        'Time: ' + (item.timestampUtc || 'unknown'),
+        'Time: ' + (item.timestampUtc || t('crashes.unknown', 'unknown')),
         'Size: ' + formatBytes(item.fileSizeBytes || 0),
         'Streams: ' + String(item.streamCount || 0)
       ];
@@ -267,9 +298,9 @@ constexpr char kScript[] = R"SCRIPT(
       var delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'danger-btn';
-      delBtn.textContent = 'Delete local dump';
+      delBtn.textContent = t('crashes.delete_dump', 'Delete local dump');
       delBtn.addEventListener('click', function() {
-        setStatus('Deleting local dump...');
+        setStatus(t('crashes.status_deleting', 'Deleting local dump...'));
         chrome.send('deleteCrashDump', [item.id]);
       });
 
@@ -281,12 +312,13 @@ constexpr char kScript[] = R"SCRIPT(
 
   function copyText(text) {
     if (!text) {
-      setStatus('Bug report is empty.');
+      setStatus(t('crashes.status_report_empty', 'Bug report is empty.'));
       return;
     }
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       navigator.clipboard.writeText(text).then(function() {
-        setStatus('Copied privacy-safe bug report to clipboard.');
+        setStatus(t('crashes.status_copied',
+                    'Copied privacy-safe bug report to clipboard.'));
       }).catch(function() {
         fallbackCopy(text);
       });
@@ -305,9 +337,12 @@ constexpr char kScript[] = R"SCRIPT(
     area.select();
     try {
       document.execCommand('copy');
-      setStatus('Copied privacy-safe bug report to clipboard.');
+      setStatus(t('crashes.status_copied',
+                  'Copied privacy-safe bug report to clipboard.'));
     } catch (e) {
-      setStatus('Unable to access clipboard; copy directly from the preview below.');
+      setStatus(t(
+          'crashes.status_copy_failed',
+          'Unable to access clipboard; copy directly from the preview below.'));
     }
     document.body.removeChild(area);
   }
@@ -321,7 +356,8 @@ constexpr char kScript[] = R"SCRIPT(
   });
 
   el('refresh').addEventListener('click', function() {
-    setStatus('Refreshing local crash metadata...');
+    setStatus(t('crashes.status_refreshing',
+                'Refreshing local crash metadata...'));
     chrome.send('getCrashes');
   });
 
@@ -463,21 +499,32 @@ LoadedCrashesSnapshot LoadCrashesOnWorker(
   return out;
 }
 
-std::string OpenCrashpadFolderOnWorker(base::FilePath crashpad_dir) {
+i18n::Locale CurrentCrashLocale() {
+  return i18n::ResolveLocaleOrDefault(
+      g_browser_process ? g_browser_process->GetApplicationLocale()
+                        : std::string_view("en"));
+}
+
+std::string OpenCrashpadFolderOnWorker(base::FilePath crashpad_dir,
+                                       i18n::Locale locale) {
   if (crashpad_dir.empty() || !base::DirectoryExists(crashpad_dir) ||
       base::IsLink(crashpad_dir)) {
-    return "No local Crashpad folder exists yet.";
+    return std::string(
+        i18n::GetString(i18n::StringId::kCrashesStatusFolderMissing, locale));
   }
 #if BUILDFLAG(IS_WIN)
   const HINSTANCE res =
       ::ShellExecuteW(nullptr, L"explore", crashpad_dir.value().c_str(),
                       nullptr, nullptr, SW_SHOWNORMAL);
   if (reinterpret_cast<intptr_t>(res) <= 32) {
-    return "Could not open the local Crashpad folder.";
+    return std::string(
+        i18n::GetString(i18n::StringId::kCrashesStatusFolderFailed, locale));
   }
-  return "Opened local Crashpad folder in Explorer.";
+  return std::string(
+      i18n::GetString(i18n::StringId::kCrashesStatusFolderOpened, locale));
 #else
-  return "Opening the Crashpad folder is supported on Windows.";
+  return std::string(
+      i18n::GetString(i18n::StringId::kCrashesStatusFolderWindowsOnly, locale));
 #endif
 }
 
@@ -559,20 +606,24 @@ class CrashesMessageHandler : public content::WebUIMessageHandler,
     const base::FilePath crashpad_dir = ResolveCrashpadDirectory(context);
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-        base::BindOnce(&OpenCrashpadFolderOnWorker, crashpad_dir),
+        base::BindOnce(&OpenCrashpadFolderOnWorker, crashpad_dir,
+                       CurrentCrashLocale()),
         base::BindOnce(&CrashesMessageHandler::OnActionStatus,
                        weak_factory_.GetWeakPtr()));
   }
 
   void HandleDeleteCrashDump(const base::ListValue& args) {
     AllowJavascript();
+    const i18n::Locale locale = CurrentCrashLocale();
     if (args.empty() || !args[0].is_string()) {
-      OnActionStatus("Invalid crash dump identifier.");
+      OnActionStatus(std::string(
+          i18n::GetString(i18n::StringId::kCrashesStatusInvalidId, locale)));
       return;
     }
     const std::string& dump_id = args[0].GetString();
     if (!crashes::IsValidCrashDumpId(dump_id)) {
-      OnActionStatus("Rejected invalid crash dump identifier.");
+      OnActionStatus(std::string(
+          i18n::GetString(i18n::StringId::kCrashesStatusRejectedId, locale)));
       return;
     }
 
@@ -590,8 +641,11 @@ class CrashesMessageHandler : public content::WebUIMessageHandler,
     if (!IsJavascriptAllowed()) {
       return;
     }
-    RequestReload(deleted ? "Deleted local crash dump."
-                          : "Could not delete local crash dump.");
+    const i18n::Locale locale = CurrentCrashLocale();
+    RequestReload(std::string(i18n::GetString(
+        deleted ? i18n::StringId::kCrashesStatusDeleted
+                : i18n::StringId::kCrashesStatusDeleteFailed,
+        locale)));
   }
 
   void OnActionStatus(std::string message) {
@@ -657,18 +711,23 @@ class CrashesMessageHandler : public content::WebUIMessageHandler,
 };
 
 bool ShouldHandle(const std::string& path) {
-  return path.empty() || path == "crashes.js" || path == "brand.svg";
+  return path.empty() || path == "crashes.js" || path == "i18n.js" ||
+         path == "brand.svg";
 }
 
 void Handle(const std::string& path,
             content::WebUIDataSource::GotDataCallback callback) {
+  const i18n::Locale locale = CurrentCrashLocale();
   std::string body;
   if (path == "crashes.js") {
     body = kScript;
+  } else if (path == "i18n.js") {
+    body = "window.BORING_I18N = " +
+           i18n::SerializeWebUiStringsJson(locale, "crashes.") + ";\n";
   } else if (path == "brand.svg") {
     body = branding::kBrandTileSvg;
   } else {
-    body = kPage;
+    body = i18n::LocalizeHtmlLang(kPage, locale);
   }
   std::move(callback).Run(
       base::MakeRefCounted<base::RefCountedString>(std::move(body)));

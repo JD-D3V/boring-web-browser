@@ -15,6 +15,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "cc/paint/paint_flags.h"
 #include "chrome/app/vector_icons/vector_icons.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
@@ -24,6 +25,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/views/boring/boring_glass.h"
 #include "chrome/browser/ui/views/boring/boring_popup.h"
+#include "components/boring/i18n/i18n.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tabs/public/tab_interface.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -172,32 +174,64 @@ boring::workspaces::WorkspaceTab BuildWorkspaceTab(TabStripModel* model,
   return out;
 }
 
+boring::i18n::Locale CurrentWorkspaceLocale() {
+  return boring::i18n::ResolveLocaleOrDefault(
+      g_browser_process ? g_browser_process->GetApplicationLocale()
+                        : std::string_view("en"));
+}
+
 std::u16string BuildAccessiblePillName(
     const boring::workspaces::WorkspacePillSummary& summary) {
-  std::u16string text = base::UTF8ToUTF16(summary.name);
-  text += u", ";
-  text += base::NumberToString16(summary.tab_count);
-  text += (summary.tab_count == 1 ? u" tab" : u" tabs");
+  const boring::i18n::Locale locale = CurrentWorkspaceLocale();
+  const std::u16string name = base::UTF8ToUTF16(summary.name);
+  const std::u16string count = base::NumberToString16(summary.tab_count);
+  std::u16string text = boring::i18n::FormatString16(
+      summary.tab_count == 1 ? boring::i18n::StringId::kWorkspacesPillA11yOne
+                             : boring::i18n::StringId::kWorkspacesPillA11yMany,
+      locale, {std::u16string_view(name), std::u16string_view(count)});
   if (summary.is_active) {
-    text += u", active";
+    text = boring::i18n::FormatString16(
+        boring::i18n::StringId::kWorkspacesPillA11yActive, locale,
+        {std::u16string_view(text)});
   }
   return text;
 }
 
 std::u16string BuildPillTooltip(
     const boring::workspaces::WorkspacePillSummary& summary) {
-  std::u16string tip = base::UTF8ToUTF16(summary.name);
-  tip += u" (";
-  tip += base::NumberToString16(summary.tab_count);
-  tip += (summary.tab_count == 1 ? u" tab" : u" tabs");
+  const boring::i18n::Locale locale = CurrentWorkspaceLocale();
+  const std::u16string name = base::UTF8ToUTF16(summary.name);
+  const std::u16string count = base::NumberToString16(summary.tab_count);
   const size_t shortcut_num = summary.display_index + 1;
+  if (locale == boring::i18n::Locale::kEn) {
+    std::u16string tip = name;
+    tip += u" (";
+    tip += count;
+    tip += (summary.tab_count == 1 ? u" tab" : u" tabs");
+    if (shortcut_num >= boring::workspaces::kMinShortcutIndex &&
+        shortcut_num <= boring::workspaces::kMaxShortcutIndex) {
+      tip += u", Alt+Shift+";
+      tip += base::NumberToString16(shortcut_num);
+    }
+    tip += u")";
+    return tip;
+  }
   if (shortcut_num >= boring::workspaces::kMinShortcutIndex &&
       shortcut_num <= boring::workspaces::kMaxShortcutIndex) {
-    tip += u", Alt+Shift+";
-    tip += base::NumberToString16(shortcut_num);
+    const std::u16string num = base::NumberToString16(shortcut_num);
+    return boring::i18n::FormatString16(
+        summary.tab_count == 1
+            ? boring::i18n::StringId::kWorkspacesPillTooltipShortcutOne
+            : boring::i18n::StringId::kWorkspacesPillTooltipShortcutMany,
+        locale,
+        {std::u16string_view(name), std::u16string_view(count),
+         std::u16string_view(num)});
   }
-  tip += u")";
-  return tip;
+  return boring::i18n::FormatString16(
+      summary.tab_count == 1
+          ? boring::i18n::StringId::kWorkspacesPillTooltipOne
+          : boring::i18n::StringId::kWorkspacesPillTooltipMany,
+      locale, {std::u16string_view(name), std::u16string_view(count)});
 }
 
 // Anti-aliased accent dot drawn inside each workspace pill.
@@ -328,9 +362,11 @@ class BoringWorkspaceAddButton : public views::Button {
         kBoringPlusIcon, kColorBoringShelfHeading, kPillIconSize));
     plus->SetCanProcessEventsWithinSubtree(false);
 
+    const std::u16string new_ws_label = boring::i18n::GetString16(
+        boring::i18n::StringId::kWorkspacesNewWorkspace,
+        CurrentWorkspaceLocale());
     if (!compact_) {
-      auto* label =
-          AddChildView(std::make_unique<views::Label>(u"New workspace"));
+      auto* label = AddChildView(std::make_unique<views::Label>(new_ws_label));
       label->SetEnabledColor(kColorBoringShelfHeading);
       label->SetAutoColorReadabilityEnabled(false);
       label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
@@ -345,8 +381,8 @@ class BoringWorkspaceAddButton : public views::Button {
       ring->SetHaloInset(1);
     }
     GetViewAccessibility().SetRole(ax::mojom::Role::kButton);
-    GetViewAccessibility().SetName(u"New workspace");
-    SetTooltipText(u"New workspace");
+    GetViewAccessibility().SetName(new_ws_label);
+    SetTooltipText(new_ws_label);
     UpdateLook();
   }
 
@@ -546,7 +582,8 @@ BoringWorkspaceStrip::BoringWorkspaceStrip(
               gfx::Insets::TLBR(kSectionTopMargin, side, kSectionBottomMargin,
                                 side));
   GetViewAccessibility().SetRole(ax::mojom::Role::kTabList);
-  GetViewAccessibility().SetName(u"Workspaces");
+  GetViewAccessibility().SetName(boring::i18n::GetString16(
+      boring::i18n::StringId::kWorkspacesTitle, CurrentWorkspaceLocale()));
   SetVisible(false);
 
   if (!browser_ ||

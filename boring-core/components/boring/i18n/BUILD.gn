@@ -1,0 +1,13 @@
+# Copyright 2026 boring. BSD style license.
+
+# Zero-bloat compile-time static UI localization catalog (en, es, fr, de,
+# pt-BR, ja). Pure standard C++20 with zero //content/, //chrome/, or runtime
+# disk I/O dependencies so both Chromium surfaces and standalone probes link it
+# directly.
+source_set("i18n") {
+  sources = [
+    "i18n.cc",
+    "i18n.h",
+  ]
+  inputs = [ "catalog_data.inc" ]
+}

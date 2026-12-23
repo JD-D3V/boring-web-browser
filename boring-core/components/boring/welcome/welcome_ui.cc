@@ -11,8 +11,10 @@
 #include "base/memory/weak_ptr.h"
 #include "base/task/thread_pool.h"
 #include "base/values.h"
+#include "chrome/browser/browser_process.h"  // nogncheck
 #include "components/boring/branding/brand_mark.h"
 #include "components/boring/core/boring_prefs.h"
+#include "components/boring/i18n/i18n.h"
 #include "components/boring/importer/chromium_profiles.h"
 #include "components/boring/importer/extension_inventory.h"
 #include "components/boring/importer/firefox_profile_discovery.h"
@@ -34,7 +36,7 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Welcome to Boring Browser</title>
+<title data-i18n="welcome.title">Welcome to Boring Browser</title>
 <link rel="icon" type="image/svg+xml" href="brand.svg">
 <link rel="stylesheet" href="chrome://theme/colors.css?sets=ui,chrome">
 <style>
@@ -209,32 +211,37 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 <main class="page">
   <img class="brand" src="brand.svg" width="44" height="44" alt=""
       aria-hidden="true">
-  <h1>Welcome to Boring Browser</h1>
+  <h1 data-i18n="welcome.title">Welcome to Boring Browser</h1>
 
   <div class="panel links">
-    <button class="secondary hidden" id="import-chromium">Import from Chrome
+    <button class="secondary hidden" id="import-chromium"
+        data-i18n="welcome.import_chrome_edge">Import from Chrome
     or Edge</button>
-    <a id="import-other" href="chrome://settings/importData">Import bookmarks,
+    <a id="import-other" href="chrome://settings/importData"
+        data-i18n="welcome.import_other">Import bookmarks,
     history, and search engines</a>
-    <a href="chrome://settings/defaultBrowser">Make Boring Browser your
+    <a href="chrome://settings/defaultBrowser"
+        data-i18n="welcome.make_default">Make Boring Browser your
     default browser</a>
   </div>
 
   <div class="panel" id="csv-password-guide">
-    <p class="guide-title">Move saved passwords with a CSV file</p>
-    <p class="why">Other browsers lock saved passwords to their own app, so
+    <p class="guide-title" data-i18n="welcome.csv_title">Move saved passwords with a CSV file</p>
+    <p class="why" data-i18n="welcome.csv_why">Other browsers lock saved passwords to their own app, so
     moving them takes two quick steps using Chromium's built-in Password
     Manager:</p>
     <ol class="steps">
-      <li>Export your passwords as a CSV file from Chrome, Edge, Brave, or
+      <li data-i18n="welcome.csv_step1">Export your passwords as a CSV file from Chrome, Edge, Brave, or
       Firefox password settings.</li>
-      <li>Open Password Manager below, choose Import passwords, pick the CSV
+      <li data-i18n="welcome.csv_step2">Open Password Manager below, choose Import passwords, pick the CSV
       file, then delete the temporary CSV file afterward.</li>
     </ol>
     <div class="guide-actions">
-      <button class="secondary" id="open-password-manager">Open Password
+      <button class="secondary" id="open-password-manager"
+          data-i18n="welcome.open_password_manager">Open Password
       Manager</button>
-      <a href="chrome://settings/importData">Open Import Bookmarks and
+      <a href="chrome://settings/importData"
+          data-i18n="welcome.open_import_settings">Open Import Bookmarks and
       Settings</a>
     </div>
   </div>
@@ -242,12 +249,13 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
   <div class="panel" id="extension-migration">
     <div class="row">
       <div>
-        <strong>Review extensions from other browsers</strong>
-        <p class="why">Read-only check of extension names in Chrome, Edge,
+        <strong data-i18n="welcome.ext_title">Review extensions from other browsers</strong>
+        <p class="why" data-i18n="welcome.ext_why">Read-only check of extension names in Chrome, Edge,
         Brave, Vivaldi, Opera, and Firefox. Nothing is copied or installed
         automatically.</p>
       </div>
-      <button class="secondary" id="scan-extensions">Review extensions</button>
+      <button class="secondary" id="scan-extensions"
+          data-i18n="welcome.ext_scan_btn">Review extensions</button>
     </div>
     <p class="why hidden" id="ext-status"></p>
     <ul class="ext-list hidden" id="ext-list"></ul>
@@ -257,33 +265,39 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
     <div class="option">
       <div id="no-bypass-off" class="row">
         <div>
-          <strong>No way past scam warnings</strong>
-          <p class="why">Takes away the continue anyway link on a scam
+          <strong data-i18n="welcome.no_bypass_title">No way past scam warnings</strong>
+          <p class="why" data-i18n="welcome.no_bypass_why">Takes away the continue anyway link on a scam
           warning.</p>
         </div>
-        <button class="secondary" id="no-bypass-on">Turn on</button>
+        <button class="secondary" id="no-bypass-on"
+            data-i18n="welcome.turn_on">Turn on</button>
       </div>
-      <p id="no-bypass-done" class="done hidden" tabindex="-1">No way past
+      <p id="no-bypass-done" class="done hidden" tabindex="-1"
+          data-i18n="welcome.no_bypass_done">No way past
       scam warnings is on.</p>
     </div>
     <div class="option">
       <div id="earlier-off" class="row">
         <div>
-          <strong>Tidy old tabs away</strong>
-          <p class="why">Tabs you have not used for a day move to Earlier, at
+          <strong data-i18n="welcome.earlier_title">Tidy old tabs away</strong>
+          <p class="why" data-i18n="welcome.earlier_why">Tabs you have not used for a day move to Earlier, at
           the end of the tab strip. You can turn this off in Settings.</p>
         </div>
-        <button class="secondary" id="earlier-on">Turn on</button>
+        <button class="secondary" id="earlier-on"
+            data-i18n="welcome.turn_on">Turn on</button>
       </div>
-      <p id="earlier-done" class="done hidden" tabindex="-1">Earlier tabs is
+      <p id="earlier-done" class="done hidden" tabindex="-1"
+          data-i18n="welcome.earlier_done">Earlier tabs is
       on.</p>
     </div>
   </div>
 
   <div class="start">
-    <button class="primary" id="start">Start browsing</button>
+    <button class="primary" id="start"
+        data-i18n="welcome.start_browsing">Start browsing</button>
   </div>
 </main>
+<script src="i18n.js"></script>
 <script src="welcome.js"></script>
 </body>
 </html>
@@ -291,6 +305,34 @@ constexpr char kPage[] = R"PAGE(<!DOCTYPE html>
 
 constexpr char kScript[] = R"SCRIPT(
 function el(id) { return document.getElementById(id); }
+
+function t(key, fallback) {
+  var map = window.BORING_I18N;
+  return (map && typeof map[key] === 'string') ? map[key] : fallback;
+}
+
+function tFmt(key, fallback, args) {
+  var text = t(key, fallback);
+  if (!args) return text;
+  return text.replace(/\{(\d+)\}/g, function(m, idx) {
+    var i = Number(idx);
+    return (i >= 0 && i < args.length) ? String(args[i]) : m;
+  });
+}
+
+function applyI18n() {
+  var map = window.BORING_I18N;
+  if (!map || !document.querySelectorAll) return;
+  var nodes = document.querySelectorAll('[data-i18n]');
+  for (var i = 0; i < nodes.length; i++) {
+    var key = nodes[i].getAttribute('data-i18n');
+    if (key && typeof map[key] === 'string') {
+      nodes[i].textContent = map[key];
+    }
+  }
+}
+
+applyI18n();
 
 // The switches that start off, by the id their elements are named with.
 var switches = ['no-bypass', 'earlier'];
@@ -317,7 +359,8 @@ el('scan-extensions').addEventListener('click', function() {
   var btn = el('scan-extensions');
   var status = el('ext-status');
   btn.disabled = true;
-  status.textContent = 'Scanning installed browsers (read-only)...';
+  status.textContent = t('welcome.ext_scanning',
+                         'Scanning installed browsers (read-only)...');
   status.classList.remove('hidden');
   chrome.send('getExtensionInventory');
 });
@@ -330,15 +373,20 @@ window.loadExtensionInventory = function(data) {
   list.textContent = '';
   var items = (data && Array.isArray(data.extensions)) ? data.extensions : [];
   if (items.length === 0) {
-    status.textContent = 'No third-party extensions found in other browsers.';
+    status.textContent = t(
+        'welcome.ext_none_found',
+        'No third-party extensions found in other browsers.');
     status.classList.remove('hidden');
     list.classList.add('hidden');
     return;
   }
-  status.textContent = 'Found ' + items.length +
-      (items.length === 1 ? ' extension' : ' extensions') +
-      '. Built-in protections are marked; open the Web Store only for items ' +
-      'you still want.';
+  status.textContent = items.length === 1
+      ? tFmt('welcome.ext_found_one',
+             'Found {0} extension. Built-in protections are marked; open the ' +
+             'Web Store only for items you still want.', [items.length])
+      : tFmt('welcome.ext_found_many',
+             'Found {0} extensions. Built-in protections are marked; open ' +
+             'the Web Store only for items you still want.', [items.length]);
   status.classList.remove('hidden');
   items.forEach(function(item) {
     var li = document.createElement('li');
@@ -347,11 +395,13 @@ window.loadExtensionInventory = function(data) {
     meta.className = 'ext-meta';
     var title = document.createElement('div');
     title.className = 'ext-name';
-    title.textContent = item.name || item.id || 'Extension';
+    title.textContent = item.name || item.id ||
+        t('welcome.ext_fallback_name', 'Extension');
     meta.appendChild(title);
     var sub = document.createElement('p');
     sub.className = 'ext-sub';
-    var source = item.browserName || 'Other browser';
+    var source = item.browserName ||
+        t('welcome.ext_other_browser', 'Other browser');
     if (item.profileLabel) {
       source += ' (' + item.profileLabel + ')';
     }
@@ -365,7 +415,7 @@ window.loadExtensionInventory = function(data) {
     if (item.disposition === 'built_in') {
       var badge = document.createElement('span');
       badge.className = 'ext-badge';
-      badge.textContent = 'Built in';
+      badge.textContent = t('welcome.ext_built_in', 'Built in');
       li.appendChild(badge);
     } else if (item.disposition === 'store_link' &&
                typeof item.storeUrl === 'string' &&
@@ -375,12 +425,12 @@ window.loadExtensionInventory = function(data) {
       link.href = item.storeUrl;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
-      link.textContent = 'Open in Web Store';
+      link.textContent = t('welcome.ext_open_store', 'Open in Web Store');
       li.appendChild(link);
     } else {
       var manual = document.createElement('span');
       manual.className = 'ext-badge';
-      manual.textContent = 'Firefox add-on';
+      manual.textContent = t('welcome.ext_firefox_addon', 'Firefox add-on');
       li.appendChild(manual);
     }
     list.appendChild(li);
@@ -404,11 +454,13 @@ window.loadWelcome = function(state) {
   var hasAny = !!(state.chromium || state.firefox);
   var btn = el('import-chromium');
   if (state.chromium && state.firefox) {
-    btn.textContent = 'Import from Chrome, Edge, or Firefox';
+    btn.textContent = t('welcome.import_chrome_edge_firefox',
+                        'Import from Chrome, Edge, or Firefox');
   } else if (state.firefox) {
-    btn.textContent = 'Import from Firefox';
+    btn.textContent = t('welcome.import_firefox', 'Import from Firefox');
   } else {
-    btn.textContent = 'Import from Chrome or Edge';
+    btn.textContent = t('welcome.import_chrome_edge',
+                        'Import from Chrome or Edge');
   }
   btn.classList.toggle('hidden', !hasAny);
   el('import-other').classList.toggle('hidden', hasAny);
@@ -590,20 +642,27 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
 };
 
 bool ShouldHandle(const std::string& path) {
-  return path.empty() || path == "welcome.js" || path == "brand.svg";
+  return path.empty() || path == "welcome.js" || path == "i18n.js" ||
+         path == "brand.svg";
 }
 
 void Handle(const std::string& path,
             content::WebUIDataSource::GotDataCallback callback) {
   // brand.svg is the tab icon and the mark above the heading. Its type
   // comes from the .svg ending (WebUIDataSourceImpl::GetMimeType).
+  const i18n::Locale locale = i18n::ResolveLocaleOrDefault(
+      g_browser_process ? g_browser_process->GetApplicationLocale()
+                        : std::string_view("en"));
   std::string body;
   if (path == "welcome.js") {
     body = kScript;
+  } else if (path == "i18n.js") {
+    body = "window.BORING_I18N = " +
+           i18n::SerializeWebUiStringsJson(locale, "welcome.") + ";\n";
   } else if (path == "brand.svg") {
     body = branding::kBrandTileSvg;
   } else {
-    body = kPage;
+    body = i18n::LocalizeHtmlLang(kPage, locale);
   }
   std::move(callback).Run(
       base::MakeRefCounted<base::RefCountedString>(std::move(body)));
