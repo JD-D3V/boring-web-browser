@@ -76,6 +76,30 @@ void AppendBool(bool v, std::string* out) {
   out->append(v ? "true" : "false");
 }
 
+void AppendProxyJson(const ContainerProxyConfig& proxy, std::string* out) {
+  out->append("{\"mode\":");
+  AppendJsonString(ProxyModeToString(proxy.mode), out);
+  if (proxy.mode == ContainerProxyMode::kFixedServer) {
+    out->append(",\"scheme\":");
+    AppendJsonString(ProxySchemeToString(proxy.scheme), out);
+    out->append(",\"host\":");
+    AppendJsonString(proxy.host, out);
+    out->append(",\"port\":");
+    out->append(std::to_string(proxy.port));
+    if (!proxy.bypass_rules.empty()) {
+      out->append(",\"bypass_rules\":[");
+      for (size_t i = 0; i < proxy.bypass_rules.size(); ++i) {
+        if (i > 0) {
+          out->push_back(',');
+        }
+        AppendJsonString(proxy.bypass_rules[i], out);
+      }
+      out->push_back(']');
+    }
+  }
+  out->push_back('}');
+}
+
 // --- Zero-dependency, exception-free bounded JSON reader ------------------
 
 struct JsonValue {
@@ -515,6 +539,95 @@ bool ReadUint64Field(const JsonValue& obj,
   return true;
 }
 
+// Parses an optional container "proxy" JSON object.
+// Returns true if clean (or absent, defaulting to kInherit); returns false and
+// resets |out_proxy| to kInherit if any field is corrupt, unsafe, or contains
+// forbidden credential/PAC fields.
+bool ParseContainerProxyField(const JsonValue& c_val,
+                              ContainerProxyConfig* out_proxy) {
+  *out_proxy = MakeInheritProxyConfig();
+  const JsonValue* p_val = c_val.Find("proxy");
+  if (!p_val) {
+    return true;
+  }
+  if (p_val->type != JsonValue::Type::kObject) {
+    return false;
+  }
+  // Never accept credential or PAC fields in persisted container configs.
+  if (p_val->Find("username") || p_val->Find("password") ||
+      p_val->Find("credentials") || p_val->Find("pac_url") ||
+      p_val->Find("auto_detect")) {
+    return false;
+  }
+
+  std::string mode_str;
+  if (!ReadStringField(*p_val, "mode", &mode_str)) {
+    return false;
+  }
+  const auto mode = ProxyModeFromString(mode_str);
+  if (!mode.has_value()) {
+    return false;
+  }
+
+  if (*mode == ContainerProxyMode::kInherit) {
+    if (p_val->Find("host") || p_val->Find("port") ||
+        p_val->Find("bypass_rules")) {
+      return false;
+    }
+    *out_proxy = MakeInheritProxyConfig();
+    return true;
+  }
+  if (*mode == ContainerProxyMode::kDirect) {
+    if (p_val->Find("host") || p_val->Find("port") ||
+        p_val->Find("bypass_rules")) {
+      return false;
+    }
+    *out_proxy = MakeDirectProxyConfig();
+    return true;
+  }
+
+  // Fixed server mode.
+  std::string scheme_str;
+  std::string host_str;
+  uint64_t port_u64 = 0;
+  if (!ReadStringField(*p_val, "scheme", &scheme_str) ||
+      !ReadStringField(*p_val, "host", &host_str) ||
+      !ReadUint64Field(*p_val, "port", &port_u64)) {
+    return false;
+  }
+  const auto scheme = ProxySchemeFromString(scheme_str);
+  if (!scheme.has_value() || port_u64 == 0 || port_u64 > 65535u) {
+    return false;
+  }
+
+  ContainerProxyConfig cfg;
+  cfg.mode = ContainerProxyMode::kFixedServer;
+  cfg.scheme = *scheme;
+  cfg.host = std::move(host_str);
+  cfg.port = static_cast<uint16_t>(port_u64);
+
+  if (const JsonValue* bypass_val = p_val->Find("bypass_rules")) {
+    if (bypass_val->type != JsonValue::Type::kArray ||
+        bypass_val->array_val.size() > kMaxProxyBypassRules) {
+      return false;
+    }
+    for (const JsonValue& elem : bypass_val->array_val) {
+      if (elem.type != JsonValue::Type::kString) {
+        return false;
+      }
+      cfg.bypass_rules.push_back(elem.str_val);
+    }
+  }
+
+  const ProxyParseResult normalized =
+      NormalizeAndValidateContainerProxyConfig(cfg);
+  if (!normalized.ok()) {
+    return false;
+  }
+  *out_proxy = normalized.config;
+  return true;
+}
+
 // --- Filesystem helpers (UTF-8 paths, atomic replace) ---------------------
 
 std::filesystem::path Utf8ToPath(std::string_view utf8) {
@@ -654,6 +767,11 @@ std::string SerializeContainerState(const ContainerModel& model) {
     out.append(std::to_string(c.created_at_ms));
     out.append(",\"updated_at_ms\":");
     out.append(std::to_string(c.updated_at_ms));
+    if (c.proxy.mode != ContainerProxyMode::kInherit &&
+        ValidateContainerProxyConfig(c.proxy).ok()) {
+      out.append(",\"proxy\":");
+      AppendProxyJson(c.proxy, &out);
+    }
     out.push_back('}');
   }
 
@@ -739,6 +857,10 @@ StoreParseResult ParseContainerState(std::string_view json) {
     ReadBoolField(c_val, "is_default", &c.is_default);
     ReadInt64Field(c_val, "created_at_ms", &c.created_at_ms);
     ReadInt64Field(c_val, "updated_at_ms", &c.updated_at_ms);
+    if (!ParseContainerProxyField(c_val, &c.proxy)) {
+      c.proxy = MakeInheritProxyConfig();
+      ++parse_repaired;
+    }
     raw.containers.push_back(std::move(c));
   }
 

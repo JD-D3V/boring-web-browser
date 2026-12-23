@@ -638,6 +638,36 @@ ContainerStatus ContainerModel::ReorderContainer(std::string_view container_id,
   return ContainerStatus::kOk;
 }
 
+ContainerStatus ContainerModel::SetContainerProxy(
+    std::string_view container_id,
+    const ContainerProxyConfig& proxy,
+    int64_t now_ms) {
+  Container* c = FindContainerMutable(container_id);
+  if (!c) {
+    return ContainerStatus::kNotFound;
+  }
+  if (c->is_default || c->id == default_container_id_) {
+    if (proxy.mode != ContainerProxyMode::kInherit) {
+      return ContainerStatus::kInvalidProxy;
+    }
+    c->proxy = MakeInheritProxyConfig();
+    if (now_ms != 0) {
+      c->updated_at_ms = now_ms;
+    }
+    return ContainerStatus::kOk;
+  }
+  const ProxyParseResult normalized =
+      NormalizeAndValidateContainerProxyConfig(proxy);
+  if (!normalized.ok()) {
+    return ContainerStatus::kInvalidProxy;
+  }
+  c->proxy = normalized.config;
+  if (now_ms != 0) {
+    c->updated_at_ms = now_ms;
+  }
+  return ContainerStatus::kOk;
+}
+
 DeleteContainerResult ContainerModel::DeleteContainer(
     std::string_view container_id) {
   DeleteContainerResult res;
@@ -799,10 +829,16 @@ bool ContainerModel::CheckInvariants(std::string* error_out) const {
     if (!IsValidAccentId(c.accent_id)) {
       return fail("invalid accent_id for container: " + c.id);
     }
+    if (!ValidateContainerProxyConfig(c.proxy).ok()) {
+      return fail("invalid proxy config for container: " + c.id);
+    }
     if (c.is_default) {
       ++default_count;
       if (c.id != default_container_id_) {
         return fail("non-default id marked is_default: " + c.id);
+      }
+      if (c.proxy.mode != ContainerProxyMode::kInherit) {
+        return fail("default container must inherit proxy settings");
       }
     } else if (c.id == default_container_id_) {
       return fail("default container missing is_default flag");
@@ -898,6 +934,23 @@ ContainerModel ContainerModel::RebuildAndRepair(RawState raw,
     if (sanitized_accent != c.accent_id) {
       c.accent_id = sanitized_accent;
       ++repaired;
+    }
+
+    if (should_be_default) {
+      if (c.proxy != MakeInheritProxyConfig()) {
+        c.proxy = MakeInheritProxyConfig();
+        ++repaired;
+      }
+    } else {
+      const ProxyParseResult normalized_proxy =
+          NormalizeAndValidateContainerProxyConfig(c.proxy);
+      if (!normalized_proxy.ok()) {
+        c.proxy = MakeInheritProxyConfig();
+        ++repaired;
+      } else if (!(normalized_proxy.config == c.proxy)) {
+        c.proxy = normalized_proxy.config;
+        ++repaired;
+      }
     }
 
     model.containers_.push_back(std::move(c));

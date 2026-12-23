@@ -140,6 +140,18 @@
         "components/boring/sync/self_host_sync_client.cc",
         "components/boring/sync/self_host_sync_client.h"
       ]
+    },
+    {
+      "id": "container_proxy",
+      "label": "Per-container proxy routing",
+      "hosts": [],
+      "why": "Only when you configure a proxy server for a Cookie Container. Routes traffic from tabs in that container through the local, VPN, or proxy address you enter. Never stores proxy passwords, never uses automatic PAC scripts, and makes zero connections by default. No third-party account, no cookie.",
+      "code": [
+        "components/boring/containers/container_proxy.cc",
+        "components/boring/containers/container_proxy.h",
+        "components/boring/containers/container_service.cc",
+        "components/boring/containers/container_service.h"
+      ]
     }
   ]
 }

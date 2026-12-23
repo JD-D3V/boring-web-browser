@@ -110,6 +110,8 @@ const char* StatusName(ctr::ContainerStatus s) {
       return "cannot_delete_default";
     case ctr::ContainerStatus::kLimitReached:
       return "limit_reached";
+    case ctr::ContainerStatus::kInvalidProxy:
+      return "invalid_proxy";
   }
   return "unknown";
 }

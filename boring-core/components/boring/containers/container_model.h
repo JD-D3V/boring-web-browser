@@ -12,6 +12,8 @@
 #include <string_view>
 #include <vector>
 
+#include "components/boring/containers/container_proxy.h"
+
 namespace boring::containers {
 
 // Pure C++20 state model for Cookie Containers / Isolated Browsing Contexts.
@@ -31,7 +33,7 @@ namespace boring::containers {
 // Kept free of Chromium headers so offline unit tests can compile and execute
 // the real production code directly.
 
-inline constexpr uint32_t kContainerSchemaVersion = 1;
+inline constexpr uint32_t kContainerSchemaVersion = 2;
 inline constexpr std::string_view kDefaultContainerId = "default";
 inline constexpr std::string_view kDefaultContainerName = "Personal";
 inline constexpr std::string_view kDefaultIconId = "home";
@@ -67,6 +69,7 @@ struct Container {
   std::string name;
   std::string icon_id = std::string(kDefaultIconId);
   std::string accent_id = std::string(kDefaultAccentId);
+  ContainerProxyConfig proxy;
   bool is_default = false;
   int64_t created_at_ms = 0;
   int64_t updated_at_ms = 0;
@@ -114,6 +117,7 @@ enum class ContainerStatus {
   kInvalidTabId,
   kCannotDeleteDefault,
   kLimitReached,
+  kInvalidProxy,
 };
 
 struct CreateContainerResult {
@@ -234,6 +238,9 @@ class ContainerModel {
                                   int64_t now_ms = 0);
   ContainerStatus ReorderContainer(std::string_view container_id,
                                    size_t new_index);
+  ContainerStatus SetContainerProxy(std::string_view container_id,
+                                    const ContainerProxyConfig& proxy,
+                                    int64_t now_ms = 0);
 
   // Safe deletion: refuses default container, removes all site rules targeting
   // |container_id|, reassigns any tracked live tabs to "default", and returns

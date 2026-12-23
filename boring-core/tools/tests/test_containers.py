@@ -50,6 +50,8 @@ MODEL_H = CONTAINERS_DIR / "container_model.h"
 MODEL_CC = CONTAINERS_DIR / "container_model.cc"
 STORE_H = CONTAINERS_DIR / "container_store.h"
 STORE_CC = CONTAINERS_DIR / "container_store.cc"
+PROXY_H = CONTAINERS_DIR / "container_proxy.h"
+PROXY_CC = CONTAINERS_DIR / "container_proxy.cc"
 ROUTER_H = CONTAINERS_DIR / "container_partition_router.h"
 ROUTER_CC = CONTAINERS_DIR / "container_partition_router.cc"
 CONTAINERS_GN = CONTAINERS_DIR / "BUILD.gn"
@@ -121,6 +123,8 @@ class ContainersSourceAndContractTest(unittest.TestCase):
             MODEL_CC,
             STORE_H,
             STORE_CC,
+            PROXY_H,
+            PROXY_CC,
             ROUTER_H,
             ROUTER_CC,
             CONTAINERS_GN,
@@ -159,7 +163,16 @@ class ContainersSourceAndContractTest(unittest.TestCase):
             "WebSocket(",
             "fetch(",
         )
-        for path in (MODEL_H, MODEL_CC, STORE_H, STORE_CC, ROUTER_H, ROUTER_CC):
+        for path in (
+            MODEL_H,
+            MODEL_CC,
+            STORE_H,
+            STORE_CC,
+            PROXY_H,
+            PROXY_CC,
+            ROUTER_H,
+            ROUTER_CC,
+        ):
             raw = path.read_text(encoding="utf-8")
             code = "\n".join(
                 ln
@@ -182,6 +195,8 @@ class ContainersSourceAndContractTest(unittest.TestCase):
         for src in (
             '"container_model.cc"',
             '"container_model.h"',
+            '"container_proxy.cc"',
+            '"container_proxy.h"',
             '"container_store.cc"',
             '"container_store.h"',
             '"container_partition_router.cc"',
@@ -284,7 +299,7 @@ class ContainersSourceAndContractTest(unittest.TestCase):
             self.skipTest("Visual Studio 2022 headers are not installed here")
 
         env, _cl = _probe_cache._vcvars_env(vcvars)
-        for src in (MODEL_CC, STORE_CC, ROUTER_CC, PROBE_CC):
+        for src in (PROXY_CC, MODEL_CC, STORE_CC, ROUTER_CC, PROBE_CC):
             with self.subTest(source=src.name):
                 cmd = [
                     str(clang_cl),
@@ -330,7 +345,7 @@ class ContainersSourceAndContractTest(unittest.TestCase):
             self.skipTest("Chromium 159 generated buildflags headers not present")
 
         base_cmd = check_compile.ninja_command(CHROMIUM_159_OUT, LIKE_TRANSLATE_OBJ)
-        for src in (MODEL_CC, STORE_CC, ROUTER_CC):
+        for src in (PROXY_CC, MODEL_CC, STORE_CC, ROUTER_CC):
             with self.subTest(source=src.name):
                 cmd = check_compile.retarget(base_cmd, src.resolve(), None)
                 if "/" in cmd[0] or "\\" in cmd[0]:
@@ -385,7 +400,7 @@ class ContainersProbeTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.exe = _probe_cache.build_probe(
             "containers_probe",
-            [PROBE_CC, MODEL_CC, STORE_CC, ROUTER_CC],
+            [PROBE_CC, PROXY_CC, MODEL_CC, STORE_CC, ROUTER_CC],
             include_dirs=[CORE],
             extra_flags=("/DBORING_CONTAINERS_STANDALONE",),
         )
@@ -422,7 +437,7 @@ class ContainersProbeTest(unittest.TestCase):
         self.assertEqual(lines[5], "#4f46e5")
 
         state = json.loads(from_hex(lines[6]))
-        self.assertEqual(state["schema_version"], 1)
+        self.assertEqual(state["schema_version"], 2)
         self.assertEqual(
             [c["id"] for c in state["containers"]],
             ["default", "work", "banking", "shopping"],
@@ -802,7 +817,7 @@ class ContainersProbeTest(unittest.TestCase):
         (parsed_line,) = self.run_session(f"PARSE {to_hex(raw1)}")
         status, ver, rep, drop, can_ow, inv, dumped_hex = parsed_line.split(" ")
         self.assertEqual(status, "ok")
-        self.assertEqual((ver, rep, drop, can_ow, inv), ("1", "0", "0", "1", "1"))
+        self.assertEqual((ver, rep, drop, can_ow, inv), ("2", "0", "0", "1", "1"))
         self.assertEqual(from_hex(dumped_hex), raw1)
 
         with make_temp_dir() as tmp:
@@ -843,7 +858,7 @@ class ContainersProbeTest(unittest.TestCase):
 
             l_parts = io_lines[5].split(" ")
             self.assertEqual(l_parts[0], "ok")
-            self.assertEqual(l_parts[1], "1")
+            self.assertEqual(l_parts[1], "2")
             self.assertEqual(l_parts[2], "0")
             self.assertEqual(l_parts[3], "0")
             self.assertEqual(l_parts[4], "1")

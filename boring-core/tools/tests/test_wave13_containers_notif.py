@@ -93,6 +93,7 @@ TOUCHED_PATCHES = (
 
 SERVICE_H = CONTAINERS_DIR / "container_service.h"
 SERVICE_CC = CONTAINERS_DIR / "container_service.cc"
+PROXY_CC = CONTAINERS_DIR / "container_proxy.cc"
 ROUTER_CC = CONTAINERS_DIR / "container_partition_router.cc"
 MODEL_CC = CONTAINERS_DIR / "container_model.cc"
 STORE_CC = CONTAINERS_DIR / "container_store.cc"
@@ -237,17 +238,25 @@ class Wave13AContractAndBudgetTest(unittest.TestCase):
             )
 
     def test_zero_network_calls_in_container_service_and_badge_ui(self) -> None:
-        forbidden = (
-            '#include "net/',
-            '#include "services/network/',
+        # ContainerService configures Chromium ProxyConfigWithAnnotation /
+        # ProxyConfigClient isolation in Wave 17B, so it may include net/ and
+        # services/network/ proxy config headers, but must NEVER initiate
+        # outbound network fetches. Badge and menu views remain free of net/
+        # and services/network/ headers altogether.
+        forbidden_fetchers = (
             "SimpleURLLoader",
             "URLLoaderFactory",
+            "ResourceRequest",
             "winhttp",
             "wininet",
         )
         for path in (SERVICE_H, SERVICE_CC, BADGE_H, BADGE_CC, MENU_H, MENU_CC):
             text = path.read_text(encoding="utf-8")
-            for tok in forbidden:
+            for tok in forbidden_fetchers:
+                self.assertNotIn(tok, text, f"{tok} in {path.name}")
+        for path in (BADGE_H, BADGE_CC, MENU_H, MENU_CC):
+            text = path.read_text(encoding="utf-8")
+            for tok in ('#include "net/', '#include "services/network/'):
                 self.assertNotIn(tok, text, f"{tok} in {path.name}")
 
 
@@ -774,6 +783,175 @@ def _write_container_service_stubs(root: Path) -> None:
             }  // namespace content
             """
         ),
+        "net/traffic_annotation/network_traffic_annotation.h": textwrap.dedent(
+            """\
+            #pragma once
+            namespace net {
+            struct NetworkTrafficAnnotationTag {
+              const char* unique_id = "";
+            };
+            inline NetworkTrafficAnnotationTag DefineNetworkTrafficAnnotation(
+                const char* unique_id,
+                const char* /*proto*/) {
+              return NetworkTrafficAnnotationTag{unique_id};
+            }
+            }  // namespace net
+            """
+        ),
+        "net/proxy_resolution/proxy_config.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <string>
+            #include <string_view>
+            namespace net {
+            struct ProxyBypassRules {
+              std::string raw;
+              void ParseFromString(const std::string& s) { raw = s; }
+            };
+            struct ProxyConfig {
+              struct ProxyRules {
+                std::string rules_str;
+                ProxyBypassRules bypass_rules;
+                void ParseFromString(std::string_view s) { rules_str = std::string(s); }
+              };
+              static ProxyConfig CreateDirect() { return ProxyConfig{}; }
+              void set_from_system(bool v) { from_system_ = v; }
+              void ClearAutomaticSettings() { auto_detect_ = false; }
+              ProxyRules& proxy_rules() { return proxy_rules_; }
+              const ProxyRules& proxy_rules() const { return proxy_rules_; }
+              bool from_system_ = false;
+              bool auto_detect_ = false;
+              ProxyRules proxy_rules_;
+            };
+            }  // namespace net
+            """
+        ),
+        "net/proxy_resolution/proxy_config_with_annotation.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include "net/proxy_resolution/proxy_config.h"
+            #include "net/traffic_annotation/network_traffic_annotation.h"
+            namespace net {
+            class ProxyConfigWithAnnotation {
+             public:
+              ProxyConfigWithAnnotation() = default;
+              ProxyConfigWithAnnotation(const ProxyConfig& cfg,
+                                        const NetworkTrafficAnnotationTag& tag)
+                  : value_(cfg), tag_(tag) {}
+              static ProxyConfigWithAnnotation CreateDirect() {
+                return ProxyConfigWithAnnotation();
+              }
+              const ProxyConfig& value() const { return value_; }
+              NetworkTrafficAnnotationTag traffic_annotation() const { return tag_; }
+             private:
+              ProxyConfig value_;
+              NetworkTrafficAnnotationTag tag_;
+            };
+            }  // namespace net
+            """
+        ),
+        "mojo/public/cpp/bindings/pending_remote.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <memory>
+            namespace mojo {
+            template <typename T>
+            class PendingReceiver {
+             public:
+              bool is_valid() const { return valid_; }
+              void reset() { valid_ = false; }
+              bool valid_ = false;
+            };
+            template <typename T>
+            class PendingRemote {
+             public:
+              bool is_valid() const { return valid_; }
+              void reset() { valid_ = false; }
+              PendingReceiver<T> InitWithNewPipeAndPassReceiver() {
+                valid_ = true;
+                PendingReceiver<T> r;
+                r.valid_ = true;
+                return r;
+              }
+              bool valid_ = false;
+            };
+            }  // namespace mojo
+            """
+        ),
+        "mojo/public/cpp/bindings/remote_set.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <memory>
+            #include <vector>
+            #include "mojo/public/cpp/bindings/pending_remote.h"
+            namespace mojo {
+            template <typename T>
+            class Remote {
+             public:
+              Remote() : impl_(std::make_shared<T>()) {}
+              T* operator->() const { return impl_.get(); }
+             private:
+              std::shared_ptr<T> impl_;
+            };
+            template <typename T>
+            class RemoteSet {
+             public:
+              RemoteSet() = default;
+              RemoteSet(const RemoteSet&) = delete;
+              RemoteSet& operator=(const RemoteSet&) = delete;
+              void Add(PendingRemote<T>) { items_.emplace_back(); }
+              bool empty() const { return items_.empty(); }
+              size_t size() const { return items_.size(); }
+              auto begin() const { return items_.begin(); }
+              auto end() const { return items_.end(); }
+             private:
+              std::vector<Remote<T>> items_;
+            };
+            }  // namespace mojo
+            """
+        ),
+        "services/network/public/mojom/proxy_config_with_annotation.mojom.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include "net/proxy_resolution/proxy_config_with_annotation.h"
+            namespace network::mojom {
+            class ProxyConfigClient {
+             public:
+              virtual ~ProxyConfigClient() = default;
+              virtual void OnProxyConfigUpdated(
+                  const net::ProxyConfigWithAnnotation& /*proxy_config*/) {}
+            };
+            class ProxyConfigPollerClient {
+             public:
+              virtual ~ProxyConfigPollerClient() = default;
+            };
+            }  // namespace network::mojom
+            """
+        ),
+        "services/network/public/mojom/network_context.mojom-forward.h": textwrap.dedent(
+            """\
+            #pragma once
+            namespace network::mojom {
+            struct NetworkContextParams;
+            }  // namespace network::mojom
+            """
+        ),
+        "services/network/public/mojom/network_context.mojom.h": textwrap.dedent(
+            """\
+            #pragma once
+            #include <optional>
+            #include "mojo/public/cpp/bindings/pending_remote.h"
+            #include "net/proxy_resolution/proxy_config_with_annotation.h"
+            #include "services/network/public/mojom/proxy_config_with_annotation.mojom.h"
+            namespace network::mojom {
+            struct NetworkContextParams {
+              std::optional<net::ProxyConfigWithAnnotation> initial_proxy_config;
+              mojo::PendingReceiver<ProxyConfigClient> proxy_config_client_receiver;
+              mojo::PendingRemote<ProxyConfigPollerClient> proxy_config_poller_client;
+            };
+            }  // namespace network::mojom
+            """
+        ),
     }
     for rel, content in files.items():
         p = root / rel
@@ -922,7 +1100,7 @@ class Wave13AContainerServiceProbeTest(unittest.TestCase):
             )
             exe = _probe_cache.build_probe(
                 "w13a_container_service_probe",
-                [probe_cc, SERVICE_CC, ROUTER_CC, MODEL_CC, STORE_CC],
+                [probe_cc, SERVICE_CC, ROUTER_CC, PROXY_CC, MODEL_CC, STORE_CC],
                 include_dirs=[stub_inc, CORE],
             )
             reg_dir = root / "profile_reg"

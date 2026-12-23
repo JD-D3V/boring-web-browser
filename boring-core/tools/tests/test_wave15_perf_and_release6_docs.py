@@ -476,6 +476,10 @@ class Release6DocsAndWebsiteTruthfulnessTest(unittest.TestCase):
                 "self-hosted sync server",
                 "never runs in private windows",
             ),
+            "container_proxy": (
+                "per-container proxy routing",
+                "never stores proxy passwords",
+            ),
         }
         all_ids = {
             entry["id"]

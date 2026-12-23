@@ -11,6 +11,7 @@
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/views/boring/boring_glass.h"
 #include "chrome/browser/ui/views/boring/boring_popup.h"
+#include "components/boring/containers/container_proxy.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/accessibility/ax_enums.mojom.h"
@@ -60,10 +61,17 @@ void SetBadgeFont(views::Label* label, int size, gfx::Font::Weight weight) {
 }
 
 std::u16string BuildBadgeAccessibleName(const BoringContainerItem& item) {
-  if (item.name.empty()) {
-    return u"Container";
+  std::u16string name =
+      item.name.empty() ? u"Container"
+                        : (u"Container: " + base::UTF8ToUTF16(item.name));
+  const std::string proxy_pill =
+      boring::containers::FormatShortBadgeLabel(item.proxy);
+  if (!proxy_pill.empty()) {
+    name += u" (Proxy: ";
+    name += base::UTF8ToUTF16(proxy_pill);
+    name += u")";
   }
-  return u"Container: " + base::UTF8ToUTF16(item.name);
+  return name;
 }
 
 std::u16string BuildBadgeTooltip(const BoringContainerItem& item,
@@ -76,6 +84,19 @@ std::u16string BuildBadgeTooltip(const BoringContainerItem& item,
     tip += base::UTF8ToUTF16(current_host);
   }
   tip += u" (isolated cookies and site data)";
+
+  const std::string proxy_pill =
+      boring::containers::FormatShortBadgeLabel(item.proxy);
+  if (!proxy_pill.empty()) {
+    tip += u" - Proxy: ";
+    tip += base::UTF8ToUTF16(proxy_pill);
+    const std::string dns_note =
+        boring::containers::DescribeDnsPrivacyNote(item.proxy);
+    if (!dns_note.empty()) {
+      tip += u". ";
+      tip += base::UTF8ToUTF16(dns_note);
+    }
+  }
   return tip;
 }
 
@@ -257,6 +278,21 @@ bool BoringContainerBadge::ShouldShowForContainer(
          container.id != boring::containers::kDefaultContainerId;
 }
 
+// static
+std::u16string BoringContainerBadge::FormatBadgeText(
+    const BoringContainerItem& container) {
+  std::u16string label = base::UTF8ToUTF16(container.name);
+  const std::string proxy_pill =
+      boring::containers::FormatShortBadgeLabel(container.proxy);
+  if (!proxy_pill.empty()) {
+    if (!label.empty()) {
+      label += u" - ";
+    }
+    label += base::UTF8ToUTF16(proxy_pill);
+  }
+  return label;
+}
+
 void BoringContainerBadge::SetContainerState(
     std::vector<BoringContainerItem> containers,
     std::string_view active_container_id,
@@ -286,13 +322,19 @@ void BoringContainerBadge::SetContainerState(
 
   const bool show = ShouldShowForContainer(active_container_);
   if (show) {
-    name_label_->SetText(base::UTF8ToUTF16(active_container_.name));
+    const bool has_proxy_pill =
+        !boring::containers::FormatShortBadgeLabel(active_container_.proxy)
+             .empty();
+    name_label_->SetMaximumWidthSingleLine(
+        has_proxy_pill ? kMaxNameWithProxyWidth : kMaxNameWidth);
+    name_label_->SetText(FormatBadgeText(active_container_));
     static_cast<ContainerBadgeDotView*>(dot_view_.get())
         ->SetColor(ResolveBadgeAccent(active_container_.accent_hex));
     GetViewAccessibility().SetName(BuildBadgeAccessibleName(active_container_));
     SetTooltipText(BuildBadgeTooltip(active_container_, current_host_));
   } else {
     CancelMenu();
+    name_label_->SetMaximumWidthSingleLine(kMaxNameWidth);
     name_label_->SetText(std::u16string());
     GetViewAccessibility().SetName(u"Personal container");
     SetTooltipText(std::u16string());

@@ -1,19 +1,23 @@
 # Copyright 2026 boring. BSD style license.
 
-# Pure C++20 Cookie Container state model and deterministic JSON store.
+# Pure C++20 Cookie Container state model, proxy validator/partition matcher,
+# and deterministic JSON store.
 # Kept free of content/ and Chromium headers so offline unit probes compile
 # and exercise the exact production sources directly.
 source_set("containers_core") {
   sources = [
     "container_model.cc",
     "container_model.h",
+    "container_proxy.cc",
+    "container_proxy.h",
     "container_store.cc",
     "container_store.h",
   ]
 }
 
 # Chromium 159 StoragePartitionConfig router, per-BrowserContext cached service,
-# and explicit partition storage cleanup helpers for isolated Cookie Containers.
+# per-container ProxyConfigClient isolation, and explicit partition storage
+# cleanup helpers for isolated Cookie Containers.
 source_set("containers") {
   sources = [
     "container_partition_router.cc",
@@ -26,6 +30,9 @@ source_set("containers") {
     ":containers_core",
     "//base",
     "//content/public/browser",
+    "//mojo/public/cpp/bindings",
+    "//net",
+    "//services/network/public/mojom",
     "//url",
   ]
 

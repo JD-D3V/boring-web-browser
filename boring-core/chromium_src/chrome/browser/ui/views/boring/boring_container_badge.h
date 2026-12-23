@@ -21,7 +21,8 @@ class Label;
 }  // namespace views
 
 // Compact colored omnibox / tab pill badge showing the active Cookie Container
-// name and accent dot (Work, Banking, Shopping, or custom containers).
+// name, accent dot, and optional active proxy pill (for example
+// "Work - SOCKS5 :1080" or "Work - Direct").
 //
 // Hidden automatically on the default Personal container so everyday browsing
 // stays boring and calm. Clicking or invoking the keyboard menu opens
@@ -36,6 +37,7 @@ class BoringContainerBadge : public views::Button,
   static constexpr int kHorizontalPadding = 8;
   static constexpr int kChildGap = 6;
   static constexpr int kMaxNameWidth = 104;
+  static constexpr int kMaxNameWithProxyWidth = 188;
 
   explicit BoringContainerBadge(BoringContainerMenu::Delegate* menu_delegate);
   explicit BoringContainerBadge(
@@ -47,6 +49,10 @@ class BoringContainerBadge : public views::Button,
   // Returns false for the default Personal container (or empty IDs) so the
   // badge stays hidden unless the tab runs inside an isolated container.
   static bool ShouldShowForContainer(const BoringContainerItem& container);
+
+  // Formats the visible badge label text ("Work", "Work - SOCKS5 :1080", or
+  // "Work - Direct") using ASCII hyphen separators only.
+  static std::u16string FormatBadgeText(const BoringContainerItem& container);
 
   // Updates badge visibility, accent dot, label, tooltip, and accessible name
   // from an explicit list of container snapshots.
