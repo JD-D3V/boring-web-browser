@@ -162,7 +162,8 @@ class ProtectionRowTest(unittest.TestCase):
     def test_one_switch_in_each_of_the_places_it_has_to_be(self):
         for needle in (
             'id="skip-redirects"',
-            "el('skip-redirects').checked = s.skipRedirects",
+            "el('skip-redirects')",
+            "skipToggle.checked = s.skipRedirects",
             "chrome.send('setSkipRedirects'",
             '"setSkipRedirects"',
             'out.Set("skipRedirects"',

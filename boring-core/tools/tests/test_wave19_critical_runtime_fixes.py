@@ -272,7 +272,9 @@ class Wave19BHygieneAdmxAndPatchBudgetTest(unittest.TestCase):
                 if path.suffix == ".patch":
                     self.assertNotIn(b"\r", raw, f"CR byte in {path}")
                     hunk_count = verify_hunk_counts(text, path.name)
-                    self.assertEqual(hunk_count, 8, "Zero new hunks allowed")
+                    # Wave 22A folded chrome-browser-receiver-bindings.patch (3 hunks)
+                    # into chrome-browser-client.patch (8 + 3 = 11 hunks total).
+                    self.assertEqual(hunk_count, 11, "Zero new hunks allowed")
 
         report = patch_budget.analyze_patch_tree(PATCHES_DIR)
         self.assertTrue(report["check"]["passed"], report["check"]["violations"])
@@ -2163,7 +2165,12 @@ class Wave19BChromium159SyntaxCheckTest(unittest.TestCase):
                         f"Baseline reverse-apply failed:\n{rev.stderr.decode('utf-8', errors='replace')}",
                     )
             ap = subprocess.run(
-                ["git", "apply", str(CLIENT_PATCH.resolve())],
+                [
+                    "git",
+                    "apply",
+                    "--include=chrome/browser/chrome_content_browser_client.cc",
+                    str(CLIENT_PATCH.resolve()),
+                ],
                 cwd=tdp,
                 capture_output=True,
                 text=True,

@@ -12,7 +12,7 @@ diff --git a/chrome/browser/autocomplete/BUILD.gn b/chrome/browser/autocomplete/
      public_deps += [
        "//components/search_engines",
        "//content/public/browser",
-@@ -129,6 +133,16 @@ source_set("impl") {
+@@ -129,6 +133,17 @@ source_set("impl") {
      ]
    } else {
      sources += [ "tab_matcher_desktop.cc" ]
@@ -21,6 +21,7 @@ diff --git a/chrome/browser/autocomplete/BUILD.gn b/chrome/browser/autocomplete/
 +    sources += [ "boring_bar_provider.cc" ]
 +    deps += [
 +      "//chrome/browser/themes",
++      "//components/boring/search",
 +      "//components/prefs",
 +      "//components/url_formatter",
 +      "//ui/native_theme",

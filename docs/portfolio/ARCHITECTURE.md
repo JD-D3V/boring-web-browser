@@ -10,14 +10,15 @@ sandbox and site isolation are all upstream and untouched.
 
 - Shipped Release 5 base: **Chromium 159.0.8154.58** (ungoogled-chromium tag
   `159.0.8154.58-1.1`, shipped with 110 patches on Chromium 159).
-- Release 6 staging branch: **74 active Chromium 159 patches** (consolidated
-  down from 110 in Release 5, `1,052 / 1,100` hunks, zero new patch files
-  added, enforced under a 110-patch / 1,100-hunk ceiling by
-  `patch_budget.py --check`) plus 42 feature modules (expanding Release 6's
-  baseline 40 feature modules with Wave 18's `i18n` and `shortcuts`),
-  **10/10** standalone + libFuzzer C++ harnesses, **15** isolated-world JS
-  suites, and native `boring_unittests` ahead of final PGO compile and
-  release-gate verification on Chromium `159.0.8154.112`.
+- Release 6 staging branch: **60 active Chromium 159 patches** (consolidated
+  down from 110 in Release 5, `-50` patches, `1,008 / 1,100` hunks, zero new
+  patch files added, enforced under a 110-patch / 1,100-hunk ceiling by
+  `patch_budget.py --check`) plus 43 feature modules (expanding Release 6's
+  baseline 40 feature modules with `i18n`, `shortcuts`, and `permissions`),
+  **12/12** standalone + libFuzzer C++ harnesses, **17** isolated-world JS
+  suites, **16/16** Rust/C++20 hot-path microbenchmarks, **36** Rust tests,
+  and native `boring_unittests` ahead of final PGO compile and release-gate
+  verification on Chromium `159.0.8154.112`.
   See [LIMITATIONS.md](LIMITATIONS.md) for what is shipped versus staged.
 
 ## The layers
@@ -36,12 +37,12 @@ the built browser
 
 `boring-core` is structured to keep Chromium diffs small and rebaseable:
 
-- Patch files live under `boring-core/patches/` (74 active patches in
+- Patch files live under `boring-core/patches/` (60 active patches in
   `boring-core/patches/series`, resolved via `boring-core/patches/159/`
   overrides and shared `boring-core/patches/`), applied in order by
   `boring-core/tools/apply.py`.
-- Feature code lives in **42 feature modules** (expanding the baseline
-  40 feature modules with Wave 18's `i18n` and `shortcuts`) under
+- Feature code lives in **43 feature modules** (expanding the baseline
+  40 feature modules with `i18n`, `shortcuts`, and `permissions`) under
   `boring-core/components/boring/*` (plus `unittests/` backing the native
   `test("boring_unittests")` GN target in `boring-core/components/boring/BUILD.gn`)
   and overlay files under `boring-core/chromium_src/`, wired via GN targets
@@ -87,16 +88,21 @@ to rebase onto each new upstream point release.
 - **Engine-level ad and tracker blocking**, via a small Rust static
   library (`boring-core/rust/`, crate `boring_adblock`) wrapping the
   third-party `adblock` crate and called from C++ over FFI
-  (`components/boring/adblock/adblock_ffi.cc`), with a multi-engine
-  `boring_adblock_check_request_multi` fast path (parsing each subresource
-  request once across up to 8 active engines with stack-backed `EngineList`
-  storage in `AdblockService`), a zero-dependency FxHash hasher for
-  `ScamList`, per-site toggles from the toolbar shield, and user-added HTTPS
-  filter lists.
-- **Warm startup cache v2, binary `ScamHostIndex`, and deferred tab
-  freezing** (`components/boring/adblock/startup_cache.{h,cc}`,
+  (`components/boring/adblock/adblock_ffi.cc`), with multi-engine request and
+  cosmetic fast paths (`boring_adblock_check_request_multi`,
+  `boring_adblock_url_cosmetic_resources_multi`,
+  `boring_adblock_hidden_class_id_selectors_multi`) using stack-backed
+  `EngineList` storage in `AdblockService` (1 FFI call + 1 JSON encode across
+  up to 8 engines), a zero-dependency FxHash hasher for `ScamList`,
+  `cosmetic_filters.js` MutationObserver burst disconnect/re-observe (and
+  leaf-node `childElementCount > 0` query guards), strict OTR disk-leak
+  guards on `element_picker.cc` and `custom_rules.cc`, per-site toggles from
+  the toolbar shield, and user-added HTTPS filter lists.
+- **Warm startup cache v2, binary `ScamHostIndex`, lazy startup services,
+  and deferred tab freezing** (`components/boring/adblock/startup_cache.{h,cc}`,
   `adblock_service.*`, `scam/scam_service.*`, `lists/list_updater.*`,
-  `performance/idle_tab_freezer.*`):
+  `containers/container_service.*`, `folder_copy/{folder_copy,folder_sync_service}.cc`,
+  `policy/boring_policy_pref_store.*`, `performance/idle_tab_freezer.*`):
   - Engine cache v2 writes a two-line header: line 1 holds a fast stat
     fingerprint (skipping raw filter-list reads and hashing when files on
     disk are unchanged) and line 2 holds a full content SHA-256 fallback.
@@ -105,6 +111,13 @@ to rebase onto each new upstream point release.
     64-bit word FNV-1a payload checksum, remaining backwards-compatible with
     legacy v1 byte-wise FNV-1a caches) so warm startups load in one
     contiguous read and perform zero-allocation `O(log N)` host lookups.
+  - `ContainerService` loads `boring_containers.json` asynchronously on
+    `io_task_runner_` (re-pushing live `ContainerProxyBridge` configs on
+    completion while keeping the default Personal container usable
+    immediately), `FolderCopy` and `FolderSyncService` gate eager startup on
+    configured/enabled prefs via `BEST_EFFORT` UI tasks, and
+    `BoringPolicyPrefStore` shares one process-wide `Software\Policies`
+    registry watcher hub across Local State and Profile stores.
   - `LoadCoalescer` merges overlapping background list-load requests, and
     `IdleTabFreezer` defers background-tab freezing votes and its recheck
     timer until startup completes.
@@ -215,14 +228,18 @@ to rebase onto each new upstream point release.
     `DecodeQrFromGrayscale` for cross-origin images), screens destinations
     with `InspectDecodedQrPayload`, and opens a calm preview bubble with
     extra-confirm/block gates for dangerous schemes and OTR-safe copy.
-  - **Family Safe Mode, Local Safety Log, and ClearFake Guard**
-    (`components/boring/scam/family_safe_mode.{h,cc}`, `safety_log.{h,cc}`,
-    `scam/phone/fake_update_detect.js`): 1-click "Extra Protection" profile
-    lockdown with atomic pre-change snapshot and clean revert (respecting GPO
-    managed prefs and OTR read-only), bounded 250-entry non-OTR
-    `<Profile>/boring_safety_log.json` (origin hostnames only, zero PII,
-    JSON/Markdown export), and isolated-world fake browser update lure
-    detection wired into `PhoneScamTabHelper`.
+  - **Family Safe Mode, Local Safety Log, ClearFake, and Scam Shield v4
+    BitB / OAuth Guards** (`components/boring/scam/family_safe_mode.{h,cc}`,
+    `safety_log.{h,cc}`, `scam/phone/fake_update_detect.js`,
+    `scam/bitb_oauth_guard.{h,cc}`, `scam/bitb_detect.js`): 1-click "Extra
+    Protection" profile lockdown with atomic pre-change snapshot and clean
+    revert (respecting GPO managed prefs and OTR read-only), bounded 250-entry
+    non-OTR `<Profile>/boring_safety_log.json` (origin hostnames only, zero
+    PII, JSON/Markdown export), isolated-world fake browser update lure
+    detection, and pure C++20 + isolated-world Browser-in-the-Browser (BitB)
+    fake login popup and OAuth/SSO over-privileged consent / device-code
+    phishing guards (fuzzed by `fuzz_bitb_oauth.cc`, zero user input reads or
+    token logging).
   - `shell_command.{h,cc}`, `remote_access_tools.*`, and
     `download_guard.cc` detect ClickFix/FileFix clipboard command lures,
     scammer remote-access tools, and dangerous download lures/double
@@ -233,15 +250,15 @@ to rebase onto each new upstream point release.
 
 ## Daily-driver, sync, and enterprise modules (staged in Release 6)
 
-The 42 feature modules under `boring-core/components/boring/` (`accessibility`,
+The 43 feature modules under `boring-core/components/boring/` (`accessibility`,
 `accounts`, `adblock`, `ai`, `assistance`, `branding`, `clipboard_shield`,
 `command_palette`, `containers`, `core`, `crashes`, `downloads`, `drm_handoff`,
 `earlier`, `folder_copy`, `guards`, `i18n`, `importer`, `lists`, `media`,
-`newtab`, `notices`, `passport`, `password_hygiene`, `performance`, `policy`,
-`popunder`, `privacy`, `protection`, `reader`, `scam`, `screenshot`, `search`,
-`serp`, `session_guard`, `shortcuts`, `sync`, `translate`, `update`,
-`webstore`, `welcome`, `workspaces`) plus `unittests/` add the following staged
-capabilities:
+`newtab`, `notices`, `passport`, `password_hygiene`, `performance`,
+`permissions`, `policy`, `popunder`, `privacy`, `protection`, `reader`, `scam`,
+`screenshot`, `search`, `serp`, `session_guard`, `shortcuts`, `sync`,
+`translate`, `update`, `webstore`, `welcome`, `workspaces`) plus `unittests/`
+add the following staged capabilities:
 
 - **Multi-browser and Windows Firefox importer + extension assistant**
   (`components/boring/importer/`):
@@ -392,8 +409,8 @@ capabilities:
     restore, and Undo last blocked element, paired with right-click "Block
     element" and OTR-safe "Copy clean link" (`StripTrackingParamsForCopy`) in
     both the link context menu and Omnibox context menu.
-  - `downloads/binary_inspector.{h,cc}` (covered alongside 9 other parsers by
-    10/10 standalone + libFuzzer C++ harnesses in `tools/fuzz/run_fuzz.py`)
+  - `downloads/binary_inspector.{h,cc}` (covered alongside 11 other parsers by
+    12/12 standalone + libFuzzer C++ harnesses in `tools/fuzz/run_fuzz.py`)
     adds offline static
     analysis for Windows `.lnk` ShellLinks, bounded ISO-9660/Joliet disc
     images (`<= 256` root entries), PE32/PE32+ Authenticode signature-table
@@ -401,6 +418,20 @@ capabilities:
     180-4 SHA-256 (`<= 256 MiB`), wired into `download_guard.cc` and an
     off-UI-thread Boring Shelf Download Safety Inspector with copyable
     SHA-256, MotW `ZoneId=3/4` status, and 1-click Quarantine (Delete).
+  - `components/boring/permissions/` (`permissions_audit.{h,cc}`,
+    `permissions_bridge.h`, and `chrome/browser/boring/permissions_bridge_impl.cc`)
+    adds a Site Permissions & Privacy Audit Dashboard on
+    `chrome://boring-protection` that classifies active site grants by risk
+    tier, flags stale (`>60d`) unused grants, enforces strict read-only
+    preservation of policy-managed grants, and unconditionally refuses
+    revocations in off-the-record profiles.
+  - `components/boring/search/search_bangs.{h,cc}` (wired into
+    `boring_bar_provider.cc` on an off-UI `MayBlock` `SequencedTaskRunner` and
+    fuzzed by `fuzz_search_bangs.cc`) adds 100% local zero-telemetry omnibox
+    search bangs (`!w`, `!gh`, `!mdn`, etc.) plus a bounded atomic
+    `<Profile>/Boring Search Bangs` custom store enforcing HTTPS-only RFC 3986
+    template validation (rejecting HTTP, embedded credentials, loopback, and
+    non-Global-Unicast IPv6) and strict OTR read-only guarantees.
   - `password_hygiene` provides opt-in Have I Been Pwned k-anonymity
     (`hibp_breach_check` in `connections.json`), `clipboard_shield` guards
     sensitive clipboard handling, `downloads` hardens download hygiene,
@@ -517,10 +548,11 @@ maintainable and measurable:
 - **Automated performance, protection, compatibility, and scorecard
   harnesses:**
   - `tools/bench/run_microbench.py`: offline deterministic Rust and C++20
-    hot-path micro-benchmark harness covering 12 core kernels (single- and
-    multi-engine adblock FFI, scam host index lookup and deserialization,
-    login impersonation scoring, LNA/privacy-referer checks, and encrypted
-    folder-sync AEAD) with `--check` regression budget verification.
+    hot-path micro-benchmark harness covering 16 core kernels (single- and
+    multi-engine adblock request & cosmetic FFI, rule validation, scam host
+    index lookup and deserialization, login impersonation scoring,
+    LNA/privacy-referer checks, and encrypted folder-sync AEAD) with `--check`
+    regression budget verification.
   - `bench_compare.py` and `perf_regression_gate.py`: interleaved local
     loopback benchmark comparing Boring Browser against installed Chrome and
     Edge across cold startup, warm startup, multi-tab memory, settled idle

@@ -120,6 +120,8 @@ def test_cpp_fuzz_harnesses_layout_and_no_markdown_files():
         "binary_inspector": "InspectBinaryBytes",
         "profile_backup": "PreviewProfileBackup",
         "bookmarks_html": "ParseBookmarksHtml",
+        "bitb_oauth": "AnalyzeOAuthAuthorizationUrl",
+        "search_bangs": "ExpandBangInput",
     }
     assert set(run_fuzz.TARGETS_BY_NAME) == set(expected_targets)
 

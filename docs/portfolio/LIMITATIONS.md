@@ -51,12 +51,13 @@ Release 5 is the latest compiled, packaged, and gated Windows x64 binary.
 ### 2. Staged in the Release 6 branch (NOT shipped yet)
 
 The Release 6 staging branch consolidates our Chromium 159 patch set from
-`110` down to `74` active patches (`1,052 / 1,100` hunks) and adds modular
-features and tooling in source, verified offline through `2,600+` Python
-`pytest` unit tests (expanding on the `2,400+` pre-Wave-21 suite),
-standalone C++20 probes, Chromium 159 `clang-cl /Zs /WX` syntax checks,
-**15** isolated-world Node.js `node --test` suites, Rust `cargo test --locked`,
-Go `go test -race`, **10/10** standalone + libFuzzer C++ fuzzers, and
+`110` down to `60` active patches (`1,008 / 1,100` hunks, `-50` vs Release 5)
+and adds modular features and tooling in source, verified offline through
+`2,700+` Python `pytest` unit tests (expanding on the `2,400+` pre-Wave-21
+suite), standalone C++20 probes, Chromium 159 `clang-cl /Zs /WX` syntax
+checks, **17** isolated-world Node.js `node --test` suites, Rust
+`cargo test --locked` (**36** tests), Go `go test -race`, **12/12**
+standalone + libFuzzer C++ fuzzers, **16/16** hot-path microbenchmarks, and
 `validate_admx.py` / `perf_regression_gate.py --self-check` gates (plus the
 native Chromium `boring_unittests` GN target). **None of the items below has
 been compiled into a Chromium `159.0.8154.112` release binary yet, nor run
@@ -126,7 +127,7 @@ binary, or a clean Windows Sandbox install/upgrade test:**
 - GPU resilience diagnostics (`components/boring/performance/gpu_diagnostics.*`
   and `chrome://boring-protection` Graphics and hardware acceleration card
   with feature pills and restart-aware hardware acceleration toggle) plus
-  the 12-kernel Rust/C++20 hot-path micro-benchmark harness
+  the 16-kernel Rust/C++20 hot-path micro-benchmark harness
   (`boring-core/tools/bench/run_microbench.py`).
 - Zero-bloat compile-time UI localization (`components/boring/i18n/`) across
   6 built-in locales (`en`, `es`, `fr`, `de`, `pt-BR`, `ja`) wired into
@@ -185,6 +186,35 @@ binary, or a clean Windows Sandbox install/upgrade test:**
     HTTP(S)-only, fuzzed by `fuzz_bookmarks_html.cc`) plus a guided Welcome
     Wizard password CSV deep-link to `chrome://password-manager/settings`
     (never decrypting external browser password databases).
+- Wave 22 staged capabilities (covered by **12/12** C++ fuzzers, **17**
+  isolated-world JS suites, **16/16** microbenchmarks, **36** Rust tests,
+  and native `boring_unittests`):
+  - Patch Diet Round 3 (`74 -> 60` active patches, `1,052 -> 1,008` hunks,
+    `-50` vs Release 5, 0 orphans, LF-only) plus targeted Chromium 159 GN,
+    OTR block-element/clipboard, and lazy-badge fixes inside existing hunks.
+  - DOM cosmetic observer burst-disconnect/re-observe (`cosmetic_filters.js`
+    + `test_cosmetic_filters.js`), multi-engine Rust cosmetic FFI
+    (`boring_adblock_url_cosmetic_resources_multi`,
+    `boring_adblock_hidden_class_id_selectors_multi`), OTR adblock disk-leak
+    guards (`element_picker.cc`, `custom_rules.cc`), and warm-startup service
+    lazy loading (`ContainerService` async I/O, gated `FolderCopy` /
+    `FolderSyncService`, shared `BoringPolicyPrefStore` registry watcher hub).
+  - Security hardening across DoH IPv6 SSRF rejection (`[::127.0.0.1]`,
+    RFC 4291 / non-GUA), domain-scoped `StripTrackingParamsForCopy` (`si`,
+    `igsh`, `ved`, `ei`, `ref_src`), OTR/GPO guards across Extension Auditor,
+    Download Inspector, Shields, Command Palette, Workspaces, and Shelf UI.
+  - Scam Shield v4 Browser-in-the-Browser (BitB) fake login popup and
+    OAuth/SSO over-privileged consent & device-code phishing guard
+    (`scam/bitb_oauth_guard.*`, `scam/bitb_detect.js`, fuzzed by
+    `fuzz_bitb_oauth.cc`).
+  - Site Permissions & Privacy Audit Dashboard (`components/boring/permissions/`,
+    `permissions_bridge_impl.cc`, risk tiers, `>60d` stale permission detection,
+    GPO read-only preservation, and unconditional OTR revocation refusal) plus
+    hardened Protection UI OTR/GPO/DoH controls.
+  - Local zero-telemetry omnibox search bangs (`search/search_bangs.*`,
+    `boring_bar_provider.cc`, curated offline catalog + atomic
+    `<Profile>/Boring Search Bangs` custom store, strict HTTPS-only RFC 3986
+    validation, OTR read-only, fuzzed by `fuzz_search_bangs.cc`).
 
 Until Chromium `159.0.8154.112` compiles with these modules linked and
 passes the full headless, headful real-window, network audit, performance

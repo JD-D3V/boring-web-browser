@@ -36,8 +36,6 @@ source_set("boring_pure_core_unittests_support") {
     "passport/risk_explainer.h",
     "privacy/tracking_params.cc",
     "privacy/tracking_params.h",
-    "scam/lookalike_brands.cc",
-    "scam/lookalike_brands.h",
     "scam/quad9_answer.cc",
     "scam/quad9_answer.h",
     "screenshot/pii_redactor.cc",
@@ -51,11 +49,11 @@ source_set("boring_pure_core_unittests_support") {
   inputs = [
     "guards/remote_access_tools.inc",
     "passport/rdap_bootstrap.inc",
-    "scam/lookalike_brands.inc",
   ]
 
   deps = [
     "//base",
+    "//components/boring/scam:login_impersonation",
     "//net",
     "//third_party/boringssl",
     "//url",
@@ -89,10 +87,14 @@ test("boring_unittests") {
     "//components/boring/i18n",
     "//components/boring/password_hygiene",
     "//components/boring/performance:memory_summary",
+    "//components/boring/permissions",
     "//components/boring/privacy:doh_providers",
     "//components/boring/privacy:privacy_shields_v2",
     "//components/boring/reader:reader_prefs",
+    "//components/boring/scam:bitb_oauth_guard",
     "//components/boring/scam:family_safety",
+    "//components/boring/scam:login_impersonation",
+    "//components/boring/search",
     "//components/boring/session_guard:session_guard_core",
     "//components/boring/shortcuts:shortcuts_core",
     "//components/boring/sync:pairing_qr",

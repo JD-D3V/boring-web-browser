@@ -118,6 +118,24 @@ TARGETS: tuple[FuzzTarget, ...] = (
         windows_defines=("BORING_FUZZ_STANDALONE",),
         posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
     ),
+    FuzzTarget(
+        name="bitb_oauth",
+        harness="tools/fuzz/fuzz_bitb_oauth.cc",
+        sources=(
+            "components/boring/scam/bitb_oauth_guard.cc",
+            "components/boring/scam/login_impersonation.cc",
+            "components/boring/scam/lookalike_brands.cc",
+        ),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
+    FuzzTarget(
+        name="search_bangs",
+        harness="tools/fuzz/fuzz_search_bangs.cc",
+        sources=("components/boring/search/search_bangs.cc",),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
 )
 
 TARGETS_BY_NAME: dict[str, FuzzTarget] = {t.name: t for t in TARGETS}
@@ -268,7 +286,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--target",
         action="append",
         dest="targets",
-        help="specific target(s) to run (default: all 8 targets)",
+        help="specific target(s) to run (default: all targets)",
     )
     ap.add_argument("--compiler", default=None, help="override compiler path")
     ap.add_argument(

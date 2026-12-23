@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "build/build_config.h"
@@ -18,12 +19,15 @@
 #include "components/boring/importer/bookmarks_html_importer.h"
 #include "components/boring/password_hygiene/password_strength.h"
 #include "components/boring/performance/memory_summary.h"
+#include "components/boring/permissions/permissions_audit.h"
 #include "components/boring/privacy/doh_providers.h"
 #include "components/boring/privacy/tracking_params.h"
 #include "components/boring/reader/reader_prefs.h"
+#include "components/boring/scam/bitb_oauth_guard.h"
 #include "components/boring/scam/family_safe_mode.h"
 #include "components/boring/scam/safety_log.h"
 #include "components/boring/screenshot/pii_redactor.h"
+#include "components/boring/search/search_bangs.h"
 #include "components/boring/session_guard/session_snapshot.h"
 #include "components/boring/shortcuts/shortcut_model.h"
 #include "components/boring/shortcuts/shortcut_store.h"
@@ -39,6 +43,13 @@
 
 namespace boring {
 namespace {
+
+std::string MakeHttpsTestUrl(std::string_view host, std::string_view suffix) {
+  std::string out("https://");
+  out.append(host);
+  out.append(suffix);
+  return out;
+}
 
 TEST(BoringAccessibilityTest, PresetsZoomResolutionAndRoundTrip) {
   namespace a11y = boring::accessibility;
@@ -495,11 +506,19 @@ TEST(BoringPrivacyTest, DohProvidersAndTrackingParamsForCopy) {
           .valid);
   EXPECT_FALSE(
       boring::ValidateCustomDohTemplate("https://127.0.0.1/resolve").valid);
+  EXPECT_FALSE(
+      boring::ValidateCustomDohTemplate("https://[::127.0.0.1]/resolve")
+          .valid);
 
+  // Domain-scoped `si` is preserved on general hosts and stripped on YouTube.
   EXPECT_EQ(
       boring::StripTrackingParamsForCopy(
           "https://example.invalid/watch?v=123&utm_source=x&fbclid=y&si=z#t=9"),
-      "https://example.invalid/watch?v=123#t=9");
+      "https://example.invalid/watch?v=123&si=z#t=9");
+  EXPECT_EQ(
+      boring::StripTrackingParamsForCopy(MakeHttpsTestUrl(
+          "www.youtube.com", "/watch?v=123&utm_source=x&FBCLID=Y&si=z#t=9")),
+      MakeHttpsTestUrl("www.youtube.com", "/watch?v=123#t=9"));
   EXPECT_EQ(boring::StripTrackingParamsForCopy("chrome://settings"),
             "chrome://settings");
 }
@@ -747,6 +766,140 @@ TEST(BoringBookmarksHtmlImporterTest, StrictSchemeAndEntityDecoding) {
   EXPECT_EQ(parsed.bookmarks[0].url, "https://example.invalid/one");
   EXPECT_EQ(parsed.bookmarks[0].title, "One");
   EXPECT_EQ(parsed.skipped_invalid_scheme, 1u);
+}
+
+TEST(BoringBitbOAuthGuardTest, BitbFakePopupAndOAuthDeviceCode) {
+  BitbSignal fake;
+  fake.page_host = "untrusted-login.example.invalid";
+  fake.has_floating_overlay = true;
+  fake.has_titlebar = true;
+  fake.has_window_controls = true;
+  fake.has_fake_address_bar = true;
+  fake.has_fake_https_lock = true;
+  fake.has_signin_surface = true;
+  fake.spoofed_url_text = MakeHttpsTestUrl("accounts.google.com", "/v3/signin");
+  fake.fake_title_text = "Sign in - Google Accounts";
+  const BitbVerdict bitb = AnalyzeBitbSignal(fake);
+  EXPECT_TRUE(bitb.is_bitb);
+  EXPECT_EQ(bitb.kind, BitbThreatKind::kFakeLoginPopup);
+  EXPECT_EQ(bitb.spoofed_idp_host, "accounts.google.com");
+
+  // Same-origin legitimate IdP is never flagged as BitB.
+  BitbSignal legit = fake;
+  legit.page_host = "accounts.google.com";
+  EXPECT_FALSE(AnalyzeBitbSignal(legit).is_bitb);
+
+  // Over-privileged OAuth consent with IP redirect triggers high-risk warning.
+  const OAuthAnalysisVerdict consent = AnalyzeOAuthAuthorizationUrl(
+      MakeHttpsTestUrl(
+          "login.microsoftonline.com",
+          "/common/oauth2/v2.0/authorize"
+          "?scope=openid%20offline_access%20Mail.ReadWrite"
+          "%20Files.ReadWrite.All"
+          "&redirect_uri=http%3A%2F%2F198.51.100.42%2Fcb"));
+  EXPECT_TRUE(consent.is_phishing);
+  EXPECT_EQ(consent.kind, OAuthThreatKind::kOverPrivilegedConsent);
+  EXPECT_TRUE(HasOAuthRiskFlag(consent, OAuthRiskFlag::kDangerousScopes));
+  EXPECT_TRUE(HasOAuthRiskFlag(consent, OAuthRiskFlag::kIpRedirectUri));
+
+  // Pre-filled device-code phishing lure is caught; direct docs link is safe.
+  const OAuthAnalysisVerdict lure = AnalyzeOAuthAuthorizationUrl(
+      MakeHttpsTestUrl("login.microsoftonline.com",
+                       "/common/oauth2/deviceauth?otc=A1B2C3"));
+  EXPECT_TRUE(lure.is_phishing);
+  EXPECT_EQ(lure.kind, OAuthThreatKind::kDeviceCodePhishing);
+
+  OAuthNavigationContext docs_ctx;
+  docs_ctx.referrer_url =
+      MakeHttpsTestUrl("github.com", "/Azure/azure-cli/blob/main/README");
+  docs_ctx.previous_url = docs_ctx.referrer_url;
+  const OAuthAnalysisVerdict docs_nav = AnalyzeOAuthAuthorizationUrl(
+      MakeHttpsTestUrl("microsoft.com", "/devicelogin"), docs_ctx);
+  EXPECT_FALSE(docs_nav.is_phishing);
+}
+
+TEST(BoringPermissionsAuditTest, RiskTiersStaleGpoAndOtrRefusal) {
+  namespace bp = boring::permissions;
+
+  const int64_t now = 1750000000;
+  std::vector<bp::RawSitePermission> raw;
+
+  bp::RawSitePermission stale_cam;
+  stale_cam.primary_pattern = "https://example.invalid:443";
+  stale_cam.secondary_pattern = "*";
+  stale_cam.display_origin = "https://example.invalid";
+  stale_cam.type = bp::PermissionType::kCamera;
+  stale_cam.last_used_epoch_sec = now - 90 * bp::kSecondsPerDay;
+  raw.push_back(stale_cam);
+
+  bp::RawSitePermission gpo_mic;
+  gpo_mic.primary_pattern = "https://example.invalid:8443";
+  gpo_mic.secondary_pattern = "*";
+  gpo_mic.display_origin = "https://example.invalid:8443";
+  gpo_mic.type = bp::PermissionType::kMicrophone;
+  gpo_mic.is_policy_managed = true;
+  gpo_mic.is_user_modifiable = false;
+  gpo_mic.last_used_epoch_sec = now - 120 * bp::kSecondsPerDay;
+  raw.push_back(gpo_mic);
+
+  const bp::PermissionsAuditReport regular =
+      bp::BuildPermissionsAuditReport(raw, now, /*is_off_the_record=*/false);
+  EXPECT_EQ(regular.total_grants, 2u);
+  EXPECT_EQ(regular.high_risk_count, 2u);
+  EXPECT_EQ(regular.stale_count, 2u);
+  EXPECT_EQ(regular.revocable_stale_count, 1u);
+  EXPECT_EQ(regular.policy_managed_count, 1u);
+
+  // Bulk revoke targets the stale user grant and preserves the GPO grant.
+  const bp::BulkRevokePlan plan =
+      bp::PlanBulkRevoke(regular, bp::BulkRevokeMode::kStaleOnly);
+  EXPECT_FALSE(plan.refused_off_the_record);
+  ASSERT_EQ(plan.targets.size(), 1u);
+  EXPECT_EQ(plan.targets[0].primary_pattern, stale_cam.primary_pattern);
+  EXPECT_EQ(plan.skipped_policy_managed, 1u);
+
+  // Off-The-Record audit is strictly read-only and refuses all revocations.
+  const bp::PermissionsAuditReport otr =
+      bp::BuildPermissionsAuditReport(raw, now, /*is_off_the_record=*/true);
+  EXPECT_TRUE(otr.is_off_the_record);
+  EXPECT_EQ(otr.revocable_stale_count, 0u);
+  const bp::BulkRevokePlan otr_plan =
+      bp::PlanBulkRevoke(otr, bp::BulkRevokeMode::kAllRevocable);
+  EXPECT_TRUE(otr_plan.refused_off_the_record);
+  EXPECT_TRUE(otr_plan.targets.empty());
+}
+
+TEST(BoringSearchBangsTest, CuratedExpansionValidationAndCustomStore) {
+  // Doubled bang is never treated as a bang trigger.
+  EXPECT_EQ(ParseBangInput("!!w quantum").kind, BangInputKind::kNone);
+
+  const BangExpansionResult exp = ExpandBangInput("!w quantum & physics");
+  EXPECT_TRUE(exp.ok);
+  EXPECT_EQ(exp.bang.trigger, "w");
+  EXPECT_NE(exp.expanded_url.find("https://"), std::string::npos);
+  EXPECT_NE(exp.expanded_url.find("quantum%20%26%20physics"),
+            std::string::npos);
+
+  // Strict HTTPS-only validator blocks HTTP, loopback, and non-GUA IPv6.
+  EXPECT_FALSE(ValidateBangTemplate("http://example.invalid/?q=%s").ok());
+  EXPECT_FALSE(ValidateBangTemplate("https://127.0.0.1/?q=%s").ok());
+  EXPECT_FALSE(ValidateBangTemplate("https://[2001::1]/?q=%s").ok());
+  EXPECT_TRUE(
+      ValidateBangTemplate("https://example.invalid/?q={searchTerms}").ok());
+
+  CustomBangStore store;
+  EXPECT_EQ(store.AddOrUpdate("docs", "My Docs",
+                              "https://example.invalid/search?q=%s"),
+            BangAddStatus::kOk);
+  const std::string json = SerializeCustomBangs(store);
+  const BangStoreParseResult reparsed = ParseCustomBangsJson(json);
+  EXPECT_TRUE(reparsed.ok());
+  EXPECT_EQ(reparsed.store, store);
+
+  const BangExpansionResult custom_exp =
+      ExpandBangInput("!docs omnibox", &reparsed.store);
+  EXPECT_TRUE(custom_exp.ok);
+  EXPECT_EQ(custom_exp.expanded_url, "https://example.invalid/search?q=omnibox");
 }
 
 }  // namespace

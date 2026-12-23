@@ -607,13 +607,21 @@ class PassportSourceTest(unittest.TestCase):
         )
         press = shelf[shelf.index("void BoringShelfView::ActivateDownload(") :]
         press = press[: press.index("\n}\n")]
+        # Wave 22C centralized the download recheck into
+        # IsDisplayableCompletedDownload(item), called strictly before OpenDownload().
+        self.assertLess(
+            press.index("IsDisplayableCompletedDownload(item)"),
+            press.index("OpenDownload()"),
+        )
+        helper = shelf[shelf.index("bool IsDisplayableCompletedDownload(") :]
+        helper = helper[: helper.index("\n}\n")]
         for word in (
             "COMPLETE",
             "IsDangerous()",
             "IsInsecure()",
             "GetFileExternallyRemoved()",
         ):
-            self.assertLess(press.index(word), press.index("OpenDownload()"), word)
+            self.assertIn(word, helper, word)
 
     def test_soft_lookalike_heuristics_and_punycode_cue_are_offline(self):
         helper = code(VIEWS / "boring_passport_tab_helper.cc")

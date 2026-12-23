@@ -72,8 +72,10 @@ jobs:
         run: |
           set -euo pipefail
           required=(
+            boring-core/components/boring/adblock/cosmetic/test_cosmetic_filters.js
             boring-core/components/boring/scam/phone/test_phone_scam_detect.js
             boring-core/components/boring/scam/phone/test_fake_update_detect.js
+            boring-core/components/boring/scam/test_bitb_detect.js
             boring-core/components/boring/scam/test_login_impersonation_detect.js
             boring-core/components/boring/guards/test_notification_trap_detect.js
             boring-core/components/boring/guards/test_qr_decoder.js
