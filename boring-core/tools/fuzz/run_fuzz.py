@@ -197,6 +197,20 @@ TARGETS: tuple[FuzzTarget, ...] = (
         windows_defines=("BORING_FUZZ_STANDALONE",),
         posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
     ),
+    FuzzTarget(
+        name="fingerprint_audit",
+        harness="tools/fuzz/fuzz_fingerprint_audit.cc",
+        sources=("components/boring/privacy/fingerprint_audit.cc",),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
+    FuzzTarget(
+        name="panic_lockdown",
+        harness="tools/fuzz/fuzz_panic_lockdown.cc",
+        sources=("components/boring/command_palette/panic_lockdown.cc",),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
 )
 
 TARGETS_BY_NAME: dict[str, FuzzTarget] = {t.name: t for t in TARGETS}

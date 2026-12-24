@@ -53,10 +53,10 @@ Release 5 is the latest compiled, packaged, and gated Windows x64 binary.
 The Release 6 staging branch consolidates our Chromium 159 patch set from
 `110` down to `44` active patches (`956 / 1,100` hunks, `-66` vs Release 5)
 and adds modular features and tooling in source, verified offline through
-`2,817` Python `pytest` unit tests (expanding on the `2,400+` pre-Wave-21
+`2,842` Python `pytest` unit tests (expanding on the `2,400+` pre-Wave-21
 suite), standalone C++20 probes, Chromium 159 `clang-cl /Zs /WX` syntax
-checks, **20** isolated-world Node.js `node --test` suites, Rust
-`cargo test --locked` (**38** tests), Go `go test -race`, **19/19**
+checks, **21** isolated-world Node.js `node --test` suites, Rust
+`cargo test --locked` (**38** tests), Go `go test -race`, **21/21**
 standalone + libFuzzer C++ fuzzers, **21/21** hot-path microbenchmarks,
 **352 x 6** compile-time i18n keys, the offline 11-vector Scam Corpus v4
 benchmark (`bench_scam.py`), and `validate_admx.py` /
@@ -285,6 +285,23 @@ binary, or a clean Windows Sandbox install/upgrade test:**
   - Competitive benchmark harness upgrades (`bench_compare.py` Brave/Vivaldi
     auto-discovery and `--preset r6-vs-chrome`), offline 11-vector Scam
     Corpus v4 runner (`bench_scam.py`), and 4-pillar `make_scorecard.py --scam`.
+- Wave 25 staged capabilities (covered by **21/21** C++ fuzzers, **21**
+  isolated-world JS suites, **21/21** microbenchmarks, **38** Rust tests,
+  **352 x 6** i18n keys, **2,842** offline Python unit tests, and native
+  `boring_unittests`, with `+0` new Chromium patches or hunks):
+  - Offline Fingerprint & Privacy Self-Audit Engine (`privacy/fingerprint_audit.*`,
+    zero-network `fingerprint_audit_probe.js`, `test_fingerprint_audit_probe.js`,
+    fuzzed by `fuzz_fingerprint_audit.cc`) evaluating 10 concrete surfaces
+    honestly (flagging OfflineAudioContext DSP output as `Caution` rather than
+    making false claims) with an expandable "Privacy & Fingerprint Proof"
+    section and OTR-safe `scw.MarkAsOffTheRecord()` proof copy in the toolbar
+    Shields popup.
+  - Emergency 1-click **Panic / Lockdown** planner and strictly zero-PII
+    **Family Safety Audit** Markdown/JSON export
+    (`command_palette/panic_lockdown.*`, fuzzed by `fuzz_panic_lockdown.cc`,
+    wired into `Ctrl+K` Command Palette with ordered fullscreen-drop, tab
+    mute, clipboard clear, GPO/OTR-guarded pref check, and `IDC_BORING_FORGET_SESSION`
+    plus closed-allowlist aggregate safety counts).
 
 Until Chromium `159.0.8154.112` compiles with these modules linked and
 passes the full headless, headful real-window, network audit, performance

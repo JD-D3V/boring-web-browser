@@ -42,15 +42,15 @@ New in release 5:
 Release 5 (`159.0.8154.58.1`) remains the latest compiled and gated download
 until Chromium `159.0.8154.112` finishes final PGO compilation, full
 release-gate verification, and Windows Sandbox upgrade testing. Source work
-staged across Waves 1 to 24 adds:
+staged across Waves 1 to 25 adds:
 
 - **Patch diet and native tests:** consolidated from 110 down to **44 active
   Chromium patches** (`956 / 1,100` hunks, `-66` vs Release 5, zero new
   patch files added), 46 feature modules (expanding Release 6's baseline 40
   feature modules) under `boring-core/components/boring/`, a native Chromium
-  `boring_unittests` GN target, **19/19** C++ fuzzers, **20** isolated-world
+  `boring_unittests` GN target, **21/21** C++ fuzzers, **21** isolated-world
   JS suites, **21/21** hot-path microbenchmarks, **38** Rust tests, **352 x 6**
-  compile-time i18n keys, **2,817** offline Python unit tests, and an
+  compile-time i18n keys, **2,842** offline Python unit tests, and an
   automated performance regression gate (`perf_regression_gate.py`) plus
   4-pillar competitive scorecard (`bench_compare.py --preset r6-vs-chrome`,
   `bench_scam.py`, `make_scorecard.py --scam`) anchored to the real measured
@@ -141,6 +141,17 @@ staged across Waves 1 to 24 adds:
   `clickfix_page_guard.*`, 282 brands), and Brave/Vivaldi discovery +
   `--preset r6-vs-chrome` + 11-vector `bench_scam.py` + 4-pillar
   `make_scorecard.py --scam`.
+- **Wave 25 offline fingerprint proof and emergency Panic/Lockdown:**
+  pure C++20 Offline Fingerprint & Privacy Self-Audit Engine
+  (`privacy/fingerprint_audit.*`, zero-network `fingerprint_audit_probe.js`,
+  `test_fingerprint_audit_probe.js`, fuzzed by `fuzz_fingerprint_audit.cc`)
+  evaluating 10 surfaces honestly with an expandable "Privacy & Fingerprint
+  Proof" panel and OTR-safe 1-click "Copy proof summary" inside the toolbar
+  Shields popup; plus emergency 1-click **Panic / Lockdown** planner and
+  strictly zero-PII **Family Safety Audit** Markdown/JSON export
+  (`command_palette/panic_lockdown.*`, fuzzed by `fuzz_panic_lockdown.cc`,
+  wired into `Ctrl+K` Command Palette with GPO/OTR guards and off-UI-thread
+  aggregate counts).
 
 See [docs/portfolio/LIMITATIONS.md](docs/portfolio/LIMITATIONS.md) for the
 exact shipped-versus-staged breakdown.

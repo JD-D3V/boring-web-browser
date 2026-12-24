@@ -11,6 +11,7 @@
 #include "components/boring/adblock/privacy_activity_log.h"
 #include "components/boring/bookmarks/bookmark_hygiene.h"
 #include "components/boring/command_palette/command_palette_model.h"
+#include "components/boring/command_palette/panic_lockdown.h"
 #include "components/boring/command_palette/tab_cleanup_planner.h"
 #include "components/boring/command_palette/tab_group_planner.h"
 #include "components/boring/downloads/binary_inspector.h"
@@ -27,6 +28,7 @@
 #include "components/boring/performance/memory_summary.h"
 #include "components/boring/permissions/permissions_audit.h"
 #include "components/boring/privacy/doh_providers.h"
+#include "components/boring/privacy/fingerprint_audit.h"
 #include "components/boring/privacy/link_unwrapper.h"
 #include "components/boring/privacy/site_troubleshooter.h"
 #include "components/boring/privacy/tracking_params.h"
@@ -1246,6 +1248,87 @@ TEST(BoringProfileBackupWave24Test, TenStoreAllowlistAndLegacyReaderAlias) {
   EXPECT_EQ(fc::ResolveBackupRestoreFilename("boring_reader_prefs.json"),
             "Boring Reader Prefs");
   EXPECT_EQ(fc::ResolveBackupRestoreFilename("Boring Notes"), "Boring Notes");
+}
+
+TEST(BoringFingerprintAuditTest, EvaluatesTenSurfacesHonestAudioOtrAndJson) {
+  namespace bp = boring::privacy;
+
+  EXPECT_EQ(bp::SanitizeAuditHost(
+                "https://alice:secret@Shop.Example.Invalid:8443/pay?sid=1#top"),
+            "shop.example.invalid");
+  EXPECT_TRUE(bp::SanitizeAuditHost("javascript:alert(1)").empty());
+
+  bp::AuditPostureInput posture;
+  posture.site_host = "https://user:pw@shop.example.invalid/order?tok=SECRET";
+  posture.fingerprint_shield_global_enabled = true;
+  posture.webrtc_policy = "disable_non_proxied_udp";
+  posture.referer_trimming_enabled = true;
+  posture.lna_blocking_enabled = true;
+  posture.bounce_protection_enabled = true;
+  posture.pending_bounce_count = 3u;
+  posture.doh_mode = "secure";
+  posture.doh_provider_id = "quad9";
+  posture.doh_filters_threats = true;
+
+  const bp::AuditReport rep = bp::EvaluateFingerprintAudit(posture);
+  EXPECT_EQ(rep.surfaces.size(), bp::kAuditSurfaceCount);
+  EXPECT_EQ(rep.site_host, "shop.example.invalid");
+  EXPECT_EQ(rep.protected_count, 9u);
+  EXPECT_EQ(rep.caution_count, 1u);
+  EXPECT_EQ(rep.exposed_count, 0u);
+  EXPECT_EQ(rep.overall_score, 96u);
+
+  const std::string json = bp::FormatAuditReportJson(rep);
+  EXPECT_EQ(json.find("SECRET"), std::string::npos);
+  EXPECT_EQ(json.find("user:pw"), std::string::npos);
+
+  posture.is_otr = true;
+  posture.js_blocked_for_site = true;
+  const bp::AuditReport otr_rep = bp::EvaluateFingerprintAudit(posture);
+  EXPECT_TRUE(otr_rep.is_otr);
+  EXPECT_EQ(otr_rep.pending_bounce_count, 0u);
+  EXPECT_EQ(otr_rep.overall_score, 100u);
+}
+
+TEST(BoringPanicLockdownTest, OrderedPlanOtrGpoGuardsAndZeroPiiAudit) {
+  namespace cp = boring::command_palette;
+
+  cp::PanicLockdownPosture posture;
+  posture.is_otr = false;
+  posture.open_tab_count = 4u;
+  posture.audible_tab_count = 2u;
+  posture.fullscreen_active = true;
+  posture.harden_unlocked_prefs = true;
+  posture.gpo_locked_flags = cp::kGpoLockStopTakeovers;
+
+  const cp::PanicLockdownPlan plan = cp::PlanPanicLockdown(posture);
+  std::string inv_err;
+  EXPECT_TRUE(plan.CheckInvariants(&inv_err)) << inv_err;
+  EXPECT_TRUE(plan.drop_fullscreen);
+  EXPECT_TRUE(plan.mute_audio_tabs);
+  EXPECT_TRUE(plan.clear_clipboard);
+  EXPECT_TRUE(plan.trigger_forget_session);
+  EXPECT_NE(plan.skipped_gpo_pref_mask & cp::kGpoLockStopTakeovers, 0u);
+
+  posture.is_otr = true;
+  const cp::PanicLockdownPlan otr_plan = cp::PlanPanicLockdown(posture);
+  EXPECT_TRUE(otr_plan.CheckInvariants(&inv_err)) << inv_err;
+  EXPECT_FALSE(otr_plan.mutate_persistent_prefs);
+
+  cp::FamilySafetyAuditInput audit;
+  audit.is_otr = false;
+  audit.generated_at_utc_sec = 1766500000;
+  audit.stop_takeovers = {true, true};
+  audit.warn_scam_tricks = {true, false};
+  audit.safety_event_counts.push_back(
+      {MakeHttpsTestUrl("secret.example.invalid", "/phish?token=1"), 2u});
+
+  const std::string md = cp::FormatFamilySafetyAuditMarkdown(audit);
+  const std::string json = cp::FormatFamilySafetyAuditJson(audit);
+  EXPECT_FALSE(cp::ContainsDisallowedAuditPii(md));
+  EXPECT_FALSE(cp::ContainsDisallowedAuditPii(json));
+  EXPECT_EQ(md.find("secret.example.invalid"), std::string::npos);
+  EXPECT_EQ(json.find("secret.example.invalid"), std::string::npos);
 }
 
 }  // namespace

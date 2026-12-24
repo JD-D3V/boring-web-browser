@@ -78,6 +78,7 @@ jobs:
             boring-core/components/boring/scam/test_bitb_detect.js
             boring-core/components/boring/scam/test_login_impersonation_detect.js
             boring-core/components/boring/scam/test_wallet_seed_detect.js
+            boring-core/components/boring/privacy/test_fingerprint_audit_probe.js
             boring-core/components/boring/protection/test_protection_page.js
             boring-core/components/boring/guards/test_notification_trap_detect.js
             boring-core/components/boring/guards/test_qr_decoder.js

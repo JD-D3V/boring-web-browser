@@ -74,7 +74,7 @@ shipped-versus-staged status.
   `gh workflow run fuzz.yml --ref main`, defaults `cpp_fuzz_seconds=30` and
   `go_fuzz_seconds=15`) and confirm all three GitHub-hosted `ubuntu-latest`
   jobs pass:
-  - `cpp-libfuzzer`: all 19 C++ parsers under `libFuzzer` + ASan + UBSan
+  - `cpp-libfuzzer`: all 21 C++ parsers under `libFuzzer` + ASan + UBSan
     (`boring-core/tools/fuzz/run_fuzz.py --mode libfuzzer`),
   - `go-fuzz`: Go `sync-server` fuzz targets (`FuzzParseBearerToken`,
     `FuzzHandleCommandProtobuf`, `FuzzChainIDValidation`,

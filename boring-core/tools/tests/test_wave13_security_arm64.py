@@ -129,6 +129,8 @@ def test_cpp_fuzz_harnesses_layout_and_no_markdown_files():
         "article_archiver": "SanitizeArticleHtml",
         "wallet_seed_guard": "AnalyzeWalletSeedSignal",
         "clickfix_v2": "ClassifyClickFixPage",
+        "fingerprint_audit": "EvaluateFingerprintAudit",
+        "panic_lockdown": "PlanPanicLockdown",
     }
     assert set(run_fuzz.TARGETS_BY_NAME) == set(expected_targets)
 

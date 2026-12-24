@@ -94,6 +94,7 @@ test("boring_unittests") {
     "//components/boring/performance:memory_summary",
     "//components/boring/permissions",
     "//components/boring/privacy:doh_providers",
+    "//components/boring/privacy:fingerprint_audit",
     "//components/boring/privacy:link_unwrapper",
     "//components/boring/privacy:privacy_shields_v2",
     "//components/boring/privacy:site_troubleshooter",

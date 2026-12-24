@@ -330,9 +330,13 @@ Measured directly from `python boring-core/tools/patch_budget.py --markdown --to
   regressions, and zero orphan files. Wave 24 also added lock-free Rust
   adblock/packed FFI, OTR `BlockedCounts`/pref-write isolation, `.bbackup`
   10-store + `kIoError` hardening, Scam Shield v5 (`wallet_seed_guard`,
-  `clickfix_page_guard`, 282 brands), and competitive/scam scorecard tooling
-  (`19/19` C++ fuzzers, `20` JS suites, `21/21` microbenchmarks, `38` Rust
-  tests, `352 x 6` i18n keys, `46` feature modules).
+  `clickfix_page_guard`, 282 brands), and competitive/scam scorecard tooling,
+  followed by Wave 25's Offline Fingerprint & Privacy Self-Audit Engine +
+  Shields Proof Panel (`fingerprint_audit.*`) and Command Palette 1-click
+  Panic/Lockdown + zero-PII Family Safety Audit (`panic_lockdown.*`) with
+  `+0` new patches or hunks (`21/21` C++ fuzzers, `21` JS suites, `21/21`
+  microbenchmarks, `38` Rust tests, `352 x 6` i18n keys, `2,842` offline
+  Python unit tests, `46` feature modules).
 
 ### Remaining optional subset candidate (`44 -> 43`)
 

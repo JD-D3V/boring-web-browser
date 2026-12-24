@@ -15,8 +15,8 @@ sandbox and site isolation are all upstream and untouched.
   patch files added, enforced under a 110-patch / 1,100-hunk ceiling by
   `patch_budget.py --check`) plus 46 feature modules (expanding Release 6's
   baseline 40 feature modules with `i18n`, `shortcuts`, `permissions`,
-  `notes`, `storage`, and `bookmarks`), **19/19** standalone + libFuzzer C++
-  harnesses, **20** isolated-world JS suites, **21/21** Rust/C++20 hot-path
+  `notes`, `storage`, and `bookmarks`), **21/21** standalone + libFuzzer C++
+  harnesses, **21** isolated-world JS suites, **21/21** Rust/C++20 hot-path
   microbenchmarks, **38** Rust tests, **352 x 6** compile-time i18n keys, and
   native `boring_unittests` ahead of final PGO compile and release-gate
   verification on Chromium `159.0.8154.112`.
@@ -410,8 +410,12 @@ capabilities:
     and Mute other tabs, respecting `Never sleep` sites and active/pinned/
     audible/media/form guards), domain auto-grouping
     (`tab_group_planner.{h,cc}`, `Alt+Shift+G`), keyboard split-view pane
-    controls (`Alt+Shift+X/L/E/U` swap/layout/ratio cycle/unsplit), and
-    `Ctrl+Shift+A` instant `@` Tab Search mode alongside custom Memory Saver
+    controls (`Alt+Shift+X/L/E/U` swap/layout/ratio cycle/unsplit), emergency
+    1-click **Panic / Lockdown** (`> panic`, `> lockdown`) and strictly
+    zero-PII **Family Safety Audit** export (`> safety audit`,
+    `panic_lockdown.{h,cc}`, fuzzed by `fuzz_panic_lockdown.cc`, respecting
+    OTR and enterprise GPO locks with off-UI-thread `SafetyLogStore` counts),
+    and `Ctrl+Shift+A` instant `@` Tab Search mode alongside custom Memory Saver
     idle discard timeout tuning (`5..720` min backed by Local State
     `kMemorySaverModeTimeBeforeDiscardInMinutes` in
     `boring_memory_saver_bridge.cc` and `chrome://boring-protection`).
@@ -426,11 +430,16 @@ capabilities:
   - Per-site Shields (`boring_protection_button.{h,cc}`) adds per-site
     JavaScript blocking, GPO-aware Fingerprint Shield exceptions, Ephemeral
     forget-on-close toggles, 1-click "Site broken? Relax protections" +
-    restore, and Undo last blocked element, paired with right-click "Block
-    element" and OTR-safe "Copy clean link" (`StripTrackingParamsForCopy`) in
-    both the link context menu and Omnibox context menu.
-  - `downloads/binary_inspector.{h,cc}` (covered alongside 18 other parsers by
-    19/19 standalone + libFuzzer C++ harnesses in `tools/fuzz/run_fuzz.py`)
+    restore, Undo last blocked element, and an expandable offline "Privacy &
+    Fingerprint Proof" section backed by `privacy/fingerprint_audit.{h,cc}`
+    and zero-network `fingerprint_audit_probe.js` (fuzzed by
+    `fuzz_fingerprint_audit.cc`, tested by `test_fingerprint_audit_probe.js`,
+    evaluating 10 surfaces honestly with OTR-safe `scw.MarkAsOffTheRecord()`
+    proof copy), paired with right-click "Block element" and OTR-safe "Copy
+    clean link" (`StripTrackingParamsForCopy`) in both the link context menu
+    and Omnibox context menu.
+  - `downloads/binary_inspector.{h,cc}` (covered alongside 20 other parsers by
+    21/21 standalone + libFuzzer C++ harnesses in `tools/fuzz/run_fuzz.py`)
     adds offline static
     analysis for Windows `.lnk` ShellLinks, bounded ISO-9660/Joliet disc
     images (`<= 256` root entries), PE32/PE32+ Authenticode signature-table
