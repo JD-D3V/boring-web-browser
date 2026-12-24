@@ -37,8 +37,10 @@
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/performance/never_sleep_sites.h"
 #include "components/boring/privacy/bounce_purge_scheduler.h"
+#include "components/boring/privacy/fingerprint_audit.h"
 #include "components/boring/privacy/privacy_shields_throttle.h"
 #include "components/boring/privacy/privacy_shields_v2.h"
+#include "components/boring/privacy/privacy_state.h"
 #include "components/boring/privacy/site_troubleshooter.h"
 #include "components/boring/scam/scam_service.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
@@ -50,6 +52,9 @@
 #include "content/public/browser/web_contents.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/accessibility/ax_enums.mojom.h"
+#include "ui/base/clipboard/clipboard_buffer.h"
+#include "ui/base/clipboard/scoped_clipboard_writer.h"
+#include "ui/base/data_transfer_policy/data_transfer_endpoint.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
@@ -1262,6 +1267,111 @@ void BoringProtectionButton::ShowPanel() {
     contents->AddChildView(std::move(troubleshoot_box));
   }
 
+  // Expandable offline "Privacy & Fingerprint Proof" section: live graded
+  // per-surface posture pills and 1-click OTR-safe "Copy proof summary".
+  {
+    const boring::privacy::AuditReport proof_report =
+        BuildCurrentSiteAuditReport();
+    auto proof_box = std::make_unique<views::View>();
+    proof_box->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical, gfx::Insets::TLBR(2, 8, 4, 0),
+        2));
+
+    std::u16string headline =
+        u"Score " + base::NumberToString16(proof_report.overall_score) +
+        u"/100 (" + base::UTF8ToUTF16(proof_report.grade) + u") - " +
+        base::NumberToString16(proof_report.protected_count) + u" protected, " +
+        base::NumberToString16(proof_report.caution_count) + u" caution, " +
+        base::NumberToString16(proof_report.exposed_count) + u" exposed";
+    if (proof_report.is_otr) {
+      headline += u" (Private window)";
+    } else if (proof_report.has_gpo_locks) {
+      headline += u" (Policy managed)";
+    }
+    auto* proof_summary = proof_box->AddChildView(
+        std::make_unique<views::Label>(headline, views::style::CONTEXT_LABEL,
+                                       kTextStyle));
+    proof_summary->SetEnabledColor(ui::kColorLabelForegroundSecondary);
+    proof_summary->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    proof_summary->SetMultiLine(true);
+    proof_summary->SetBorder(
+        views::CreateEmptyBorder(gfx::Insets::VH(2, kRowInset)));
+
+    for (const boring::privacy::AuditSurfaceResult& surface :
+         proof_report.surfaces) {
+      auto* row = proof_box->AddChildView(std::make_unique<views::View>());
+      auto* row_layout = row->SetLayoutManager(
+          std::make_unique<views::BoxLayout>(
+              views::BoxLayout::Orientation::kHorizontal,
+              gfx::Insets::VH(1, kRowInset), 8));
+      row_layout->set_cross_axis_alignment(
+          views::BoxLayout::CrossAxisAlignment::kCenter);
+
+      auto* name_label = row->AddChildView(std::make_unique<views::Label>(
+          base::UTF8ToUTF16(surface.short_label), views::style::CONTEXT_LABEL,
+          kTextStyle));
+      name_label->SetEnabledColor(ui::kColorLabelForeground);
+      name_label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+      row_layout->SetFlexForView(name_label, 1);
+
+      std::u16string pill_text = base::UTF8ToUTF16(
+          boring::privacy::AuditStatusToDisplayLabel(surface.status));
+      if (surface.gpo_locked) {
+        pill_text += u" [GPO]";
+      }
+      ui::ColorId pill_color = ui::kColorLabelForegroundSecondary;
+      switch (surface.status) {
+        case boring::privacy::AuditStatus::kProtected:
+          pill_color = kColorBoringOk;
+          break;
+        case boring::privacy::AuditStatus::kCaution:
+          pill_color = ui::kColorAlertMediumSeverityText;
+          break;
+        case boring::privacy::AuditStatus::kExposed:
+          pill_color = ui::kColorAlertHighSeverity;
+          break;
+        case boring::privacy::AuditStatus::kNotApplicable:
+          pill_color = ui::kColorLabelForegroundSecondary;
+          break;
+      }
+      auto* pill_label = row->AddChildView(std::make_unique<views::Label>(
+          pill_text, views::style::CONTEXT_LABEL, kTextStyle));
+      pill_label->SetEnabledColor(pill_color);
+      pill_label->SetHorizontalAlignment(gfx::ALIGN_RIGHT);
+      row->SetTooltipText(base::UTF8ToUTF16(surface.detail));
+    }
+
+    copy_proof_button_ = AddActionRow(
+        proof_box.get(),
+        base::BindRepeating(&BoringProtectionButton::OnCopyProofSummary,
+                            base::Unretained(this)),
+        u"Copy proof summary");
+    copy_proof_button_->SetTooltipText(
+        is_otr ? u"Copies a host-only proof summary marked off-the-record so "
+                 u"clipboard history does not retain it."
+               : u"Copies a host-only offline privacy and fingerprint proof "
+                 u"summary.");
+
+    proof_box->SetVisible(false);
+    views::View* proof_box_ptr = proof_box.get();
+    AddActionRow(
+        contents.get(),
+        base::BindRepeating(
+            [](BoringProtectionButton* self, views::View* box) {
+              if (!box) {
+                return;
+              }
+              box->SetVisible(!box->GetVisible());
+              if (self->panel_delegate_) {
+                self->panel_delegate_->SizeToContents();
+              }
+            },
+            base::Unretained(this), base::Unretained(proof_box_ptr)),
+        u"Privacy & Fingerprint Proof (" +
+            base::NumberToString16(proof_report.overall_score) + u"/100)");
+    contents->AddChildView(std::move(proof_box));
+  }
+
   contents->AddChildView(std::make_unique<views::Separator>())
       ->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(4, 0)));
   // boring: this site's rules in one place (feat/site-panel).
@@ -1319,6 +1429,7 @@ void BoringProtectionButton::OnPanelClosed() {
   block_js_ = nullptr;
   fingerprint_shield_ = nullptr;
   forget_on_close_ = nullptr;
+  copy_proof_button_ = nullptr;
   forget_row_ = nullptr;
   forget_confirm_ = nullptr;
   panel_motion_.Detach();
@@ -1633,6 +1744,108 @@ void BoringProtectionButton::OnOpenSiteSettings() {
   const GURL url = panel_url_;
   ClosePanel();
   chrome::ShowSiteSettings(browser_, url);
+}
+
+boring::privacy::AuditReport
+BoringProtectionButton::BuildCurrentSiteAuditReport() const {
+  Profile* profile = browser_ ? browser_->GetProfile() : nullptr;
+  PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  const bool is_otr = profile && profile->IsOffTheRecord();
+
+  boring::privacy::AuditPostureInput posture;
+  posture.site_host = panel_site_;
+  posture.is_otr = is_otr;
+  posture.js_blocked_for_site = IsJavaScriptBlockedHere();
+  posture.lna_blocking_enabled = true;
+  posture.referer_trimming_enabled = true;
+  posture.referer_mode =
+      boring::privacy::RefererPolicyMode::kStrictOriginCrossSite;
+  posture.bounce_protection_enabled = true;
+
+  if (prefs) {
+    posture.fingerprint_shield_global_enabled =
+        prefs->GetBoolean(boring::prefs::kFingerprintNoise);
+    posture.fingerprint_allowlisted_for_site = IsFingerprintAllowlistedHere();
+    posture.lna_allowlisted_for_site =
+        boring::IsHostInPrivacyAllowlist(
+            prefs, boring::prefs::kBoringLnaAllowlist, panel_site_) ||
+        (panel_url_.is_valid() &&
+         boring::IsHostInPrivacyAllowlist(
+             prefs, boring::prefs::kBoringLnaAllowlist,
+             panel_url_.HostNoBrackets()));
+    if (prefs->IsManagedPreference(boring::prefs::kBoringBlockingLevel)) {
+      posture.gpo_locked_flags |= boring::privacy::kGpoLockBlockingLevel;
+    }
+    if (prefs->IsManagedPreference(boring::prefs::kBlockingOffSites)) {
+      posture.gpo_locked_flags |= boring::privacy::kGpoLockBlockingOffSites;
+    }
+    if (IsFingerprintShieldManaged(prefs)) {
+      posture.gpo_locked_flags |= boring::privacy::kGpoLockFingerprintShield;
+    }
+    if (IsJavaScriptManagedHere()) {
+      posture.gpo_locked_flags |= boring::privacy::kGpoLockJavaScript;
+    }
+    if (prefs->FindPreference(boring::prefs::kBoringLnaAllowlist) &&
+        prefs->IsManagedPreference(boring::prefs::kBoringLnaAllowlist)) {
+      posture.gpo_locked_flags |= boring::privacy::kGpoLockLocalNetwork;
+    }
+    if (prefs->FindPreference(boring::prefs::kBoringEphemeralGlobal) &&
+        prefs->IsManagedPreference(boring::prefs::kBoringEphemeralGlobal)) {
+      posture.gpo_locked_flags |= boring::privacy::kGpoLockEphemeralGlobal;
+    }
+  }
+
+  if (profile) {
+    if (!is_otr) {
+      if (boring::PrivacyShieldsContextState* shields_state =
+              boring::PrivacyShieldsContextState::ForContext(profile)) {
+        posture.pending_bounce_count = shields_state->PendingBounceCount();
+      }
+    }
+    const boring::PrivacyState priv_state = boring::GetPrivacyState(profile);
+    posture.webrtc_policy = priv_state.webrtc_policy;
+    posture.doh_mode = priv_state.dns_mode;
+    posture.doh_provider_id = priv_state.dns_provider_id;
+    posture.doh_filters_threats = priv_state.dns_filters_threats;
+    posture.doh_managed =
+        priv_state.dns_managed || priv_state.dns_templates_managed;
+    posture.https_first_enabled = priv_state.https_first;
+  }
+
+  return boring::privacy::EvaluateFingerprintAudit(posture);
+}
+
+void BoringProtectionButton::OnCopyProofSummary() {
+  Profile* profile = browser_ ? browser_->GetProfile() : nullptr;
+  const bool is_otr = profile && profile->IsOffTheRecord();
+  const boring::privacy::AuditReport report = BuildCurrentSiteAuditReport();
+  const std::string summary =
+      boring::privacy::FormatCompactProofSummary(report);
+  if (summary.empty()) {
+    return;
+  }
+
+  std::unique_ptr<ui::DataTransferEndpoint> data_src;
+  if (panel_url_.is_valid()) {
+    ui::DataTransferEndpointOptions dte_options;
+    dte_options.off_the_record = is_otr;
+    data_src =
+        std::make_unique<ui::DataTransferEndpoint>(panel_url_, dte_options);
+  } else {
+    data_src =
+        std::make_unique<ui::DataTransferEndpoint>(ui::EndpointType::kDefault);
+  }
+
+  ui::ScopedClipboardWriter scw(ui::ClipboardBuffer::kCopyPaste,
+                                std::move(data_src));
+  if (is_otr) {
+    scw.MarkAsOffTheRecord();
+  }
+  scw.WriteText(base::UTF8ToUTF16(summary));
+
+  if (copy_proof_button_) {
+    copy_proof_button_->SetText(u"Proof summary copied");
+  }
 }
 
 void BoringProtectionButton::OnForgetAsk() {

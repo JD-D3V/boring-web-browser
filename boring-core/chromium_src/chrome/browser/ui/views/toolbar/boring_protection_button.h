@@ -23,12 +23,17 @@
 
 class BrowserWindowInterface;
 
+namespace boring::privacy {
+struct AuditReport;
+}
+
 namespace ui {
 class Event;
 }
 
 namespace views {
 class BubbleDialogDelegate;
+class LabelButton;
 class ToggleButton;
 class View;
 }  // namespace views
@@ -122,6 +127,8 @@ class BoringProtectionButton : public ToolbarButton,
   void OnUndoLastBlockedElement();
   void OnOpenProtection();
   void OnOpenSiteSettings();
+  boring::privacy::AuditReport BuildCurrentSiteAuditReport() const;
+  void OnCopyProofSummary();
   // Forget this site: the row asks, the question that replaces it answers.
   void OnForgetAsk();
   void OnForgetCancel();
@@ -165,6 +172,7 @@ class BoringProtectionButton : public ToolbarButton,
   raw_ptr<views::ToggleButton> block_js_ = nullptr;
   raw_ptr<views::ToggleButton> fingerprint_shield_ = nullptr;
   raw_ptr<views::ToggleButton> forget_on_close_ = nullptr;
+  raw_ptr<views::LabelButton> copy_proof_button_ = nullptr;
   raw_ptr<views::View> forget_row_ = nullptr;
   raw_ptr<views::View> forget_confirm_ = nullptr;
 

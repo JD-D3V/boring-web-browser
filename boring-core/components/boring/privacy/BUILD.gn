@@ -51,6 +51,19 @@ source_set("site_troubleshooter") {
   ]
 }
 
+# Pure C++20 offline Fingerprint & Privacy Self-Audit Engine
+# (zero //chrome/, //content/, or //base deps).
+source_set("fingerprint_audit") {
+  sources = [
+    "fingerprint_audit.cc",
+    "fingerprint_audit.h",
+  ]
+  public_deps = [
+    ":privacy_shields_v2",
+    ":site_troubleshooter",
+  ]
+}
+
 # GetPrivacyState() is declared here and defined in
 # chrome/browser/boring/privacy_bridge.cc. See privacy_state.h.
 #
@@ -77,6 +90,7 @@ static_library("privacy") {
   ]
   public_deps = [
     ":doh_providers",
+    ":fingerprint_audit",
     ":link_unwrapper",
     ":privacy_core",
     ":privacy_shields_v2",
