@@ -47,3 +47,105 @@ diff --git a/third_party/search_engines_data/resources/definitions/prepopulated_
        "id": 1
      },
  
+diff --git a/components/web_distiller/core/web_distiller_features.cc b/components/web_distiller/core/web_distiller_features.cc
+index f3825ba..6b03f3d 100644
+--- a/components/web_distiller/core/web_distiller_features.cc
++++ b/components/web_distiller/core/web_distiller_features.cc
+@@ -21,13 +21,14 @@
+ namespace web_distiller {
+ 
+ bool IsWebDistillerEnabled() {
+-  return base::CommandLine::ForCurrentProcess()->HasSwitch(
+-      switches::kEnableWebDistiller);
++  // boring: reader view is a main feature here, so it is always on. The
++  // switch is no longer needed to turn it on.
++  return true;
+ }
+ 
+ bool ShouldStartDistillabilityService() {
+-  return base::CommandLine::ForCurrentProcess()->HasSwitch(
+-      switches::kEnableDistillabilityService);
++  // boring: always on, so the browser knows which pages can be read.
++  return true;
+ }
+ 
+ BASE_FEATURE(kSyncReaderForAccessibility, base::FEATURE_ENABLED_BY_DEFAULT);
+diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -419,8 +419,10 @@
+ #endif
+   registry->RegisterStringPref(prefs::kHomePage, std::string(),
+                                home_page_flags);
++  // boring: our own quiet new tab page. A policy or a person can still
++  // point new tabs somewhere else.
+   registry->RegisterStringPref(prefs::kNewTabPageLocationOverride,
+-                               std::string());
++                               "chrome://boring-newtab");
+ 
+ #if BUILDFLAG(ENABLE_PRINTING)
+   registry->RegisterBooleanPref(prefs::kPrintingEnabled, true);
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -1277,7 +1277,9 @@
+   if (first_run::IsChromeFirstRun()) {
+     if (!base::CommandLine::ForCurrentProcess()->HasSwitch(switches::kApp) &&
+         !base::CommandLine::ForCurrentProcess()->HasSwitch(switches::kAppId)) {
+-      browser_creator_->AddFirstRunTabs({GURL("chrome://ungoogled-first-run")});
++      // boring: our own welcome page instead of ungoogled-chromium's,
++      // which is written for people who build browsers.
++      browser_creator_->AddFirstRunTabs({GURL("chrome://boring-welcome")});
+       browser_creator_->AddFirstRunTabs(master_prefs_->new_tabs);
+     }
+   }
+diff --git a/chrome/common/url_constants.h b/chrome/common/url_constants.h
+--- a/chrome/common/url_constants.h
++++ b/chrome/common/url_constants.h
+@@ -175,7 +175,12 @@
+     "chrome-untrusted://new-tab-page/";
+ 
+ // The URL for the Chromium project used in the About dialog.
+-inline constexpr char16_t kChromiumProjectURL[] = u"https://www.ch40m1um.qjz9zk/";
++// boring: ungoogled rewrites every Google address so the browser
++// cannot reach them on its own. This one is different: nothing ever
++// requests it, a person clicks it, and it is the link in the credit
++// the About page owes the Chromium project. Rewritten, the credit
++// points at a domain that does not exist, which is no credit at all.
++inline constexpr char16_t kChromiumProjectURL[] = u"https://www.chromium.org/";
+ #if BUILDFLAG(IS_CHROMEOS)
+ static_assert(std::u16string_view(kChromiumProjectURL) ==
+               ash::chrome_external_urls::kChromiumProjectURL);
+diff --git a/chrome/browser/background/extensions/background_mode_manager.cc b/chrome/browser/background/extensions/background_mode_manager.cc
+index 90f16ca..f7fb68c 100644
+--- a/chrome/browser/background/extensions/background_mode_manager.cc
++++ b/chrome/browser/background/extensions/background_mode_manager.cc
+@@ -879,8 +879,10 @@ bool BackgroundModeManager::ShouldBeInBackgroundMode() const {
+     return false;
+   }
+ #endif
+-  return IsBackgroundModePrefEnabled() &&
+-         (HasAnyBackgroundClient() || keep_alive_for_test_);
++  // boring: the switch alone keeps the browser running after its last
++  // window closes, with its icon by the clock, so it opens again at once.
++  // Off by default. It does not start the browser when Windows starts.
++  return IsBackgroundModePrefEnabled();
+ }
+ 
+ void BackgroundModeManager::OnBackgroundClientInstalled(
+diff --git a/chrome/browser/prefs/session_startup_pref.cc b/chrome/browser/prefs/session_startup_pref.cc
+--- a/chrome/browser/prefs/session_startup_pref.cc
++++ b/chrome/browser/prefs/session_startup_pref.cc
+@@ -71,7 +71,11 @@
+     return SessionStartupPref::LAST;
+   }
+ #endif
+-  return SessionStartupPref::DEFAULT;
++  // boring: a new profile opens where the last session ended, so a
++  // restart, an update or a crash never costs anyone their tabs.
++  // Only the default: the On startup choice in Settings still
++  // wins, and after a crash the "Restore pages?" offer still shows.
++  return SessionStartupPref::LAST;
+ #endif
+ }
+ 

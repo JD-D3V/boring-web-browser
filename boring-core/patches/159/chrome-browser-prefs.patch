@@ -1,10 +1,13 @@
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+index 610d8f8..8ea8c55 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -111,6 +111,11 @@
+@@ -114,6 +114,13 @@
  #include "chrome/common/secure_origin_allowlist.h"
  #include "components/autofill/core/common/autofill_prefs.h"
  #include "components/blocked_content/safe_browsing_triggered_popup_blocker.h"
++// boring: Accounts.
++#include "components/boring/accounts/accounts_store.h"
 +#include "components/boring/ai/ai_prefs.h"
 +#include "components/boring/core/boring_prefs.h"
 +#include "components/boring/newtab/newtab_ui.h"
@@ -13,7 +16,7 @@ diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browse
  #include "components/breadcrumbs/core/breadcrumbs_status.h"
  #include "components/browsing_data/core/pref_names.h"
  #include "components/certificate_transparency/pref_names.h"
-@@ -1787,6 +1792,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+@@ -1787,6 +1794,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
        registry);
  #endif
    autofill::prefs::RegisterLocalStatePrefs(registry);
@@ -21,11 +24,13 @@ diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browse
    breadcrumbs::RegisterPrefs(registry);
    browser_shutdown::RegisterPrefs(registry);
    BrowserProcessImpl::RegisterPrefs(registry);
-@@ -2053,6 +2059,11 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+@@ -2115,6 +2123,13 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
    AimEligibilityService::RegisterProfilePrefs(registry);
    AnnouncementNotificationService::RegisterProfilePrefs(registry);
    autofill::prefs::RegisterProfilePrefs(registry);
 +  boring::RegisterProfilePrefs(registry);
++  // boring: Accounts, the list of shortcuts (not syncable).
++  boring::accounts::RegisterProfilePrefs(registry);
 +  boring::ai::RegisterProfilePrefs(registry);
 +  boring::RegisterNewTabPrefs(registry);
 +  boring::webstore::RegisterProfilePrefs(registry);
@@ -33,7 +38,7 @@ diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browse
    browsing_data::prefs::RegisterBrowserUserPrefs(registry);
    capture_policy::RegisterProfilePrefs(registry);
    certificate_transparency::prefs::RegisterPrefs(registry);
-@@ -2765,6 +2776,9 @@ void MigrateObsoleteProfilePrefs(PrefService* profile_prefs,
+@@ -2833,6 +2848,9 @@ void MigrateObsoleteProfilePrefs(PrefService* profile_prefs,
    // BEGIN_MIGRATE_OBSOLETE_PROFILE_PREFS
    // Please don't delete the preceding line. It is used by PRESUBMIT.py.
  

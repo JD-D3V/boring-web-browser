@@ -1,15 +1,3 @@
-diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
---- a/chrome/browser/BUILD.gn
-+++ b/chrome/browser/BUILD.gn
-@@ -1297,6 +1297,8 @@ source_set("core") {
-     "//components/application_locale_storage",
-     "//components/autofill/content/browser",
-     "//components/blocked_content",
-+    # boring: Accounts.
-+    "//components/boring/accounts",
-     "//components/boring/adblock:browser",
-     "//components/boring/adblock/mojom",
-     "//components/boring/ai",
 diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
 --- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
 +++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
@@ -42,27 +30,6 @@ diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chro
    // Miscellaneous
    (*s_allowlist)[::embedder_support::kAlternateErrorPagesEnabled] =
        settings_api::PrefType::kBoolean;
-diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
---- a/chrome/browser/prefs/browser_prefs.cc
-+++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -114,6 +114,8 @@
- #include "chrome/common/secure_origin_allowlist.h"
- #include "components/autofill/core/common/autofill_prefs.h"
- #include "components/blocked_content/safe_browsing_triggered_popup_blocker.h"
-+// boring: Accounts.
-+#include "components/boring/accounts/accounts_store.h"
- #include "components/boring/ai/ai_prefs.h"
- #include "components/boring/core/boring_prefs.h"
- #include "components/boring/newtab/newtab_ui.h"
-@@ -2122,6 +2124,8 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
-   AnnouncementNotificationService::RegisterProfilePrefs(registry);
-   autofill::prefs::RegisterProfilePrefs(registry);
-   boring::RegisterProfilePrefs(registry);
-+  // boring: Accounts, the list of shortcuts (not syncable).
-+  boring::accounts::RegisterProfilePrefs(registry);
-   boring::ai::RegisterProfilePrefs(registry);
-   boring::RegisterNewTabPrefs(registry);
-   boring::webstore::RegisterProfilePrefs(registry);
 diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
 --- a/chrome/browser/resources/settings/BUILD.gn
 +++ b/chrome/browser/resources/settings/BUILD.gn
@@ -149,9 +116,10 @@ new file mode 100644
 +    </settings-section>
 diff --git a/chrome/browser/resources/settings/boring_page/boring_protection_page.ts b/chrome/browser/resources/settings/boring_page/boring_protection_page.ts
 new file mode 100644
+index 0000000..02caa17
 --- /dev/null
 +++ b/chrome/browser/resources/settings/boring_page/boring_protection_page.ts
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,113 @@
 +// Copyright 2026 boring. BSD style license.
 +
 +/**
@@ -164,14 +132,18 @@ new file mode 100644
 + * page links there rather than re-implementing that polling, so nothing
 + * shown here can drift from what the browser is actually doing.
 + */
++import 'chrome://resources/cr_elements/cr_button/cr_button.js';
++import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
 +import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
 +import 'chrome://resources/cr_elements/cr_shared_style.css.js';
 +import '../controls/settings_toggle_button.js';
 +import '../settings_page/settings_section.js';
 +import '../settings_shared.css.js';
 +
++import type {CrDialogElement} from 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
 +import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 +
++import type {SettingsToggleButtonElement} from '../controls/settings_toggle_button.js';
 +import {getSearchManager} from '../search_settings.js';
 +import type {SettingsPlugin} from '../settings_main/settings_plugin.js';
 +
@@ -189,8 +161,61 @@ new file mode 100644
 +    return getTemplate();
 +  }
 +
++  static get properties() {
++    return {
++      showConfirmOff_: {
++        type: Boolean,
++        value: false,
++      },
++    };
++  }
++
++  declare private showConfirmOff_: boolean;
++
 +  private onProtectionDetailsClick_() {
 +    window.open('chrome://boring-protection');
++  }
++
++  private onNoScamBypassChange_(e: Event) {
++    const toggle = e.currentTarget as SettingsToggleButtonElement;
++    if (toggle.checked) {
++      toggle.sendPrefChange();
++      return;
++    }
++    // Turning OFF requires explicit confirmation matching
++    // chrome://boring-protection so a scammer cannot talk someone into
++    // disabling it in one click.
++    toggle.resetToPrefValue();
++    this.showConfirmOff_ = true;
++  }
++
++  private onCancelNoBypassOff_() {
++    const dialog = this.shadowRoot!.querySelector<CrDialogElement>(
++        '#confirmNoBypassOffDialog');
++    if (dialog && dialog.open) {
++      dialog.cancel();
++    } else {
++      this.showConfirmOff_ = false;
++    }
++  }
++
++  private onConfirmNoBypassOff_() {
++    const dialog = this.shadowRoot!.querySelector<CrDialogElement>(
++        '#confirmNoBypassOffDialog');
++    if (dialog && dialog.open) {
++      dialog.close();
++    }
++    this.showConfirmOff_ = false;
++    const toggle = this.shadowRoot!.querySelector<SettingsToggleButtonElement>(
++        '#noScamBypassToggle');
++    if (toggle) {
++      toggle.checked = false;
++      toggle.sendPrefChange();
++    }
++  }
++
++  private onConfirmOffDialogClosed_() {
++    this.showConfirmOff_ = false;
 +  }
 +
 +  // SettingsPlugin implementation
@@ -338,9 +363,10 @@ new file mode 100644
 +customElements.define(BoringReadingPageElement.is, BoringReadingPageElement);
 diff --git a/chrome/browser/resources/settings/boring_page/boring_summaries_page.html b/chrome/browser/resources/settings/boring_page/boring_summaries_page.html
 new file mode 100644
+index 0000000..052049c
 --- /dev/null
 +++ b/chrome/browser/resources/settings/boring_page/boring_summaries_page.html
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,75 @@
 +    <style include="cr-shared-style settings-shared">
 +      :host {
 +        display: block;
@@ -357,6 +383,16 @@ new file mode 100644
 +        }
 +      }
 +
++      settings-section {
++        --cr-card-backdrop-filter: var(--boring-glass-backdrop);
++        --cr-card-background-color: var(--boring-glass-surface);
++        --cr-card-background-image: var(--boring-glass-sheen);
++        --cr-card-border-radius: 10px;
++        --cr-card-shadow: inset 0 1px 0 var(--boring-glass-specular),
++                          0 0 0 1px var(--boring-glass-line),
++                          var(--boring-glass-shadow);
++      }
++
 +      /* A plain slotted element inside settings-section needs its own
 +         --cr-section-padding inset to line text up with the heading and
 +         with a real row control; .cr-row (used for the status row below)
@@ -368,7 +404,7 @@ new file mode 100644
 +        color: var(--boring-muted);
 +        font-size: 13px;
 +        margin: 0 0 4px;
-+        padding-block-start: 4px;
++        padding-block-start: 14px;
 +        padding-inline: var(--cr-section-padding);
 +      }
 +
@@ -378,19 +414,21 @@ new file mode 100644
 +      }
 +
 +      .boring-information {
-+        background: var(--boring-soft);
++        background: var(--boring-glass-soft);
++        border: 1px solid var(--boring-glass-line);
 +        border-radius: 8px;
++        box-shadow: inset 0 1px 0 var(--boring-glass-specular);
 +        color: var(--boring-ink);
 +        font-size: 13px;
 +        line-height: 1.6;
-+        margin-block-start: 24px;
++        margin-block: 24px 20px;
 +        margin-inline: var(--cr-section-padding);
 +        padding: 16px 18px;
 +      }
 +    </style>
 +    <settings-section page-title="Page summaries"
 +        class="cr-centered-card-container">
-+      <div class="boring-subline">Optional. Only when you ask.</div>
++      <div class="boring-subline">Optional AI summary, only when you ask.</div>
 +      <div class="cr-row first">
 +        <div class="cr-padded-text flex">Page summaries</div>
 +        <div class="cr-secondary-text">
@@ -398,7 +436,7 @@ new file mode 100644
 +        </div>
 +      </div>
 +      <cr-button id="setUpButton" on-click="onSetUpClick_">
-+        Set up page summaries
++        Set up AI page summaries
 +      </cr-button>
 +      <div class="boring-information">
 +        [[computeDestinationNote_(providerPref_.value)]]
@@ -1294,34 +1332,6 @@ new file mode 100644
 +
 +customElements.define(
 +    BoringSwitchingSyncCardElement.is, BoringSwitchingSyncCardElement);
-diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/browser/resources/settings/page_visibility.ts
---- a/chrome/browser/resources/settings/page_visibility.ts
-+++ b/chrome/browser/resources/settings/page_visibility.ts
-@@ -22,6 +22,15 @@ export interface PageVisibility {
-   people?: boolean;
-   performance?: boolean;
-   privacy?: boolean|PrivacyPageVisibility;
-+  // boring: Accounts. Hidden in a guest session (below): nobody is
-+  // signed in to anything there.
-+  accounts?: boolean;
-+  // boring: our own pages. Left out of the guest-mode overrides below on
-+  // purpose, so Protection, Reading and Page summaries stay reachable even
-+  // in a guest session.
-+  protection?: boolean;
-+  reading?: boolean;
-+  summaries?: boolean;
-   reset?: boolean;
-   safetyHub?: boolean;
-   system?: boolean;
-@@ -52,6 +61,8 @@ function createPageVisibility(): PageVisibility|undefined {
-   // <if expr="not is_chromeos">
-   const pageVisibility: PageVisibility = {
-     a11y: false,
-+    // boring: Accounts.
-+    accounts: false,
-     ai: false,
-     appearance: false,
-     autofill: false,
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
@@ -1715,76 +1725,6 @@ diff --git a/chrome/browser/resources/settings/site_settings/site_details.ts b/c
    /**
     * Called when a site within a category has been changed.
     * @param category The category that changed.
-diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
---- a/chrome/browser/ui/views/toolbar/BUILD.gn
-+++ b/chrome/browser/ui/views/toolbar/BUILD.gn
-@@ -25,6 +25,7 @@ source_set("toolbar") {
-     "app_menu.h",
-     "avatar_toolbar_button_interface.h",
-     "back_forward_button.h",
-+    "boring_accounts_button.h",
-     "boring_protection_button.h",
-     "boring_reader_button.h",
-     "boring_toolbar_menu.h",
-@@ -196,6 +197,7 @@ source_set("impl") {
-     "app_menu.cc",
-     "avatar_toolbar_button_interface.cc",
-     "back_forward_button.cc",
-+    "boring_accounts_button.cc",
-     "boring_protection_button.cc",
-     "boring_reader_button.cc",
-     "boring_toolbar_menu.cc",
-@@ -382,6 +384,7 @@ source_set("impl") {
-     "//chrome/common:chrome_features",
-     "//chrome/common:constants",
-     "//components/autofill/core/common:features",
-+    "//components/boring/accounts",
-     "//components/boring/adblock:browser",
-     "//components/boring/core",
-     "//components/boring/passport",  # boring: forget its registry answers
-diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
---- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
-+++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
-@@ -99,6 +99,8 @@
- #include "chrome/browser/ui/views/toolbar/app_menu_control.h"
- #include "chrome/browser/ui/views/toolbar/avatar_toolbar_button_interface.h"
- #include "chrome/browser/ui/views/toolbar/back_forward_button.h"
-+// boring: Accounts.
-+#include "chrome/browser/ui/views/toolbar/boring_accounts_button.h"
- #include "chrome/browser/ui/views/toolbar/boring_protection_button.h"
- #include "chrome/browser/ui/views/toolbar/boring_reader_button.h"
- #include "chrome/browser/ui/views/toolbar/boring_toolbar_menu.h"
-@@ -646,10 +648,13 @@ void ToolbarView::Init() {
-     avatar_->SetVisible(show_avatar_toolbar_button);
-   }
- 
--  // boring: the Accounts button (ledger item 11) goes in this slot, after
--  // the pinned buttons and ahead of the menu. Nothing is drawn until then.
--  boring_accounts_slot_ = AddChildView(std::make_unique<views::View>());
--  boring_accounts_slot_->SetVisible(false);
-+  // boring: the Accounts button (ledger item 11), after the pinned buttons
-+  // and ahead of the menu. Not in Incognito or guest windows: nobody is
-+  // signed in to anything there.
-+  if (browser_->GetProfile()->IsRegularProfile()) {
-+    boring_accounts_slot_ =
-+        AddChildView(std::make_unique<BoringAccountsButton>(browser_));
-+  }
- 
-   // Only manage the overflow button when there are at least some views
-   // controls. If there aren't any, the WebUIToolbarWebView will handle all
-diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/views/toolbar/toolbar_view.h
---- a/chrome/browser/ui/views/toolbar/toolbar_view.h
-+++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
-@@ -412,7 +412,8 @@ class ToolbarView : public views::AccessiblePaneView,
-   raw_ptr<BoringProtectionButton> boring_protection_ = nullptr;
-   // boring: shows itself only on pages with an article in them.
-   raw_ptr<BoringReaderButton> boring_reader_ = nullptr;
--  // boring: where the Accounts button will sit; empty and hidden for now.
-+  // boring: the Accounts button (BoringAccountsButton); null in Incognito
-+  // and guest windows.
-   raw_ptr<views::View> boring_accounts_slot_ = nullptr;
-   // boring: the hairline ahead of the menu button.
-   raw_ptr<ToolbarDivider> boring_menu_divider_ = nullptr;
 diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
 --- a/chrome/browser/ui/webui/settings/BUILD.gn
 +++ b/chrome/browser/ui/webui/settings/BUILD.gn

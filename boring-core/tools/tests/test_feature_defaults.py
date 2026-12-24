@@ -456,7 +456,7 @@ class FeatureDefaultsTest(unittest.TestCase):
         self.assertIn("PdfInk2", off2)
 
     def test_side_tabs_do_not_expand_on_hover(self):
-        text = added(patch_file("shell-defaults.patch"))
+        text = added(patch_file("cui-toolbar.patch"))
         self.assertRegex(
             text,
             r"RegisterBooleanPref\(prefs::kVerticalTabsExpandOnHoverEnabled,\s*false\)",

@@ -111,42 +111,63 @@ class MenuRowsTest(unittest.TestCase):
 
 
 class AlignPatchTest(unittest.TestCase):
-    NAME = "ui-align-popups.patch"
+    NAME = "ui-polish.patch"
+    POPUP_FILES = (
+        "chrome/browser/ui/views/download/bubble/download_bubble_row_view.cc",
+        "ui/views/controls/menu/menu_scroll_view_container.cc",
+    )
+
+    def _popup_chunks(self):
+        chunks = {}
+        for chunk in patch(self.NAME).split("diff --git ")[1:]:
+            rel = chunk.split(" b/", 1)[1].splitlines()[0]
+            if rel in self.POPUP_FILES:
+                chunks[rel] = chunk
+        return chunks
 
     def test_it_is_small_marked_and_before_the_tail_other_tests_pin(self):
         names = read(PATCHES / "series").split()
+        self.assertNotIn("ui-align-popups.patch", names)
         self.assertEqual(names.count(self.NAME), 1)
-        self.assertLess(names.index(self.NAME), names.index("sidetabs.patch"))
-        for chunk in patch(self.NAME).split("diff --git ")[1:]:
-            self.assertIn("// boring: ", added(chunk), chunk.splitlines()[0])
+        self.assertGreater(names.index(self.NAME), names.index("sidetabs.patch"))
+        chunks = self._popup_chunks()
+        self.assertEqual(sorted(chunks), sorted(self.POPUP_FILES))
+        for rel, chunk in chunks.items():
+            self.assertIn("// boring: ", added(chunk), rel)
             self.assertLessEqual(len(added(chunk).splitlines()), 4)
 
     def test_a_scrolling_menus_button_paints_no_rectangle(self):
-        text = patch(self.NAME)
+        text = self._popup_chunks()[
+            "ui/views/controls/menu/menu_scroll_view_container.cc"
+        ]
         self.assertIn("-        ui::NativeTheme::kMenuItemBackground", text)
         self.assertNotIn("kMenuItemBackground", added(text))
 
     def test_the_download_icon_is_in_the_middle_of_its_two_lines(self):
+        text = self._popup_chunks()[
+            "chrome/browser/ui/views/download/bubble/download_bubble_row_view.cc"
+        ]
         self.assertIn(
             "       ->AddColumn(views::LayoutAlignment::kCenter,\n"
             "-                  views::LayoutAlignment::kStart,\n"
             "+                  views::LayoutAlignment::kCenter,\n",
-            patch(self.NAME),
+            text,
         )
 
 
 class DialogTest(unittest.TestCase):
     def test_only_the_space_under_the_text_is_24(self):
-        text = added(patch("popover-shape.patch"))
+        text = added(patch("ui-polish.patch"))
         self.assertIn("DISTANCE_DIALOG_CONTENT_MARGIN_BOTTOM_TEXT", text)
         self.assertNotIn("CONTENT_MARGIN_TOP_TEXT", text)
 
     def test_buttons_have_one_shape(self):
-        text = added(patch("popover-shape.patch"))
+        text = added(patch("ui-polish.patch"))
         self.assertRegex(
             text,
-            r"token == views::ShapeContextTokens::kButtonRadius\) \{\n.*\n.*\n"
-            r"    return 8;",
+            r"token == views::ShapeContextTokens::kButtonRadius\) \{\n"
+            r"    return size\.IsEmpty\(\) \? 16 : "
+            r"LayoutProvider::GetCornerRadiusMetric\(token, size\);",
         )
 
 

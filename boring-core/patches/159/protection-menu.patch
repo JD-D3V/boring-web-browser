@@ -1,16 +1,38 @@
 diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
+index 1f4067c..2f57b48 100644
 --- a/chrome/app/chrome_command_ids.h
 +++ b/chrome/app/chrome_command_ids.h
-@@ -285,6 +285,8 @@
+@@ -285,6 +285,29 @@
  #define IDC_CHROME_ENTERPRISE_RELEASE_NOTES 40305
  #define IDC_SHOW_TTC_MENU 40306
  #define IDC_OPEN_OTHER_DEVICE_TAB 40307
 +// boring: open the page that says whether protection is working.
 +#define IDC_BORING_PROTECTION 40308
++// boring: close every window and clear this session's data.
++#define IDC_BORING_FORGET_SESSION 40309
++// boring: the main menu's tile row (new tab, window, Incognito) and its
++// bottom bar (Settings, Exit). Placeholders, like IDC_ZOOM_MENU.
++#define IDC_BORING_APP_MENU_TILES 40310
++#define IDC_BORING_APP_MENU_BAR 40311
++// boring: Wave 12 daily-driver commands (Command Palette, Screenshot, Media Hub).
++#define IDC_BORING_COMMAND_PALETTE 40323
++#define IDC_BORING_SCREENSHOT 40324
++#define IDC_BORING_MEDIA_HUB 40325
++// boring: Wave 15 global Workspace keyboard shortcuts (Alt+Shift+1..9, Alt+Shift+0).
++#define IDC_BORING_WORKSPACE_1 40326
++#define IDC_BORING_WORKSPACE_2 40327
++#define IDC_BORING_WORKSPACE_3 40328
++#define IDC_BORING_WORKSPACE_4 40329
++#define IDC_BORING_WORKSPACE_5 40330
++#define IDC_BORING_WORKSPACE_6 40331
++#define IDC_BORING_WORKSPACE_7 40332
++#define IDC_BORING_WORKSPACE_8 40333
++#define IDC_BORING_WORKSPACE_9 40334
++#define IDC_BORING_WORKSPACE_PREV 40335
  
  // Spell-check
  #define IDC_SPELLCHECK_SUGGESTION_0     41000
-@@ -395,6 +397,22 @@
+@@ -395,6 +418,22 @@
  #define IDC_CONTENT_CONTEXT_USE_PASSKEY_FROM_ANOTHER_DEVICE 50194
  // Listen to this page context menu.
  #define IDC_CONTENT_CONTEXT_LISTEN_TO_THIS_PAGE 50195
@@ -650,9 +672,20 @@ diff --git a/chrome/browser/ui/accelerator_table.cc b/chrome/browser/ui/accelera
       IDC_FOCUS_INACTIVE_POPUP_FOR_ACCESSIBILITY},
      {ui::VKEY_R, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN,
 diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
+index 1ae450c..c9c6939 100644
 --- a/chrome/browser/ui/browser_command_controller.cc
 +++ b/chrome/browser/ui/browser_command_controller.cc
-@@ -109,7 +109,13 @@
+@@ -97,6 +97,9 @@
+ #include "chrome/browser/ui/toolbar/chrome_labs/chrome_labs_utils.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
++#include "chrome/browser/ui/views/boring/boring_earlier_chip.h"  // boring: Earlier tabs
++#include "chrome/browser/ui/views/boring/boring_forget.h"
++#include "chrome/browser/ui/views/side_panel/boring_shelf/boring_shelf_coordinator.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/side_panel/tabs_from_other_devices/tabs_from_other_devices_side_panel_coordinator.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+@@ -109,7 +112,13 @@
  #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
  #include "chrome/browser/web_applications/web_app_install_params.h"
  #include "chrome/browser/web_applications/web_app_utils.h"
@@ -666,7 +699,7 @@ diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui
  #include "chrome/common/chrome_features.h"
  #include "chrome/common/content_restriction.h"
  #include "chrome/common/pref_names.h"
-@@ -1347,9 +1353,72 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -1347,9 +1356,87 @@ void BrowserCommandController::HandleCommandWithDisposition(
        ShowSettingsSubPage(webui::GetBrowserForOpeningWebUi(browser_),
                            chrome::kPerformanceSubPage);
        break;
@@ -736,10 +769,45 @@ diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui
 +      ShowSingletonTab(webui::GetBrowserForOpeningWebUi(browser_),
 +                       GURL("chrome://boring-protection"));
 +      break;
++    case IDC_BORING_FORGET_SESSION:
++      boring::ShowForgetSessionDialog(browser_);
++      break;
++    case IDC_BORING_SHOW_EARLIER:
++      // boring: the Earlier pop-up under the chip.
++      BoringEarlierChip::ShowPopupFor(browser_);
++      break;
++    case IDC_BORING_EARLIER_SHOW_ALL:
++      // boring: the Shelf with Earlier opened out.
++      boring::shelf::ShowShelfWithEarlier(browser_);
++      break;
++    case IDC_BORING_TOGGLE_SHELF:
++      // boring: the Shelf side panel (screen C03).
++      boring::shelf::ToggleShelf(browser_);
++      break;
      case IDC_EDIT_SEARCH_ENGINES:
        ShowSearchEngineSettings(webui::GetBrowserForOpeningWebUi(browser_));
        break;
-@@ -2174,6 +2243,22 @@ void BrowserCommandController::UpdateSharedCommandsForIncognitoAvailability(
+@@ -1808,6 +1895,19 @@ void BrowserCommandController::InitCommandState() {
+     return;
+   }
+ 
++  // boring: Earlier tabs, like the Shelf, only in a normal window.
++  command_updater_->UpdateCommandEnabled(
++      IDC_BORING_SHOW_EARLIER,
++      browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL);
++  command_updater_->UpdateCommandEnabled(
++      IDC_BORING_EARLIER_SHOW_ALL,
++      browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL);
++
++  // boring: only a normal window has a Shelf.
++  command_updater_->UpdateCommandEnabled(
++      IDC_BORING_TOGGLE_SHELF,
++      browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL);
++
+   // Navigation commands
+   const bool can_reload = CanReload(browser_);
+   command_updater_->UpdateCommandEnabled(IDC_RELOAD, can_reload);
+@@ -2174,6 +2274,22 @@ void BrowserCommandController::UpdateSharedCommandsForIncognitoAvailability(
    command_updater->UpdateCommandEnabled(
        IDC_MANAGE_EXTENSIONS,
        enable_extensions && !forced_incognito && !is_guest);
@@ -762,16 +830,36 @@ diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui
    command_updater->UpdateCommandEnabled(
        IDC_SAFETY_HUB_MANAGE_EXTENSIONS,
        enable_extensions && !forced_incognito && !is_guest);
-@@ -2182,6 +2267,8 @@ void BrowserCommandController::UpdateSharedCommandsForIncognitoAvailability(
+@@ -2182,6 +2298,9 @@ void BrowserCommandController::UpdateSharedCommandsForIncognitoAvailability(
                                          !forced_incognito && !is_guest);
    command_updater->UpdateCommandEnabled(IDC_OPTIONS,
                                          !forced_incognito || is_guest);
 +  command_updater->UpdateCommandEnabled(IDC_BORING_PROTECTION,
 +                                        !forced_incognito || is_guest);
++  command_updater->UpdateCommandEnabled(IDC_BORING_FORGET_SESSION, true);
    command_updater->UpdateCommandEnabled(IDC_PERFORMANCE,
                                          !forced_incognito && !is_guest);
  }
+@@ -2214,6 +2333,17 @@ void BrowserCommandController::UpdateCommandsForIncognitoAvailability() {
+     command_updater_->UpdateCommandEnabled(IDC_IMPORT_SETTINGS, false);
+     command_updater_->UpdateCommandEnabled(IDC_OPTIONS, false);
+   }
++
++  // boring: the pinned Settings and Extensions buttons follow their
++  // commands, so they are off where policy or guest mode turns those off.
++  if (auto* const options_action = FindAction(kActionOptions, browser_)) {
++    options_action->SetEnabled(command_updater_->IsCommandEnabled(IDC_OPTIONS));
++  }
++  if (auto* const extensions_action =
++          FindAction(kActionManageExtensions, browser_)) {
++    extensions_action->SetEnabled(
++        command_updater_->IsCommandEnabled(IDC_MANAGE_EXTENSIONS));
++  }
+ }
+ 
+ void BrowserCommandController::UpdateCommandsForExtensionsMenu() {
 diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/toolbar/app_menu_model.cc
+index c8fc437..218be9c 100644
 --- a/chrome/browser/ui/toolbar/app_menu_model.cc
 +++ b/chrome/browser/ui/toolbar/app_menu_model.cc
 @@ -1000,6 +1000,20 @@ void ToolsMenuModel::Build(BrowserWindowInterface* browser) {
@@ -795,7 +883,7 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
    AddSeparator(ui::NORMAL_SEPARATOR);
    AddItemWithStringIdAndVectorIcon(
        this, IDC_DEV_TOOLS, IDS_DEV_TOOLS,
-@@ -2359,6 +2373,13 @@ void AppMenuModel::Build() {
+@@ -2359,6 +2373,20 @@ void AppMenuModel::Build() {
  #endif
  #endif
  
@@ -804,6 +892,13 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/too
 +  AddItemWithIcon(IDC_BORING_PROTECTION, u"Protection",
 +                  ui::ImageModel::FromVectorIcon(
 +                      vector_icons::kShieldIcon, ui::kColorMenuIcon,
++                      ui::SimpleMenuModel::kDefaultIconSize));
++
++  // boring: closes every tab and window and clears this session's
++  // history and site data, after one question.
++  AddItemWithIcon(IDC_BORING_FORGET_SESSION, u"Forget this session",
++                  ui::ImageModel::FromVectorIcon(
++                      kDeleteIcon, ui::kColorMenuIcon,
 +                      ui::SimpleMenuModel::kDefaultIconSize));
 +
    AddItemWithStringIdAndVectorIcon(

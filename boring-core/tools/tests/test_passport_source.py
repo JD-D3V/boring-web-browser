@@ -522,22 +522,36 @@ class PassportSourceTest(unittest.TestCase):
         self.assertIn("return {kLeaveThisSite};", scam[:200])
 
     def test_patch_hunks_are_marked(self):
-        # After passport.patch was consolidated into bar.patch, check every
-        # hunk in passport's dedicated files and every passport hunk in shared
-        # location_bar files.
+        # After passport.patch was consolidated into bar.patch (and shared color
+        # ID / toolbar BUILD.gn hubs collapsed into cui-colours / cui-toolbar),
+        # check every hunk in passport's dedicated files and every passport hunk
+        # in shared location_bar/color/toolbar files.
         passport_files = (
             "chrome/browser/browsing_data/BUILD.gn",
             "chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc",
-            "chrome/browser/ui/color/chrome_color_id.h",
             "chrome/browser/ui/views/location_bar/location_bar_view.h",
             "chrome/browser/ui/views/location_bar/location_icon_view.cc",
-            "chrome/browser/ui/views/toolbar/BUILD.gn",
         )
         checked = 0
         for rel in passport_files:
             for hunk in patch_part(rel).split("\n@@")[1:]:
                 added = [line for line in hunk.splitlines() if line.startswith("+")]
                 if added:
+                    checked += 1
+                    self.assertTrue(
+                        any("boring" in line.lower() for line in added), hunk[:200]
+                    )
+        for patch_name, rel in (
+            ("cui-colours.patch", "chrome/browser/ui/color/chrome_color_id.h"),
+            ("cui-toolbar.patch", "chrome/browser/ui/views/toolbar/BUILD.gn"),
+        ):
+            body = text(patch_file(patch_name)).replace("\r\n", "\n")
+            start = body.index(f"diff --git a/{rel} b/{rel}\n")
+            end = body.find("\ndiff --git ", start)
+            section = body[start:] if end == -1 else body[start:end]
+            for hunk in section.split("\n@@")[1:]:
+                added = [line for line in hunk.splitlines() if line.startswith("+")]
+                if added and any("passport" in line.lower() for line in added):
                     checked += 1
                     self.assertTrue(
                         any("boring" in line.lower() for line in added), hunk[:200]

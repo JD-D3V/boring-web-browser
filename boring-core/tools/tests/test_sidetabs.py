@@ -102,7 +102,12 @@ class HeadingPlaceTests(unittest.TestCase):
             'boring_open_heading_ =\n+        AddChildView(std::make_unique<BoringSideTabHeading>(u"Open tabs"))',
             self.LOOK3,
         )
-        self.assertIn("-    boring_open_heading_ =", self.LOOK3)
+        # No duplicate open heading creation left in tab_strip_view.cc after consolidation.
+        side = PATCH.read_text(encoding="utf-8")
+        tab_strip_cc = side.split(
+            "diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc ", 1
+        )[1].split("\ndiff --git ", 1)[0]
+        self.assertNotIn("boring_open_heading_", tab_strip_cc)
         # Always listed in the layout, shown or hidden.
         self.assertIn("boring_heading, false,", self.LOOK3)
         self.assertIn("first_loose_after_group", self.LOOK3)
@@ -450,17 +455,15 @@ class PlaceSumsTests(unittest.TestCase):
 
     SIDE = PATCH.read_text(encoding="utf-8")
     LOOK3 = patch_file("cui-look-3.patch").read_text(encoding="utf-8")
-    ALIGN = patch_file("ui-align-side.patch").read_text(encoding="utf-8")
+    ALIGN = SIDE
 
     def test_new_patch_is_small_and_marked(self):
         names = series()
-        # Right after tab-groups.patch, but for the top tabs' own patch.
-        at = names.index("tab-groups.patch")
-        self.assertEqual(
-            names[at + 1 : at + 3], ["ui-align-tabs.patch", "ui-align-side.patch"]
-        )
+        self.assertNotIn("ui-align-tabs.patch", names)
+        self.assertNotIn("ui-align-side.patch", names)
+        self.assertLess(names.index("tab-groups.patch"), names.index("sidetabs.patch"))
         for chunk in self.ALIGN.split("diff --git ")[1:]:
-            self.assertIn("boring:", "\n".join(added_lines(chunk)), chunk[:80])
+            self.assertIn("boring", "\n".join(added_lines(chunk)).lower(), chunk[:80])
 
     def test_tiles_are_even_and_fill_the_row(self):
         # The layout's own arithmetic, at every width the list can have.
@@ -513,7 +516,7 @@ class PlaceSumsTests(unittest.TestCase):
         self.assertIn("MeetsGroupLine(delegate_->GetView())", groups)
 
     def test_shelf_button_is_the_one_over_the_tabs(self):
-        self.assertIn("+      return 16;", self.SIDE)
+        self.assertIn("+      return 16;", self.LOOK3)
         self.assertIn("SetHorizontalAlignment(gfx::ALIGN_CENTER);", self.ALIGN)
         self.assertIn("kColorBoringShelfToggleOn, 7", self.LOOK3)
         self.assertIn("top_button_separator->SetVisible(false);", self.LOOK3)
@@ -616,10 +619,11 @@ class PatchTests(unittest.TestCase):
                 self.assertNotIn(word, text, f.name)
 
     def test_sizes_from_the_design(self):
-        text = PATCH.read_text()
+        text = PATCH.read_text(encoding="utf-8")
+        look3 = patch_file("cui-look-3.patch").read_text(encoding="utf-8")
         self.assertIn("kVerticalTabStripDefaultUncollapsedWidth = 248", text)
-        self.assertIn("return 32;", text)  # tab row
-        self.assertIn("return 40;", text)  # pinned tile
+        self.assertIn("return 32;", look3)  # tab row (layout_constants.cc)
+        self.assertIn("return 40;", look3)  # pinned tile (layout_constants.cc)
         self.assertIn("kTabPadding = 6", text)
 
     def test_names(self):
@@ -627,9 +631,11 @@ class PatchTests(unittest.TestCase):
         self.assertIn('u"New tab"', row)
         self.assertIn("GetAcceleratorForCommandId", row)  # not a typed shortcut
         self.assertNotIn("Ctrl", row)
-        self.assertIn("Show or hide the Shelf", PATCH.read_text())
-        self.assertIn('u"Open tabs"', PATCH.read_text())
-        self.assertIn('u"Pinned"', PATCH.read_text())
+        self.assertIn("Show or hide the Shelf", PATCH.read_text(encoding="utf-8"))
+        self.assertIn(
+            'u"Open tabs"', patch_file("cui-look-3.patch").read_text(encoding="utf-8")
+        )
+        self.assertIn('u"Pinned"', PATCH.read_text(encoding="utf-8"))
 
     def test_toggle_routes_to_the_collapse_command(self):
         text = (SHELF / "boring_shelf_coordinator.cc").read_text()

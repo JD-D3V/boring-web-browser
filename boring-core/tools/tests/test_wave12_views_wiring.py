@@ -174,7 +174,6 @@ class CommandPaletteAndTriggersTest(unittest.TestCase):
 
     def test_ctrl_shift_p_accelerator_and_app_menu_triggers(self) -> None:
         prot_patch = (PATCHES_159 / "protection-menu.patch").read_text(encoding="utf-8")
-        cui_patch = (PATCHES_159 / "cui-look-3.patch").read_text(encoding="utf-8")
         app_menu_cc = (VIEWS_BORING / "boring_app_menu.cc").read_text(encoding="utf-8")
 
         # Ctrl+Shift+P remapped cleanly without duplicate collision on IDC_BASIC_PRINT.
@@ -189,13 +188,13 @@ class CommandPaletteAndTriggersTest(unittest.TestCase):
             prot_patch,
         )
 
-        # Command IDs defined cleanly in 40323..40325 block (+-only in cui-look-3.patch).
+        # Command IDs defined cleanly in 40323..40325 block (consolidated in protection-menu.patch).
         for cid in (
             "#define IDC_BORING_COMMAND_PALETTE 40323",
             "#define IDC_BORING_SCREENSHOT 40324",
             "#define IDC_BORING_MEDIA_HUB 40325",
         ):
-            self.assertIn(f"+{cid}", cui_patch)
+            self.assertIn(f"+{cid}", prot_patch)
 
         # More tools App Menu entries + BrowserCommandController handling.
         for needle in (
@@ -374,7 +373,6 @@ class MediaHubToolbarObserverWiringTest(unittest.TestCase):
         btn_cc = (VIEWS_TOOLBAR / "boring_media_button.cc").read_text(encoding="utf-8")
         popup_cc = (VIEWS_BORING / "boring_media_popup.cc").read_text(encoding="utf-8")
         tb_patch = (PATCHES_159 / "cui-toolbar.patch").read_text(encoding="utf-8")
-        cui_patch = (PATCHES_159 / "cui-look-3.patch").read_text(encoding="utf-8")
 
         for needle in (
             'action("scripts")',
@@ -451,9 +449,9 @@ class MediaHubToolbarObserverWiringTest(unittest.TestCase):
         self.assertIn("InjectPipControlsIntoWebContents(", popup_cc)
 
         self.assertIn("std::make_unique<BoringMediaButton>(browser_)", tb_patch)
-        self.assertIn('+"boring_media_button.h"'.replace('+"', '+    "'), cui_patch)
-        self.assertIn('+"boring_media_button.cc"'.replace('+"', '+    "'), cui_patch)
-        self.assertIn('+"//components/boring/media"'.replace('+"', '+    "'), cui_patch)
+        self.assertIn('+"boring_media_button.h"'.replace('+"', '+    "'), tb_patch)
+        self.assertIn('+"boring_media_button.cc"'.replace('+"', '+    "'), tb_patch)
+        self.assertIn('+"//components/boring/media"'.replace('+"', '+    "'), tb_patch)
 
 
 class ReaderModeLiveDistillerTest(unittest.TestCase):

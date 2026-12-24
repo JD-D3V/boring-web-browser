@@ -166,7 +166,7 @@ class PatchTests(unittest.TestCase):
         self.assertTrue(all(40320 <= int(cid) <= 40329 for cid in ids), ids)
 
     def test_every_color_id_is_declared_defined_and_used(self):
-        patch = SHELF_PATCH.read_text()
+        patch = (PATCHES / "cui-colours.patch").read_text(encoding="utf-8")
         declared = set(re.findall(r"E_CPONLY\((kColorBoringShelf\w+)\)", patch))
         mixer = (
             CORE / "chromium_src/chrome/browser/ui/color/boring_color_mixer.cc"

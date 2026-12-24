@@ -1,28 +1,3 @@
-diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
---- a/chrome/app/chrome_command_ids.h
-+++ b/chrome/app/chrome_command_ids.h
-@@ -300,6 +300,21 @@
- // Earlier opened out. 40323 to 40329 are free.
- #define IDC_BORING_SHOW_EARLIER 40321
- #define IDC_BORING_EARLIER_SHOW_ALL 40322
-+// boring: Wave 12 daily-driver commands (Command Palette, Screenshot, Media Hub).
-+#define IDC_BORING_COMMAND_PALETTE 40323
-+#define IDC_BORING_SCREENSHOT 40324
-+#define IDC_BORING_MEDIA_HUB 40325
-+// boring: Wave 15 global Workspace keyboard shortcuts (Alt+Shift+1..9, Alt+Shift+0).
-+#define IDC_BORING_WORKSPACE_1 40326
-+#define IDC_BORING_WORKSPACE_2 40327
-+#define IDC_BORING_WORKSPACE_3 40328
-+#define IDC_BORING_WORKSPACE_4 40329
-+#define IDC_BORING_WORKSPACE_5 40330
-+#define IDC_BORING_WORKSPACE_6 40331
-+#define IDC_BORING_WORKSPACE_7 40332
-+#define IDC_BORING_WORKSPACE_8 40333
-+#define IDC_BORING_WORKSPACE_9 40334
-+#define IDC_BORING_WORKSPACE_PREV 40335
- 
- // Spell-check
- #define IDC_SPELLCHECK_SUGGESTION_0     41000
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
@@ -53,9 +28,19 @@ diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
        "//components/input",
        "//components/lens:buildflags",
 diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_constants.cc
+index 3481ec5..0864400 100644
 --- a/chrome/browser/ui/layout_constants.cc
 +++ b/chrome/browser/ui/layout_constants.cc
-@@ -96,7 +96,9 @@ int GetLayoutConstant(LayoutConstant constant) {
+@@ -89,14 +89,17 @@ int GetLayoutConstant(LayoutConstant constant) {
+       return 3;
+     case LayoutConstant::kLocationBarKeywordInputTextIndent:
+       return -9;
++    // boring: 10 and the 4 in the button, the 14 that 12 and 2 were.
+     case LayoutConstant::kLocationBarTrailingDecorationEdgePadding:
+-      return touch_ui ? 3 : 12;
++      return touch_ui ? 3 : 10;
+     case LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding:
+       return 5;
      case LayoutConstant::kLocationBarTrailingDecorationInnerPadding:
        return touch_ui ? 3 : 8;
      case LayoutConstant::kLocationBarHeight:
@@ -66,7 +51,54 @@ diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_co
      // LINT.IfChange(LocationBarIconSize)
      case LayoutConstant::kLocationBarIconSize:
        return touch_ui ? 20 : 16;
-@@ -271,9 +273,9 @@ gfx::Insets GetLayoutInsets(LayoutInset inset) {
+@@ -173,12 +176,15 @@ int GetLayoutConstant(LayoutConstant constant) {
+       return 20;
+     case LayoutConstant::kMainBackgroundRegionCornerRadius:
+     case LayoutConstant::kToolbarCornerRadius:
+-    case LayoutConstant::kVerticalTabCornerRadius:
+       return 8;
++    // boring: side tabs (screen C09). Rows are 32 high with 7 corners and
++    // the pinned tiles are 40 high.
++    case LayoutConstant::kVerticalTabCornerRadius:
++      return 7;
+     case LayoutConstant::kVerticalTabHeight:
+-      return 30;
+-    case LayoutConstant::kVerticalTabPinnedHeight:
+       return 32;
++    case LayoutConstant::kVerticalTabPinnedHeight:
++      return 40;
+     case LayoutConstant::kVerticalTabMinWidth:
+       return 32;
+     case LayoutConstant::kVerticalTabStripHorizontalPadding:
+@@ -189,8 +195,10 @@ int GetLayoutConstant(LayoutConstant constant) {
+       return 8;
+     case LayoutConstant::kVerticalTabStripComboButtonIconSize:
+       return 18;
++    // boring: 16, the Shelf button's icon over the tabs and the site icons
++    // in the narrow list, above the New tab button (screen C09).
+     case LayoutConstant::kVerticalTabStripButtonIconSize:
+-      return 20;
++      return 16;
+     case LayoutConstant::kVerticalTabStripTopButtonPadding:
+       return 4;
+     case LayoutConstant::kVerticalTabStripFlatEdgeButtonPadding:
+@@ -226,11 +234,14 @@ gfx::Insets GetLayoutInsets(LayoutInset inset) {
+     case LOCATION_BAR_PAGE_INFO_ICON_PADDING:
+       return touch_ui ? gfx::Insets::VH(5, 10) : gfx::Insets::VH(4, 4);
+ 
++    // boring: 4, so the button is 28 round, as high as the Passport chip. 4 in
++    // the field, 4 in the button and the icon's 20 are whole pixels at 125%;
++    // 6 and 2 were not, and the star stood a pixel low.
+     case LOCATION_BAR_PAGE_ACTION_ICON_PADDING:
+       return touch_ui ? gfx::Insets::VH(5, 10)
+                       : (features::IsPageActionsElevatedToolbarEnabled()
+                              ? gfx::Insets::VH(3, 3)
+-                             : gfx::Insets::VH(2, 2));
++                             : gfx::Insets::VH(4, 4));
+ 
+     case TOOLBAR_ACTION_VIEW: {
+       // TODO(afakhry): Unify all toolbar button sizes on all platforms.
+@@ -266,9 +277,9 @@ gfx::Insets GetLayoutInsets(LayoutInset inset) {
        }
  
      case TOOLBAR_INTERIOR_MARGIN:
@@ -96,6 +128,7 @@ diff --git a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc b/c
  
    GURL url = entry->GetURL();
 diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
+index 8a70710..79a55af 100644
 --- a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
 +++ b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
 @@ -1198,8 +1198,9 @@ void BookmarkBarView::BookmarkMergedSurfaceServiceLoaded() {
@@ -110,26 +143,27 @@ diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/bro
    all_bookmarks_button_->GetViewAccessibility().SetName(
        all_bookmarks_button_text);
    all_bookmarks_button_->SetText(all_bookmarks_button_text);
-diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/ui/views/chrome_layout_provider.cc
---- a/chrome/browser/ui/views/chrome_layout_provider.cc
-+++ b/chrome/browser/ui/views/chrome_layout_provider.cc
-@@ -359,7 +359,8 @@ views::ShapeSysTokens GetShapeSysToken(views::ShapeContextToken id) {
-            views::ShapeSysTokens::kMediumSmall},
-           {kActionAppMenuBlockEntryCornerRadius,
-            views::ShapeSysTokens::kMediumSmall},
--          {kOmniboxExpandedRadius, views::ShapeSysTokens::kMedium},
-+          // boring: the Bar's results card has 12px corners (ledger 47).
-+          {kOmniboxExpandedRadius, views::ShapeSysTokens::kMediumSmall},
-       });
-   const auto it = shape_token_map.find(id);
-   return it == shape_token_map.end() ? views::ShapeSysTokens::kDefault
 diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+index 70eb3d5..f9d7e00 100644
 --- a/chrome/browser/ui/views/frame/BUILD.gn
 +++ b/chrome/browser/ui/views/frame/BUILD.gn
-@@ -486,6 +486,17 @@ source_set("horizontal_tab_strip_region_view") {
-     "../boring/boring_earlier_popup.h",
-     "../boring/boring_earlier_tabs_service.cc",
-     "../boring/boring_earlier_tabs_service.h",
+@@ -474,7 +474,31 @@ source_set("base_tab_strip_region_view") {
+ 
+ source_set("horizontal_tab_strip_region_view") {
+   public = [ "horizontal_tab_strip_region_view.h" ]
+-  sources = [ "horizontal_tab_strip_region_view.cc" ]
++  sources = [
++    # boring: the Shelf toggle (screen C03).
++    "boring_shelf_toggle.cc",
++    "boring_shelf_toggle.h",
++    # boring: Earlier tabs (cui-earlier): the chip, the pop-up and the
++    # service that moves tabs and keeps the list.
++    "../boring/boring_earlier_chip.cc",
++    "../boring/boring_earlier_chip.h",
++    "../boring/boring_earlier_popup.cc",
++    "../boring/boring_earlier_popup.h",
++    "../boring/boring_earlier_tabs_service.cc",
++    "../boring/boring_earlier_tabs_service.h",
 +    # boring: Wave 4-10 native Views overlays (workspaces, media, command palette).
 +    # Container badge/menu live in chrome/browser/ui/views/location_bar/BUILD.gn (bar.patch).
 +    "../boring/boring_command_palette_popup.cc",
@@ -141,10 +175,35 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
 +    "../boring/boring_workspace_menu.h",
 +    "../boring/boring_workspace_strip.cc",
 +    "../boring/boring_workspace_strip.h",
-     "horizontal_tab_strip_region_view.cc",
-   ]
++    "horizontal_tab_strip_region_view.cc",
++  ]
    public_deps = [
-@@ -546,12 +557,54 @@ source_set("horizontal_tab_strip_region_view") {
+     ":base_tab_strip_region_view",
+     ":frame",
+@@ -498,10 +522,22 @@ source_set("horizontal_tab_strip_region_view") {
+     "//chrome/browser/ui:browser_element_identifiers",
+     "//chrome/browser/ui:layout_constants",
+     "//chrome/browser/ui:ui_features",
++    "//chrome/app/vector_icons",
+     "//chrome/browser/ui/actions:actions_headers",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/frame",
+     "//chrome/browser/ui/immersive:immersive_mode_controller",
++    # boring: the toggle reads the side panel and runs a command.
++    "//chrome/browser/ui/side_panel",
++    # boring: Earlier tabs.
++    "//chrome/browser/history",
++    "//chrome/browser/performance_manager",
++    "//components/boring/core",
++    "//components/boring/earlier",
++    "//components/history/core/browser",
++    "//components/performance_manager",
++    "//components/sessions",
++    "//components/url_formatter",
+     "//chrome/browser/ui/tabs:features",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/views:tab_search_bubble_host",
+@@ -521,12 +557,54 @@ source_set("horizontal_tab_strip_region_view") {
      "//ui/base/dragdrop:types",
      "//ui/compositor",
      "//ui/gfx/geometry",
@@ -200,7 +259,7 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
    public_deps = [
      ":base_tab_strip_region_view",
      "//base",
-@@ -594,6 +647,13 @@ source_set("vertical_tab_strip_region_view") {
+@@ -569,6 +647,13 @@ source_set("vertical_tab_strip_region_view") {
      "//ui/base/dragdrop:types",
      "//ui/compositor",
      "//ui/display",
@@ -214,7 +273,7 @@ diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/fr
    ]
  }
  
-@@ -954,6 +1014,7 @@ source_set("browser_view") {
+@@ -929,6 +1014,7 @@ source_set("browser_view") {
      "//chrome/common:constants",
      "//chrome/common:non_code_constants",
      "//components/autofill/core/common:features",
@@ -280,18 +339,50 @@ diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/c
        (state == tabs::VerticalTabStripCollapseState::kExpanded &&
         IsAnimatingSize())) {
 diff --git a/chrome/browser/ui/views/side_panel/BUILD.gn b/chrome/browser/ui/views/side_panel/BUILD.gn
+index e7a6b73..a51bfb1 100644
 --- a/chrome/browser/ui/views/side_panel/BUILD.gn
 +++ b/chrome/browser/ui/views/side_panel/BUILD.gn
-@@ -109,6 +109,8 @@ source_set("side_panel") {
-     "//components/bookmarks/browser",
-     "//components/boring/downloads",
-     "//components/boring/newtab",
+@@ -9,6 +9,15 @@ import("//extensions/buildflags/buildflags.gni")
+ 
+ source_set("side_panel") {
+   sources = [
++    # boring: the Shelf (screen C03).
++    "boring_shelf/boring_shelf_coordinator.cc",
++    "boring_shelf/boring_shelf_coordinator.h",
++    "boring_shelf/boring_shelf_view.cc",
++    "boring_shelf/boring_shelf_view.h",
++    "boring_shelf/shelf_data.cc",
++    "boring_shelf/shelf_data.h",
++    "boring_shelf/shelf_row.cc",
++    "boring_shelf/shelf_row.h",
+     "bookmarks/bookmarks_side_panel_coordinator.cc",
+     "bookmarks/bookmarks_side_panel_coordinator.h",
+     "comments/comments_side_panel_coordinator.cc",
+@@ -92,6 +101,22 @@ source_set("side_panel") {
+   ]
+   deps = [
+     "//base:i18n",
++    # boring: the Shelf reads the new tab page list, bookmarks, the reading
++    # list, downloads and saved groups, and opens pages.
++    "//chrome/browser/bookmarks",
++    "//chrome/browser/reading_list",
++    "//chrome/browser/ui/navigator",
++    "//components/bookmarks/browser",
++    "//components/boring/downloads",
++    "//components/boring/newtab",
 +    "//components/boring/notes",
 +    "//components/boring/workspaces",
-     "//components/download/public/common:public",
-     "//components/reading_list/core",
-     "//components/saved_tab_groups/public",
++    "//components/download/public/common:public",
++    "//components/reading_list/core",
++    "//components/saved_tab_groups/public",
++    "//components/url_formatter",
++    "//third_party/icu",
++    "//ui/base/clipboard",
+     "//chrome/app:generated_resources",
+     "//chrome/app:generated_resources_grit",
+     "//chrome/app/vector_icons",
 diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
+index 8d0bac3..2f97dcc 100644
 --- a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
 @@ -5,6 +5,7 @@
@@ -324,10 +415,17 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
  views::ScrollView* GetScrollView(views::View* view) {
    views::View* ancestor = view;
    while (ancestor) {
-@@ -274,6 +283,50 @@ TabGroupHeaderView::TabGroupHeaderView(
-     collapse_icon_->SetVisible(!delegate_->ShouldUseFocusedHeaderStyle());
-   }
- 
+@@ -271,7 +280,57 @@ TabGroupHeaderView::TabGroupHeaderView(
+         views::kFlexBehaviorKey,
+         views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
+                                  views::MaximumFlexSizeRule::kPreferred));
+-    collapse_icon_->SetVisible(!delegate_->ShouldUseFocusedHeaderStyle());
++    // boring: no arrow after "N tabs" (screen C09 draws none); pressing the
++    // label still folds the group. UpdateColors() shows it in the narrow
++    // list.
++    collapse_icon_->SetVisible(false);
++  }
++
 +  // boring: the label is semibold 12, over the page and in side tabs.
 +  const gfx::FontList& label_font = group_header_label_->font_list();
 +  group_header_label_->SetFontList(
@@ -358,6 +456,9 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
 +    boring_count_label_->SetAutoColorReadabilityEnabled(false);
 +    boring_count_label_->SetHorizontalAlignment(gfx::ALIGN_RIGHT);
 +    boring_count_label_->SetEnabledColor(kColorBoringShelfHeading);
++    // boring: plain antialiasing; LCD text on the tab strip's layer drew
++    // darker and heavier than the quiet ink of the design.
++    boring_count_label_->SetSubpixelRenderingEnabled(false);
 +    const gfx::FontList& count_font = boring_count_label_->font_list();
 +    boring_count_label_->SetFontList(
 +        count_font.DeriveWithSizeDelta(12 - count_font.GetFontSize()));
@@ -370,12 +471,10 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
 +            views::MaximumFlexSizeRule::kUnbounded)
 +            .WithOrder(3));
 +    BoringUpdateCount();
-+  }
-+
+   }
+ 
    sync_icon_->SetProperty(views::kMarginsKey,
-                           gfx::Insets::TLBR(0, 0, 0, kSyncIconLabelPadding));
-   attention_indicator_->SetProperty(
-@@ -512,6 +565,15 @@ void TabGroupHeaderView::OnBlur() {
+@@ -512,6 +571,15 @@ void TabGroupHeaderView::OnBlur() {
    }
  }
  
@@ -391,7 +490,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
  void TabGroupHeaderView::AddedToWidget() {
    views::FlexLayoutView::AddedToWidget();
    GetFocusManager()->AddFocusChangeListener(this);
-@@ -645,7 +707,22 @@ void TabGroupHeaderView::OnDataChanged(
+@@ -645,7 +713,22 @@ void TabGroupHeaderView::OnDataChanged(
    SetHoverCardDataFrom(tab_group_data);
  }
  
@@ -414,7 +513,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
    if (IsEphemeralGroup()) {
      const int tab_count = delegate_->GetTabGroup().tab_count();
      group_header_label_->SetText(l10n_util::GetPluralStringFUTF16(
-@@ -809,8 +886,13 @@ void TabGroupHeaderView::UpdateColors() {
+@@ -809,8 +892,13 @@ void TabGroupHeaderView::UpdateColors() {
    }
  
    // Update collapse icon.
@@ -429,7 +528,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chro
      collapse_icon_->SetImage(ui::ImageModel::FromVectorIcon(
          tab_group_visual_data_.is_collapsed()
              ? features::IsRoundedIconsEnabled()
-@@ -829,8 +911,24 @@ void TabGroupHeaderView::UpdateBackground() {
+@@ -829,8 +917,24 @@ void TabGroupHeaderView::UpdateBackground() {
    if (!GetColorProvider()) {
      return;
    }
@@ -498,44 +597,6 @@ diff --git a/chrome/browser/ui/views/tabs/common/tab_group_view.cc b/chrome/brow
    if (unfocus_header_) {
      unfocus_header_->UpdateAccessibleName();
    }
-diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
---- a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
-+++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
-@@ -264,8 +264,8 @@ TabStripView::TabStripView(TabCollectionNode* collection_node)
-     boring_pinned_heading_ =
-         AddChildView(std::make_unique<BoringSideTabHeading>(
-             u"Pinned", BoringSideTabHeading::kRoomAboveTiles));
--    boring_open_heading_ =
--        AddChildView(std::make_unique<BoringSideTabHeading>(u"Open tabs"));
-+    // boring: "Open tabs" now lives inside the unpinned container, between
-+    // the groups and the loose tabs (cui-look-4), so it is not made here.
-   }
- 
-   if (orientation_ == TabStripOrientation::kHorizontal) {
-diff --git a/chrome/browser/ui/views/tabs/common/tab_view.cc b/chrome/browser/ui/views/tabs/common/tab_view.cc
---- a/chrome/browser/ui/views/tabs/common/tab_view.cc
-+++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
-@@ -1297,9 +1297,10 @@ void TabView::UpdateBorder() {
-       SetBorder(views::CreateEmptyBorder(gfx::Insets(GetLayoutConstant(
-           LayoutConstant::kVerticalTabPinnedBorderThickness))));
-     } else {
-+      // boring: a pinned tile's corners are 8 as drawn (screen C09).
-       SetBorder(views::CreateRoundedRectBorder(
-           GetLayoutConstant(LayoutConstant::kVerticalTabPinnedBorderThickness),
--          GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius),
-+          GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius) + 1,
-           IsFrameActive() ? kColorVerticalTabPinnedOutline
-                           : kColorTabDividerFrameInactive));
-     }
-@@ -1473,6 +1474,8 @@ void TabView::UpdateHoverCard(HoverCardAnchorTarget* target,
- SkScalar TabView::GetCornerRadius() const {
-   return SkIntToScalar(
-       GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius) +
-+      // boring: 8 for a pinned tile (screen C09).
-+      (pinned_ && !split_ ? 1 : 0) +
-       (split_ ? GetInsets().height() : 0));
- }
- 
 diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
 --- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
@@ -673,49 +734,3 @@ diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_ver
    if (UnpinnedTabContainerView().IsHandlingDrag()) {
      dragged_view_bottom =
          UnpinnedTabContainerView().GetDraggingViewsBounds().bottom();
-diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
---- a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
-+++ b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
-@@ -264,8 +264,13 @@ TabStyle::TabSelectionState VerticalTabStyleViews::GetSelectionState() const {
- }
- 
- SkScalar VerticalTabStyleViews::GetCornerRadius() const {
--  return SkIntToScalar(
-+  // boring: a pinned tile's corners are 8 as drawn (screen C09); rows keep
-+  // the constant's 7, which the top tabs share.
-+  const int boring_radius =
-       GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius) +
-+      (delegate_->IsPinned() && !delegate_->IsSplit() ? 1 : 0);
-+  return SkIntToScalar(
-+      boring_radius +
-       (delegate_->IsSplit() ? delegate_->GetView()->GetInsets().height() : 0));
- }
- 
-diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
---- a/chrome/browser/ui/views/toolbar/BUILD.gn
-+++ b/chrome/browser/ui/views/toolbar/BUILD.gn
-@@ -26,6 +26,7 @@ source_set("toolbar") {
-     "avatar_toolbar_button_interface.h",
-     "back_forward_button.h",
-     "boring_accounts_button.h",
-+    "boring_media_button.h",
-     "boring_protection_button.h",
-     "boring_reader_button.h",
-     "boring_toolbar_menu.h",
-@@ -198,6 +199,7 @@ source_set("impl") {
-     "avatar_toolbar_button_interface.cc",
-     "back_forward_button.cc",
-     "boring_accounts_button.cc",
-+    "boring_media_button.cc",
-     "boring_protection_button.cc",
-     "boring_reader_button.cc",
-     "boring_toolbar_menu.cc",
-@@ -387,6 +389,8 @@ source_set("impl") {
-     "//components/boring/accounts",
-     "//components/boring/adblock:browser",
-     "//components/boring/core",
-+    "//components/boring/media",
-     "//components/boring/passport",  # boring: forget its registry answers
-     "//components/boring/performance",
-+    "//components/boring/privacy",
-     "//components/boring/protection",

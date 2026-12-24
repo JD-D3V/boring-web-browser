@@ -156,10 +156,11 @@ class Wiring(unittest.TestCase):
         self.assertGreater(
             series.index("settings-boring-pages.patch"), series.index("bar.patch")
         )
-        patch = patch_file("settings-boring-pages.patch").read_text(encoding="utf-8")
-        self.assertIn("IsRegularProfile()", patch)
-        self.assertIn("BoringAccountsButton", patch)
-        self.assertIn("accounts: false,", patch)
+        toolbar = patch_file("cui-toolbar.patch").read_text(encoding="utf-8")
+        restyle = patch_file("settings-restyle.patch").read_text(encoding="utf-8")
+        self.assertIn("IsRegularProfile()", toolbar)
+        self.assertIn("BoringAccountsButton", toolbar)
+        self.assertIn("accounts: false,", restyle)
 
 
 if __name__ == "__main__":

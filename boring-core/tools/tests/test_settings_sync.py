@@ -14,6 +14,7 @@ from newest_set import patch as patch_file
 
 CORE = Path(__file__).resolve().parents[2]
 PATCH = patch_file("settings-restyle.patch")
+BORING_PAGES_PATCH = patch_file("settings-boring-pages.patch")
 ACCOUNTS_HTML = (
     CORE
     / "chromium_src"
@@ -26,20 +27,20 @@ ACCOUNTS_HTML = (
 )
 
 
-def section(relpath):
-    """Unified diff chunk for one file in settings-restyle.patch."""
-    text = PATCH.read_text(encoding="utf-8")
+def section(relpath, patch_path=PATCH):
+    """Unified diff chunk for one file in a settings patch."""
+    text = patch_path.read_text(encoding="utf-8")
     marker = f"+++ b/{relpath}\n"
     if marker not in text:
-        raise AssertionError(f"{PATCH.name} does not touch {relpath}")
+        raise AssertionError(f"{patch_path.name} does not touch {relpath}")
     rest = text.split(marker, 1)[1]
     return rest.split("\ndiff --git ", 1)[0]
 
 
-def added(relpath):
+def added(relpath, patch_path=PATCH):
     return "\n".join(
         ln[1:]
-        for ln in section(relpath).splitlines()
+        for ln in section(relpath, patch_path).splitlines()
         if ln.startswith("+") and not ln.startswith("+++")
     )
 
@@ -217,7 +218,8 @@ class SettingsRoutingAndCleanupTest(unittest.TestCase):
         self.assertNotIn("searchNoResultsHelp", main_plus)
 
         sum_plus = added(
-            "chrome/browser/resources/settings/boring_page/boring_summaries_page.html"
+            "chrome/browser/resources/settings/boring_page/boring_summaries_page.html",
+            BORING_PAGES_PATCH,
         )
         self.assertIn("AI", sum_plus)
         self.assertIn("summary", sum_plus.lower())
@@ -233,7 +235,8 @@ class SettingsRoutingAndCleanupTest(unittest.TestCase):
             "chrome/browser/resources/settings/boring_page/boring_protection_page.html"
         )
         ts = added(
-            "chrome/browser/resources/settings/boring_page/boring_protection_page.ts"
+            "chrome/browser/resources/settings/boring_page/boring_protection_page.ts",
+            BORING_PAGES_PATCH,
         )
         self.assertIn("no-set-pref", html)
         self.assertIn('id="confirmNoBypassOffDialog"', html)

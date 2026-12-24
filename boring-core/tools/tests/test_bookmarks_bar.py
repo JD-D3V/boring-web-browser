@@ -40,8 +40,13 @@ def added(text):
 
 class DefaultOnTest(unittest.TestCase):
     def test_every_engine_set_keeps_the_pref_default_true(self):
-        for sub in ("", NEWEST, "154", "153"):
-            p = PATCHES / sub / "shell-defaults.patch"
+        targets = (
+            (NEWEST, "cui-toolbar.patch"),
+            ("154", "shell-defaults.patch"),
+            ("153", "shell-defaults.patch"),
+        )
+        for sub, name in targets:
+            p = PATCHES / sub / name
             text = p.read_text(encoding="utf-8")
             self.assertRegex(
                 text,

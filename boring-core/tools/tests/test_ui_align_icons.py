@@ -18,7 +18,7 @@ sys.path.insert(0, str(TOOLS))
 
 from newest_set import patch as patch_file  # noqa: E402
 
-PATCH = patch_file("ui-align-icons.patch")
+PATCH = patch_file("ui-polish.patch")
 BAR = patch_file("bar.patch")
 LOGO = CORE / "chromium_src/ui/webui/resources/images/chrome_logo_dark.svg"
 MASTER = CORE / "branding/master/b-tile.svg"
@@ -40,21 +40,21 @@ def sections(path):
 class ReadingListTest(unittest.TestCase):
     def test_both_rows_name_the_size_of_the_other_rows(self):
         files = sections(PATCH)
-        self.assertEqual(
-            sorted(files),
-            [
-                "chrome/browser/ui/toolbar/bookmark_sub_menu_model.cc",
-                "chrome/browser/ui/toolbar/reading_list_sub_menu_model.cc",
-            ],
+        expected = (
+            "chrome/browser/ui/toolbar/bookmark_sub_menu_model.cc",
+            "chrome/browser/ui/toolbar/reading_list_sub_menu_model.cc",
         )
-        for name, added in files.items():
+        for name in expected:
+            self.assertIn(name, files)
+            added = files[name]
             self.assertIn("// boring: 16 like", added, name)
             self.assertIn("kReadingListOldIcon,\n", added + "\n", name)
             self.assertIn("ui::kColorMenuIcon, 16));", added, name)
 
     def test_in_the_series(self):
         series = (CORE / "patches" / "series").read_text().split()
-        self.assertIn("ui-align-icons.patch", series)
+        self.assertNotIn("ui-align-icons.patch", series)
+        self.assertIn("ui-polish.patch", series)
 
     def test_the_smoke_tells_the_old_menu_from_the_new(self):
         try:

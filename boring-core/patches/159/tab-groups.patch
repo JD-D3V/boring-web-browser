@@ -262,6 +262,7 @@ diff --git a/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc b
      flags.setAntiAlias(true);
  
 diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
+index c758b78..80aebf1 100644
 --- a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
 +++ b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
 @@ -7,10 +7,13 @@
@@ -278,10 +279,13 @@ diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/c
  #include "chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h"
  #include "chrome/browser/ui/views/tabs/common/tab_view.h"
  #include "chrome/grit/theme_resources.h"
-@@ -25,6 +28,16 @@
+@@ -22,6 +25,18 @@
+ #include "ui/gfx/scoped_canvas.h"
  #include "ui/views/view_utils.h"
  #include "ui/views/widget/widget.h"
- 
++#include "chrome/browser/ui/color/chrome_color_id.h"  // boring: pinned tiles
++#include "ui/color/color_provider.h"  // boring: pinned tiles
++
 +namespace {
 +// boring: whether a tab's leading edge meets its group's line. The wide
 +// list puts a group's tabs kTabLeadingPadding in, right after the line
@@ -291,11 +295,10 @@ diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/c
 +         views::IsViewClass<TabGroupView>(view->parent());
 +}
 +}  // namespace
-+
+ 
  VerticalTabStyleViews::VerticalTabStyleViews(
      std::unique_ptr<TabStyleViewDelegate> delegate)
-     : delegate_(std::move(delegate)) {
-@@ -64,6 +77,20 @@ SkPath VerticalTabStyleViews::GetPath(TabStyle::PathType path_type,
+@@ -62,6 +77,20 @@ SkPath VerticalTabStyleViews::GetPath(TabStyle::PathType path_type,
            ? corner_radius * scale
            : corner_radius;
  
@@ -316,11 +319,29 @@ diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/c
    return SkPath::RRect(SkRRect::MakeRectXY(
        gfx::RectFToSkRect(bounds), scaled_corner_radius, scaled_corner_radius));
  }
-@@ -150,7 +177,27 @@ void VerticalTabStyleViews::PaintTabBackgroundFill(
+@@ -148,7 +177,45 @@ void VerticalTabStyleViews::PaintTabBackgroundFill(
  
    canvas->ClipPath(fill_path, true);
  
 -  if (ShouldPaintTabBackgroundColor(selection_state, fill_id.has_value(),
++  // boring: a pinned tile, not open, picked or hovered, sits on the surface
++  // with the Shelf's hairline round it (TabView's border), as the Shelf's own
++  // pinned tiles do (screen C09).
++  if (delegate_->IsPinned() &&
++      selection_state == TabStyle::TabSelectionState::kInactive && !hovered &&
++      !fill_id.has_value()) {
++    if (const ui::ColorProvider* provider =
++            delegate_->GetView()->GetColorProvider()) {
++      cc::PaintFlags tile_flags;
++      tile_flags.setAntiAlias(true);
++      tile_flags.setColor(provider->GetColor(kColorBoringShelfTile));
++      canvas->DrawRect(gfx::ScaleToEnclosingRect(
++                           delegate_->GetView()->GetLocalBounds(), scale),
++                       tile_flags);
++      return;
++    }
++  }
++
 +  // boring: a side tab in a group, other than the open or a picked one,
 +  // sits on a wash of the group's colour beside the group's line
 +  // (compiled design, screen 9). Hovering it still shows the hover colour.
@@ -345,6 +366,21 @@ diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/c
                                      hovered)) {
      cc::PaintFlags flags;
      flags.setAntiAlias(true);
+@@ -217,8 +284,13 @@ TabStyle::TabSelectionState VerticalTabStyleViews::GetSelectionState() const {
+ }
+ 
+ SkScalar VerticalTabStyleViews::GetCornerRadius() const {
+-  return SkIntToScalar(
++  // boring: a pinned tile's corners are 8 as drawn (screen C09); rows keep
++  // the constant's 7, which the top tabs share.
++  const int boring_radius =
+       GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius) +
++      (delegate_->IsPinned() && !delegate_->IsSplit() ? 1 : 0);
++  return SkIntToScalar(
++      boring_radius +
+       (delegate_->IsSplit() ? delegate_->GetView()->GetInsets().height() : 0));
+ }
+ 
 diff --git a/chrome/browser/ui/views/tabs/tab_group_header.cc b/chrome/browser/ui/views/tabs/tab_group_header.cc
 --- a/chrome/browser/ui/views/tabs/tab_group_header.cc
 +++ b/chrome/browser/ui/views/tabs/tab_group_header.cc

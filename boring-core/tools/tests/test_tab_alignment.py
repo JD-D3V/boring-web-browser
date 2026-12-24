@@ -137,7 +137,7 @@ class RowNumbers(unittest.TestCase):
         self.assertIn(
             "const int top_inset = (extra_vertical_space + "
             "GetLayoutConstant(LayoutConstant::kTabStripPadding)) / 2;",
-            added(patch("ui-align-tabs.patch")),
+            added(patch("sidetabs.patch")),
         )
         extra = STRIP - OVERLAP - NEW_TAB_BUTTON
         top = (extra + STRIP_PADDING) // 2
@@ -148,7 +148,7 @@ class RowNumbers(unittest.TestCase):
     def test_the_plus_is_in_the_middle_of_its_button(self):
         # LabelButton centres the icon in the whole 41, border and all, which
         # leaves the plus at 20 in a circle whose middle is 23.
-        text = added(patch("ui-align-tabs.patch"))
+        text = added(patch("sidetabs.patch"))
         self.assertIn(
             "child.bounds.set_y(contents.y() + (contents.height() - height) / 2);",
             text,
@@ -194,22 +194,37 @@ class RowNumbers(unittest.TestCase):
 
 
 class NewPatch(unittest.TestCase):
+    ALIGNED_TAB_FILES = (
+        "chrome/browser/ui/bookmarks/bookmark_utils.cc",
+        "chrome/browser/ui/views/frame/browser_frame_view_win.cc",
+        "chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc",
+        "chrome/browser/ui/views/tabs/tab/tab_close_button.cc",
+        "chrome/browser/ui/views/tabs/tab_strip_control_button.cc",
+        "chrome/browser/ui/views/tabs/tab_strip_control_button.h",
+    )
+
     def test_before_the_patches_that_must_come_last(self):
         names = [
             ln.strip()
             for ln in (CORE / "patches/series").read_text().splitlines()
             if ln.strip()
         ]
-        at = names.index("ui-align-tabs.patch")
+        self.assertNotIn("ui-align-tabs.patch", names)
+        at = names.index("sidetabs.patch")
         self.assertLess(names.index("tab-groups.patch"), at)
-        self.assertLess(at, names.index("sidetabs.patch"))
+        self.assertLess(at, names.index("settings-restyle.patch"))
 
     def test_every_file_is_marked(self):
-        for part in patch("ui-align-tabs.patch").split("diff --git ")[1:]:
-            self.assertIn("boring:", added(part), part.splitlines()[0])
+        seen = set()
+        for part in patch("sidetabs.patch").split("diff --git ")[1:]:
+            rel = part.split(" b/", 1)[1].splitlines()[0]
+            if rel in self.ALIGNED_TAB_FILES:
+                seen.add(rel)
+                self.assertIn("boring:", added(part), rel)
+        self.assertEqual(sorted(seen), sorted(self.ALIGNED_TAB_FILES))
 
     def test_close_x_is_smaller_than_its_slot_and_centred(self):
-        text = added(patch("ui-align-tabs.patch"))
+        text = added(patch("sidetabs.patch"))
         self.assertIn(
             "GetLayoutConstant(LayoutConstant::kTabCloseButtonSize) - 2;", text
         )
@@ -217,7 +232,7 @@ class NewPatch(unittest.TestCase):
         self.assertIn("SetHorizontalAlignment(gfx::ALIGN_CENTER);", text)
 
     def test_window_buttons_with_side_tabs_only(self):
-        text = added(patch("ui-align-tabs.patch"))
+        text = added(patch("sidetabs.patch"))
         self.assertIn(
             "!IsMaximized() && GetBrowserView()->ShouldDrawVerticalTabStrip()"
             " ? WindowTopY() : 0;",
@@ -235,7 +250,7 @@ class NewPatch(unittest.TestCase):
     def test_bookmark_icons(self):
         self.assertIn(
             "FromVectorIcon(*icon_id, color, gfx::kFaviconSize);",
-            added(patch("ui-align-tabs.patch")),
+            added(patch("sidetabs.patch")),
         )
         text = added(patch("cui-toolbar.patch"))
         self.assertIn("constexpr int kBoringMarkSize = 14;", text)

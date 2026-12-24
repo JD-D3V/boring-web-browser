@@ -186,27 +186,6 @@ diff --git a/chrome/browser/ui/accelerator_table.cc b/chrome/browser/ui/accelera
      {ui::VKEY_T, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN, IDC_FOCUS_TOOLBAR},
      {ui::VKEY_RIGHT, ui::EF_ALT_DOWN, IDC_FORWARD},
      {ui::VKEY_RIGHT, ui::EF_ALTGR_DOWN, IDC_FORWARD},
-diff --git a/chrome/browser/ui/color/chrome_color_id.h b/chrome/browser/ui/color/chrome_color_id.h
---- a/chrome/browser/ui/color/chrome_color_id.h
-+++ b/chrome/browser/ui/color/chrome_color_id.h
-@@ -1218,6 +1218,17 @@
-   E_CPONLY(kColorBoringEdge) \
-   /* boring: the compiled UI's ok token (the toolbar's Protected shield). */ \
-   E_CPONLY(kColorBoringOk) \
-+  /* boring: the Passport's tones (boring_color_mixer.cc, cui-passport). */ \
-+  E_CPONLY(kColorBoringPassportWarnText) \
-+  E_CPONLY(kColorBoringPassportWarnTint) \
-+  E_CPONLY(kColorBoringPassportWarnLine) \
-+  E_CPONLY(kColorBoringPassportWarnDot) \
-+  E_CPONLY(kColorBoringPassportBad) \
-+  E_CPONLY(kColorBoringPassportBadTint) \
-+  E_CPONLY(kColorBoringPassportSolid) \
-+  E_CPONLY(kColorBoringPassportSolidText) \
-+  E_CPONLY(kColorBoringPassportLine) \
-+  E_CPONLY(kColorBoringPassportFooter) \
- 
- #if BUILDFLAG(IS_CHROMEOS)
- #define CHROME_PLATFORM_SPECIFIC_COLOR_IDS \
 diff --git a/chrome/browser/ui/omnibox/BUILD.gn b/chrome/browser/ui/omnibox/BUILD.gn
 --- a/chrome/browser/ui/omnibox/BUILD.gn
 +++ b/chrome/browser/ui/omnibox/BUILD.gn
@@ -370,6 +349,7 @@ diff --git a/chrome/browser/ui/views/location_bar/BUILD.gn b/chrome/browser/ui/v
        "//components/zoom",
        "//extensions:extensions_browser_resources",
 diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+index 1fdd621..e9413b7 100644
 --- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
 +++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
 @@ -11,11 +11,14 @@
@@ -414,8 +394,45 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  #include "content/public/browser/web_contents.h"
  #include "content/public/browser/web_contents_observer.h"
  #include "services/device/public/cpp/device_features.h"
-@@ -272,7 +288,16 @@ LocationBarView::LocationBarView(BrowserWindowInterface* browser,
-                  !full_popup_completed_first_paint;
+@@ -182,7 +198,25 @@ int IncrementalMinimumWidth(const views::View* view) {
+ }
+ 
+ // The padding between the content setting icons and other trailing decorations.
+-constexpr int kContentSettingIntraItemPadding = 8;
++// boring: 4, their buttons have the rest.
++constexpr int kContentSettingIntraItemPadding = 4;
++
++// boring: the field's content setting icons have the page's icons' button.
++class FieldContentSettingView : public ContentSettingImageView {
++  METADATA_HEADER(FieldContentSettingView, ContentSettingImageView)
++
++ public:
++  using ContentSettingImageView::ContentSettingImageView;
++
++  // IconLabelBubbleView:
++  void UpdateBorder() override {
++    SetBorder(views::CreateEmptyBorder(
++        GetLayoutInsets(LOCATION_BAR_PAGE_ACTION_ICON_PADDING)));
++  }
++};
++
++BEGIN_METADATA(FieldContentSettingView)
++END_METADATA
+ 
+ // Capsule dimensions and padding for the elevated page action toolbar.
+ constexpr int kPageActionCapsuleEdgePadding = 2;
+@@ -267,12 +301,25 @@ LocationBarView::LocationBarView(BrowserWindowInterface* browser,
+               v->omnibox_popup_view_ && v->omnibox_popup_view_->popup_host() &&
+               v->omnibox_popup_view_->popup_host()
+                   ->CompletedFirstVisuallyNonEmptyPaint();
++          // boring: never while the Bar's results are open: the results
++          // card covers the field, and the ring showed as a broken outline
++          // at its corners (screen C06 draws none).
+           return v->GetOmniboxController()->edit_model()->is_caret_visible() &&
+                  !v->ShouldUsePopupOpenAppearance() &&
+-                 !full_popup_completed_first_paint;
++                 !full_popup_completed_first_paint &&
++                 !v->GetOmniboxController()->IsPopupOpen();
          }));
      views::FocusRing::Get(this)->SetOutsetFocusRingDisabled(true);
 -    views::InstallPillHighlightPathGenerator(this);
@@ -432,7 +449,27 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  
  #if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
      if (features::IsOsLevelGeolocationPermissionSupportEnabled()) {
-@@ -556,6 +581,168 @@ void LocationBarView::Init() {
+@@ -507,8 +554,9 @@ void LocationBarView::Init() {
+   std::vector<std::unique_ptr<ContentSettingImageModel>> models =
+       ContentSettingImageModel::GenerateContentSettingImageModels();
+   for (auto& model : models) {
+-    auto image_view = std::make_unique<ContentSettingImageView>(
++    auto image_view = std::make_unique<FieldContentSettingView>(
+         std::move(model), this, this, browser_, page_action_font_list);
++    image_view->UpdateBorder();
+     image_view->SetIconColor(kColorOmniboxActionIcon);
+     image_view->SetVisible(false);
+     content_setting_views_.push_back(AddChildView(std::move(image_view)));
+@@ -519,7 +567,7 @@ void LocationBarView::Init() {
+     page_action_items = page_actions::GetActivePageActionItems(*browser_);
+   }
+ 
+-  static constexpr int kBetweenIconSpacing = 8;
++  static constexpr int kBetweenIconSpacing = 4;  // boring: see the insets.
+   const page_actions::PageActionViewParams page_action_params{
+       .icon_size =
+           GetLayoutConstant(LayoutConstant::kLocationBarTrailingIconSize),
+@@ -556,6 +604,168 @@ void LocationBarView::Init() {
    ai_mode_hint_label->SetVisible(false);
    ai_mode_hint_label_ = AddChildView(std::move(ai_mode_hint_label));
  
@@ -601,7 +638,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    // Initialize the location entry. We do this to avoid a black flash which is
    // visible when the location entry has just been initialized.
    Update(nullptr);
-@@ -563,6 +750,27 @@ void LocationBarView::Init() {
+@@ -563,6 +773,27 @@ void LocationBarView::Init() {
    hover_animation_.SetSlideDuration(base::Milliseconds(200));
  
    is_initialized_ = true;
@@ -629,7 +666,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  bool LocationBarView::IsInitialized() const {
-@@ -852,6 +1060,14 @@ void LocationBarView::Layout(PassKey) {
+@@ -852,6 +1083,14 @@ void LocationBarView::Layout(PassKey) {
    int text_left = GetLayoutConstant(
        LayoutConstant::kLocationBarLeadingDecorationInnerPadding);
  
@@ -644,7 +681,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    // Apply indentation to align the omnibox input icon and the text with those
    // of the suggestions in the popup. However, there are two exceptions where
    // aligning the omnibox icon and text with the suggestions is not possible:
-@@ -913,11 +1129,16 @@ void LocationBarView::Layout(PassKey) {
+@@ -913,11 +1152,16 @@ void LocationBarView::Layout(PassKey) {
          vertical_padding, location_height, false, kLeadingDecorationMaxFraction,
          /*intra_item_padding=*/0, icon_left, selected_keyword_view_);
      selected_keyword_view_->SetKeyword(keyword);
@@ -663,14 +700,31 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
          /*intra_item_padding=*/0, icon_left, location_icon_view_);
    } else if (!ShouldChipOverrideLocationIcon()) {
      location_icon_view_->SetVisible(true);
-@@ -967,8 +1188,36 @@ void LocationBarView::Layout(PassKey) {
+@@ -928,11 +1172,14 @@ void LocationBarView::Layout(PassKey) {
+     location_icon_view_->SetVisible(false);
+   }
+ 
++  // boring: the icons at the field's end are 28 high, 4 in from its edges.
++  const int trailing_padding = std::min(vertical_padding, 4);
++  const int trailing_height = std::max(height() - trailing_padding * 2, 0);
+   auto add_trailing_decoration = [&](View* view, int intra_item_padding,
+                                      int edge_padding) {
+     if (view->GetVisible()) {
+       trailing_decorations.AddDecoration(
+-          vertical_padding, location_height, /*auto_collapse=*/false,
++          trailing_padding, trailing_height, /*auto_collapse=*/false,
+           /*max_fraction=*/0, intra_item_padding, edge_padding, view);
+     }
+   };
+@@ -967,8 +1214,37 @@ void LocationBarView::Layout(PassKey) {
                    LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding)
              : trailing_decorations_edge_padding);
    }
-+  // boring: the Bar's hint sits 8 left of the page's own icons, and gives
-+  // way (auto_collapse) when it and the whole address do not both fit. At
-+  // the field's end it is 10 in, where the results' own hints end. The
-+  // icons' container is there without an icon too: 0 wide, its padding taken.
++  // boring: the Bar's hint ends 10 left of the page's own icons, 4 of it in
++  // the icon's button, and gives way (auto_collapse) when it and the whole
++  // address do not both fit. At the field's end it is 10 in, where the
++  // results' own hints end. The icons' container is there without an icon
++  // too: 0 wide, its padding taken.
 +  if (width() >= 320) {
 +    constexpr int kAtTheEnd = 10;
 +    const bool page_icons =
@@ -679,7 +733,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
 +    trailing_decorations.AddDecoration(
 +        vertical_padding, location_height, /*auto_collapse=*/true,
 +        /*max_fraction=*/0, /*intra_item_padding=*/
-+        page_icons ? 8 : kAtTheEnd - trailing_decorations_edge_padding,
++        page_icons ? 6 : kAtTheEnd - trailing_decorations_edge_padding,
 +        /*edge_padding=*/kAtTheEnd, boring_bar_hint_);
 +  } else {
 +    boring_bar_hint_->SetVisible(false);
@@ -700,7 +754,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    for (ContentSettingImageView* view :
         std::views::reverse(content_setting_views_)) {
      int intra_item_padding = kContentSettingIntraItemPadding;
-@@ -1134,6 +1383,9 @@ void LocationBarView::Update(WebContents* contents) {
+@@ -1134,6 +1410,9 @@ void LocationBarView::Update(WebContents* contents) {
    RefreshPageActionContainerViewAndIconsVisibility(
        /*should_hide_page_actions=*/ShouldHidePageActionIcons());
  
@@ -710,7 +764,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    OnChangedImpl(/*suppress_animations=*/skip_redundant_updates &&
                  contents != nullptr);  // NOTE: Triggers layout.
  
-@@ -1549,18 +1801,27 @@ void LocationBarView::RefreshBackground() {
+@@ -1549,18 +1828,32 @@ void LocationBarView::RefreshBackground() {
      background_color_ = gfx::Tween::ColorValueBetween(opacity, normal, hovered);
    }
  
@@ -727,6 +781,11 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
              ? color_provider->GetColor(kColorOmniboxResultsBackground)
              : color_provider->GetColor(kColorLocationBarBorder);
 -  } else if (!is_caret_visible && input_in_progress) {
++  } else if (is_caret_visible && GetOmniboxController()->IsPopupOpen()) {
++    // boring: under the Bar's open results card the edge takes the card's
++    // colour; the accent edge showed through the card's corners as a broken
++    // outline (screen C06 draws none).
++    border_color = color_provider->GetColor(kColorOmniboxResultsBackground);
 +  } else if (is_caret_visible) {
 +    // boring: a focused field takes the accent on its edge, and the focus
 +    // ring adds the soft glow around it.
@@ -742,7 +801,25 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
    }
  
    if (is_popup_mode_) {
-@@ -2327,6 +2588,9 @@ void LocationBarView::OnOmniboxFocused() {
+@@ -1806,6 +2099,17 @@ bool LocationBarView::IsContentSettingImageVisible(size_t index) {
+ void LocationBarView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
+   RefreshBackground();
+   NotifyBoundsChanged();
++
++  // boring: a short field rests without the address's scheme
++  // (ChromeOmniboxClient::GetURLForDisplay). What a person is typing stays.
++  if (IsInitialized() && width() != previous_bounds.width()) {
++    OmniboxEditModel* const model = GetOmniboxController()->edit_model();
++    if (model->has_focus() || model->user_input_in_progress()) {
++      model->ResetDisplayTexts();
++    } else {
++      omnibox_view_->Update();
++    }
++  }
+ }
+ 
+ bool LocationBarView::GetNeedsNotificationWhenVisibleBoundsChange() const {
+@@ -2327,6 +2631,9 @@ void LocationBarView::OnOmniboxFocused() {
        popup_host->OnOmniboxFocused();
      }
    }
@@ -752,7 +829,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/
  }
  
  void LocationBarView::OpenOmniboxPopup(bool query_zps) {
-@@ -2353,6 +2617,60 @@ void LocationBarView::OnOmniboxBlurred() {
+@@ -2353,6 +2660,60 @@ void LocationBarView::OnOmniboxBlurred() {
    RefreshAiModePageAction();
  
    location_icon_view_->Update(false, false);
@@ -1119,17 +1196,6 @@ diff --git a/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc b/chrom
    }
  }
  
-diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
---- a/chrome/browser/ui/views/toolbar/BUILD.gn
-+++ b/chrome/browser/ui/views/toolbar/BUILD.gn
-@@ -384,6 +384,7 @@ source_set("impl") {
-     "//components/autofill/core/common:features",
-     "//components/boring/adblock:browser",
-     "//components/boring/core",
-+    "//components/boring/passport",  # boring: forget its registry answers
-     "//components/boring/performance",
-     "//components/boring/protection",
-     "//components/boring/reader",
 diff --git a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
 --- a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
 +++ b/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc

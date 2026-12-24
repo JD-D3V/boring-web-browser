@@ -966,36 +966,34 @@ class ShortcutRegistryRuntimeProbeTest(unittest.TestCase):
 class ShortcutIntegrationAndChromium159Test(unittest.TestCase):
     def test_command_ids_match_real_chromium_159_and_boring_patches(self) -> None:
         model_h = MODEL_H.read_text(encoding="utf-8")
-        cui_patch = PATCH_CUI_LOOK_3.read_text(encoding="utf-8")
         sidetabs_patch = PATCH_SIDETABS.read_text(encoding="utf-8")
         prot_patch = PATCH_PROTECTION_MENU.read_text(encoding="utf-8")
-        forget_patch = PATCH_FORGET_SESSION.read_text(encoding="utf-8")
 
         expected_patch_defines = {
             "kCmdBoringProtection": ("IDC_BORING_PROTECTION", 40308, prot_patch),
             "kCmdBoringForgetSession": (
                 "IDC_BORING_FORGET_SESSION",
                 40309,
-                forget_patch,
+                prot_patch,
             ),
             "kCmdBoringToggleShelf": ("IDC_BORING_TOGGLE_SHELF", 40320, sidetabs_patch),
             "kCmdBoringCommandPalette": (
                 "IDC_BORING_COMMAND_PALETTE",
                 40323,
-                cui_patch,
+                prot_patch,
             ),
-            "kCmdBoringScreenshot": ("IDC_BORING_SCREENSHOT", 40324, cui_patch),
-            "kCmdBoringMediaHub": ("IDC_BORING_MEDIA_HUB", 40325, cui_patch),
-            "kCmdBoringWorkspace1": ("IDC_BORING_WORKSPACE_1", 40326, cui_patch),
-            "kCmdBoringWorkspace2": ("IDC_BORING_WORKSPACE_2", 40327, cui_patch),
-            "kCmdBoringWorkspace3": ("IDC_BORING_WORKSPACE_3", 40328, cui_patch),
-            "kCmdBoringWorkspace4": ("IDC_BORING_WORKSPACE_4", 40329, cui_patch),
-            "kCmdBoringWorkspace5": ("IDC_BORING_WORKSPACE_5", 40330, cui_patch),
-            "kCmdBoringWorkspace6": ("IDC_BORING_WORKSPACE_6", 40331, cui_patch),
-            "kCmdBoringWorkspace7": ("IDC_BORING_WORKSPACE_7", 40332, cui_patch),
-            "kCmdBoringWorkspace8": ("IDC_BORING_WORKSPACE_8", 40333, cui_patch),
-            "kCmdBoringWorkspace9": ("IDC_BORING_WORKSPACE_9", 40334, cui_patch),
-            "kCmdBoringWorkspacePrev": ("IDC_BORING_WORKSPACE_PREV", 40335, cui_patch),
+            "kCmdBoringScreenshot": ("IDC_BORING_SCREENSHOT", 40324, prot_patch),
+            "kCmdBoringMediaHub": ("IDC_BORING_MEDIA_HUB", 40325, prot_patch),
+            "kCmdBoringWorkspace1": ("IDC_BORING_WORKSPACE_1", 40326, prot_patch),
+            "kCmdBoringWorkspace2": ("IDC_BORING_WORKSPACE_2", 40327, prot_patch),
+            "kCmdBoringWorkspace3": ("IDC_BORING_WORKSPACE_3", 40328, prot_patch),
+            "kCmdBoringWorkspace4": ("IDC_BORING_WORKSPACE_4", 40329, prot_patch),
+            "kCmdBoringWorkspace5": ("IDC_BORING_WORKSPACE_5", 40330, prot_patch),
+            "kCmdBoringWorkspace6": ("IDC_BORING_WORKSPACE_6", 40331, prot_patch),
+            "kCmdBoringWorkspace7": ("IDC_BORING_WORKSPACE_7", 40332, prot_patch),
+            "kCmdBoringWorkspace8": ("IDC_BORING_WORKSPACE_8", 40333, prot_patch),
+            "kCmdBoringWorkspace9": ("IDC_BORING_WORKSPACE_9", 40334, prot_patch),
+            "kCmdBoringWorkspacePrev": ("IDC_BORING_WORKSPACE_PREV", 40335, prot_patch),
         }
         for const_name, (macro, value, patch_text) in expected_patch_defines.items():
             self.assertIn(f"inline constexpr int {const_name} = {value};", model_h)
@@ -1144,7 +1142,6 @@ class ShortcutIntegrationAndChromium159Test(unittest.TestCase):
                 )
 
             for patch_path, inc in (
-                (PATCH_SIDETABS, "chrome/browser/ui/views/frame/BUILD.gn"),
                 (PATCH_CUI_LOOK_3, "chrome/browser/ui/views/frame/BUILD.gn"),
                 (PATCH_UI_POLISH, "chrome/browser/ui/views/frame/browser_view.cc"),
             ):

@@ -301,9 +301,10 @@ index 46a95e8..2169331 100644
    NotifyThemeChanged();
  }
 diff --git a/chrome/browser/ui/color/chrome_color_id.h b/chrome/browser/ui/color/chrome_color_id.h
+index 2faabdf..e86733b 100644
 --- a/chrome/browser/ui/color/chrome_color_id.h
 +++ b/chrome/browser/ui/color/chrome_color_id.h
-@@ -1179,6 +1179,11 @@
+@@ -1213,6 +1213,32 @@
    /* Window control button background colors. */ \
    E_CPONLY(kColorWindowControlButtonBackgroundActive) \
    E_CPONLY(kColorWindowControlButtonBackgroundInactive) \
@@ -312,6 +313,27 @@ diff --git a/chrome/browser/ui/color/chrome_color_id.h b/chrome/browser/ui/color
 +  E_CPONLY(kColorBoringEdge) \
 +  /* boring: the compiled UI's ok token (the toolbar's Protected shield). */ \
 +  E_CPONLY(kColorBoringOk) \
++  /* boring: the Passport's tones (boring_color_mixer.cc, cui-passport). */ \
++  E_CPONLY(kColorBoringPassportWarnText) \
++  E_CPONLY(kColorBoringPassportWarnTint) \
++  E_CPONLY(kColorBoringPassportWarnLine) \
++  E_CPONLY(kColorBoringPassportWarnDot) \
++  E_CPONLY(kColorBoringPassportBad) \
++  E_CPONLY(kColorBoringPassportBadTint) \
++  E_CPONLY(kColorBoringPassportSolid) \
++  E_CPONLY(kColorBoringPassportSolidText) \
++  E_CPONLY(kColorBoringPassportLine) \
++  E_CPONLY(kColorBoringPassportFooter) \
++  /* boring: the Shelf's tones (boring_color_mixer.cc, cui-shelf). */ \
++  E_CPONLY(kColorBoringShelfBackground) \
++  E_CPONLY(kColorBoringShelfEdge) \
++  E_CPONLY(kColorBoringShelfHeading) \
++  E_CPONLY(kColorBoringShelfText) \
++  E_CPONLY(kColorBoringShelfTile) \
++  E_CPONLY(kColorBoringShelfTileRing) \
++  E_CPONLY(kColorBoringShelfRowHover) \
++  E_CPONLY(kColorBoringShelfToggleOn) \
++  E_CPONLY(kColorBoringSideNewTabRing) \
  
  #if BUILDFLAG(IS_CHROMEOS)
  #define CHROME_PLATFORM_SPECIFIC_COLOR_IDS \

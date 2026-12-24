@@ -25,10 +25,12 @@ class ProtectionRows(unittest.TestCase):
 class BookmarkBarHint(unittest.TestCase):
     def test_patch_listed_after_bookmark_bar(self):
         series = (CORE / "patches/series").read_text().split()
-        self.assertLess(
-            series.index("bookmark-bar.patch"), series.index("bookmark-bar-hint.patch")
-        )
-        self.assertTrue((CORE / "patches/bookmark-bar-hint.patch").exists())
+        self.assertNotIn("bookmark-bar.patch", series)
+        self.assertNotIn("bookmark-bar-hint.patch", series)
+        self.assertIn("cui-toolbar.patch", series)
+        toolbar = (CORE / "patches/159/cui-toolbar.patch").read_text(encoding="utf-8")
+        self.assertIn("bookmark_bar_controller.cc", toolbar)
+        self.assertIn("bookmark_bar_view.cc", toolbar)
 
 
 if __name__ == "__main__":

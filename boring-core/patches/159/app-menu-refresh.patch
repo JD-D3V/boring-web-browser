@@ -1,18 +1,5 @@
-diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
---- a/chrome/app/chrome_command_ids.h
-+++ b/chrome/app/chrome_command_ids.h
-@@ -289,6 +289,10 @@
- #define IDC_BORING_PROTECTION 40308
- // boring: close every window and clear this session's data.
- #define IDC_BORING_FORGET_SESSION 40309
-+// boring: the main menu's tile row (new tab, window, Incognito) and its
-+// bottom bar (Settings, Exit). Placeholders, like IDC_ZOOM_MENU.
-+#define IDC_BORING_APP_MENU_TILES 40310
-+#define IDC_BORING_APP_MENU_BAR 40311
- 
- // Spell-check
- #define IDC_SPELLCHECK_SUGGESTION_0     41000
 diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/toolbar/app_menu_model.cc
+index 218be9c..3d2d341 100644
 --- a/chrome/browser/ui/toolbar/app_menu_model.cc
 +++ b/chrome/browser/ui/toolbar/app_menu_model.cc
 @@ -968,8 +968,9 @@ void ToolsMenuModel::Build(BrowserWindowInterface* browser) {
@@ -245,18 +232,6 @@ diff --git a/chrome/browser/ui/toolbar/app_menu_model.h b/chrome/browser/ui/tool
  
    // Bookmark submenu.
    std::unique_ptr<BookmarkSubMenuModel> bookmark_sub_menu_model_;
-diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
---- a/chrome/browser/ui/views/toolbar/BUILD.gn
-+++ b/chrome/browser/ui/views/toolbar/BUILD.gn
-@@ -180,6 +180,8 @@ source_set("toolbar_button") {
- 
- source_set("impl") {
-   sources = [
-+    "../boring/boring_app_menu.cc",
-+    "../boring/boring_app_menu.h",
-     "../boring/boring_forget.cc",
-     "../boring/boring_forget.h",
-     "../boring/boring_password_health_bridge.cc",
 diff --git a/chrome/browser/ui/views/toolbar/app_menu.cc b/chrome/browser/ui/views/toolbar/app_menu.cc
 --- a/chrome/browser/ui/views/toolbar/app_menu.cc
 +++ b/chrome/browser/ui/views/toolbar/app_menu.cc

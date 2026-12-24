@@ -1757,155 +1757,6 @@ diff --git a/chrome/browser/resources/settings/boring_page/boring_protection_pag
 +        </div>
 +      </cr-dialog>
 +    </template>
-diff --git a/chrome/browser/resources/settings/boring_page/boring_protection_page.ts b/chrome/browser/resources/settings/boring_page/boring_protection_page.ts
---- a/chrome/browser/resources/settings/boring_page/boring_protection_page.ts
-+++ b/chrome/browser/resources/settings/boring_page/boring_protection_page.ts
-@@ -10,14 +10,18 @@
-  * page links there rather than re-implementing that polling, so nothing
-  * shown here can drift from what the browser is actually doing.
-  */
-+import 'chrome://resources/cr_elements/cr_button/cr_button.js';
-+import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
- import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
- import 'chrome://resources/cr_elements/cr_shared_style.css.js';
- import '../controls/settings_toggle_button.js';
- import '../settings_page/settings_section.js';
- import '../settings_shared.css.js';
- 
-+import type {CrDialogElement} from 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
- import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
- 
-+import type {SettingsToggleButtonElement} from '../controls/settings_toggle_button.js';
- import {getSearchManager} from '../search_settings.js';
- import type {SettingsPlugin} from '../settings_main/settings_plugin.js';
- 
-@@ -35,10 +39,63 @@ export class BoringProtectionPageElement extends PolymerElement implements
-     return getTemplate();
-   }
- 
-+  static get properties() {
-+    return {
-+      showConfirmOff_: {
-+        type: Boolean,
-+        value: false,
-+      },
-+    };
-+  }
-+
-+  declare private showConfirmOff_: boolean;
-+
-   private onProtectionDetailsClick_() {
-     window.open('chrome://boring-protection');
-   }
- 
-+  private onNoScamBypassChange_(e: Event) {
-+    const toggle = e.currentTarget as SettingsToggleButtonElement;
-+    if (toggle.checked) {
-+      toggle.sendPrefChange();
-+      return;
-+    }
-+    // Turning OFF requires explicit confirmation matching
-+    // chrome://boring-protection so a scammer cannot talk someone into
-+    // disabling it in one click.
-+    toggle.resetToPrefValue();
-+    this.showConfirmOff_ = true;
-+  }
-+
-+  private onCancelNoBypassOff_() {
-+    const dialog = this.shadowRoot!.querySelector<CrDialogElement>(
-+        '#confirmNoBypassOffDialog');
-+    if (dialog && dialog.open) {
-+      dialog.cancel();
-+    } else {
-+      this.showConfirmOff_ = false;
-+    }
-+  }
-+
-+  private onConfirmNoBypassOff_() {
-+    const dialog = this.shadowRoot!.querySelector<CrDialogElement>(
-+        '#confirmNoBypassOffDialog');
-+    if (dialog && dialog.open) {
-+      dialog.close();
-+    }
-+    this.showConfirmOff_ = false;
-+    const toggle = this.shadowRoot!.querySelector<SettingsToggleButtonElement>(
-+        '#noScamBypassToggle');
-+    if (toggle) {
-+      toggle.checked = false;
-+      toggle.sendPrefChange();
-+    }
-+  }
-+
-+  private onConfirmOffDialogClosed_() {
-+    this.showConfirmOff_ = false;
-+  }
-+
-   // SettingsPlugin implementation
-   async searchContents(query: string) {
-     const searchRequest = await getSearchManager().search(query, this);
-diff --git a/chrome/browser/resources/settings/boring_page/boring_summaries_page.html b/chrome/browser/resources/settings/boring_page/boring_summaries_page.html
---- a/chrome/browser/resources/settings/boring_page/boring_summaries_page.html
-+++ b/chrome/browser/resources/settings/boring_page/boring_summaries_page.html
-@@ -14,6 +14,16 @@
-         }
-       }
- 
-+      settings-section {
-+        --cr-card-backdrop-filter: var(--boring-glass-backdrop);
-+        --cr-card-background-color: var(--boring-glass-surface);
-+        --cr-card-background-image: var(--boring-glass-sheen);
-+        --cr-card-border-radius: 10px;
-+        --cr-card-shadow: inset 0 1px 0 var(--boring-glass-specular),
-+                          0 0 0 1px var(--boring-glass-line),
-+                          var(--boring-glass-shadow);
-+      }
-+
-       /* A plain slotted element inside settings-section needs its own
-          --cr-section-padding inset to line text up with the heading and
-          with a real row control; .cr-row (used for the status row below)
-@@ -25,7 +35,7 @@
-         color: var(--boring-muted);
-         font-size: 13px;
-         margin: 0 0 4px;
--        padding-block-start: 4px;
-+        padding-block-start: 14px;
-         padding-inline: var(--cr-section-padding);
-       }
- 
-@@ -35,19 +45,21 @@
-       }
- 
-       .boring-information {
--        background: var(--boring-soft);
-+        background: var(--boring-glass-soft);
-+        border: 1px solid var(--boring-glass-line);
-         border-radius: 8px;
-+        box-shadow: inset 0 1px 0 var(--boring-glass-specular);
-         color: var(--boring-ink);
-         font-size: 13px;
-         line-height: 1.6;
--        margin-block-start: 24px;
-+        margin-block: 24px 20px;
-         margin-inline: var(--cr-section-padding);
-         padding: 16px 18px;
-       }
-     </style>
-     <settings-section page-title="Page summaries"
-         class="cr-centered-card-container">
--      <div class="boring-subline">Optional. Only when you ask.</div>
-+      <div class="boring-subline">Optional AI summary, only when you ask.</div>
-       <div class="cr-row first">
-         <div class="cr-padded-text flex">Page summaries</div>
-         <div class="cr-secondary-text">
-@@ -55,7 +67,7 @@
-         </div>
-       </div>
-       <cr-button id="setUpButton" on-click="onSetUpClick_">
--        Set up page summaries
-+        Set up AI page summaries
-       </cr-button>
-       <div class="boring-information">
-         [[computeDestinationNote_(providerPref_.value)]]
 diff --git a/chrome/browser/resources/settings/languages_page/languages_page.css b/chrome/browser/resources/settings/languages_page/languages_page.css
 --- a/chrome/browser/resources/settings/languages_page/languages_page.css
 +++ b/chrome/browser/resources/settings/languages_page/languages_page.css
@@ -1971,21 +1822,34 @@ diff --git a/chrome/browser/resources/settings/on_startup_page/startup_urls_page
  
  #outer {
 diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/browser/resources/settings/page_visibility.ts
+index dc95893..c9fc061 100644
 --- a/chrome/browser/resources/settings/page_visibility.ts
 +++ b/chrome/browser/resources/settings/page_visibility.ts
-@@ -25,9 +25,8 @@ export interface PageVisibility {
-   // boring: Accounts. Hidden in a guest session (below): nobody is
-   // signed in to anything there.
-   accounts?: boolean;
--  // boring: our own pages. Left out of the guest-mode overrides below on
--  // purpose, so Protection, Reading and Page summaries stay reachable even
--  // in a guest session.
+@@ -22,6 +22,14 @@ export interface PageVisibility {
+   people?: boolean;
+   performance?: boolean;
+   privacy?: boolean|PrivacyPageVisibility;
++  // boring: Accounts. Hidden in a guest session (below): nobody is
++  // signed in to anything there.
++  accounts?: boolean;
 +  // boring: our own pages. Hidden in a guest session (below) to match
 +  // settings_menu.html cleanly with no hidden live routes.
-   protection?: boolean;
-   reading?: boolean;
-   summaries?: boolean;
-@@ -74,8 +73,12 @@ function createPageVisibility(): PageVisibility|undefined {
++  protection?: boolean;
++  reading?: boolean;
++  summaries?: boolean;
+   reset?: boolean;
+   safetyHub?: boolean;
+   system?: boolean;
+@@ -52,6 +60,8 @@ function createPageVisibility(): PageVisibility|undefined {
+   // <if expr="not is_chromeos">
+   const pageVisibility: PageVisibility = {
+     a11y: false,
++    // boring: Accounts.
++    accounts: false,
+     ai: false,
+     appearance: false,
+     autofill: false,
+@@ -63,8 +73,12 @@ function createPageVisibility(): PageVisibility|undefined {
      people: false,
      performance: false,
      privacy: false,
@@ -2947,9 +2811,21 @@ diff --git a/chrome/browser/resources/settings/settings_page/settings_section.cs
    box-shadow: var(--cr-card-shadow);
    flex: 1;
 diff --git a/chrome/browser/resources/settings/settings_page/settings_subpage.css b/chrome/browser/resources/settings/settings_page/settings_subpage.css
+index ff9dd87..016b357 100644
 --- a/chrome/browser/resources/settings/settings_page/settings_subpage.css
 +++ b/chrome/browser/resources/settings/settings_page/settings_subpage.css
-@@ -20,6 +20,13 @@
+@@ -13,14 +13,20 @@
+   box-sizing: border-box;
+   display: block;
+   left: 0;
+-  /* Do not shorten '0px' below to '0' as the calc function requires
+-   * units. */
+-  min-height: calc(100vh - var(--cr-toolbar-height) -
+-      var(--cr-toolbar-padding-top, 0px));
++  /* boring: no least height. It was the whole window's, from a place 40px
++   * down the page, so every short sub-page scrolled; and the background it
++   * was for is clear here. */
+   padding-bottom: 60px;
    position: absolute;
    right: 0;
    top: 0;
@@ -2963,7 +2839,25 @@ diff --git a/chrome/browser/resources/settings/settings_page/settings_subpage.cs
  }
  
  :host-context([settings-refresh-2026]) {
-@@ -85,13 +92,15 @@
+@@ -57,10 +63,15 @@
+   }
+ }
+ 
++/* boring: the title stands where a main page's does (35px high, 12px under
++ * it), and the arrow's button round it. A title and a search field that do
++ * not both fit take a line each; the title never leaves the arrow's line. */
+ #headerLine {
++  flex-wrap: wrap;
++  margin-top: -2px;
+   min-height: 40px;
+-  padding-bottom: 24px;
+-  padding-top: 8px;
++  padding-bottom: 12px;
++  row-gap: 8px;
+ }
+ 
+ #learnMore {
+@@ -81,14 +92,19 @@
  
  #title-icon,
  #favicon {
@@ -2980,9 +2874,13 @@ diff --git a/chrome/browser/resources/settings/settings_page/settings_subpage.cs
 +   * boring: the row's own gap is taken off, so 10px stay 10px. */
 +  margin-inline-end: calc(10px - var(--cr-row-gap, 0px));
    margin-inline-start: -10px;
-   /* boring: level with the title's letters, which are 1px under its middle. */
-   position: relative;
-@@ -104,6 +113,12 @@
++  /* boring: level with the title's letters, which are 1px under its middle. */
++  position: relative;
++  top: 1px;
+ }
+ 
+ .cr-title-text {
+@@ -97,13 +113,41 @@
    /* Show ellipsis if title would overflow. */
    overflow: hidden;
    text-overflow: ellipsis;
@@ -2992,9 +2890,41 @@ diff --git a/chrome/browser/resources/settings/settings_page/settings_subpage.cs
 +  /* 32.4px, what the letters need: overflow is hidden, and a lower line
 +   * cuts the tails of g, y and p. The row is 40px high either way. */
 +  line-height: 1.35;
++}
++
++/* boring: in a narrow window a long title takes a second line instead of
++ * ending in dots, and the arrow stays with the first. */
++@media (max-width: 800px) {
++  #headerLine {
++    align-content: center;
++  }
++
++  #closeButton {
++    align-self: flex-start;
++  }
++
++  .cr-title-text {
++    white-space: normal;
++  }
  }
  
- /* boring: in a narrow window a long title takes a second line instead of
+ h1 {
+-  flex: 1;  /* Push other items to the end. */
++  flex: 1 1 auto;  /* Push other items to the end. */
++  margin: 0;  /* Not a page's own 16px above and below a heading. */
++  max-width: calc(100% - 46px);  /* The arrow's 36px and its 10px. */
++}
++
++:is(#title-icon, #favicon) ~ h1 {
++  max-width: calc(100% - 96px);
+ }
+ 
++/* The row's own gap keeps it clear of what is before it. */
+ cr-search-field {
+-  /* Keep normal icon spacing from subpage-title-extra controls. */
+-  margin-inline-start: 16px;
++  margin-inline-start: 0;
+ }
 diff --git a/chrome/browser/resources/settings/settings_shared_lit.css b/chrome/browser/resources/settings/settings_shared_lit.css
 --- a/chrome/browser/resources/settings/settings_shared_lit.css
 +++ b/chrome/browser/resources/settings/settings_shared_lit.css

@@ -36,8 +36,8 @@ FORGET = (
     / "boring_forget.cc"
 )
 PATCHES = CORE / "patches"
-FILES = patch_file("forget-files.patch")
-GROUPS = patch_file("forget-saved-groups.patch")
+FILES = patch_file("forget-session.patch")
+GROUPS = patch_file("forget-session.patch")
 
 
 def read(path):
@@ -167,9 +167,9 @@ class StepsTest(unittest.TestCase):
 class PatchesTest(unittest.TestCase):
     def test_in_the_series_after_the_command(self):
         names = read(PATCHES / "series").split()
-        for name in ("forget-files.patch", "forget-saved-groups.patch"):
-            self.assertEqual(names.count(name), 1)
-            self.assertGreater(names.index(name), names.index("forget-session.patch"))
+        self.assertEqual(names.count("forget-session.patch"), 1)
+        for retired in ("forget-files.patch", "forget-saved-groups.patch"):
+            self.assertNotIn(retired, names)
 
     def test_every_file_says_whose_change_it_is(self):
         for path in (FILES, GROUPS):

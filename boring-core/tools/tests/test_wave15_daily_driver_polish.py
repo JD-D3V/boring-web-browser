@@ -524,13 +524,14 @@ class AutoplayEnforcementTest(unittest.TestCase):
 class WorkspaceGlobalShortcutsTest(unittest.TestCase):
     def test_command_ids_and_gn_dep_in_cui_look_3_patch(self) -> None:
         cui_patch = PATCH_CUI_LOOK_3.read_text(encoding="utf-8")
-        # Contiguous 40326..40335 command IDs in free block.
+        prot_patch = PATCH_PROTECTION_MENU.read_text(encoding="utf-8")
+        # Contiguous 40326..40335 command IDs in free block (consolidated in protection-menu.patch).
         for idx in range(1, 10):
             expected_id = 40325 + idx
             self.assertIn(
-                f"+#define IDC_BORING_WORKSPACE_{idx} {expected_id}", cui_patch
+                f"+#define IDC_BORING_WORKSPACE_{idx} {expected_id}", prot_patch
             )
-        self.assertIn("+#define IDC_BORING_WORKSPACE_PREV 40335", cui_patch)
+        self.assertIn("+#define IDC_BORING_WORKSPACE_PREV 40335", prot_patch)
 
         # browser_command_controller_impl GN dep on //components/boring/workspaces.
         ui_gn_idx = cui_patch.index("+++ b/chrome/browser/ui/BUILD.gn")

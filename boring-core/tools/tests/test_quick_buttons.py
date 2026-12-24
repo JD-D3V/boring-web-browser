@@ -67,22 +67,25 @@ class PatchTest(unittest.TestCase):
     def setUpClass(cls):
         cls.text = PATCH.read_text(encoding="utf-8")
         cls.files = sections(cls.text)
+        cls.controller_files = sections(
+            patch_file("protection-menu.patch").read_text(encoding="utf-8")
+        )
 
     def test_touches_only_the_files_it_should(self):
         self.assertTrue(
-            {ACTIONS, HANDLER, MOJOM, VIEW_CC, VIEW_H, BUILD, ID_MAP, CONTROLLER}
-            <= set(self.files)
+            {ACTIONS, HANDLER, MOJOM, VIEW_CC, VIEW_H, BUILD, ID_MAP} <= set(self.files)
         )
+        self.assertIn(CONTROLLER, self.controller_files)
 
     def test_pinned_buttons_follow_their_commands(self):
         # Guest mode and the incognito policy turn the commands off; the
         # pinned buttons run the actions, so the actions follow.
-        text = added(self.files[CONTROLLER])
+        text = added(self.controller_files[CONTROLLER])
         self.assertIn("FindAction(kActionOptions, browser_)", text)
         self.assertIn("IsCommandEnabled(IDC_OPTIONS)", text)
         self.assertIn("FindAction(kActionManageExtensions, browser_)", text)
         self.assertIn("IsCommandEnabled(IDC_MANAGE_EXTENSIONS)", text)
-        self.assertEqual(removed(self.files[CONTROLLER]), "")
+        self.assertEqual(removed(self.controller_files[CONTROLLER]), "")
 
     def test_both_ids_get_a_string_both_ways(self):
         # Pinning writes the id's string to the pinned_actions pref and
@@ -180,10 +183,13 @@ class PatchTest(unittest.TestCase):
         ]
         self.assertNotIn("toolbar-quick-buttons.patch", names)
         self.assertNotIn("toolbar-buttons.patch", names)
+        self.assertNotIn("bookmark-bar.patch", names)
+        self.assertNotIn("bookmark-bar-hint.patch", names)
+        self.assertNotIn("shell-defaults.patch", names)
         self.assertEqual(names.count("cui-toolbar.patch"), 1)
         self.assertGreater(
             names.index("cui-toolbar.patch"),
-            names.index("bookmark-bar-hint.patch"),
+            names.index("app-menu-refresh.patch"),
         )
 
     def test_no_em_dash_anywhere_in_what_we_add(self):

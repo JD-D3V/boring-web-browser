@@ -55,12 +55,10 @@ MENU_CONTROLLER = SRC / "ui/views/controls/menu/menu_controller.cc"
 # files of their own that are not here, so the patch cannot drop a row
 # inside a submenu unless app_menu_model.cc changes outside Build().
 PATCHED_FILES = {
-    "chrome/app/chrome_command_ids.h",
     "chrome/browser/ui/toolbar/app_menu_model.h",
     MODEL_PATH,
     "chrome/browser/ui/views/toolbar/app_menu.h",
     "chrome/browser/ui/views/toolbar/app_menu.cc",
-    "chrome/browser/ui/views/toolbar/BUILD.gn",
     "ui/views/controls/menu/menu_config_win.cc",
     "ui/views/controls/menu/menu_item_view.h",
     "ui/views/controls/menu/menu_item_view.cc",
@@ -331,7 +329,15 @@ class PatchTest(unittest.TestCase):
         self.assertIn("boring::StyleAppMenu(root_);", text)
 
     def test_new_files_are_built(self):
-        _, added = file_hunks("chrome/browser/ui/views/toolbar/BUILD.gn")
+        toolbar = patch_file("cui-toolbar.patch").read_text(encoding="utf-8")
+        build_chunk = toolbar.split(
+            "+++ b/chrome/browser/ui/views/toolbar/BUILD.gn\n", 1
+        )[1].split("\ndiff --git ", 1)[0]
+        added = [
+            ln[1:]
+            for ln in build_chunk.splitlines()
+            if ln.startswith("+") and not ln.startswith("+++")
+        ]
         self.assertIn('    "../boring/boring_app_menu.cc",', added)
         self.assertIn('    "../boring/boring_app_menu.h",', added)
 

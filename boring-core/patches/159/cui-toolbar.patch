@@ -115,28 +115,8 @@ diff --git a/chrome/browser/ui/browser_actions.cc b/chrome/browser/ui/browser_ac
            .Build());
  
    root_action_item_->AddChild(
-diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
---- a/chrome/browser/ui/browser_command_controller.cc
-+++ b/chrome/browser/ui/browser_command_controller.cc
-@@ -2306,6 +2306,17 @@ void BrowserCommandController::UpdateCommandsForIncognitoAvailability() {
-     command_updater_->UpdateCommandEnabled(IDC_IMPORT_SETTINGS, false);
-     command_updater_->UpdateCommandEnabled(IDC_OPTIONS, false);
-   }
-+
-+  // boring: the pinned Settings and Extensions buttons follow their
-+  // commands, so they are off where policy or guest mode turns those off.
-+  if (auto* const options_action = FindAction(kActionOptions, browser_)) {
-+    options_action->SetEnabled(command_updater_->IsCommandEnabled(IDC_OPTIONS));
-+  }
-+  if (auto* const extensions_action =
-+          FindAction(kActionManageExtensions, browser_)) {
-+    extensions_action->SetEnabled(
-+        command_updater_->IsCommandEnabled(IDC_MANAGE_EXTENSIONS));
-+  }
- }
- 
- void BrowserCommandController::UpdateCommandsForExtensionsMenu() {
 diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_constants.cc
+index 01c89d9..3481ec5 100644
 --- a/chrome/browser/ui/layout_constants.cc
 +++ b/chrome/browser/ui/layout_constants.cc
 @@ -29,16 +29,18 @@ int GetLayoutConstant(LayoutConstant constant) {
@@ -278,12 +258,19 @@ diff --git a/chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_mod
  
  const std::vector<actions::ActionId>&
 diff --git a/chrome/browser/ui/toolbar/toolbar_pref_names.cc b/chrome/browser/ui/toolbar/toolbar_pref_names.cc
+index 69ea470..7eb7ccc 100644
 --- a/chrome/browser/ui/toolbar/toolbar_pref_names.cc
 +++ b/chrome/browser/ui/toolbar/toolbar_pref_names.cc
-@@ -29,6 +29,14 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
-   // so it reads like the reference instead of appearing only once a
-   // download exists. Unpinning it from the toolbar's own right-click
-   // menu still works.
+@@ -23,6 +23,26 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+     default_pinned_actions.Append(chrome_labs_action.value());
+   }
+ 
++  // boring: the downloads button is pinned from the start, same
++  // mechanism as Customize Chrome's "pin to toolbar" (a real,
++  // supported, working control here, not a fake always-visible icon),
++  // so it reads like the reference instead of appearing only once a
++  // download exists. Unpinning it from the toolbar's own right-click
++  // menu still works.
 +  // boring: Forget this session sits ahead of the downloads button, as
 +  // drawn, and can be unpinned like any other.
 +  const std::optional<std::string>& forget_action =
@@ -292,10 +279,16 @@ diff --git a/chrome/browser/ui/toolbar/toolbar_pref_names.cc b/chrome/browser/ui
 +    default_pinned_actions.Append(forget_action.value());
 +  }
 +
-   const std::optional<std::string>& show_downloads_action =
-       actions::ActionIdMap::ActionIdToString(kActionShowDownloads);
-   if (show_downloads_action.has_value()) {
-@@ -58,6 +66,8 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
++  const std::optional<std::string>& show_downloads_action =
++      actions::ActionIdMap::ActionIdToString(kActionShowDownloads);
++  if (show_downloads_action.has_value()) {
++    default_pinned_actions.Append(show_downloads_action.value());
++  }
++
+   if (base::FeatureList::IsEnabled(ttc::kTtc)) {
+     const std::optional<std::string>& ttc_action =
+         actions::ActionIdMap::ActionIdToString(kActionTtcToolbar);
+@@ -46,6 +66,8 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
    registry->RegisterBooleanPref(
        prefs::kTtcAutoPinnedMigration, false,
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
@@ -320,6 +313,7 @@ diff --git a/chrome/browser/ui/toolbar/toolbar_pref_names.h b/chrome/browser/ui/
  
  namespace toolbar {
 diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
+index 515e31b..8a70710 100644
 --- a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
 +++ b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
 @@ -163,7 +163,8 @@ using PermanentFolderType = BookmarkParentFolder::PermanentFolderType;
@@ -366,7 +360,42 @@ diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/bro
    int width = View::width() - x - kBookmarkBarTrailingMargin;
  
    const int button_height =
-@@ -2151,15 +2153,20 @@ void BookmarkBarView::UpdateAppearanceForTheme() {
+@@ -903,6 +905,22 @@ void BookmarkBarView::Layout(PassKey) {
+         (bookmarks_button_visible || show_bookmarks_overflow));
+   }
+ 
++  // boring: with nothing on the bar, say what it is for. It starts where the
++  // first bookmark's icon would, 8 inside its button, before x jumps to the
++  // right-hand buttons.
++  if (empty_hint_) {
++    const bool show_hint = bookmark_buttons_.empty() &&
++                           bookmark_bar_children_count == 0 &&
++                           bookmark_service_->loaded();
++    empty_hint_->SetVisible(show_hint);
++    if (show_hint) {
++      constexpr int kIconInset = 8;
++      const int hint_width = std::min(empty_hint_->GetPreferredSize().width(),
++                                      std::max(0, max_x - x - kIconInset));
++      empty_hint_->SetBounds(x + kIconInset, y, hint_width, button_height);
++    }
++  }
++
+   // Layout the right side buttons.
+   x = max_x + bookmark_bar_button_padding;
+ 
+@@ -1568,6 +1586,11 @@ void BookmarkBarView::Init() {
+   // they are added matches the visual order.
+   apps_page_shortcut_ = AddChildView(CreateAppsPageShortcutButton());
+ 
++  empty_hint_ = AddChildView(
++      std::make_unique<views::Label>(u"Bookmarks you add show here"));
++  empty_hint_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++  empty_hint_->SetVisible(false);
++
+   managed_bookmarks_button_ = AddChildView(CreateManagedBookmarksButton());
+   // Also re-enabled when the model is loaded.
+   managed_bookmarks_button_->SetEnabled(false);
+@@ -2130,15 +2153,20 @@ void BookmarkBarView::UpdateAppearanceForTheme() {
  
    const SkColor color = color_provider->GetColor(kColorBookmarkBarForeground);
    {
@@ -392,6 +421,15 @@ diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/bro
    }
  
    {
+@@ -2155,6 +2183,8 @@ void BookmarkBarView::UpdateAppearanceForTheme() {
+   }
+ 
+   apps_page_shortcut_->SetEnabledTextColors(color);
++  empty_hint_->SetEnabledColor(
++      color_provider->GetColor(ui::kColorLabelForegroundSecondary));
+ 
+   const SkColor overflow_color =
+       color_provider->GetColor(kColorBookmarkButtonIcon);
 diff --git a/chrome/browser/ui/views/bookmarks/bookmark_button.cc b/chrome/browser/ui/views/bookmarks/bookmark_button.cc
 --- a/chrome/browser/ui/views/bookmarks/bookmark_button.cc
 +++ b/chrome/browser/ui/views/bookmarks/bookmark_button.cc
@@ -421,6 +459,7 @@ diff --git a/chrome/browser/ui/views/bookmarks/bookmark_menu_button_base.cc b/ch
    SetMenuButtonController(std::make_unique<views::MenuButtonController>(
        this, std::move(callback),
 diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+index a692124..1fdd621 100644
 --- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
 +++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
 @@ -791,6 +791,12 @@ gfx::Size LocationBarView::GetMinimumSize() const {
@@ -487,20 +526,27 @@ diff --git a/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc b/chrome/
    // With default (EASE_OUT) tween type.
    slide_animation_.SetSlideDuration(base::Milliseconds(200));
 diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
+index d5105eb..7643d73 100644
 --- a/chrome/browser/ui/views/toolbar/BUILD.gn
 +++ b/chrome/browser/ui/views/toolbar/BUILD.gn
-@@ -25,6 +25,9 @@ source_set("toolbar") {
+@@ -25,6 +25,11 @@ source_set("toolbar") {
      "app_menu.h",
      "avatar_toolbar_button_interface.h",
      "back_forward_button.h",
++    "boring_accounts_button.h",
++    "boring_media_button.h",
 +    "boring_protection_button.h",
 +    "boring_reader_button.h",
 +    "boring_toolbar_menu.h",
      "browser_app_menu_button.h",
      "chrome_labs/chrome_labs_bubble_view.h",
      "chrome_labs/chrome_labs_coordinator.h",
-@@ -184,12 +187,18 @@ source_set("impl") {
-     "../boring/boring_app_menu.h",
+@@ -180,14 +185,24 @@ source_set("toolbar_button") {
+ 
+ source_set("impl") {
+   sources = [
++    "../boring/boring_app_menu.cc",
++    "../boring/boring_app_menu.h",
      "../boring/boring_forget.cc",
      "../boring/boring_forget.h",
 +    "../boring/boring_memory_saver_bridge.cc",
@@ -512,13 +558,15 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "app_menu.cc",
      "avatar_toolbar_button_interface.cc",
      "back_forward_button.cc",
++    "boring_accounts_button.cc",
++    "boring_media_button.cc",
 +    "boring_protection_button.cc",
 +    "boring_reader_button.cc",
 +    "boring_toolbar_menu.cc",
      "browser_app_menu_button.cc",
      "chrome_labs/chrome_labs_bubble_view.cc",
      "chrome_labs/chrome_labs_coordinator.cc",
-@@ -268,6 +277,8 @@ source_set("impl") {
+@@ -266,6 +281,8 @@ source_set("impl") {
      "//chrome/browser/bookmarks",
      "//chrome/browser/browsing_data:constants",
      "//chrome/browser/content_settings:content_settings_factory",
@@ -527,20 +575,24 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "//chrome/browser/extensions",
      "//chrome/browser/external_protocol",
      "//chrome/browser/favicon",
-@@ -372,6 +382,12 @@ source_set("impl") {
+@@ -370,6 +387,16 @@ source_set("impl") {
      "//chrome/common:chrome_features",
      "//chrome/common:constants",
      "//components/autofill/core/common:features",
++    "//components/boring/accounts",
 +    "//components/boring/adblock:browser",
 +    "//components/boring/core",
++    "//components/boring/media",
++    "//components/boring/passport",  # boring: forget its registry answers
 +    "//components/boring/performance",
++    "//components/boring/privacy",
 +    "//components/boring/protection",
 +    "//components/boring/reader",
 +    "//components/boring/scam",
      "//components/boring/containers",
      "//components/boring/password_hygiene",
      "//components/boring/password_hygiene:hibp_client",
-@@ -380,6 +396,7 @@ source_set("impl") {
+@@ -378,6 +405,7 @@ source_set("impl") {
      "//components/constrained_window",
      "//components/content_settings/core/browser",
      "//components/contextual_tasks/public",
@@ -548,7 +600,7 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "//components/keep_alive_registry",
      "//components/keyed_service/core",
      "//components/feature_engagement/public",
-@@ -391,6 +408,9 @@ source_set("impl") {
+@@ -389,6 +417,9 @@ source_set("impl") {
      "//extensions/browser",
      "//components/performance_manager",
      "//components/safe_browsing/core/common",
@@ -711,6 +763,7 @@ diff --git a/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h 
    // Updates the container view to match the current state of the model.
    void UpdateViews();
 diff --git a/chrome/browser/ui/views/toolbar/toolbar_button.cc b/chrome/browser/ui/views/toolbar/toolbar_button.cc
+index 5b68946..d4271a6 100644
 --- a/chrome/browser/ui/views/toolbar/toolbar_button.cc
 +++ b/chrome/browser/ui/views/toolbar/toolbar_button.cc
 @@ -14,6 +14,7 @@
@@ -721,7 +774,16 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_button.cc b/chrome/browser/
  #include "build/build_config.h"
  #include "chrome/browser/themes/theme_properties.h"
  #include "chrome/browser/themes/theme_service.h"
-@@ -39,13 +40,19 @@
+@@ -27,8 +28,6 @@
+ #include "chrome/browser/ui/views/chrome_typography.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.h"
+ #include "components/user_education/common/user_education_class_properties.h"
+-#include "third_party/skia/include/core/SkPath.h"
+-#include "third_party/skia/include/core/SkRRect.h"
+ #include "ui/accessibility/ax_enums.mojom.h"
+ #include "ui/accessibility/ax_node_data.h"
+ #include "ui/actions/actions.h"
+@@ -39,13 +38,23 @@
  #include "ui/base/mojom/menu_source_type.mojom-forward.h"
  #include "ui/base/ui_base_features.h"
  #include "ui/color/color_provider.h"
@@ -734,6 +796,10 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_button.cc b/chrome/browser/
 +#include "ui/gfx/animation/tween.h"
  #include "ui/gfx/color_utils.h"
  #include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/insets_f.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/gfx/geometry/rounded_corners_f.h"
++#include "ui/gfx/geometry/rrect_f.h"
 +#include "ui/gfx/geometry/transform_util.h"
  #include "ui/gfx/paint_vector_icon.h"
  #include "ui/gfx/text_utils.h"
@@ -741,7 +807,45 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_button.cc b/chrome/browser/
  #include "ui/views/animation/ink_drop.h"
  #include "ui/views/animation/ink_drop_highlight.h"
  #include "ui/views/animation/ink_drop_mask.h"
-@@ -96,6 +103,37 @@ class ToolbarButtonHighlightPathGenerator
+@@ -71,31 +80,56 @@ class ToolbarButtonHighlightPathGenerator
+       : toolbar_button_(toolbar_button) {}
+ 
+   // HighlightPathGenerator:
+-  SkPath GetHighlightPath(const views::View* view) override {
+-    gfx::Rect rect(view->size());
+-    rect.Inset(GetToolbarInkDropInsets(view));
+-
+-    const SkScalar top_left_radius =
+-        toolbar_button_->GetCornerRadiusFor(ToolbarButton::Edge::kTopLeft);
+-    const SkScalar bottom_right_radius =
+-        toolbar_button_->GetCornerRadiusFor(ToolbarButton::Edge::kBottomRight);
+-    const SkScalar top_right_radius =
+-        toolbar_button_->GetCornerRadiusFor(ToolbarButton::Edge::kTopRight);
+-    const SkScalar bottom_left_radius =
+-        toolbar_button_->GetCornerRadiusFor(ToolbarButton::Edge::kBottomLeft);
+-    const SkVector radii[4] = {{top_left_radius, top_left_radius},
+-                               {top_right_radius, top_right_radius},
+-                               {bottom_right_radius, bottom_right_radius},
+-                               {bottom_left_radius, bottom_left_radius}};
+-
+-    return SkPath::RRect(
+-        SkRRect::MakeRectRadii(gfx::RectToSkRect(rect), radii));
++  // boring: a round box, not a path. With a path the light gets a mask layer,
++  // and where the button starts on a part of a pixel (125%) the light is a
++  // pixel wider than its mask: a thin line stood beside a button that was on.
++  std::optional<gfx::RRectF> GetRoundRect(const gfx::RectF& bounds) override {
++    gfx::RectF rect = bounds;
++    rect.Inset(gfx::InsetsF(GetToolbarInkDropInsets(toolbar_button_)));
++    using Edge = ToolbarButton::Edge;
++    return gfx::RRectF(
++        rect, gfx::RoundedCornersF(
++                  toolbar_button_->GetCornerRadiusFor(Edge::kTopLeft),
++                  toolbar_button_->GetCornerRadiusFor(Edge::kTopRight),
++                  toolbar_button_->GetCornerRadiusFor(Edge::kBottomRight),
++                  toolbar_button_->GetCornerRadiusFor(Edge::kBottomLeft)));
+   }
+ 
+  private:
    raw_ptr<ToolbarButton> toolbar_button_;
  };
  
@@ -779,7 +883,7 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_button.cc b/chrome/browser/
  }  // namespace
  
  ToolbarButton::ToolbarButton(PressedCallback callback)
-@@ -253,7 +291,9 @@ SkColor ToolbarButton::GetForegroundColor(ButtonState state) const {
+@@ -253,7 +287,9 @@ SkColor ToolbarButton::GetForegroundColor(ButtonState state) const {
      case ButtonState::STATE_PRESSED:
        return color_provider->GetColor(kColorToolbarButtonIconPressed);
      case ButtonState::STATE_DISABLED:
@@ -790,7 +894,7 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_button.cc b/chrome/browser/
      case ButtonState::STATE_NORMAL:
        return color_provider->GetColor(kColorToolbarButtonIcon);
      default:
-@@ -412,6 +452,11 @@ const gfx::Size ToolbarButton::GetTargetSize() const {
+@@ -412,6 +448,11 @@ const gfx::Size ToolbarButton::GetTargetSize() const {
  
  void ToolbarButton::StateChanged(ButtonState old_state) {
    LabelButton::StateChanged(old_state);
@@ -803,12 +907,15 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_button.cc b/chrome/browser/
  
    if (GetState() == STATE_DISABLED) {
 diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+index b8c6263..d7cbec7 100644
 --- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
 +++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
-@@ -99,9 +99,13 @@
+@@ -99,9 +99,15 @@
  #include "chrome/browser/ui/views/toolbar/app_menu_control.h"
  #include "chrome/browser/ui/views/toolbar/avatar_toolbar_button_interface.h"
  #include "chrome/browser/ui/views/toolbar/back_forward_button.h"
++// boring: Accounts.
++#include "chrome/browser/ui/views/toolbar/boring_accounts_button.h"
 +#include "chrome/browser/ui/views/toolbar/boring_protection_button.h"
 +#include "chrome/browser/ui/views/toolbar/boring_reader_button.h"
 +#include "chrome/browser/ui/views/toolbar/boring_toolbar_menu.h"
@@ -819,7 +926,7 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui
  #include "chrome/browser/ui/views/toolbar/overflow_menu.h"
  #include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
  #include "chrome/browser/ui/views/toolbar/reload_button.h"
-@@ -540,6 +544,26 @@ void ToolbarView::Init() {
+@@ -540,6 +546,26 @@ void ToolbarView::Init() {
      }
    }
  
@@ -846,7 +953,7 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui
    // Only show the Battery Saver button when it is not controlled by the OS. On
    // ChromeOS the battery icon in the shelf shows the same information.
    if (!performance_manager::user_tuning::IsBatterySaverModeManagedByOS() &&
-@@ -602,6 +626,13 @@ void ToolbarView::Init() {
+@@ -602,6 +628,13 @@ void ToolbarView::Init() {
      bool show_avatar_toolbar_button =
          AvatarToolbarButtonInterface::CanShowForProfile(browser_->GetProfile());
  
@@ -860,19 +967,22 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui
      const std::string sab_value = base::CommandLine::ForCurrentProcess()->
                                    GetSwitchValueASCII("show-avatar-button");
      if (sab_value == "always")
-@@ -615,6 +646,11 @@ void ToolbarView::Init() {
+@@ -615,6 +648,14 @@ void ToolbarView::Init() {
      avatar_->SetVisible(show_avatar_toolbar_button);
    }
  
-+  // boring: the Accounts button (ledger item 11) goes in this slot, after
-+  // the pinned buttons and ahead of the menu. Nothing is drawn until then.
-+  boring_accounts_slot_ = AddChildView(std::make_unique<views::View>());
-+  boring_accounts_slot_->SetVisible(false);
++  // boring: the Accounts button (ledger item 11), after the pinned buttons
++  // and ahead of the menu. Not in Incognito or guest windows: nobody is
++  // signed in to anything there.
++  if (browser_->GetProfile()->IsRegularProfile()) {
++    boring_accounts_slot_ =
++        AddChildView(std::make_unique<BoringAccountsButton>(browser_));
++  }
 +
    // Only manage the overflow button when there are at least some views
    // controls. If there aren't any, the WebUIToolbarWebView will handle all
    // layout and overflow itself, in Javascript.
-@@ -623,6 +659,15 @@ void ToolbarView::Init() {
+@@ -623,6 +664,15 @@ void ToolbarView::Init() {
      overflow_button_->SetVisible(false);
    }
  
@@ -888,7 +998,7 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui
    // WebUI app menu button handles these internally, so no need to set these
    // properties here, and the control is added as part of the WebUI toolbar.
    if (!features::IsWebUIAppMenuButtonEnabled()) {
-@@ -711,6 +756,12 @@ void ToolbarView::Init() {
+@@ -711,6 +761,12 @@ void ToolbarView::Init() {
      toolbar_webview_->ToolbarInitialized();
    }
  
@@ -901,7 +1011,7 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui
    initialized_ = true;
  }
  
-@@ -1243,6 +1294,7 @@ void ToolbarView::Update(WebContents* tab) {
+@@ -1243,6 +1299,7 @@ void ToolbarView::Update(WebContents* tab) {
      reload_control->SetDevToolsStatus(
          chrome::IsDebuggerAttachedToCurrentTab(browser_));
    }
@@ -909,7 +1019,82 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui
  }
  
  bool ToolbarView::UpdateSecurityState() {
-@@ -1529,6 +1581,12 @@ void ToolbarView::Layout(PassKey) {
+@@ -1485,11 +1542,64 @@ gfx::Size ToolbarView::GetMinimumSize() const {
+         size.Enlarge(
+             default_margin + overflow_button_->GetMinimumSize().width(), 0);
+       }
++      // boring: what Layout() leaves out of a row that is too short still
++      // counts, so the side list keeps giving the row the same room and both
++      // are back as soon as they fit.
++      if (boring_accounts_slot_ && !boring_accounts_slot_->GetVisible()) {
++        size.Enlarge(RoomForAccounts(), 0);
++      }
++      if (boring_extensions_left_out_) {
++        size.Enlarge(RoomForExtensions(), 0);
++      }
+   }
+   size.set_height(size.height() * size_animation_.GetCurrentValue());
+   return size;
+ }
+ 
++int ToolbarView::RoomForAccounts() const {
++  return GetLayoutConstant(LayoutConstant::kToolbarIconDefaultMargin) +
++         boring_accounts_slot_->GetPreferredSize().width();
++}
++
++int ToolbarView::RoomForExtensions() const {
++  return GetLayoutConstant(LayoutConstant::kToolbarIconDefaultMargin) +
++         extensions_container_->GetMinimumSize().width();
++}
++
++void ToolbarView::LeaveOutWhatDoesNotFit() {
++  if (!layout_manager_ || width() <= 0) {
++    return;
++  }
++  views::ManualLayoutUtil layout_util(layout_manager_);
++  int over = GetMinimumSize().width() - width();
++  if (boring_accounts_slot_) {
++    // The button never hides itself.
++    layout_util.SetViewHidden(boring_accounts_slot_, over > 0);
++    over -= RoomForAccounts();
++  }
++  if (!extensions_container_) {
++    return;
++  }
++  // Not while something hangs from it.
++  const bool leave_out =
++      over > 0 &&
++      (boring_extensions_left_out_ || extensions_container_->GetVisible()) &&
++      !extensions_container_->GetPoppedOutActionId() &&
++      !extensions_container_->GetExtensionsButton()->GetExtensionsMenuShowing();
++  if (leave_out) {
++    // Each time: the container shows itself when its extensions change.
++    boring_extensions_left_out_ = true;
++    layout_util.SetViewHidden(extensions_container_, true);
++  } else if (boring_extensions_left_out_) {
++    boring_extensions_left_out_ = false;
++    layout_util.SetViewHidden(extensions_container_, false);
++    extensions_container_->SetVisible(true);
++    extensions_container_->GetAnimatingLayoutManager()->ResetLayout();
++    // It hides itself again when the last extension went away meanwhile.
++    extensions_container_->UpdateContainerVisibility();
++  }
++}
++
+ void ToolbarView::Layout(PassKey) {
+   // If we have not been initialized yet just do nothing.
+   if (!initialized_) {
+@@ -1507,6 +1617,9 @@ void ToolbarView::Layout(PassKey) {
+ 
+   if (display_mode_ == DisplayMode::kNormal) {
+     LayoutCommon();
++    // boring: side tabs in a window of 640 leave less than the row needs with
++    // everything gone that overflows. The menu button stood under Minimize.
++    LeaveOutWhatDoesNotFit();
+   }
+ 
+   if (toolbar_controller_) {
+@@ -1529,6 +1642,12 @@ void ToolbarView::Layout(PassKey) {
    // Call super implementation to ensure layout manager and child layouts
    // happen.
    LayoutSuperclass<AccessiblePaneView>(this);
@@ -922,7 +1107,7 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui
  }
  
  void ToolbarView::OnThemeChanged() {
-@@ -1806,9 +1864,10 @@ void ToolbarView::LayoutCommon() {
+@@ -1806,9 +1925,10 @@ void ToolbarView::LayoutCommon() {
  
    GetAppMenuControl()->SetIsMaximizedOrFullscreen(is_maximized_or_fullscreen);
  
@@ -935,6 +1120,7 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui
    // Cast button visibility is controlled externally.
  }
 diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/views/toolbar/toolbar_view.h
+index be29078..7c1f191 100644
 --- a/chrome/browser/ui/views/toolbar/toolbar_view.h
 +++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
 @@ -52,9 +52,13 @@ class GlicActivityListBubble;
@@ -951,7 +1137,20 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/
  class ExtensionsToolbarDesktop;
  class HomeButton;
  class ExtensionsToolbarCoordinator;
-@@ -401,7 +405,17 @@ class ToolbarView : public views::AccessiblePaneView,
+@@ -301,6 +305,12 @@ class ToolbarView : public views::AccessiblePaneView,
+   // Logic that must be done on initialization and then on layout.
+   void LayoutCommon();
+ 
++  // boring: takes the Accounts button, then the extensions, out of a row that
++  // is too short even with everything gone that overflows.
++  void LeaveOutWhatDoesNotFit();
++  int RoomForAccounts() const;
++  int RoomForExtensions() const;
++
+   // AppMenuIconController::Delegate:
+   void UpdateTypeAndSeverity(
+       AppMenuIconController::TypeAndSeverity type_and_severity) override;
+@@ -401,7 +411,20 @@ class ToolbarView : public views::AccessiblePaneView,
    raw_ptr<LocationBar> location_bar_ = nullptr;
    raw_ptr<ExtensionsToolbarDesktop> extensions_container_ = nullptr;
    raw_ptr<ToolbarDivider> toolbar_divider_ = nullptr;
@@ -962,14 +1161,17 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/
 +  raw_ptr<BoringProtectionButton> boring_protection_ = nullptr;
 +  // boring: shows itself only on pages with an article in them.
 +  raw_ptr<BoringReaderButton> boring_reader_ = nullptr;
-+  // boring: where the Accounts button will sit; empty and hidden for now.
++  // boring: the Accounts button (BoringAccountsButton); null in Incognito
++  // and guest windows.
 +  raw_ptr<views::View> boring_accounts_slot_ = nullptr;
++  // boring: whether the row is so short that the extensions are left out.
++  bool boring_extensions_left_out_ = false;
 +  // boring: the hairline ahead of the menu button.
 +  raw_ptr<ToolbarDivider> boring_menu_divider_ = nullptr;
    raw_ptr<PerformanceInterventionButton> performance_intervention_button_ =
        nullptr;
    raw_ptr<PinnedToolbarActionsContainer> pinned_toolbar_actions_container_ =
-@@ -463,6 +477,9 @@ class ToolbarView : public views::AccessiblePaneView,
+@@ -463,6 +486,9 @@ class ToolbarView : public views::AccessiblePaneView,
  
    std::unique_ptr<ToolbarController> toolbar_controller_;
  
@@ -1289,9 +1491,23 @@ diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolb
               side_panel::customize_chrome::mojom::CategoryId::kTools);
    add_action(kActionDevTools,
 diff --git a/components/bookmarks/browser/bookmark_utils.cc b/components/bookmarks/browser/bookmark_utils.cc
+index 40789c7..2274ff7 100644
 --- a/components/bookmarks/browser/bookmark_utils.cc
 +++ b/components/bookmarks/browser/bookmark_utils.cc
-@@ -467,8 +467,10 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+@@ -448,6 +448,12 @@ bool DoesBookmarkContainWords(const std::u16string& title,
+ }
+ 
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
++  // boring: on in a fresh profile, so the bookmarks bar is always under
++  // the toolbar. `BookmarkBarController::ShouldShowBookmarkBar()`
++  // treats this pref as an always-show, so the bar is there before a
++  // first bookmark exists. Ctrl+Shift+B and Settings flip this same
++  // pref. True is Chromium's own default and is kept on purpose; the
++  // test in tools/tests fails if a rebase ever flips it.
+   registry->RegisterBooleanPref(
+       prefs::kShowBookmarkBar, true,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+@@ -461,8 +467,10 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
    registry->RegisterBooleanPref(
        prefs::kShowAppsShortcutInBookmarkBar, false,
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
@@ -1303,3 +1519,74 @@ diff --git a/components/bookmarks/browser/bookmark_utils.cc b/components/bookmar
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
    registry->RegisterBooleanPref(
        prefs::kShowManagedBookmarksInBookmarkBar, true,
+diff --git a/chrome/browser/ui/bookmarks/bookmark_bar_controller.cc b/chrome/browser/ui/bookmarks/bookmark_bar_controller.cc
+--- a/chrome/browser/ui/bookmarks/bookmark_bar_controller.cc
++++ b/chrome/browser/ui/bookmarks/bookmark_bar_controller.cc
+@@ -294,10 +294,11 @@
+     return false;
+   }
+ 
+-  return std::any_of(
+-      tabs.begin(), tabs.end(), [](const tabs::TabInterface* tab) {
+-        return tab->GetContents() && IsShowingNTP(tab->GetContents());
+-      });
++  // boring: no bar that appears only on the new tab page. Our new tab is
++  // a quiet page with the person's own shortcuts on it, and a row that
++  // comes and goes as you move between tabs moves everything below it.
++  // Turning the bar on, with Ctrl+Shift+B, still shows it everywhere.
++  return false;
+ }
+ 
+ void BookmarkBarController::OnTabStripModelChanged(
+diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.h b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.h
+--- a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.h
++++ b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.h
+@@ -63,6 +63,7 @@
+ namespace views {
+ class MenuButton;
+ class MenuItemView;
++class Label;
+ class LabelButton;
+ }  // namespace views
+ 
+@@ -466,6 +467,9 @@
+   // Shows the Apps page shortcut.
+   raw_ptr<views::LabelButton> apps_page_shortcut_ = nullptr;
+ 
++  // boring: shown only while the bar has no bookmarks at all.
++  raw_ptr<views::Label> empty_hint_ = nullptr;
++
+   // Used to track drops on the bookmark bar view.
+   std::unique_ptr<DropInfo> drop_info_;
+ 
+diff --git a/chrome/browser/ui/tabs/tab_strip_prefs.cc b/chrome/browser/ui/tabs/tab_strip_prefs.cc
+index 9a85574..f609e86 100644
+--- a/chrome/browser/ui/tabs/tab_strip_prefs.cc
++++ b/chrome/browser/ui/tabs/tab_strip_prefs.cc
+@@ -21,12 +21,24 @@
+ namespace tabs {
+ 
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+-  registry->RegisterBooleanPref(prefs::kTabSearchPinnedToTabstrip, true);
++  // boring: the chevron at the head of the tab strip starts unpinned.
++  // TabStripComboButton (chrome/browser/ui/views/tabs/shared/
++  // tab_strip_combo_button.cc) still creates the button; it just stays
++  // hidden until pinned, so the tab search bubble keeps a real anchor
++  // and Ctrl+Shift+A still works: it shows the button for as long as
++  // the bubble is open (see OnBubbleInitializing()/show_tab_search_
++  // ephemerally_), then hides it again a couple of seconds after close.
++  // Right-clicking it and choosing "Pin" restores the always-visible
++  // button.
++  registry->RegisterBooleanPref(prefs::kTabSearchPinnedToTabstrip, false);
+   registry->RegisterBooleanPref(prefs::kOrganizerPanelPinnedToTabstrip, true);
+   registry->RegisterBooleanPref(prefs::kEverythingMenuPinnedToTabstrip, true);
+   registry->RegisterBooleanPref(prefs::kTabScrollButtonsPinnedToTabstrip, true);
+   registry->RegisterBooleanPref(prefs::kVerticalTabsEnabled, false);
+-  registry->RegisterBooleanPref(prefs::kVerticalTabsExpandOnHoverEnabled, true);
++  // boring: side tabs do not widen when the pointer rests on them, as on
++  // 154 where this was an off-by-default feature.
++  registry->RegisterBooleanPref(prefs::kVerticalTabsExpandOnHoverEnabled,
++                                false);
+   registry->RegisterBooleanPref(prefs::kVerticalTabsEnabledFirstTime, false);
+   registry->RegisterBooleanPref(prefs::kVerticalTabsCollapsedState, false);
+   registry->RegisterIntegerPref(prefs::kVerticalTabsUncollapsedWidth,
