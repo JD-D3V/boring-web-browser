@@ -1744,35 +1744,63 @@ class DrmAndNotifSourceContractTest(unittest.TestCase):
             self.assertTrue((GUARDS_DIR / existing).is_file(), existing)
 
 
+def _extract_gn_target_blocks(gn_text: str) -> list[tuple[str, str, str]]:
+    """Extract (rule_type, target_name, body) for static_library/source_set."""
+    blocks: list[tuple[str, str, str]] = []
+    for m in re.finditer(
+        r'\b(static_library|source_set)\s*\(\s*"([^"]+)"\s*\)\s*\{',
+        gn_text,
+    ):
+        depth = 1
+        idx = m.end()
+        while idx < len(gn_text) and depth > 0:
+            ch = gn_text[idx]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            idx += 1
+        blocks.append((m.group(1), m.group(2), gn_text[m.end() : idx - 1]))
+    return blocks
+
+
 class BuildGnDepHygieneTest(unittest.TestCase):
     def _assert_target_hygiene(self, comp_dir: Path, target_name: str) -> list[str]:
         gn_text = (comp_dir / "BUILD.gn").read_text(encoding="utf-8")
         self.assertIn(f'static_library("{target_name}")', gn_text)
-        sources = _parse_gn_list(gn_text, "sources")
-        deps = set(_parse_gn_list(gn_text, "deps"))
+        blocks = _extract_gn_target_blocks(gn_text)
+        self.assertGreaterEqual(len(blocks), 1)
+
+        all_sources: list[str] = []
+        all_deps: set[str] = set()
+        for _rule, blk_name, body in blocks:
+            blk_sources = _parse_gn_list(body, "sources")
+            blk_deps = set(_parse_gn_list(body, "deps"))
+            all_sources.extend(blk_sources)
+            all_deps.update(blk_deps)
+
+            for name in blk_sources:
+                src_text = (comp_dir / name).read_text(encoding="utf-8")
+                for line in src_text.splitlines():
+                    if "// nogncheck" in line:
+                        continue
+                    m = re.match(r'^\s*#\s*include\s+"([^"]+)"', line)
+                    if not m:
+                        continue
+                    inc = m.group(1)
+                    dep = _include_to_gn_dep(inc)
+                    if dep is not None:
+                        self.assertIn(
+                            dep,
+                            blk_deps,
+                            f"{blk_name}/{name} includes {inc} but BUILD.gn lacks {dep}",
+                        )
 
         on_disk = sorted(
             p.name for p in (*comp_dir.glob("*.cc"), *comp_dir.glob("*.h"))
         )
-        self.assertEqual(sorted(sources), on_disk)
-
-        for name in sources:
-            src_text = (comp_dir / name).read_text(encoding="utf-8")
-            for line in src_text.splitlines():
-                if "// nogncheck" in line:
-                    continue
-                m = re.match(r'^\s*#\s*include\s+"([^"]+)"', line)
-                if not m:
-                    continue
-                inc = m.group(1)
-                dep = _include_to_gn_dep(inc)
-                if dep is not None:
-                    self.assertIn(
-                        dep,
-                        deps,
-                        f"{target_name}/{name} includes {inc} but BUILD.gn lacks {dep}",
-                    )
-        return sorted(deps)
+        self.assertEqual(sorted(all_sources), on_disk)
+        return sorted(all_deps)
 
     def test_drm_handoff_build_gn_hygiene(self) -> None:
         deps = self._assert_target_hygiene(DRM_DIR, "drm_handoff")

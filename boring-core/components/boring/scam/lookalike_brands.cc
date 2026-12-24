@@ -30,6 +30,8 @@ constexpr Brand kOtherAddresses[] = {
     {"canadapost.ca", "canadapost-postescanada.ca"},
     {"creditagricole.fr", "credit-agricole.fr"},
     {"deutschebank.de", "deutsche-bank.de"},
+    {"ezpass.com", "e-zpassiag.com"},
+    {"fastrak.org", "bayareafastrak.org"},
     {"live.com", "microsoft.com"},
     {"microsoftonline.com", "microsoft.com"},
     {"office365.com", "office.com"},

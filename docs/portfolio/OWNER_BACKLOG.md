@@ -74,7 +74,7 @@ shipped-versus-staged status.
   `gh workflow run fuzz.yml --ref main`, defaults `cpp_fuzz_seconds=30` and
   `go_fuzz_seconds=15`) and confirm all three GitHub-hosted `ubuntu-latest`
   jobs pass:
-  - `cpp-libfuzzer`: all 17 C++ parsers under `libFuzzer` + ASan + UBSan
+  - `cpp-libfuzzer`: all 19 C++ parsers under `libFuzzer` + ASan + UBSan
     (`boring-core/tools/fuzz/run_fuzz.py --mode libfuzzer`),
   - `go-fuzz`: Go `sync-server` fuzz targets (`FuzzParseBearerToken`,
     `FuzzHandleCommandProtobuf`, `FuzzChainIDValidation`,
@@ -109,11 +109,11 @@ Follow the full command-by-command build sequence in
 (`159.0.8154.58.1`) and staged Release 6 strictly separate until every gate
 below passes.
 
-- [ ] **Sync, re-apply 60-patch stack, pre-flight, and run 7-10h PGO compile:**
+- [ ] **Sync, re-apply 44-patch stack, pre-flight, and run 7-10h PGO compile:**
   - Sync the main local checkout with `origin/main` and keep `TMP` / `TEMP`
     off `C:`.
-  - Confirm `python boring-core/tools/patch_budget.py --check` (`60 / 110`
-    active patches, `1,008 / 1,100` hunks, `-50` vs Release 5, 0 orphans) and
+  - Confirm `python boring-core/tools/patch_budget.py --check` (`44 / 110`
+    active patches, `956 / 1,100` hunks, `-66` vs Release 5, 0 orphans) and
     re-apply the patch stack cleanly to the Chromium `159.0.8154.112` build
     tree (`apply.py --patch-set 159` or `bump.py`).
   - Run the strict PGO pre-compile flight check and confirm `READY`:
@@ -136,11 +136,12 @@ below passes.
     `package` with `mini_installer`, `package.py`,
     `branded_string_check.py --leftovers`, `validate_admx.py`, and
     `check_package.py`).
-  - Run live `bench_compare.py --headless --with-workload`,
-    `bench_protection.py --headless`, `perf_regression_gate.py` (against
-    `boring-core/tools/testdata/perf_baseline_r5.json`), and
-    `make_scorecard.py` to verify Release 6 closes the Release 5 warm-startup
-    and JS/DOM gaps with zero regressions.
+  - Run live `bench_compare.py --preset r6-vs-chrome --headless`,
+    `bench_protection.py --headless`, `bench_scam.py`,
+    `perf_regression_gate.py` (against
+    `boring-core/tools/testdata/perf_baseline_r5.json`), and 4-pillar
+    `make_scorecard.py --scam` to verify Release 6 closes the Release 5
+    warm-startup and JS/DOM gaps with zero regressions.
 - [ ] **Run Windows Sandbox upgrade test, publish `v159.0.8154.112.1`, update channels, and close Issue #1:**
   - Run the clean Windows 11 Sandbox in-place upgrade test
     (`159.0.8154.58.1 -> 159.0.8154.112.1`) via

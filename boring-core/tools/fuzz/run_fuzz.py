@@ -180,6 +180,23 @@ TARGETS: tuple[FuzzTarget, ...] = (
         windows_defines=("BORING_FUZZ_STANDALONE",),
         posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
     ),
+    FuzzTarget(
+        name="wallet_seed_guard",
+        harness="tools/fuzz/fuzz_wallet_seed_guard.cc",
+        sources=("components/boring/scam/wallet_seed_guard.cc",),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
+    FuzzTarget(
+        name="clickfix_v2",
+        harness="tools/fuzz/fuzz_clickfix_v2.cc",
+        sources=(
+            "components/boring/guards/clickfix_page_guard.cc",
+            "components/boring/guards/shell_command.cc",
+        ),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
 )
 
 TARGETS_BY_NAME: dict[str, FuzzTarget] = {t.name: t for t in TARGETS}

@@ -549,7 +549,7 @@ class Release6DocsAndWebsiteTruthfulnessTest(unittest.TestCase):
 
         for term in (
             "2,400+",
-            "242",
+            "282",
             "MSIX",
             "assistance_session",
             "OnEmeKeySystemUnavailable",

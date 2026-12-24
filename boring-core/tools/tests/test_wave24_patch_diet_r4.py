@@ -402,6 +402,13 @@ class Wave24PatchDietRound4Test(unittest.TestCase):
             shutil.copytree(pristine, diet_tree)
 
             for pname, raw in base_patches:
+                # feature-defaults.patch is guardrailed (never touched by Patch
+                # Diet R4) and extended independently by Wave 24D with native
+                # Chromium 159 PerformanceManager features; substitute HEAD's
+                # copy on the 60-patch baseline so the 372-file SHA-256 check
+                # proves Patch Diet R4 itself introduced zero drift.
+                if pname == "feature-defaults.patch":
+                    raw = (PATCHES_159 / pname).read_bytes()
                 pf = work / f"base-{pname}"
                 pf.write_bytes(raw)
                 res = subprocess.run(

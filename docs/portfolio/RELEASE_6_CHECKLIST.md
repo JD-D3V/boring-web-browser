@@ -8,8 +8,8 @@ This runbook covers two concrete jobs:
    gate + performance regression gate (`perf_regression_gate.py`), a clean
    Windows Sandbox upgrade from Release 5 (`159.0.8154.58.1 -> 159.0.8154.112.1`),
    and signing/publishing (SignPath, `appcast.xml`, WinGet, Scoop).
-2. Tracking our Chromium patch-diet progress (**achieved `60 / 110` active
-   patches and `1,008 / 1,100` hunks**, `-50` patches vs Release 5, surpassing
+2. Tracking our Chromium patch-diet progress (**achieved `44 / 110` active
+   patches and `956 / 1,100` hunks**, `-66` patches vs Release 5, surpassing
    the original `95-101` goal ahead of Chromium 160 so future security
    point-releases stay under 48 hours end to end).
 
@@ -61,7 +61,7 @@ What `pre_compile_check.py` enforces before compile starts:
 | Tree & `ninja_guard.py` | `build/src/BUILD.gn`, `out/<dir>/build.ninja`, `out/<dir>/args.gn`, in-tree `third_party/ninja/ninja.exe` matches `.ninja_log` | PATH `ninja` clashing with `.ninja_log` version (for example v6 vs v7) and forcing a full rebuild |
 | Build lock (`joblock.py`) | No active OS lock or live lease on `boring-build.lock` | Concurrent ninja runs corrupting `out\Default` |
 | `args.gn` & PGO | `is_debug=false`, `is_official_build=true`, `target_cpu` matches `--arch`, zero weak dev flags; under `--pgo`, `chrome_pgo_phase=2` + valid LLVM indexed `.profdata` via `stage_upstream.py` | Shipping debug/non-official flags or failing hours later on missing/corrupt `.profdata` |
-| Repo gates | `patch_budget.py --check` (`60 / 110` active, `1,008 / 1,100` hunks), `security_audit.py --repo . --strict` (`10/10`), `check_connections.py`, `validate_admx.py`, `perf_regression_gate.py --self-check` | Compiling a tree with undocumented network hosts, sandbox flags, ADMX drift, or patch-series errors |
+| Repo gates | `patch_budget.py --check` (`44 / 110` active, `956 / 1,100` hunks), `security_audit.py --repo . --strict` (`10/10`), `check_connections.py`, `validate_admx.py`, `perf_regression_gate.py --self-check` | Compiling a tree with undocumented network hosts, sandbox flags, ADMX drift, or patch-series errors |
 | `boring_adblock.dll` | Checks `GUARD_CF` + `CET_COMPAT` on `out/<dir>/boring_adblock.dll` (and pre-compile staged `components/boring/adblock/lib/boring_adblock.dll`) | Packaging a stale Rust DLL built without CFG/CET |
 
 Never invoke a bare `ninja` from PATH against a Chromium tree. Always build
@@ -165,8 +165,10 @@ never redo already-green stages.
    # Verify Go sync-server + zero-lock-in boring-vault-cli cross-compat:
    pushd sync-server; go test -race -count=1 ./...; popd
 
-   # After running bench_compare.py --headless --with-workload,
-   # bench_protection.py --headless, and compat_matrix.py:
+   # After running bench_compare.py --preset r6-vs-chrome --headless,
+   # bench_protection.py --headless, compat_matrix.py, and bench_scam.py:
+   python boring-core/tools/bench_scam.py --json E:\tmp\scam-r6.json
+
    python boring-core/tools/perf_regression_gate.py `
      --baseline boring-core/tools/testdata/perf_baseline_r5.json `
      --candidate E:\tmp\bench-r6.json `
@@ -177,6 +179,7 @@ never redo already-green stages.
      --perf E:\tmp\bench-r6.json `
      --protection E:\tmp\bench-protection-r6.json `
      --compat E:\tmp\compat-r6.json `
+     --scam E:\tmp\scam-r6.json `
      --markdown E:\tmp\scorecard-r6.md `
      --html E:\tmp\scorecard-r6.html
    ```
@@ -284,13 +287,13 @@ attestation, and package manifest covers the final shipped bytes:
 
 ---
 
-## Part 2: Chromium 160 Patch-Consolidation Status (Goal Achieved: `110 -> 60` Patches)
+## Part 2: Chromium 160 Patch-Consolidation Status (Goal Achieved: `110 -> 44` Patches)
 
 Keeping security updates under 48 hours depends on staying well below our
 patch-budget ceiling and collapsing stacked single-file diffs on busy Chromium
-hubs. **Waves 14, 19, and 22 surpassed the original `95-101` patch goal,
-shrinking the active Chromium 159 series from `110` down to `60` patches
-(`50` patches and `92` hunks of headroom below the `110 / 1,100` ceilings).**
+hubs. **Waves 14, 19, 22, and 24 surpassed the original `95-101` patch goal,
+shrinking the active Chromium 159 series from `110` down to `44` patches
+(`66` patches and `144` hunks of headroom below the `110 / 1,100` ceilings).**
 
 ### Current Chromium 159 baseline (`patch_budget.py`)
 
@@ -298,14 +301,14 @@ Measured directly from `python boring-core/tools/patch_budget.py --markdown --to
 
 | Metric | Release 5 Baseline | Current Release 6 Staging |
 | --- | --- | --- |
-| Active patches / ceiling | `110 / 110` (0 headroom) | **`60 / 110` (50 headroom)** |
-| Total hunks / ceiling | `1,051 / 1,100` | **`1,008 / 1,100` (92 headroom)** |
-| Source split | `84` in `patches/159/`, `26` shared | `45` in `patches/159/`, `15` shared in `patches/` |
-| Upstream files touched | `341` unique (`82` overlapping) | `372` unique (`51` overlapping) |
+| Active patches / ceiling | `110 / 110` (0 headroom) | **`44 / 110` (66 headroom)** |
+| Total hunks / ceiling | `1,051 / 1,100` | **`956 / 1,100` (144 headroom)** |
+| Source split | `84` in `patches/159/`, `26` shared | `35` in `patches/159/`, `9` shared in `patches/` |
+| Upstream files touched | `341` unique (`82` overlapping) | `372` unique (`30` overlapping) |
 | High-churn patches | `63` | `32` |
 | Automated consolidation candidates | `13` (`7` exact + `6` subset) | **`1` optional subset pair (`0` exact groups remaining)** |
 
-### Completed consolidation summary (`110 -> 60` patches, `-50` patches)
+### Completed consolidation summary (`110 -> 44` patches, `-66` patches)
 
 - All 7 original exact-match groups (`location_bar_view.cc`, `tab_features.cc`,
   `vector_icons/BUILD.gn`, `chrome_content_browser_client.cc`, WebUI config
@@ -315,18 +318,23 @@ Measured directly from `python boring-core/tools/patch_budget.py --markdown --to
   5 UI consolidation clusters (Toolbar -> `cui-toolbar.patch`, Settings ->
   `settings-restyle.patch` / `cui-glass-webui.patch`, App Menu ->
   `app-menu-refresh.patch`, LocationBar -> `bar.patch`, Native Glass ->
-  `cui-glass-native.patch`), and Wave 22's Patch Diet Round 3 (`74 -> 60`,
-  `-14` patches, `1,052 -> 1,008` hunks: folding `passport`, `toolbar-buttons`,
-  `site-rules`, `accounts`, `cui-glass-webui`, `settings-drop-google`,
-  `cui-old-colours`, and 7 adjacent single-purpose build/client/renderer
-  patches into surviving targets) were consolidated cleanly with
+  `cui-glass-native.patch`), Wave 22's Patch Diet Round 3 (`74 -> 60`,
+  `-14` patches, `1,052 -> 1,008` hunks), and Wave 24's Patch Diet Round 4
+  (`60 -> 44`, `-16` patches, `1,008 -> 956` hunks: folding 16 smaller
+  default/session/toolbar/side-tab/polish patches into `default-search.patch`,
+  `forget-session.patch`, `cui-toolbar.patch`, `sidetabs.patch`, and
+  `ui-polish.patch` while keeping guardrailed `feature-defaults.patch`,
+  `protection-icon.patch`, `app-menu-icon.patch`, `tab-center-content.patch`,
+  and `cui-glass-native.patch` intact) were consolidated cleanly with
   pristine Chromium `159.0.8154.112` `git apply` parity, zero behavioral
-  regressions, and zero orphan files. Wave 23 added 7 productivity, privacy
-  transparency, storage/media diagnostics, bookmark hygiene, named sessions,
-  and offline article archiving tracks at `+0` patches and `+0` hunks (`17/17`
-  C++ fuzzers, `18` JS suites, `46` feature modules).
+  regressions, and zero orphan files. Wave 24 also added lock-free Rust
+  adblock/packed FFI, OTR `BlockedCounts`/pref-write isolation, `.bbackup`
+  10-store + `kIoError` hardening, Scam Shield v5 (`wallet_seed_guard`,
+  `clickfix_page_guard`, 282 brands), and competitive/scam scorecard tooling
+  (`19/19` C++ fuzzers, `20` JS suites, `21/21` microbenchmarks, `38` Rust
+  tests, `352 x 6` i18n keys, `46` feature modules).
 
-### Remaining optional subset candidate (`60 -> 59`)
+### Remaining optional subset candidate (`44 -> 43`)
 
 | # | Kind | Overlapping File | Patches to Fold | Saves | Hunks | Lines |
 | ---: | --- | --- | --- | ---: | ---: | ---: |
@@ -334,18 +342,19 @@ Measured directly from `python boring-core/tools/patch_budget.py --markdown --to
 
 ### Highest-overlap Chromium 160 rebase hotspots to watch
 
-Even at `60` active patches, the busiest multi-patch upstream files reported
+Even at `44` active patches, the busiest multi-patch upstream files reported
 by `patch_budget.py` remain the primary conflict surfaces on a major milestone
-jump:
+jump (down to at most 3 patches per file):
 
 | Upstream File | Current Stack | Total Hunks | Focus During M160 Rebase |
 | --- | ---: | ---: | --- |
-| `chrome/browser/ui/views/toolbar/BUILD.gn` | 7 patches | 19 | Keep new Boring targets under `//components/boring/core` to avoid extra GN hunks |
-| `chrome/browser/ui/views/location_bar/location_bar_view.cc` | 5 patches | 37 | Dropped from 9 -> 5; audit omnibox/Passport layout ordering first |
-| `chrome/browser/ui/layout_constants.cc` | 5 patches | 14 | Dropped from 9 -> 5; verify layout enum changes first |
-| `chrome/app/chrome_command_ids.h` | 5 patches | 6 | Dropped from 6 -> 5; check IDC range collisions (`40326..40335` reserved for Workspaces) |
-| `chrome/browser/resources/settings/settings_ui/settings_ui.css` | 4 patches | 18 | Dropped from 5 -> 4; check Chromium Lit stylesheet selectors across restyle/Glass patches |
-| `chrome/browser/ui/views/toolbar/toolbar_view.cc` | 4 patches | 15 | Dropped from 6 -> 4; verify `toolbar-buttons` / `cui-toolbar` hunk ordering after upstream refactors |
+| `chrome/browser/ui/views/location_bar/location_bar_view.cc` | 3 patches | 32 | Dropped from 9 -> 5 -> 3; audit omnibox/Passport/Glass layout ordering first |
+| `chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc` | 3 patches | 10 | Verify tab-center, tab-groups, and Glass native painting order |
+| `chrome/browser/extensions/api/settings_private/prefs_util.cc` | 3 patches | 3 | Check Chromium Settings private pref allowlist additions |
+| `chrome/browser/themes/theme_service.cc` | 3 patches | 11 | Check `frame-color`, `cui-colours`, and `cui-glass-native` color hooks |
+| `chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc` | 2 patches | 24 | Verify `sidetabs` and `cui-glass-native` frame bounds |
+| `chrome/browser/ui/layout_constants.cc` | 2 patches | 12 | Dropped from 9 -> 5 -> 2; verify layout enum changes first |
+| `chrome/browser/ui/views/toolbar/BUILD.gn` | 2 patches | 11 | Dropped from 7 -> 2; keep new Boring targets under `//components/boring/core` |
 
 ### Safe consolidation workflow and budget ratchet
 

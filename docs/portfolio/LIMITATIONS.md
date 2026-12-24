@@ -51,15 +51,17 @@ Release 5 is the latest compiled, packaged, and gated Windows x64 binary.
 ### 2. Staged in the Release 6 branch (NOT shipped yet)
 
 The Release 6 staging branch consolidates our Chromium 159 patch set from
-`110` down to `60` active patches (`1,008 / 1,100` hunks, `-50` vs Release 5)
+`110` down to `44` active patches (`956 / 1,100` hunks, `-66` vs Release 5)
 and adds modular features and tooling in source, verified offline through
-`2,760+` Python `pytest` unit tests (expanding on the `2,400+` pre-Wave-21
+`2,817` Python `pytest` unit tests (expanding on the `2,400+` pre-Wave-21
 suite), standalone C++20 probes, Chromium 159 `clang-cl /Zs /WX` syntax
-checks, **18** isolated-world Node.js `node --test` suites, Rust
-`cargo test --locked` (**36** tests), Go `go test -race`, **17/17**
-standalone + libFuzzer C++ fuzzers, **16/16** hot-path microbenchmarks, and
-`validate_admx.py` / `perf_regression_gate.py --self-check` gates (plus the
-native Chromium `boring_unittests` GN target). **None of the items below has
+checks, **20** isolated-world Node.js `node --test` suites, Rust
+`cargo test --locked` (**38** tests), Go `go test -race`, **19/19**
+standalone + libFuzzer C++ fuzzers, **21/21** hot-path microbenchmarks,
+**352 x 6** compile-time i18n keys, the offline 11-vector Scam Corpus v4
+benchmark (`bench_scam.py`), and `validate_admx.py` /
+`perf_regression_gate.py --self-check` gates (plus the native Chromium
+`boring_unittests` GN target). **None of the items below has
 been compiled into a Chromium `159.0.8154.112` release binary yet, nor run
 through a headful real-window pass, a full 9-scenario network audit on the new
 binary, or a clean Windows Sandbox install/upgrade test:**
@@ -73,12 +75,13 @@ binary, or a clean Windows Sandbox install/upgrade test:**
   and automated performance regression gating (`perf_regression_gate.py`
   against `testdata/perf_baseline_r5.json`).
 - Expanded scam list (`phishdestroy-content` added alongside CERT Polska
-  and DurableNapkin on a daily CI schedule), 242-brand / engaged / IDN
-  lookalike detection, live login and payment-form brand impersonation
-  warnings, Site Passport composite risk explainer with offline
-  password-field detection, live fake-CAPTCHA / notification allow-trap DOM
-  scans, redirect-chain / QR / clipboard URL inspection, notification
-  dismissal tracking, and hardened ClickFix/FileFix, RMM, download-lure,
+  and DurableNapkin on a daily CI schedule), 282-brand / engaged / IDN
+  lookalike detection (including 40 toll/DMV/tax smishing brands), live login
+  and payment-form brand impersonation warnings, Site Passport composite risk
+  explainer with offline password-field detection, live fake-CAPTCHA /
+  notification allow-trap DOM scans, redirect-chain / QR / clipboard URL
+  inspection, notification dismissal tracking, Crypto-Wallet Seed-Phrase &
+  Web3 Drainer guard, and hardened ClickFix v2 / FileFix, RMM, download-lure,
   and phone scam guards.
 - Signed uBlock Origin scriptlet hot-updates (`scriptlets` release tag,
   strictly separate from daily filter lists, with 20s delayed pref-disable
@@ -251,6 +254,37 @@ binary, or a clean Windows Sandbox install/upgrade test:**
     `reader/article_extract.js`, `test_article_extract.js`,
     `boring_reader_button.*`, Markdown `.md` and CSP-sandboxed single-file
     `.html` export, fuzzed by `fuzz_article_archiver.cc`).
+- Wave 24 staged capabilities (covered by **19/19** C++ fuzzers, **20**
+  isolated-world JS suites, **21/21** microbenchmarks, **38** Rust tests,
+  **352 x 6** i18n keys, **11/11** Scam Corpus v4 vectors, and native
+  `boring_unittests`):
+  - Patch Diet Round 4 (`60 -> 44` active patches, `1,008 -> 956` hunks,
+    `-66` vs Release 5, 0 orphans, LF-only, byte-identical pristine 159
+    verification).
+  - Lock-free Rust `Arc<Engine>` adblock reads + zero-JSON packed cosmetic
+    FFI (`boring_adblock_hidden_class_id_selectors_multi_packed`), immutable
+    `EngineSnapshot` reads in `AdblockService`, per-renderer concurrent Mojo
+    runners, OTR `BlockedCounts` isolation, loopback fast-exit for cosmetic
+    and translate probes, exponential burst backoff in `cosmetic_filters.js`,
+    0-Hz `IdleTabFreezer` idle timer, lazy `BoringBarProvider` bangs loading,
+    9 verified Chromium 159 `PerformanceManager` feature defaults, and 5 new
+    microbenchmarks (`16 -> 21`).
+  - Modular `protection_ui.cc` assets (`protection_page.{html,css,js}` +
+    `test_protection_page.js`) and 11 OTR pref-write leak fixes across
+    WebUI/browser handlers.
+  - `.bbackup` 10-store completeness (including legacy `boring_reader_prefs.json`
+    alias mapping), 9-store `kIoError` write-failure surfacing,
+    `bundled_web_store` UAF fix, and 5 additional `SafetyLog` guard wirings.
+  - Scam Shield v5A Crypto-Wallet Seed-Phrase Phishing & Web3 Drainer guard
+    (`scam/wallet_seed_guard.*`, `scam/wallet_seed_detect.js`,
+    `test_wallet_seed_detect.js`, fuzzed by `fuzz_wallet_seed_guard.cc`) and
+    Scam Shield v5B ClickFix v2 / FileFix deobfuscation, on-page fake-CAPTCHA
+    step guard (`guards/clickfix_page_guard.*`, `guards/shell_command.*`,
+    fuzzed by `fuzz_clickfix_v2.cc`), and 40 toll/DMV/tax smishing brands
+    (`242 -> 282` brands).
+  - Competitive benchmark harness upgrades (`bench_compare.py` Brave/Vivaldi
+    auto-discovery and `--preset r6-vs-chrome`), offline 11-vector Scam
+    Corpus v4 runner (`bench_scam.py`), and 4-pillar `make_scorecard.py --scam`.
 
 Until Chromium `159.0.8154.112` compiles with these modules linked and
 passes the full headless, headful real-window, network audit, performance
@@ -316,11 +350,12 @@ an independent third-party security audit.
 - Quad9 Secure DNS adds a second malware and phishing layer, but only
   while Quad9 stays selected as the secure DNS provider.
 - Lookalike warnings (a smaller starter brand list in Release 5; expanded to
-  242 global brands plus engaged-site, IDN, and live login/payment-form
-  brand impersonation checks staged in Release 6) and behavioral guards
-  (ClickFix, RMM, live fake-CAPTCHA notification traps, redirect-chain and
-  QR/clipboard URL inspection, phone banners) reduce common scam traps, not
-  every social-engineering trick.
+  282 global brands including toll/DMV/tax smishing plus engaged-site, IDN,
+  and live login/payment-form brand impersonation checks staged in Release 6)
+  and behavioral guards (ClickFix v2/FileFix, crypto-wallet seed-phrase and
+  Web3 drainer lures, RMM, live fake-CAPTCHA notification traps,
+  redirect-chain and QR/clipboard URL inspection, phone banners) reduce
+  common scam traps, not every social-engineering trick.
 
 ### Sync limits
 

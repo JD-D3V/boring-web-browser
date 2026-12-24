@@ -10,15 +10,16 @@ sandbox and site isolation are all upstream and untouched.
 
 - Shipped Release 5 base: **Chromium 159.0.8154.58** (ungoogled-chromium tag
   `159.0.8154.58-1.1`, shipped with 110 patches on Chromium 159).
-- Release 6 staging branch: **60 active Chromium 159 patches** (consolidated
-  down from 110 in Release 5, `-50` patches, `1,008 / 1,100` hunks, zero new
+- Release 6 staging branch: **44 active Chromium 159 patches** (consolidated
+  down from 110 in Release 5, `-66` patches, `956 / 1,100` hunks, zero new
   patch files added, enforced under a 110-patch / 1,100-hunk ceiling by
   `patch_budget.py --check`) plus 46 feature modules (expanding Release 6's
   baseline 40 feature modules with `i18n`, `shortcuts`, `permissions`,
-  `notes`, `storage`, and `bookmarks`), **17/17** standalone + libFuzzer C++
-  harnesses, **18** isolated-world JS suites, **16/16** Rust/C++20 hot-path
-  microbenchmarks, **36** Rust tests, and native `boring_unittests` ahead of
-  final PGO compile and release-gate verification on Chromium `159.0.8154.112`.
+  `notes`, `storage`, and `bookmarks`), **19/19** standalone + libFuzzer C++
+  harnesses, **20** isolated-world JS suites, **21/21** Rust/C++20 hot-path
+  microbenchmarks, **38** Rust tests, **352 x 6** compile-time i18n keys, and
+  native `boring_unittests` ahead of final PGO compile and release-gate
+  verification on Chromium `159.0.8154.112`.
   See [LIMITATIONS.md](LIMITATIONS.md) for what is shipped versus staged.
 
 ## The layers
@@ -37,7 +38,7 @@ the built browser
 
 `boring-core` is structured to keep Chromium diffs small and rebaseable:
 
-- Patch files live under `boring-core/patches/` (60 active patches in
+- Patch files live under `boring-core/patches/` (44 active patches in
   `boring-core/patches/series`, resolved via `boring-core/patches/159/`
   overrides and shared `boring-core/patches/`), applied in order by
   `boring-core/tools/apply.py`.
@@ -79,26 +80,32 @@ to rebase onto each new upstream point release.
 ## Core browser and privacy layers
 
 - **New WebUI surfaces**, under `chrome://boring-*` and wired into
-  Settings: a Protection page (including the transparent connections table
-  backed by `components/boring/protection/connections.json`), a first-run
-  welcome screen, a new tab page (bundled offline backdrops, floating dock
-  of pinned sites and recent pages, optional on-click AI mode shortcuts),
-  an on-click summary panel, and reader mode (`web_distiller` /
-  `reader_mode`). Scam warnings render for sites on the scam list and for
-  sites Quad9 blocks while it is the secure DNS provider.
+  Settings: a Protection page (modular `protection_page.{html,css,js}`
+  embedded via `embed_protection_assets.py` and tested by
+  `test_protection_page.js`, including the transparent connections table
+  backed by `components/boring/protection/connections.json` and OTR-safe
+  pref-write guards), a first-run welcome screen, a new tab page (bundled
+  offline backdrops, floating dock of pinned sites and recent pages,
+  optional on-click AI mode shortcuts), an on-click summary panel, and
+  reader mode (`web_distiller` / `reader_mode`). Scam warnings render for
+  sites on the scam list and for sites Quad9 blocks while it is the secure
+  DNS provider.
 - **Engine-level ad and tracker blocking**, via a small Rust static
   library (`boring-core/rust/`, crate `boring_adblock`) wrapping the
   third-party `adblock` crate and called from C++ over FFI
-  (`components/boring/adblock/adblock_ffi.cc`), with multi-engine request and
+  (`components/boring/adblock/adblock_ffi.cc`), with lock-free immutable
+  `Arc<Engine>` reads in `EngineHandle`, immutable `EngineSnapshot` reads in
+  `AdblockService`, per-renderer concurrent Mojo runners for
+  `AdblockCheckerImpl` and `CosmeticFiltersImpl`, multi-engine request and
   cosmetic fast paths (`boring_adblock_check_request_multi`,
   `boring_adblock_url_cosmetic_resources_multi`,
-  `boring_adblock_hidden_class_id_selectors_multi`) using stack-backed
-  `EngineList` storage in `AdblockService` (1 FFI call + 1 JSON encode across
-  up to 8 engines), a zero-dependency FxHash hasher for `ScamList`,
-  `cosmetic_filters.js` MutationObserver burst disconnect/re-observe (and
-  leaf-node `childElementCount > 0` query guards), strict OTR disk-leak
-  guards on `element_picker.cc` and `custom_rules.cc`, per-site toggles from
-  the toolbar shield, and user-added HTTPS filter lists.
+  `boring_adblock_hidden_class_id_selectors_multi`, and zero-JSON packed
+  `boring_adblock_hidden_class_id_selectors_multi_packed`) using stack-backed
+  `EngineList` storage in `AdblockService`, a zero-dependency FxHash hasher
+  for `ScamList`, loopback fast-exit + exponential burst backoff
+  (`100ms -> 250ms -> 500ms -> 1000ms`) in `cosmetic_filters.js`, strict
+  OTR disk-leak and `BlockedCounts` partitioning guards, per-site toggles
+  from the toolbar shield, and user-added HTTPS filter lists.
 - **Warm startup cache v2, binary `ScamHostIndex`, lazy startup services,
   and deferred tab freezing** (`components/boring/adblock/startup_cache.{h,cc}`,
   `adblock_service.*`, `scam/scam_service.*`, `lists/list_updater.*`,
@@ -119,9 +126,13 @@ to rebase onto each new upstream point release.
     configured/enabled prefs via `BEST_EFFORT` UI tasks, and
     `BoringPolicyPrefStore` shares one process-wide `Software\Policies`
     registry watcher hub across Local State and Profile stores.
-  - `LoadCoalescer` merges overlapping background list-load requests, and
-    `IdleTabFreezer` defers background-tab freezing votes and its recheck
-    timer until startup completes.
+  - `LoadCoalescer` merges overlapping background list-load requests,
+    `IdleTabFreezer` defers background-tab freezing votes and achieves 0-Hz
+    steady-state idle wakeups (arming its recheck timer only while a tab is
+    temporarily held awake), `BoringBarProvider` defers custom bangs loading
+    until the first `!` query, `TranslateTabHelper` fast-exits on localhost,
+    and `feature-defaults.patch` enables 9 verified Chromium 159
+    `PerformanceManager` startup/RAM/idle policies.
 - **Privacy defaults**, in `privacy-defaults.patch` and
   `fingerprint-uniform.patch`: HTTPS-first (balanced), Quad9 secure DNS
   (refusing known malware and phishing domains), WebRTC kept to proxied
@@ -189,13 +200,13 @@ to rebase onto each new upstream point release.
   (`components/boring/scam/lookalike_brands.*`,
   `lookalike_navigation_throttle.cc`, `login_impersonation.*`,
   `login_impersonation_detect.js`): checks navigations against an expanded
-  list of 242 global payment, banking, crypto, account, retail, postal, and
-  tax/identity brands, plus sites the user has already engaged with and
-  IDN/punycode spoofing patterns. Release 6 adds an isolated-world
-  structural password/payment-form extractor (`kBoringWorldId`, never
-  reading `<input>` values) wired into `PhoneScamTabHelper` to warn before
-  credentials are entered on brand-impersonating domains and flag High Risk
-  in Passport.
+  list of 282 global payment, banking, crypto, account, retail, postal,
+  toll, DMV, and tax/identity brands (plus `kOtherAddresses` aliases), plus
+  sites the user has already engaged with and IDN/punycode spoofing
+  patterns. Release 6 adds an isolated-world structural password/payment-form
+  extractor (`kBoringWorldId`, never reading `<input>` values) wired into
+  `PhoneScamTabHelper` to warn before credentials are entered on
+  brand-impersonating domains and flag High Risk in Passport.
 - **Site Passport and plain-language risk explainer**
   (`components/boring/passport/risk_explainer.{h,cc}`, `passport_words.*`,
   `registry_check.*`, `chromium_src/.../boring_passport_*`):
@@ -229,18 +240,25 @@ to rebase onto each new upstream point release.
     `DecodeQrFromGrayscale` for cross-origin images), screens destinations
     with `InspectDecodedQrPayload`, and opens a calm preview bubble with
     extra-confirm/block gates for dangerous schemes and OTR-safe copy.
-  - **Family Safe Mode, Local Safety Log, ClearFake, and Scam Shield v4
-    BitB / OAuth Guards** (`components/boring/scam/family_safe_mode.{h,cc}`,
-    `safety_log.{h,cc}`, `scam/phone/fake_update_detect.js`,
-    `scam/bitb_oauth_guard.{h,cc}`, `scam/bitb_detect.js`): 1-click "Extra
-    Protection" profile lockdown with atomic pre-change snapshot and clean
-    revert (respecting GPO managed prefs and OTR read-only), bounded 250-entry
-    non-OTR `<Profile>/boring_safety_log.json` (origin hostnames only, zero
-    PII, JSON/Markdown export), isolated-world fake browser update lure
-    detection, and pure C++20 + isolated-world Browser-in-the-Browser (BitB)
-    fake login popup and OAuth/SSO over-privileged consent / device-code
-    phishing guards (fuzzed by `fuzz_bitb_oauth.cc`, zero user input reads or
-    token logging).
+  - **Family Safe Mode, Local Safety Log, ClearFake, and Scam Shield v4/v5
+    BitB / OAuth / Crypto-Wallet / ClickFix v2 Guards**
+    (`components/boring/scam/family_safe_mode.{h,cc}`, `safety_log.{h,cc}`,
+    `scam/phone/fake_update_detect.js`, `scam/bitb_oauth_guard.{h,cc}`,
+    `scam/bitb_detect.js`, `scam/wallet_seed_guard.{h,cc}`,
+    `scam/wallet_seed_detect.js`, `guards/clickfix_page_guard.{h,cc}`):
+    1-click "Extra Protection" profile lockdown with atomic pre-change
+    snapshot and clean revert (respecting GPO managed prefs and OTR
+    read-only), bounded 250-entry non-OTR `<Profile>/boring_safety_log.json`
+    (origin hostnames only, zero PII, JSON/Markdown export, wired across
+    download/clipboard/QR/notification/ClickFix/wallet guards), isolated-world
+    fake browser update lure detection, pure C++20 + isolated-world
+    Browser-in-the-Browser (BitB) fake login popup and OAuth/SSO
+    over-privileged consent / device-code phishing guards (fuzzed by
+    `fuzz_bitb_oauth.cc`), Crypto-Wallet Seed-Phrase Phishing & Web3 Drainer
+    guard (fuzzed by `fuzz_wallet_seed_guard.cc`, tested by
+    `test_wallet_seed_detect.js`, zero `<input>`/`<textarea>` value reads),
+    and ClickFix v2 / FileFix deobfuscation + on-page fake-CAPTCHA step
+    guard (fuzzed by `fuzz_clickfix_v2.cc`).
   - `shell_command.{h,cc}`, `remote_access_tools.*`, and
     `download_guard.cc` detect ClickFix/FileFix clipboard command lures,
     scammer remote-access tools, and dangerous download lures/double
@@ -411,8 +429,8 @@ capabilities:
     restore, and Undo last blocked element, paired with right-click "Block
     element" and OTR-safe "Copy clean link" (`StripTrackingParamsForCopy`) in
     both the link context menu and Omnibox context menu.
-  - `downloads/binary_inspector.{h,cc}` (covered alongside 16 other parsers by
-    17/17 standalone + libFuzzer C++ harnesses in `tools/fuzz/run_fuzz.py`)
+  - `downloads/binary_inspector.{h,cc}` (covered alongside 18 other parsers by
+    19/19 standalone + libFuzzer C++ harnesses in `tools/fuzz/run_fuzz.py`)
     adds offline static
     analysis for Windows `.lnk` ShellLinks, bounded ISO-9660/Joliet disc
     images (`<= 256` root entries), PE32/PE32+ Authenticode signature-table
@@ -588,19 +606,27 @@ maintainable and measurable:
 - **Automated performance, protection, compatibility, and scorecard
   harnesses:**
   - `tools/bench/run_microbench.py`: offline deterministic Rust and C++20
-    hot-path micro-benchmark harness covering 16 core kernels (single- and
-    multi-engine adblock request & cosmetic FFI, rule validation, scam host
-    index lookup and deserialization, login impersonation scoring,
-    LNA/privacy-referer checks, and encrypted folder-sync AEAD) with `--check`
-    regression budget verification.
+    hot-path micro-benchmark harness covering 21 core kernels (single- and
+    multi-engine adblock request & cosmetic FFI, packed zero-JSON cosmetic
+    FFI, rule validation, scam host index lookup and deserialization, login
+    impersonation scoring, LNA/privacy-referer checks, link unwrapper, BitB/
+    OAuth classification, search bangs expansion, article archiver
+    sanitization, and encrypted folder-sync AEAD) with `--check` regression
+    budget verification.
   - `bench_compare.py` and `perf_regression_gate.py`: interleaved local
-    loopback benchmark comparing Boring Browser against installed Chrome and
-    Edge across cold startup, warm startup, multi-tab memory, settled idle
-    CPU, and an optional local JS/DOM/Canvas workload, paired with
-    `perf_regression_gate.py` checking candidates against the real measured
-    Release 5 baseline (`boring-core/tools/testdata/perf_baseline_r5.json`)
-    with automatic 25-tab vs 50-tab per-tab normalization and offline
-    `--self-check` CI coverage.
+    loopback benchmark comparing Boring Browser against installed Chrome,
+    Edge, Brave, and Vivaldi (including `--preset r6-vs-chrome` 50-tab
+    head-to-head mode) across cold startup, warm startup, multi-tab memory,
+    settled idle CPU, and an optional local JS/DOM/Canvas workload, paired
+    with `perf_regression_gate.py` checking candidates against the real
+    measured Release 5 baseline
+    (`boring-core/tools/testdata/perf_baseline_r5.json`) with automatic
+    25-tab vs 50-tab per-tab normalization and offline `--self-check` CI
+    coverage.
+  - `bench_scam.py`: offline local C++20 + Node.js 11-vector Scam Corpus v4
+    benchmark (`testdata/scam_v4_corpus.json`) validating recall (`>= 95%`),
+    false-positive rate (`< 0.1%`), and adversarial/Wave 24 v5 evasion
+    coverage directly against compiled production detectors.
   - `bench_protection.py`: strictly headless loopback 5-dimension privacy
     and protection benchmark (ad/tracker blocking, tracking-parameter
     stripping, cookie-banner handling, fingerprint surface uniformity, and
@@ -612,9 +638,10 @@ maintainable and measurable:
     session/discard recovery, WebRTC SDP/ICE local-IP leak check, WebRTC
     loopback DataChannel/MediaStream, and GPU video decode MediaCapabilities).
   - `make_scorecard.py`: stdlib-only strict schema-validating generator
-    that reads real JSON outputs from the three harnesses above, evaluates
-    Phase 0 engineering targets without fabricating missing values, and
-    emits Markdown and self-contained zero-external-asset HTML scorecards.
+    that reads real JSON outputs from the harnesses above (3-pillar or
+    4-pillar with optional `--scam`), evaluates engineering targets without
+    fabricating missing values, and emits Markdown and self-contained
+    zero-external-asset HTML scorecards.
 - **Release, lists, and signing verification:** `get_filterlists.py`,
   `get_scamlist.py`, `get_ubo_resources.py`, `publish_lists.py`,
   `make_appcast.py`, `rename_release.py`, `sign_windows.py`,
