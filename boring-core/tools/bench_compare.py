@@ -80,6 +80,13 @@ SCHEMA_VERSION = 1
 ALL_SUITES: tuple[str, ...] = ("cold_startup", "warm_startup", "memory", "idle_cpu")
 WORKLOAD_SUITE = "workload"
 VALID_SUITES: tuple[str, ...] = (*ALL_SUITES, WORKLOAD_SUITE)
+DISCOVERED_BROWSER_ORDER: tuple[str, ...] = (
+    "boring",
+    "chrome",
+    "edge",
+    "brave",
+    "vivaldi",
+)
 
 HISTOGRAMS: dict[str, str] = {
     "window_first_paint_ms": "Startup.BrowserWindow.FirstPaint",
@@ -149,6 +156,42 @@ class RegressionThresholds:
 
 
 @dataclass(frozen=True)
+class PresetSpec:
+    """Named benchmark preset configuring suites, runs, tabs, and target browsers."""
+
+    name: str
+    suites: tuple[str, ...]
+    tabs: int
+    cold_runs: int
+    warm_runs: int
+    memory_runs: int
+    workload_runs: int
+    settle_seconds: float
+    cpu_window_seconds: float
+    reference_browser: str
+    browsers: tuple[str, ...]
+    label: str
+
+
+PRESETS: dict[str, PresetSpec] = {
+    "r6-vs-chrome": PresetSpec(
+        name="r6-vs-chrome",
+        suites=(*ALL_SUITES, WORKLOAD_SUITE),
+        tabs=DEFAULT_TABS,
+        cold_runs=DEFAULT_COLD_RUNS,
+        warm_runs=DEFAULT_WARM_RUNS,
+        memory_runs=DEFAULT_MEMORY_RUNS,
+        workload_runs=DEFAULT_WORKLOAD_RUNS,
+        settle_seconds=DEFAULT_SETTLE_SECONDS,
+        cpu_window_seconds=DEFAULT_CPU_WINDOW_SECONDS,
+        reference_browser="boring",
+        browsers=("boring", "chrome"),
+        label="r6-vs-chrome",
+    ),
+}
+
+
+@dataclass(frozen=True)
 class BenchConfig:
     """Complete benchmark run configuration."""
 
@@ -173,6 +216,7 @@ class BenchConfig:
     start_url: str | None = None
     label: str = ""
     reference_browser: str | None = None
+    preset: str | None = None
     extra_browser_args: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -214,7 +258,7 @@ def candidate_browser_paths(
     which: Callable[[str], str | None] = shutil.which,
     upstream_version_path: Path | None = None,
 ) -> dict[str, list[Path]]:
-    """Return ordered candidate executable paths for boring, chrome, and edge."""
+    """Return ordered candidate executable paths for boring, chrome, edge, brave, and vivaldi."""
     use_defaults = env is None
     env_map = os.environ if env is None else env
     program_files = env_map.get(
@@ -290,10 +334,60 @@ def candidate_browser_paths(
         if found:
             edge_candidates.append(Path(found))
 
+    brave_candidates: list[Path] = []
+    if program_files:
+        brave_candidates.append(
+            Path(program_files)
+            / "BraveSoftware"
+            / "Brave-Browser"
+            / "Application"
+            / "brave.exe"
+        )
+    if program_files_x86:
+        brave_candidates.append(
+            Path(program_files_x86)
+            / "BraveSoftware"
+            / "Brave-Browser"
+            / "Application"
+            / "brave.exe"
+        )
+    if local_app_data:
+        brave_candidates.append(
+            Path(local_app_data)
+            / "BraveSoftware"
+            / "Brave-Browser"
+            / "Application"
+            / "brave.exe"
+        )
+    for binary in ("brave", "brave-browser"):
+        found = which(binary)
+        if found:
+            brave_candidates.append(Path(found))
+
+    vivaldi_candidates: list[Path] = []
+    if program_files:
+        vivaldi_candidates.append(
+            Path(program_files) / "Vivaldi" / "Application" / "vivaldi.exe"
+        )
+    if program_files_x86:
+        vivaldi_candidates.append(
+            Path(program_files_x86) / "Vivaldi" / "Application" / "vivaldi.exe"
+        )
+    if local_app_data:
+        vivaldi_candidates.append(
+            Path(local_app_data) / "Vivaldi" / "Application" / "vivaldi.exe"
+        )
+    for binary in ("vivaldi", "vivaldi-stable"):
+        found = which(binary)
+        if found:
+            vivaldi_candidates.append(Path(found))
+
     return {
         "boring": _dedupe_paths(boring_candidates),
         "chrome": _dedupe_paths(chrome_candidates),
         "edge": _dedupe_paths(edge_candidates),
+        "brave": _dedupe_paths(brave_candidates),
+        "vivaldi": _dedupe_paths(vivaldi_candidates),
     }
 
 
@@ -339,13 +433,13 @@ def discover_browsers(
     which: Callable[[str], str | None] = shutil.which,
     upstream_version_path: Path | None = None,
 ) -> list[BrowserSpec]:
-    """Auto-discover installed Boring Browser, Chrome, and Edge binaries."""
+    """Auto-discover installed Boring Browser, Chrome, Edge, Brave, and Vivaldi binaries."""
     check_exists = exists or (lambda p: p.is_file())
     candidates = candidate_browser_paths(
         env, which=which, upstream_version_path=upstream_version_path
     )
     found: list[BrowserSpec] = []
-    for name in ("boring", "chrome", "edge"):
+    for name in DISCOVERED_BROWSER_ORDER:
         for path in candidates[name]:
             if check_exists(path):
                 found.append(
@@ -379,6 +473,8 @@ def resolve_browsers(
     boring_exe: str | None = None,
     chrome_exe: str | None = None,
     edge_exe: str | None = None,
+    brave_exe: str | None = None,
+    vivaldi_exe: str | None = None,
     discover: bool = False,
     env: Mapping[str, str] | None = None,
     exists: Callable[[Path], bool] | None = None,
@@ -389,9 +485,9 @@ def resolve_browsers(
     """Resolve the ordered list of browsers to benchmark.
 
     If `--browser NAME=EXE` is provided, only those explicitly specified
-    browsers (plus any `--boring`/`--chrome`/`--edge` overrides) are used unless
-    `discover=True`. When `--browser` is omitted, installed browsers are
-    auto-discovered and any `--boring`/`--chrome`/`--edge` flags override the
+    browsers (plus any `--boring`/`--chrome`/`--edge`/`--brave`/`--vivaldi`
+    overrides) are used unless `discover=True`. When `--browser` is omitted,
+    installed browsers are auto-discovered and any shortcut flags override the
     matching discovered path.
     """
     check_exists = exists or (lambda p: p.is_file())
@@ -405,6 +501,8 @@ def resolve_browsers(
         ("boring", boring_exe),
         ("chrome", chrome_exe),
         ("edge", edge_exe),
+        ("brave", brave_exe),
+        ("vivaldi", vivaldi_exe),
     )
     for name, raw_exe in shortcuts:
         if raw_exe:
@@ -422,12 +520,13 @@ def resolve_browsers(
 
     if not resolved:
         raise ValueError(
-            "no browsers found; pass --browser NAME=EXE or install Chrome/Edge/Boring"
+            "no browsers found; pass --browser NAME=EXE or install "
+            "Chrome/Edge/Brave/Vivaldi/Boring"
         )
 
     # Keep canonical order (boring first when present), preserving custom names.
     ordered_names: list[str] = []
-    for preferred in ("boring", "chrome", "edge"):
+    for preferred in DISCOVERED_BROWSER_ORDER:
         if preferred in resolved:
             ordered_names.append(preferred)
     for name in resolved:
@@ -2456,6 +2555,23 @@ def run_benchmarks(
     )
     comparison = build_comparison(browsers_report, ref_name)
 
+    config_report: dict[str, Any] = {
+        "suites": list(config.suites),
+        "cold_runs": config.cold_runs,
+        "warm_runs": config.warm_runs,
+        "memory_runs": config.memory_runs,
+        "workload_runs": config.workload_runs,
+        "tabs": config.tabs,
+        "settle_seconds": config.settle_seconds,
+        "cpu_window_seconds": config.cpu_window_seconds,
+        "cpu_sample_interval_seconds": config.cpu_sample_interval_seconds,
+        "headless": config.headless,
+        "start_url": config.start_url or "local:/start",
+        "reference_browser": ref_name,
+    }
+    if config.preset:
+        config_report["preset"] = config.preset
+
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -2466,20 +2582,7 @@ def run_benchmarks(
             "python": platform.python_version(),
             "logical_cpus": os.cpu_count() or 1,
         },
-        "config": {
-            "suites": list(config.suites),
-            "cold_runs": config.cold_runs,
-            "warm_runs": config.warm_runs,
-            "memory_runs": config.memory_runs,
-            "workload_runs": config.workload_runs,
-            "tabs": config.tabs,
-            "settle_seconds": config.settle_seconds,
-            "cpu_window_seconds": config.cpu_window_seconds,
-            "cpu_sample_interval_seconds": config.cpu_sample_interval_seconds,
-            "headless": config.headless,
-            "start_url": config.start_url or "local:/start",
-            "reference_browser": ref_name,
-        },
+        "config": config_report,
         "browsers": browsers_report,
         "comparison": comparison,
         "regression": None,
@@ -2495,7 +2598,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Repeatable competitive performance benchmark harness for Boring Browser "
-            "vs. Chrome and Edge (cold/warm startup, multi-tab memory, idle CPU)."
+            "vs. Chrome, Edge, Brave, and Vivaldi (cold/warm startup, multi-tab "
+            "memory, idle CPU, and local Speedometer-style workload)."
         )
     )
     parser.add_argument(
@@ -2508,10 +2612,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--boring", default=None, help="Path to Boring Browser exe.")
     parser.add_argument("--chrome", default=None, help="Path to Google Chrome exe.")
     parser.add_argument("--edge", default=None, help="Path to Microsoft Edge exe.")
+    parser.add_argument("--brave", default=None, help="Path to Brave Browser exe.")
+    parser.add_argument("--vivaldi", default=None, help="Path to Vivaldi Browser exe.")
     parser.add_argument(
         "--discover",
         action="store_true",
-        help="Also auto-discover Chrome/Edge/Boring alongside explicit --browser flags.",
+        help="Also auto-discover Chrome/Edge/Brave/Vivaldi/Boring alongside explicit --browser flags.",
+    )
+    parser.add_argument(
+        "--preset",
+        choices=tuple(sorted(PRESETS.keys())),
+        default=None,
+        help=(
+            "Named benchmark preset configuring suites, tabs, runs, and head-to-head "
+            "browser selection (e.g. r6-vs-chrome: cold/warm startup, 50-tab RAM, "
+            "idle CPU, and local DOM/JSON/Canvas workload vs Chrome)."
+        ),
     )
     parser.add_argument(
         "--reference",
@@ -2698,15 +2814,66 @@ def _write_text(path_str: str, content: str) -> None:
     out_path.write_text(content, encoding="utf-8")
 
 
+def _flag_provided(raw_argv: Sequence[str], *names: str) -> bool:
+    for token in raw_argv:
+        for name in names:
+            if token == name or token.startswith(f"{name}="):
+                return True
+    return False
+
+
+def apply_preset(
+    args: argparse.Namespace,
+    raw_argv: Sequence[str],
+) -> tuple[argparse.Namespace, tuple[str, ...] | None]:
+    """Apply a named `--preset` without clobbering explicitly provided CLI flags."""
+    if not args.preset:
+        return args, None
+    preset = PRESETS.get(args.preset)
+    if preset is None:
+        raise ValueError(f"unknown preset: {args.preset!r}")
+
+    if not _flag_provided(raw_argv, "--suites"):
+        args.suites = ",".join(preset.suites)
+        if WORKLOAD_SUITE in preset.suites:
+            args.with_workload = True
+    if not _flag_provided(raw_argv, "--tabs"):
+        args.tabs = preset.tabs
+    if not _flag_provided(raw_argv, "--cold-runs"):
+        args.cold_runs = preset.cold_runs
+    if not _flag_provided(raw_argv, "--warm-runs"):
+        args.warm_runs = preset.warm_runs
+    if not _flag_provided(raw_argv, "--memory-runs"):
+        args.memory_runs = preset.memory_runs
+    if not _flag_provided(raw_argv, "--workload-runs"):
+        args.workload_runs = preset.workload_runs
+    if not _flag_provided(raw_argv, "--settle"):
+        args.settle = preset.settle_seconds
+    if not _flag_provided(raw_argv, "--cpu-window"):
+        args.cpu_window = preset.cpu_window_seconds
+    if not _flag_provided(raw_argv, "--reference"):
+        args.reference = preset.reference_browser
+    if not _flag_provided(raw_argv, "--label"):
+        args.label = preset.label
+
+    has_other_explicit_browser = bool(
+        args.browser or args.discover or args.edge or args.brave or args.vivaldi
+    )
+    browser_filter = None if has_other_explicit_browser else preset.browsers
+    return args, browser_filter
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     runner: Callable[..., dict[str, Any]] = run_benchmarks,
     browser_resolver: Callable[..., list[BrowserSpec]] = resolve_browsers,
 ) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     try:
+        args, preset_browsers = apply_preset(args, raw_argv)
         _validate_args(args)
         suites = parse_suites(args.suites, with_workload=args.with_workload)
     except ValueError as exc:
@@ -2740,13 +2907,29 @@ def main(
                 return 2
     else:
         try:
-            browsers = browser_resolver(
-                args.browser,
-                boring_exe=args.boring,
-                chrome_exe=args.chrome,
-                edge_exe=args.edge,
-                discover=args.discover,
-            )
+            resolver_kwargs: dict[str, Any] = {
+                "boring_exe": args.boring,
+                "chrome_exe": args.chrome,
+                "edge_exe": args.edge,
+                "discover": args.discover,
+            }
+            if (
+                browser_resolver is resolve_browsers
+                or args.brave is not None
+                or args.vivaldi is not None
+            ):
+                resolver_kwargs["brave_exe"] = args.brave
+                resolver_kwargs["vivaldi_exe"] = args.vivaldi
+            browsers = browser_resolver(args.browser, **resolver_kwargs)
+            if preset_browsers is not None:
+                allowed = set(preset_browsers)
+                filtered = [b for b in browsers if b.name in allowed]
+                if not filtered:
+                    raise ValueError(
+                        f"preset {args.preset!r} expects browsers "
+                        f"{', '.join(preset_browsers)}, but none were discovered"
+                    )
+                browsers = filtered
         except (ValueError, FileNotFoundError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
@@ -2767,10 +2950,11 @@ def main(
             start_url=args.start_url,
             label=args.label,
             reference_browser=args.reference,
+            preset=args.preset,
         )
 
         if args.dry_run:
-            plan = {
+            plan: dict[str, Any] = {
                 "browsers": [
                     {"name": b.name, "exe": str(b.exe), "version": b.version}
                     for b in browsers
@@ -2785,6 +2969,10 @@ def main(
                 "cpu_window_seconds": config.cpu_window_seconds,
                 "headless": config.headless,
             }
+            if config.preset:
+                plan["preset"] = config.preset
+                plan["reference_browser"] = config.reference_browser
+                plan["label"] = config.label
             if not args.quiet:
                 print(json.dumps(plan, indent=2))
             return 0

@@ -5,21 +5,23 @@ Stdlib-only CLI that reads real JSON artifacts emitted by:
   - boring-core/tools/bench_compare.py (--perf)
   - boring-core/tools/bench_protection.py (--protection)
   - boring-core/tools/compat_matrix.py (--compat)
+  - boring-core/tools/bench_scam.py (--scam, optional 4th Release 6 pillar)
 
 Validates every input schema strictly (rejecting missing, tampered, or
 malformed artifacts cleanly and NEVER fabricating metrics), evaluates Phase 0
-engineering targets, and emits:
+and Release 6 engineering targets, and emits:
   - GitHub-Flavored Markdown scorecard (--markdown, and stdout unless --quiet)
   - Self-contained zero-external-asset HTML5 scorecard (--html)
   - Optional machine-readable JSON verdict summary (--json)
 
 Usage:
   python boring-core/tools/make_scorecard.py \
-      --perf E:\tmp\bench-r5-workload.json \
-      --protection E:\tmp\bench-protection-r5.json \
-      --compat E:\tmp\compat-r5-7of7.json \
-      --markdown E:\tmp\scorecard-r5.md \
-      --html E:\tmp\scorecard-r5.html
+      --perf E:\tmp\bench-r6-workload.json \
+      --protection E:\tmp\bench-protection-r6.json \
+      --compat E:\tmp\compat-r6-7of7.json \
+      --scam E:\tmp\bench-scam-v4.json \
+      --markdown E:\tmp\scorecard-r6.md \
+      --html E:\tmp\scorecard-r6.html
 """
 
 from __future__ import annotations
@@ -72,7 +74,7 @@ class SchemaValidationError(ValueError):
 
 @dataclass(frozen=True)
 class ScorecardTargets:
-    """Phase 0 competitive browser engineering targets."""
+    """Phase 0 and Release 6 competitive browser engineering targets."""
 
     max_cold_startup_delta_pct: float = 5.0
     max_warm_startup_delta_pct: float = 5.0
@@ -82,6 +84,8 @@ class ScorecardTargets:
     min_compat_pass_rate_pct: float = 100.0
     min_protection_score_pct: float = 100.0
     max_unexpected_external_hosts: int = 0
+    min_scam_recall_pct: float = 95.0
+    max_scam_fp_pct: float = 0.1
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -93,6 +97,8 @@ class ScorecardTargets:
             "min_compat_pass_rate_pct": self.min_compat_pass_rate_pct,
             "min_protection_score_pct": self.min_protection_score_pct,
             "max_unexpected_external_hosts": self.max_unexpected_external_hosts,
+            "min_scam_recall_pct": self.min_scam_recall_pct,
+            "max_scam_fp_pct": self.max_scam_fp_pct,
         }
 
 
@@ -863,6 +869,362 @@ def validate_compat_report(data: Any) -> dict[str, Any]:
     }
 
 
+def validate_scam_report(data: Any) -> dict[str, Any]:
+    """Strictly validate a bench_scam.py JSON report."""
+    root = _require_mapping(data, "scam")
+    _require_schema_version(root, "scam")
+    generated_at = _require_str(
+        root.get("generated_at"), "scam.generated_at", non_empty=True
+    )
+    mode = _require_str(root.get("mode"), "scam.mode", non_empty=True)
+    label = _require_str(root.get("label", ""), "scam.label")
+    host = _validate_optional_host(root.get("host"), "scam.host")
+
+    corpus_raw = _require_mapping(root.get("corpus"), "scam.corpus")
+    corpus_file_raw = _require_str(
+        corpus_raw.get("file"), "scam.corpus.file", non_empty=True
+    )
+    corpus_file = Path(corpus_file_raw).name or corpus_file_raw
+    corpus_ver = _require_int(
+        corpus_raw.get("schema_version"), "scam.corpus.schema_version", minimum=1
+    )
+    corpus_vec_count = _require_int(
+        corpus_raw.get("vector_count"), "scam.corpus.vector_count", minimum=1
+    )
+
+    thresholds_raw = _require_mapping(root.get("thresholds"), "scam.thresholds")
+    thresh_min_recall = _require_number(
+        thresholds_raw.get("min_recall_pct"),
+        "scam.thresholds.min_recall_pct",
+        minimum=0.0,
+        maximum=100.0,
+    )
+    thresh_max_fp = _require_number(
+        thresholds_raw.get("max_fp_pct"),
+        "scam.thresholds.max_fp_pct",
+        strictly_positive=True,
+        maximum=100.0,
+    )
+
+    vectors_raw = _require_mapping(root.get("vectors"), "scam.vectors")
+    if not vectors_raw:
+        raise SchemaValidationError("scam.vectors: must contain at least one vector")
+    if len(vectors_raw) != corpus_vec_count:
+        raise SchemaValidationError(
+            f"scam.corpus.vector_count ({corpus_vec_count}) disagrees with "
+            f"len(scam.vectors) ({len(vectors_raw)})"
+        )
+
+    vectors_clean: dict[str, dict[str, Any]] = {}
+    sum_tp = 0
+    sum_fn = 0
+    sum_fp = 0
+    sum_tn = 0
+    sum_skipped = 0
+    evaluated_vectors = 0
+
+    for vec_key, vec_raw in vectors_raw.items():
+        vkey = _require_str(vec_key, "scam.vectors.<key>", non_empty=True)
+        vpath = f"scam.vectors.{vkey}"
+        vec = _require_mapping(vec_raw, vpath)
+        vid = _require_str(vec.get("id"), f"{vpath}.id", non_empty=True)
+        if vid != vkey:
+            raise SchemaValidationError(
+                f"{vpath}.id: {vid!r} does not match vector key {vkey!r}"
+            )
+        vname = _require_str(vec.get("name"), f"{vpath}.name", non_empty=True)
+        vengine = _require_str(vec.get("engine"), f"{vpath}.engine", non_empty=True)
+
+        cm = _require_mapping(vec.get("confusion_matrix"), f"{vpath}.confusion_matrix")
+        tp = _require_int(cm.get("tp"), f"{vpath}.confusion_matrix.tp", minimum=0)
+        fn = _require_int(cm.get("fn"), f"{vpath}.confusion_matrix.fn", minimum=0)
+        fp = _require_int(cm.get("fp"), f"{vpath}.confusion_matrix.fp", minimum=0)
+        tn = _require_int(cm.get("tn"), f"{vpath}.confusion_matrix.tn", minimum=0)
+
+        scam_total = _require_int(
+            vec.get("scam_total"), f"{vpath}.scam_total", minimum=1
+        )
+        benign_total = _require_int(
+            vec.get("benign_total"), f"{vpath}.benign_total", minimum=1
+        )
+        if tp + fn != scam_total:
+            raise SchemaValidationError(
+                f"{vpath}.scam_total ({scam_total}) disagrees with tp+fn ({tp + fn})"
+            )
+        if fp + tn != benign_total:
+            raise SchemaValidationError(
+                f"{vpath}.benign_total ({benign_total}) disagrees with fp+tn ({fp + tn})"
+            )
+
+        v_recall = _require_number(
+            vec.get("recall_pct"),
+            f"{vpath}.recall_pct",
+            minimum=0.0,
+            maximum=100.0,
+        )
+        v_fp_pct = _require_number(
+            vec.get("fp_pct"),
+            f"{vpath}.fp_pct",
+            minimum=0.0,
+            maximum=100.0,
+        )
+        expected_v_recall = round((tp / scam_total) * 100.0, 2)
+        if abs(v_recall - expected_v_recall) > 0.05:
+            raise SchemaValidationError(
+                f"{vpath}.recall_pct ({v_recall}) disagrees with computed "
+                f"recall ({expected_v_recall})"
+            )
+        expected_v_fp = round((fp / benign_total) * 100.0, 4)
+        if abs(v_fp_pct - expected_v_fp) > 0.01:
+            raise SchemaValidationError(
+                f"{vpath}.fp_pct ({v_fp_pct}) disagrees with computed "
+                f"fp_pct ({expected_v_fp})"
+            )
+
+        v_skipped = _require_int(
+            vec.get("skipped_cases", 0), f"{vpath}.skipped_cases", minimum=0
+        )
+
+        sum_tp += tp
+        sum_fn += fn
+        sum_fp += fp
+        sum_tn += tn
+        sum_skipped += v_skipped
+        evaluated_vectors += 1
+
+        vectors_clean[vkey] = {
+            "id": vid,
+            "name": vname,
+            "engine": vengine,
+            "confusion_matrix": {"tp": tp, "fn": fn, "fp": fp, "tn": tn},
+            "scam_total": scam_total,
+            "benign_total": benign_total,
+            "recall_pct": v_recall,
+            "fp_pct": v_fp_pct,
+            "skipped_cases": v_skipped,
+        }
+
+    summary_raw = _require_mapping(root.get("summary"), "scam.summary")
+    total_vectors = _require_int(
+        summary_raw.get("total_vectors"), "scam.summary.total_vectors", minimum=1
+    )
+    eval_vectors_reported = _require_int(
+        summary_raw.get("evaluated_vectors"),
+        "scam.summary.evaluated_vectors",
+        minimum=1,
+    )
+    if total_vectors != len(vectors_clean):
+        raise SchemaValidationError(
+            f"scam.summary.total_vectors ({total_vectors}) disagrees with "
+            f"len(vectors) ({len(vectors_clean)})"
+        )
+    if eval_vectors_reported != evaluated_vectors:
+        raise SchemaValidationError(
+            f"scam.summary.evaluated_vectors ({eval_vectors_reported}) disagrees "
+            f"with evaluated vectors ({evaluated_vectors})"
+        )
+
+    tp_rep = _require_int(summary_raw.get("tp"), "scam.summary.tp", minimum=0)
+    fn_rep = _require_int(summary_raw.get("fn"), "scam.summary.fn", minimum=0)
+    fp_rep = _require_int(summary_raw.get("fp"), "scam.summary.fp", minimum=0)
+    tn_rep = _require_int(summary_raw.get("tn"), "scam.summary.tn", minimum=0)
+    total_scam = _require_int(
+        summary_raw.get("total_scam"), "scam.summary.total_scam", minimum=1
+    )
+    total_benign = _require_int(
+        summary_raw.get("total_benign"), "scam.summary.total_benign", minimum=1
+    )
+    if (tp_rep, fn_rep, fp_rep, tn_rep) != (sum_tp, sum_fn, sum_fp, sum_tn):
+        raise SchemaValidationError(
+            "scam.summary confusion totals disagree with per-vector totals "
+            f"(summary: tp={tp_rep}, fn={fn_rep}, fp={fp_rep}, tn={tn_rep}; "
+            f"actual: tp={sum_tp}, fn={sum_fn}, fp={sum_fp}, tn={sum_tn})"
+        )
+    if total_scam != sum_tp + sum_fn:
+        raise SchemaValidationError(
+            f"scam.summary.total_scam ({total_scam}) disagrees with tp+fn "
+            f"({sum_tp + sum_fn})"
+        )
+    if total_benign != sum_fp + sum_tn:
+        raise SchemaValidationError(
+            f"scam.summary.total_benign ({total_benign}) disagrees with fp+tn "
+            f"({sum_fp + sum_tn})"
+        )
+
+    recall_pct = _require_number(
+        summary_raw.get("recall_pct"),
+        "scam.summary.recall_pct",
+        minimum=0.0,
+        maximum=100.0,
+    )
+    fp_pct = _require_number(
+        summary_raw.get("fp_pct"),
+        "scam.summary.fp_pct",
+        minimum=0.0,
+        maximum=100.0,
+    )
+    expected_recall = round((sum_tp / total_scam) * 100.0, 2)
+    if abs(recall_pct - expected_recall) > 0.05:
+        raise SchemaValidationError(
+            f"scam.summary.recall_pct ({recall_pct}) disagrees with computed "
+            f"recall ({expected_recall})"
+        )
+    expected_fp = round((sum_fp / total_benign) * 100.0, 4)
+    if abs(fp_pct - expected_fp) > 0.01:
+        raise SchemaValidationError(
+            f"scam.summary.fp_pct ({fp_pct}) disagrees with computed "
+            f"fp_pct ({expected_fp})"
+        )
+
+    adv_total = _require_int(
+        summary_raw.get("adversarial_total"),
+        "scam.summary.adversarial_total",
+        minimum=0,
+    )
+    adv_passed = _require_int(
+        summary_raw.get("adversarial_passed"),
+        "scam.summary.adversarial_passed",
+        minimum=0,
+    )
+    if adv_passed > adv_total:
+        raise SchemaValidationError(
+            f"scam.summary.adversarial_passed ({adv_passed}) exceeds "
+            f"adversarial_total ({adv_total})"
+        )
+    adv_rate = _require_number(
+        summary_raw.get("adversarial_pass_rate_pct"),
+        "scam.summary.adversarial_pass_rate_pct",
+        minimum=0.0,
+        maximum=100.0,
+    )
+    expected_adv = round((adv_passed / adv_total) * 100.0, 2) if adv_total > 0 else 0.0
+    if abs(adv_rate - expected_adv) > 0.05:
+        raise SchemaValidationError(
+            f"scam.summary.adversarial_pass_rate_pct ({adv_rate}) disagrees with "
+            f"computed rate ({expected_adv})"
+        )
+
+    skipped_cap = _require_int(
+        summary_raw.get("skipped_capability_cases", 0),
+        "scam.summary.skipped_capability_cases",
+        minimum=0,
+    )
+    if skipped_cap != sum_skipped:
+        raise SchemaValidationError(
+            f"scam.summary.skipped_capability_cases ({skipped_cap}) disagrees "
+            f"with per-vector skipped sum ({sum_skipped})"
+        )
+
+    passed_flag = _require_bool(summary_raw.get("passed"), "scam.summary.passed")
+    expected_passed = (recall_pct >= thresh_min_recall - 1e-9) and (
+        fp_pct < thresh_max_fp - 1e-12
+    )
+    if passed_flag != expected_passed:
+        raise SchemaValidationError(
+            f"scam.summary.passed ({passed_flag}) disagrees with threshold "
+            f"evaluation ({expected_passed})"
+        )
+
+    # Cross-check top-level convenience mirrors if present so tampering fails.
+    if "recall_pct" in root:
+        top_recall = _require_number(
+            root["recall_pct"], "scam.recall_pct", minimum=0.0, maximum=100.0
+        )
+        if abs(top_recall - recall_pct) > 1e-6:
+            raise SchemaValidationError(
+                f"scam.recall_pct ({top_recall}) disagrees with summary ({recall_pct})"
+            )
+    if "fp_pct" in root:
+        top_fp = _require_number(
+            root["fp_pct"], "scam.fp_pct", minimum=0.0, maximum=100.0
+        )
+        if abs(top_fp - fp_pct) > 1e-6:
+            raise SchemaValidationError(
+                f"scam.fp_pct ({top_fp}) disagrees with summary ({fp_pct})"
+            )
+    if "adversarial_pass_rate_pct" in root:
+        top_adv = _require_number(
+            root["adversarial_pass_rate_pct"],
+            "scam.adversarial_pass_rate_pct",
+            minimum=0.0,
+            maximum=100.0,
+        )
+        if abs(top_adv - adv_rate) > 1e-6:
+            raise SchemaValidationError(
+                f"scam.adversarial_pass_rate_pct ({top_adv}) disagrees with "
+                f"summary ({adv_rate})"
+            )
+    if "passed" in root:
+        top_passed = _require_bool(root["passed"], "scam.passed")
+        if top_passed != passed_flag:
+            raise SchemaValidationError(
+                f"scam.passed ({top_passed}) disagrees with summary ({passed_flag})"
+            )
+
+    capabilities_clean: dict[str, dict[str, Any]] = {}
+    raw_caps = root.get("capabilities")
+    if raw_caps is not None:
+        caps_map = _require_mapping(raw_caps, "scam.capabilities")
+        for cap_key, cap_raw in caps_map.items():
+            ckey = _require_str(cap_key, "scam.capabilities.<key>", non_empty=True)
+            cpath = f"scam.capabilities.{ckey}"
+            cap = _require_mapping(cap_raw, cpath)
+            capabilities_clean[ckey] = {
+                "available": _require_bool(cap.get("available"), f"{cpath}.available"),
+                "evaluated_cases": _require_int(
+                    cap.get("evaluated_cases", 0),
+                    f"{cpath}.evaluated_cases",
+                    minimum=0,
+                ),
+                "skipped_cases": _require_int(
+                    cap.get("skipped_cases", 0),
+                    f"{cpath}.skipped_cases",
+                    minimum=0,
+                ),
+                "detail": _require_str(cap.get("detail", ""), f"{cpath}.detail"),
+            }
+
+    return {
+        "schema_version": INPUT_SCHEMA_VERSION,
+        "generated_at": generated_at,
+        "mode": mode,
+        "label": label,
+        "host": host,
+        "corpus": {
+            "file": corpus_file,
+            "schema_version": corpus_ver,
+            "vector_count": corpus_vec_count,
+        },
+        "thresholds": {
+            "min_recall_pct": thresh_min_recall,
+            "max_fp_pct": thresh_max_fp,
+        },
+        "capabilities": capabilities_clean,
+        "summary": {
+            "total_vectors": total_vectors,
+            "evaluated_vectors": evaluated_vectors,
+            "total_scam": total_scam,
+            "total_benign": total_benign,
+            "tp": sum_tp,
+            "fn": sum_fn,
+            "fp": sum_fp,
+            "tn": sum_tn,
+            "recall_pct": recall_pct,
+            "fp_pct": fp_pct,
+            "adversarial_total": adv_total,
+            "adversarial_passed": adv_passed,
+            "adversarial_pass_rate_pct": adv_rate,
+            "skipped_capability_cases": skipped_cap,
+            "passed": passed_flag,
+        },
+        "recall_pct": recall_pct,
+        "fp_pct": fp_pct,
+        "adversarial_pass_rate_pct": adv_rate,
+        "passed": passed_flag,
+        "vectors": vectors_clean,
+    }
+
+
 def load_json_artifact(path: Path, kind: str) -> Any:
     """Read and parse a JSON artifact from disk, failing cleanly on errors."""
     if not path.is_file():
@@ -994,6 +1356,7 @@ def evaluate_scorecard(
     protection: Mapping[str, Any] | None,
     compat: Mapping[str, Any] | None,
     *,
+    scam: Mapping[str, Any] | None = None,
     target_browser: str = "boring",
     baseline_browser: str = "chrome",
     targets: ScorecardTargets | None = None,
@@ -1002,7 +1365,7 @@ def evaluate_scorecard(
     source_names: Mapping[str, str] | None = None,
     generated_at: str | None = None,
 ) -> dict[str, Any]:
-    """Evaluate validated artifacts against Phase 0 engineering targets."""
+    """Evaluate validated artifacts against Phase 0 and Release 6 engineering targets."""
     if targets is None:
         targets = ScorecardTargets()
     evaluations: list[TargetEvaluation] = []
@@ -1238,6 +1601,58 @@ def evaluate_scorecard(
             )
         )
 
+    # 9 & 10. Optional 4th Pillar: Scam Shield (Recall >= 95%, FP < 0.1%)
+    if scam is not None:
+        ssum = scam["summary"]
+        s_recall = float(ssum["recall_pct"])
+        s_fp_pct = float(ssum["fp_pct"])
+        s_tp = int(ssum["tp"])
+        s_total_scam = int(ssum["total_scam"])
+        s_fp = int(ssum["fp"])
+        s_total_benign = int(ssum["total_benign"])
+        s_eval_vecs = int(ssum["evaluated_vectors"])
+        s_tot_vecs = int(ssum["total_vectors"])
+        s_adv_rate = float(ssum["adversarial_pass_rate_pct"])
+        s_adv_passed = int(ssum["adversarial_passed"])
+        s_adv_total = int(ssum["adversarial_total"])
+        s_skipped = int(ssum.get("skipped_capability_cases", 0))
+
+        recall_pass = s_recall >= targets.min_scam_recall_pct - 1e-9
+        fp_pass = s_fp_pct < targets.max_scam_fp_pct - 1e-12
+        skip_note = (
+            f"; {s_skipped} optional v5 capability-gated case(s) skipped"
+            if s_skipped > 0
+            else ""
+        )
+        evaluations.append(
+            TargetEvaluation(
+                id="scam_shield_recall",
+                category="Scam Shield",
+                name="Scam Shield recall",
+                status="pass" if recall_pass else "fail",
+                measured=f"{s_recall:.2f}% ({s_tp}/{s_total_scam})",
+                target=f">= {targets.min_scam_recall_pct:.1f}%",
+                detail=(
+                    f"{s_eval_vecs}/{s_tot_vecs} vectors evaluated; adversarial "
+                    f"evasion pass rate {s_adv_rate:.2f}% "
+                    f"({s_adv_passed}/{s_adv_total}){skip_note}."
+                ),
+            )
+        )
+        evaluations.append(
+            TargetEvaluation(
+                id="scam_shield_false_positive_rate",
+                category="Scam Shield",
+                name="Scam Shield false-positive rate",
+                status="pass" if fp_pass else "fail",
+                measured=f"{s_fp_pct:.4f}% ({s_fp}/{s_total_benign})",
+                target=f"< {targets.max_scam_fp_pct:g}%",
+                detail=(
+                    f"{s_fp} false positive(s) across {s_total_benign} benign cases."
+                ),
+            )
+        )
+
     passed_count = sum(1 for ev in evaluations if ev.status == "pass")
     failed_count = sum(1 for ev in evaluations if ev.status == "fail")
     unmeasured_count = sum(1 for ev in evaluations if ev.status == "not_measured")
@@ -1261,13 +1676,15 @@ def evaluate_scorecard(
         host_meta = dict(protection["host"])
     elif compat is not None and compat.get("browser"):
         host_meta = dict(compat["browser"])
+    elif scam is not None and scam.get("host"):
+        host_meta = dict(scam["host"])
 
     effective_title = title.strip() or "Boring Browser Public Engineering Scorecard"
     effective_label = label.strip()
     if not effective_label:
         labels = [
             src.get("label", "")
-            for src in (perf, protection, compat)
+            for src in (perf, protection, compat, scam)
             if src is not None and src.get("label")
         ]
         effective_label = ", ".join(dict.fromkeys(labels))
@@ -1278,6 +1695,7 @@ def evaluate_scorecard(
         ("perf", perf),
         ("protection", protection),
         ("compat", compat),
+        ("scam", scam),
     ):
         if payload is not None:
             mode_str = (
@@ -1314,6 +1732,7 @@ def evaluate_scorecard(
         "perf": dict(perf) if perf is not None else None,
         "protection": dict(protection) if protection is not None else None,
         "compat": dict(compat) if compat is not None else None,
+        "scam": dict(scam) if scam is not None else None,
     }
 
 
@@ -1701,6 +2120,63 @@ def render_markdown(scorecard: Mapping[str, Any]) -> str:
         if notes_list:
             lines.extend(["", "### Compatibility Notes", "", *notes_list])
 
+    scam = scorecard.get("scam")
+    if scam is not None:
+        ssum = scam["summary"]
+        lines.extend(["", "## Scam Shield Effectiveness", ""])
+        lines.append(
+            f"- **Mode**: `{_md_cell(scam['mode'])}` | "
+            f"**Corpus**: `{_md_cell(scam['corpus']['file'])}` "
+            f"({ssum['evaluated_vectors']}/{ssum['total_vectors']} vectors) | "
+            f"**Recall**: **{ssum['recall_pct']:.2f}%** ({ssum['tp']}/{ssum['total_scam']}) | "
+            f"**False Positives**: **{ssum['fp_pct']:.4f}%** ({ssum['fp']}/{ssum['total_benign']}) | "
+            f"**Adversarial Evasion**: {ssum['adversarial_pass_rate_pct']:.2f}% "
+            f"({ssum['adversarial_passed']}/{ssum['adversarial_total']})"
+        )
+        lines.append("")
+        lines.append(
+            "| Vector | Engine | TP | FN | FP | TN | Recall (%) | FP Rate (%) |"
+        )
+        lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for vec in scam["vectors"].values():
+            cm = vec["confusion_matrix"]
+            lines.append(
+                "| "
+                + " | ".join(
+                    [
+                        f"`{_md_cell(vec['id'])}` ({_md_cell(vec['name'])})",
+                        f"`{_md_cell(vec['engine'])}`",
+                        str(cm["tp"]),
+                        str(cm["fn"]),
+                        str(cm["fp"]),
+                        str(cm["tn"]),
+                        f"{vec['recall_pct']:.2f}%",
+                        f"{vec['fp_pct']:.4f}%",
+                    ]
+                )
+                + " |"
+            )
+        caps = scam.get("capabilities") or {}
+        if caps:
+            lines.extend(["", "### Optional Wave 24 v5 Detector Capabilities", ""])
+            lines.append("| Capability | Status | Evaluated | Skipped | Detail |")
+            lines.append("| :--- | :--- | ---: | ---: | :--- |")
+            for cap_name, cap in caps.items():
+                cap_status = "AVAILABLE" if cap["available"] else "NOT PRESENT"
+                lines.append(
+                    "| "
+                    + " | ".join(
+                        [
+                            f"`{_md_cell(cap_name)}`",
+                            f"**{cap_status}**",
+                            str(cap["evaluated_cases"]),
+                            str(cap["skipped_cases"]),
+                            _md_cell(cap["detail"] or "n/a"),
+                        ]
+                    )
+                    + " |"
+                )
+
     provenance = scorecard.get("provenance") or {}
     if provenance:
         lines.extend(["", "## Artifact Provenance", ""])
@@ -1992,6 +2468,17 @@ def render_html(scorecard: Mapping[str, Any]) -> str:
             "</article>"
         )
 
+    scam_recall_ev = eval_by_id.get("scam_shield_recall")
+    scam_fp_ev = eval_by_id.get("scam_shield_false_positive_rate")
+    if scam_recall_ev is not None:
+        cards_html.append(
+            "<article class='card'>"
+            "<div class='card-label'>Scam Shield</div>"
+            f"<div class='card-value'>{_h(scam_recall_ev['measured'])}</div>"
+            f"<div class='card-sub'>FP: {_h(scam_fp_ev['measured'] if scam_fp_ev else 'n/a')}</div>"
+            "</article>"
+        )
+
     # Target verdict rows
     target_rows: list[str] = []
     for ev in scorecard["evaluations"]:
@@ -2264,6 +2751,83 @@ def render_html(scorecard: Mapping[str, Any]) -> str:
             f"{notes_block}"
         )
 
+    # Scam Shield section (optional 4th Release 6 pillar)
+    scam = scorecard.get("scam")
+    scam_section_html = ""
+    if scam is not None:
+        ssum = scam["summary"]
+        s_rows: list[str] = []
+        for vec in scam["vectors"].values():
+            cm = vec["confusion_matrix"]
+            rec_str = f"{vec['recall_pct']:.2f}%"
+            fp_str = f"{vec['fp_pct']:.4f}%"
+            s_rows.append(
+                "<tr>"
+                f"<td><code>{_h(vec['id'])}</code> {_h(vec['name'])}</td>"
+                f"<td><code>{_h(vec['engine'])}</code></td>"
+                f"<td class='num'>{_h(cm['tp'])}</td>"
+                f"<td class='num'>{_h(cm['fn'])}</td>"
+                f"<td class='num'>{_h(cm['fp'])}</td>"
+                f"<td class='num'>{_h(cm['tn'])}</td>"
+                f"<td class='num'>{_h(rec_str)}</td>"
+                f"<td class='num'>{_h(fp_str)}</td>"
+                "</tr>"
+            )
+        caps = scam.get("capabilities") or {}
+        caps_block = ""
+        if caps:
+            cap_rows: list[str] = []
+            for cap_name, cap in caps.items():
+                cap_badge = "pass" if cap["available"] else "not_measured"
+                cap_label = "AVAILABLE" if cap["available"] else "NOT PRESENT"
+                cap_rows.append(
+                    "<tr>"
+                    f"<td><code>{_h(cap_name)}</code></td>"
+                    f"<td><span class='{_badge_class(cap_badge)}'>{_h(cap_label)}</span></td>"
+                    f"<td class='num'>{_h(cap['evaluated_cases'])}</td>"
+                    f"<td class='num'>{_h(cap['skipped_cases'])}</td>"
+                    f"<td>{_h(cap['detail'] or 'n/a')}</td>"
+                    "</tr>"
+                )
+            caps_block = (
+                "<h3>Optional Wave 24 v5 Detector Capabilities</h3>"
+                "<div class='table-wrap'><table>"
+                "<thead><tr>"
+                "<th>Capability</th><th>Status</th>"
+                "<th class='num'>Evaluated</th><th class='num'>Skipped</th>"
+                "<th>Detail</th>"
+                "</tr></thead>"
+                f"<tbody>{''.join(cap_rows)}</tbody>"
+                "</table></div>"
+            )
+        s_recall_str = f"{ssum['recall_pct']:.2f}%"
+        s_fp_str = f"{ssum['fp_pct']:.4f}%"
+        s_adv_str = f"{ssum['adversarial_pass_rate_pct']:.2f}%"
+        scam_section_html = (
+            "<section>\n"
+            "<h2>Scam Shield Effectiveness</h2>\n"
+            f"<p class='footnote'>Mode: <code>{_h(scam['mode'])}</code> | "
+            f"Corpus: <code>{_h(scam['corpus']['file'])}</code> "
+            f"({_h(ssum['evaluated_vectors'])}/{_h(ssum['total_vectors'])} vectors) | "
+            f"Recall: <strong>{_h(s_recall_str)}</strong> "
+            f"({_h(ssum['tp'])}/{_h(ssum['total_scam'])}) | "
+            f"FP: <strong>{_h(s_fp_str)}</strong> "
+            f"({_h(ssum['fp'])}/{_h(ssum['total_benign'])}) | "
+            f"Adversarial: {_h(s_adv_str)} "
+            f"({_h(ssum['adversarial_passed'])}/{_h(ssum['adversarial_total'])})</p>"
+            "<div class='table-wrap'><table>"
+            "<thead><tr>"
+            "<th>Vector</th><th>Engine</th>"
+            "<th class='num'>TP</th><th class='num'>FN</th>"
+            "<th class='num'>FP</th><th class='num'>TN</th>"
+            "<th class='num'>Recall</th><th class='num'>FP Rate</th>"
+            "</tr></thead>"
+            f"<tbody>{''.join(s_rows)}</tbody>"
+            "</table></div>"
+            f"{caps_block}"
+            "</section>\n"
+        )
+
     # Provenance section
     prov_rows: list[str] = []
     for kind, meta in (scorecard.get("provenance") or {}).items():
@@ -2339,6 +2903,7 @@ def render_html(scorecard: Mapping[str, Any]) -> str:
         "<h2>Website Compatibility Matrix</h2>\n"
         f"{compat_html}\n"
         "</section>\n"
+        f"{scam_section_html}"
         "<section>\n"
         "<h2>Artifact Provenance</h2>\n"
         f"{prov_html}\n"
@@ -2383,6 +2948,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Path to compat_matrix.py JSON artifact.",
+    )
+    parser.add_argument(
+        "--scam",
+        type=Path,
+        default=None,
+        help=(
+            "Optional path to bench_scam.py JSON artifact "
+            "(enables 4th Scam Shield Release 6 pillar)."
+        ),
     )
     parser.add_argument(
         "--markdown",
@@ -2469,6 +3043,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Strict upper bound for idle CPU percentage (default: 1.0).",
     )
     parser.add_argument(
+        "--min-scam-recall-pct",
+        type=float,
+        default=ScorecardTargets.min_scam_recall_pct,
+        help="Minimum required Scam Shield recall percentage when --scam is provided (default: 95.0).",
+    )
+    parser.add_argument(
+        "--max-scam-fp-pct",
+        type=float,
+        default=ScorecardTargets.max_scam_fp_pct,
+        help="Strict upper bound for Scam Shield false-positive percentage when --scam is provided (default: 0.1).",
+    )
+    parser.add_argument(
         "--quiet",
         action="store_true",
         help="Suppress Markdown output on stdout.",
@@ -2491,7 +3077,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "compat": args.compat,
     }
     missing = [name for name, path in provided.items() if path is None]
-    if len(missing) == len(provided):
+    if len(missing) == len(provided) and args.scam is None:
         print(
             "error: at least --perf, --protection, and --compat are required",
             file=sys.stderr,
@@ -2513,11 +3099,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             ("--max-mem-commit-delta-pct", args.max_mem_commit_delta_pct),
             ("--max-mem-ws-delta-pct", args.max_mem_ws_delta_pct),
             ("--max-idle-cpu-pct", args.max_idle_cpu_pct),
+            ("--min-scam-recall-pct", args.min_scam_recall_pct),
+            ("--max-scam-fp-pct", args.max_scam_fp_pct),
         ):
             if not math.isfinite(val):
                 raise SchemaValidationError(f"{flag_name}: value must be finite")
         if args.max_idle_cpu_pct <= 0.0 or args.max_idle_cpu_pct > 100.0:
             raise SchemaValidationError("--max-idle-cpu-pct: must be within (0, 100]")
+        if args.min_scam_recall_pct < 0.0 or args.min_scam_recall_pct > 100.0:
+            raise SchemaValidationError(
+                "--min-scam-recall-pct: must be within [0, 100]"
+            )
+        if args.max_scam_fp_pct <= 0.0 or args.max_scam_fp_pct > 100.0:
+            raise SchemaValidationError("--max-scam-fp-pct: must be within (0, 100]")
 
         perf_data = (
             validate_perf_report(
@@ -2540,6 +3134,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.compat is not None
             else None
         )
+        scam_data = (
+            validate_scam_report(load_json_artifact(args.scam, "scam"))
+            if args.scam is not None
+            else None
+        )
     except SchemaValidationError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -2550,14 +3149,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_memory_commit_delta_pct=args.max_mem_commit_delta_pct,
         max_memory_working_set_delta_pct=args.max_mem_ws_delta_pct,
         max_idle_cpu_pct=args.max_idle_cpu_pct,
+        min_scam_recall_pct=args.min_scam_recall_pct,
+        max_scam_fp_pct=args.max_scam_fp_pct,
     )
+    all_provided = {**provided, "scam": args.scam}
     source_names = {
-        kind: path.name for kind, path in provided.items() if path is not None
+        kind: path.name for kind, path in all_provided.items() if path is not None
     }
     scorecard = evaluate_scorecard(
         perf_data,
         prot_data,
         compat_data,
+        scam=scam_data,
         target_browser=args.target_browser,
         baseline_browser=args.baseline_browser,
         targets=targets,
