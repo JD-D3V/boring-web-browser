@@ -69,7 +69,7 @@ inline constexpr size_t kMaxBackupShortcuts = 256;
 inline constexpr size_t kMaxBackupCustomRules = 20000;
 inline constexpr size_t kMaxBackupUserListUrls = 128;
 inline constexpr size_t kMaxBackupPerSiteEntriesPerList = 512;
-inline constexpr size_t kMaxBackupLocalFiles = 4;
+inline constexpr size_t kMaxBackupLocalFiles = 12;
 inline constexpr size_t kMaxBackupLocalFileBytes = 4 * 1024 * 1024;
 inline constexpr size_t kMaxBackupStringBytes = 32 * 1024;
 inline constexpr size_t kMaxBackupJsonDepth = 16;
@@ -110,6 +110,11 @@ bool IsAllowedBackupSettingKey(std::string_view key);
 // Strict allowlist check for flat profile-local JSON filenames that may be
 // backed up and restored transactionally (zero path separators, zero "..").
 bool IsAllowedBackupLocalFilename(std::string_view filename);
+
+// Maps legacy archive local filenames to their canonical on-disk target
+// filename during restore (e.g., "boring_reader_prefs.json" ->
+// "Boring Reader Prefs").
+std::string_view ResolveBackupRestoreFilename(std::string_view filename);
 
 // Returns true when |path| is free of path traversal (".."), drive prefixes,
 // backslashes, and control characters.

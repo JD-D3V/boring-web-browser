@@ -27,6 +27,7 @@
 #include "components/boring/guards/guards_policy.h"
 #include "components/boring/guards/notification_guard_tab_helper.h"
 #include "components/boring/guards/qr_url_guard.h"
+#include "components/boring/scam/phone/phone_scam_tab_helper.h"  // nogncheck
 #include "components/boring/scam/takeover/takeover_tab_helper.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_frame_host.h"
@@ -482,6 +483,21 @@ std::optional<std::u16string> CheckClipboardCopy(
          .safe_label = {},
          .risk_label = {}},
         GuardInfoBarDelegate::Answered());
+  }
+
+  if (assessment.show_warning || assessment.blocked) {
+    content::BrowserContext* context = web_contents->GetBrowserContext();
+    const GURL page_url = web_contents->GetLastCommittedURL();
+    if (context && !context->IsOffTheRecord() && page_url.is_valid() &&
+        page_url.SchemeIsHTTPOrHTTPS() && page_url.has_host()) {
+      const char* action = assessment.is_command
+                               ? "command_blocked"
+                               : (assessment.blocked ? "hijack_blocked"
+                                                     : "hijack_warned");
+      RecordSafetyLogEventAsync(context->GetPath(), /*is_off_the_record=*/false,
+                                SafetyEventCategory::kClipboardGuard,
+                                page_url.GetHost(), action);
+    }
   }
 
   if (assessment.blocked) {

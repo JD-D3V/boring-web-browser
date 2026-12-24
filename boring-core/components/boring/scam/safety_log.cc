@@ -1404,7 +1404,7 @@ SafetyLogMutationResult SafetyLogStore::RecordEvent(
 
   SafetyLogLoadResult loaded = Load();
   if (!loaded.can_safely_overwrite()) {
-    out.status = SafetyLogStatus::kNewerSchemaVersion;
+    out.status = loaded.status;
     out.total_entries = loaded.entries.size();
     return out;
   }
@@ -1461,7 +1461,7 @@ SafetyLogStatus SafetyLogStore::Clear() const {
   }
   const SafetyLogLoadResult loaded = Load();
   if (!loaded.can_safely_overwrite()) {
-    return SafetyLogStatus::kNewerSchemaVersion;
+    return loaded.status;
   }
   return Save({}, loaded.next_id > 0 ? loaded.next_id : 1);
 }

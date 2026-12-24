@@ -286,7 +286,8 @@ struct MediaHubLoadResult {
 
   bool ok() const { return status == MediaHubIoStatus::kOk; }
   bool can_safely_overwrite() const {
-    return status != MediaHubIoStatus::kNewerSchemaVersion;
+    return status != MediaHubIoStatus::kNewerSchemaVersion &&
+           status != MediaHubIoStatus::kIoError;
   }
 };
 

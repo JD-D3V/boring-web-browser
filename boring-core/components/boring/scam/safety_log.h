@@ -81,7 +81,9 @@ struct SafetyLogParseResult {
 
   bool ok() const { return status == SafetyLogStatus::kOk; }
   bool can_safely_overwrite() const {
-    return status != SafetyLogStatus::kNewerSchemaVersion;
+    return status != SafetyLogStatus::kNewerSchemaVersion &&
+           status != SafetyLogStatus::kIoError &&
+           status != SafetyLogStatus::kReadOnlyOtr;
   }
 };
 
@@ -94,7 +96,9 @@ struct SafetyLogLoadResult {
 
   bool ok() const { return status == SafetyLogStatus::kOk; }
   bool can_safely_overwrite() const {
-    return status != SafetyLogStatus::kNewerSchemaVersion;
+    return status != SafetyLogStatus::kNewerSchemaVersion &&
+           status != SafetyLogStatus::kIoError &&
+           status != SafetyLogStatus::kReadOnlyOtr;
   }
 };
 

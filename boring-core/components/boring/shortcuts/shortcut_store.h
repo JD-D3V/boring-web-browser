@@ -43,7 +43,9 @@ struct ShortcutParseResult {
 
   bool ok() const { return status == ShortcutStoreStatus::kOk; }
   bool can_safely_overwrite() const {
-    return status != ShortcutStoreStatus::kNewerSchemaVersion;
+    return status != ShortcutStoreStatus::kNewerSchemaVersion &&
+           status != ShortcutStoreStatus::kIoError &&
+           status != ShortcutStoreStatus::kReadOnlyOtr;
   }
 };
 
@@ -55,7 +57,9 @@ struct ShortcutLoadResult {
 
   bool ok() const { return status == ShortcutStoreStatus::kOk; }
   bool can_safely_overwrite() const {
-    return status != ShortcutStoreStatus::kNewerSchemaVersion;
+    return status != ShortcutStoreStatus::kNewerSchemaVersion &&
+           status != ShortcutStoreStatus::kIoError &&
+           status != ShortcutStoreStatus::kReadOnlyOtr;
   }
 };
 

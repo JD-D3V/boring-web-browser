@@ -210,7 +210,9 @@ struct BangStoreLoadResult {
 
   bool ok() const { return status == BangStoreIoStatus::kOk; }
   bool can_safely_overwrite() const {
-    return status != BangStoreIoStatus::kNewerSchemaVersion;
+    return status != BangStoreIoStatus::kNewerSchemaVersion &&
+           status != BangStoreIoStatus::kIoError &&
+           status != BangStoreIoStatus::kReadOnlyRejected;
   }
 };
 

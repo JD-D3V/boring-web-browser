@@ -98,7 +98,9 @@ struct FamilySafeParseResult {
 
   bool ok() const { return status == FamilySafeStoreStatus::kOk; }
   bool can_safely_overwrite() const {
-    return status != FamilySafeStoreStatus::kNewerSchemaVersion;
+    return status != FamilySafeStoreStatus::kNewerSchemaVersion &&
+           status != FamilySafeStoreStatus::kIoError &&
+           status != FamilySafeStoreStatus::kReadOnlyOtr;
   }
 };
 
@@ -110,7 +112,9 @@ struct FamilySafeLoadResult {
 
   bool ok() const { return status == FamilySafeStoreStatus::kOk; }
   bool can_safely_overwrite() const {
-    return status != FamilySafeStoreStatus::kNewerSchemaVersion;
+    return status != FamilySafeStoreStatus::kNewerSchemaVersion &&
+           status != FamilySafeStoreStatus::kIoError &&
+           status != FamilySafeStoreStatus::kReadOnlyOtr;
   }
 };
 

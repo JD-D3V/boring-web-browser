@@ -9,7 +9,9 @@
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "components/boring/privacy/privacy_state.h"
+#include "components/boring/scam/phone/phone_scam_tab_helper.h"
 #include "components/boring/scam/quad9_block_checker.h"
+#include "components/boring/scam/safety_log.h"
 #include "components/boring/scam/scam_blocking_page.h"
 #include "components/security_interstitials/content/security_interstitial_tab_helper.h"
 #include "content/public/browser/browser_context.h"
@@ -87,6 +89,13 @@ void Quad9BlockThrottle::OnChecked(bool blocked) {
     return;
   }
   const GURL url = handle->GetURL();
+  content::BrowserContext* context = contents->GetBrowserContext();
+  if (context && !context->IsOffTheRecord() && url.is_valid() &&
+      url.SchemeIsHTTPOrHTTPS() && url.has_host()) {
+    RecordSafetyLogEventAsync(context->GetPath(), /*is_off_the_record=*/false,
+                              SafetyEventCategory::kScamPage, url.GetHost(),
+                              "dns_block_interstitial");
+  }
   std::unique_ptr<ScamBlockingPage> page =
       ScamBlockingPage::CreateForQuad9Block(contents, url);
   std::string html = page->GetHTMLContents();

@@ -82,7 +82,8 @@ struct StoreLoadResult {
 
   bool ok() const { return status == StoreIoStatus::kOk; }
   bool can_safely_overwrite() const {
-    return status != StoreIoStatus::kNewerSchemaVersion;
+    return status != StoreIoStatus::kNewerSchemaVersion &&
+           status != StoreIoStatus::kIoError;
   }
 };
 

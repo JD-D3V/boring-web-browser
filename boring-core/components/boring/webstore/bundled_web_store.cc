@@ -101,30 +101,43 @@ base::FilePath CopyToTemp(const base::FilePath& source,
   return copy;
 }
 
-void OnInstalled(content::BrowserContext* context,
+void OnInstalled(base::WeakPtr<content::BrowserContext> weak_context,
                  const std::optional<extensions::CrxInstallError>& error) {
   if (error) {
     LOG(WARNING) << "bundled Chromium Web Store did not install: "
                  << base::UTF16ToUTF8(error->message());
     return;
   }
-  // The installer holds the profile open until it reports, so on
-  // success the profile is still there.
-  user_prefs::UserPrefs::Get(context)->SetString(prefs::kBundledVersion,
-                                                 kBundledVersion);
+  content::BrowserContext* context = weak_context.get();
+  if (!context || context->ShutdownStarted()) {
+    return;
+  }
+  if (PrefService* pref_service = user_prefs::UserPrefs::Get(context)) {
+    pref_service->SetString(prefs::kBundledVersion, kBundledVersion);
+  }
 }
 
-// `context` is only used if the install succeeds, and a profile that
-// went away first never gets that far: the installer lets go of it on
-// shutdown and then fails without calling back.
 void StartInstall(scoped_refptr<extensions::CrxInstaller> installer,
-                  content::BrowserContext* context,
+                  base::WeakPtr<content::BrowserContext> weak_context,
                   const base::FilePath& copy) {
   if (copy.empty()) {
     return;
   }
+  if (!weak_context || weak_context->ShutdownStarted()) {
+    const base::FilePath staged_dir = copy.DirName();
+    if (!staged_dir.empty()) {
+      base::ThreadPool::PostTask(
+          FROM_HERE,
+          {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+          base::BindOnce(
+              [](base::FilePath dir) { base::DeletePathRecursively(dir); },
+              staged_dir));
+    }
+    return;
+  }
   installer->AddInstallerCallback(
-      base::BindOnce(&OnInstalled, base::Unretained(context)));
+      base::BindOnce(&OnInstalled, std::move(weak_context)));
   installer->InstallUnpackedCrx(kBundledId, kBundledPublicKey, copy);
 }
 
@@ -216,7 +229,8 @@ void CheckBundledWebStore(base::WeakPtr<content::BrowserContext> weak_context) {
       base::BindOnce(
           &CopyToTemp, module_dir.Append(kBundledDir),
           extensions::ExtensionRegistrar::Get(context)->install_directory()),
-      base::BindOnce(&StartInstall, installer, base::Unretained(context)));
+      base::BindOnce(&StartInstall, std::move(installer),
+                     std::move(weak_context)));
 }
 
 }  // namespace

@@ -417,8 +417,9 @@ void ContainerService::LoadSynchronously(int64_t now_ms) {
 
 void ContainerService::OnAsyncLoadComplete(StoreLoadResult loaded) {
   is_loaded_ = true;
-  can_safely_overwrite_ =
-      !is_off_the_record_ && loaded.can_safely_overwrite();
+  can_safely_overwrite_ = !is_off_the_record_ &&
+                          loaded.status != StoreIoStatus::kIoError &&
+                          loaded.can_safely_overwrite();
   model_ = std::move(loaded.model);
 
   const bool had_pre_load_mutations = !pending_proxy_updates_.empty() ||

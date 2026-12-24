@@ -29,9 +29,11 @@
 #include "components/boring/guards/guard_infobar.h"
 #include "components/boring/guards/guards_policy.h"
 #include "components/boring/guards/remote_access_tools.h"
+#include "components/boring/scam/phone/phone_scam_tab_helper.h"  // nogncheck
 #include "components/boring/scam/takeover/takeover_tab_helper.h"
 #include "components/download/public/common/download_item.h"
 #include "components/infobars/content/content_infobar_manager.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/web_contents.h"
 #include "net/base/filename_util.h"
@@ -135,6 +137,42 @@ const char16_t* QuestionFor(DownloadThreatKind kind, bool strong) {
     case DownloadThreatKind::kNone:
       return strong ? kStrongQuestion : kQuestion;
   }
+}
+
+const char* SafetyLogActionFor(DownloadThreatKind kind) {
+  switch (kind) {
+    case DownloadThreatKind::kDoubleExtensionDisguise:
+      return "double_ext_held";
+    case DownloadThreatKind::kSuspiciousLureExtension:
+      return "lure_download_held";
+    case DownloadThreatKind::kRemoteAccessTool:
+    case DownloadThreatKind::kNone:
+      return "rmm_download_held";
+  }
+}
+
+void RecordDownloadSafetyLogEvent(content::WebContents* web_contents,
+                                  const GURL& download_url,
+                                  std::string_view action) {
+  content::BrowserContext* context =
+      web_contents ? web_contents->GetBrowserContext() : nullptr;
+  if (!context || context->IsOffTheRecord()) {
+    return;
+  }
+  std::string host;
+  if (download_url.is_valid() && download_url.SchemeIsHTTPOrHTTPS() &&
+      download_url.has_host()) {
+    host = download_url.GetHost();
+  } else {
+    const GURL page_url = web_contents->GetLastCommittedURL();
+    if (page_url.is_valid() && page_url.SchemeIsHTTPOrHTTPS() &&
+        page_url.has_host()) {
+      host = page_url.GetHost();
+    }
+  }
+  RecordSafetyLogEventAsync(context->GetPath(), /*is_off_the_record=*/false,
+                            SafetyEventCategory::kDownloadBlock,
+                            std::move(host), std::string(action));
 }
 
 // A download waiting for an answer to its bar. It owns itself and ends
@@ -333,6 +371,10 @@ class CompletedDownloadObserver : public base::SupportsUserData::Data,
         !IsEnabled(wc->GetBrowserContext())) {
       return;
     }
+    RecordDownloadSafetyLogEvent(
+        wc.get(), item_ ? item_->GetURL() : GURL(),
+        report.is_dangerous ? "dangerous_download_warned"
+                            : "caution_download_warned");
     const std::u16string message = base::UTF8ToUTF16(report.warning_message);
     if (report.is_dangerous && item_) {
       bar_ = GuardInfoBarDelegate::Show(
@@ -561,6 +603,8 @@ bool HoldRemoteAccessDownload(DownloadItem* item, base::OnceClosure* proceed) {
     delete held;
     return false;
   }
+  RecordDownloadSafetyLogEvent(web_contents, item->GetURL(),
+                               SafetyLogActionFor(risk.kind));
   held->set_proceed(std::move(*proceed));
   return true;
 }

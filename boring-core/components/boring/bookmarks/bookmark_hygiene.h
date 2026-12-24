@@ -346,7 +346,9 @@ struct BookmarkHygieneUndoLoadResult {
 
   bool ok() const { return status == BookmarkHygieneIoStatus::kOk; }
   bool can_safely_overwrite() const {
-    return status != BookmarkHygieneIoStatus::kNewerSchemaVersion;
+    return status != BookmarkHygieneIoStatus::kNewerSchemaVersion &&
+           status != BookmarkHygieneIoStatus::kIoError &&
+           status != BookmarkHygieneIoStatus::kReadOnlyRejected;
   }
 };
 

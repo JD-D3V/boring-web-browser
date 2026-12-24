@@ -18,6 +18,8 @@
 #include "components/boring/guards/notification_guard_tab_helper.h"
 #include "components/boring/scam/lookalike_blocking_page.h"
 #include "components/boring/scam/lookalike_brands.h"
+#include "components/boring/scam/phone/phone_scam_tab_helper.h"
+#include "components/boring/scam/safety_log.h"
 #include "components/lookalikes/core/lookalike_url_util.h"
 #include "components/security_interstitials/content/security_interstitial_tab_helper.h"
 #include "components/url_formatter/url_formatter.h"
@@ -245,6 +247,13 @@ LookalikeNavigationThrottle::Check() {
   // A page being loaded ahead of time has no one to show a warning to.
   if (handle->IsInPrerenderedMainFrame()) {
     return content::NavigationThrottle::CANCEL;
+  }
+
+  if (context && !context->IsOffTheRecord() && url.is_valid() &&
+      url.SchemeIsHTTPOrHTTPS() && url.has_host()) {
+    RecordSafetyLogEventAsync(context->GetPath(), /*is_off_the_record=*/false,
+                              SafetyEventCategory::kLookalike, url.GetHost(),
+                              "interstitial_shown");
   }
 
   std::unique_ptr<LookalikeBlockingPage> page = LookalikeBlockingPage::Create(

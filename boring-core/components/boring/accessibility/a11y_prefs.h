@@ -111,7 +111,8 @@ struct A11yLoadResult {
   std::string backup_path;
 
   bool can_safely_overwrite() const {
-    return status != A11yIoStatus::kNewerSchemaVersion;
+    return status != A11yIoStatus::kNewerSchemaVersion &&
+           status != A11yIoStatus::kIoError;
   }
 };
 

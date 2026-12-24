@@ -34,6 +34,8 @@
 #endif
 #endif
 #include "components/boring/privacy/tracking_params.h"
+#include "components/boring/scam/phone/phone_scam_tab_helper.h"
+#include "components/boring/scam/safety_log.h"
 #include "components/boring/scam/scam_service.h"
 #include "components/vector_icons/vector_icons.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
@@ -189,6 +191,27 @@ void EvaluateAndShowQrPayload(base::WeakPtr<content::WebContents> weak_contents,
         scam->IsListed(embedded_url)) {
       ctx.scam_list_matched = true;
       inspection = boring::guards::InspectDecodedQrPayload(raw_payload, ctx);
+    }
+  }
+
+  if (inspection.verdict == boring::guards::QrRiskVerdict::kDangerous ||
+      inspection.open_blocked) {
+    content::BrowserContext* context = weak_contents->GetBrowserContext();
+    if (context && !context->IsOffTheRecord()) {
+      std::string host = inspection.host;
+      if (host.empty() && dest_url.is_valid() &&
+          dest_url.SchemeIsHTTPOrHTTPS() && dest_url.has_host()) {
+        host = dest_url.GetHost();
+      }
+      if (host.empty()) {
+        host = page_host;
+      }
+      if (!host.empty()) {
+        boring::RecordSafetyLogEventAsync(
+            context->GetPath(), /*is_off_the_record=*/false,
+            boring::SafetyEventCategory::kQrBlock, std::move(host),
+            inspection.open_blocked ? "qr_blocked" : "qr_dangerous_warned");
+      }
     }
   }
 

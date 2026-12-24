@@ -122,7 +122,9 @@ struct NamedSessionsParseResult {
            status == NamedSessionsStatus::kRecoveredPartial;
   }
   bool can_safely_overwrite() const {
-    return status != NamedSessionsStatus::kNewerSchemaVersion;
+    return status != NamedSessionsStatus::kNewerSchemaVersion &&
+           status != NamedSessionsStatus::kIoError &&
+           status != NamedSessionsStatus::kOffTheRecordRefused;
   }
 };
 
@@ -145,7 +147,9 @@ struct NamedSessionsLoadResult {
            status == NamedSessionsStatus::kRecoveredPartial;
   }
   bool can_safely_overwrite() const {
-    return status != NamedSessionsStatus::kNewerSchemaVersion;
+    return status != NamedSessionsStatus::kNewerSchemaVersion &&
+           status != NamedSessionsStatus::kIoError &&
+           status != NamedSessionsStatus::kOffTheRecordRefused;
   }
 };
 
@@ -223,7 +227,9 @@ class NamedSessionsStore {
 
   const std::string& profile_dir_utf8() const { return profile_dir_utf8_; }
   bool is_off_the_record() const { return is_off_the_record_; }
-  bool can_safely_overwrite() const { return can_safely_overwrite_; }
+  bool can_safely_overwrite() const {
+    return !is_off_the_record_ && can_safely_overwrite_;
+  }
   size_t size() const { return is_off_the_record_ ? 0 : sessions_.size(); }
   bool empty() const { return is_off_the_record_ || sessions_.empty(); }
 
@@ -274,6 +280,7 @@ class NamedSessionsStore {
   std::string profile_dir_utf8_;
   bool is_off_the_record_ = false;
   mutable bool can_safely_overwrite_ = true;
+  mutable NamedSessionsStatus read_only_reason_ = NamedSessionsStatus::kOk;
   std::vector<NamedSession> sessions_;
 };
 

@@ -1843,6 +1843,8 @@ NamedSessionsLoadResult NamedSessionsStore::Load(
   }
   if (profile_dir_utf8_.empty()) {
     sessions_.clear();
+    can_safely_overwrite_ = false;
+    read_only_reason_ = NamedSessionsStatus::kIoError;
     out.status = NamedSessionsStatus::kIoError;
     return out;
   }
@@ -1856,6 +1858,7 @@ NamedSessionsLoadResult NamedSessionsStore::Load(
   if (read_st == ReadFileStatus::kNotFound) {
     sessions_.clear();
     can_safely_overwrite_ = true;
+    read_only_reason_ = NamedSessionsStatus::kOk;
     out.status = NamedSessionsStatus::kNotFound;
     return out;
   }
@@ -1864,11 +1867,15 @@ NamedSessionsLoadResult NamedSessionsStore::Load(
       QuarantineCorruptFile(file_path, &out.corrupt_backup_path);
     }
     sessions_.clear();
+    can_safely_overwrite_ = true;
+    read_only_reason_ = NamedSessionsStatus::kOk;
     out.status = NamedSessionsStatus::kCorrupt;
     return out;
   }
   if (read_st == ReadFileStatus::kIoError) {
     sessions_.clear();
+    can_safely_overwrite_ = false;
+    read_only_reason_ = NamedSessionsStatus::kIoError;
     out.status = NamedSessionsStatus::kIoError;
     return out;
   }
@@ -1880,6 +1887,7 @@ NamedSessionsLoadResult NamedSessionsStore::Load(
 
   if (parsed.status == NamedSessionsStatus::kNewerSchemaVersion) {
     can_safely_overwrite_ = false;
+    read_only_reason_ = NamedSessionsStatus::kNewerSchemaVersion;
     sessions_.clear();
     out.status = NamedSessionsStatus::kNewerSchemaVersion;
     return out;
@@ -1889,6 +1897,8 @@ NamedSessionsLoadResult NamedSessionsStore::Load(
       QuarantineCorruptFile(file_path, &out.corrupt_backup_path);
     }
     sessions_.clear();
+    can_safely_overwrite_ = true;
+    read_only_reason_ = NamedSessionsStatus::kOk;
     out.status = NamedSessionsStatus::kCorrupt;
     return out;
   }
@@ -1899,6 +1909,7 @@ NamedSessionsLoadResult NamedSessionsStore::Load(
   }
 
   can_safely_overwrite_ = true;
+  read_only_reason_ = NamedSessionsStatus::kOk;
   sessions_ = parsed.sessions;
   out.sessions = std::move(parsed.sessions);
   out.status = parsed.status;
@@ -1910,7 +1921,9 @@ NamedSessionsStatus NamedSessionsStore::Persist() const {
     return NamedSessionsStatus::kOffTheRecordRefused;
   }
   if (!can_safely_overwrite_) {
-    return NamedSessionsStatus::kNewerSchemaVersion;
+    return read_only_reason_ != NamedSessionsStatus::kOk
+               ? read_only_reason_
+               : NamedSessionsStatus::kNewerSchemaVersion;
   }
   if (profile_dir_utf8_.empty()) {
     return NamedSessionsStatus::kIoError;
@@ -1926,6 +1939,7 @@ NamedSessionsStatus NamedSessionsStore::Persist() const {
       Utf8ToPath(profile_dir_utf8_) / Utf8ToPath(kNamedSessionsFileName);
   if (CheckDiskNewerSchema(file_path)) {
     can_safely_overwrite_ = false;
+    read_only_reason_ = NamedSessionsStatus::kNewerSchemaVersion;
     return NamedSessionsStatus::kNewerSchemaVersion;
   }
 
@@ -1945,7 +1959,9 @@ NamedSessionMutationResult NamedSessionsStore::SaveSession(
     return out;
   }
   if (!can_safely_overwrite_) {
-    out.status = NamedSessionsStatus::kNewerSchemaVersion;
+    out.status = read_only_reason_ != NamedSessionsStatus::kOk
+                     ? read_only_reason_
+                     : NamedSessionsStatus::kNewerSchemaVersion;
     return out;
   }
 
@@ -2031,7 +2047,9 @@ NamedSessionMutationResult NamedSessionsStore::RenameSession(
     return out;
   }
   if (!can_safely_overwrite_) {
-    out.status = NamedSessionsStatus::kNewerSchemaVersion;
+    out.status = read_only_reason_ != NamedSessionsStatus::kOk
+                     ? read_only_reason_
+                     : NamedSessionsStatus::kNewerSchemaVersion;
     return out;
   }
   if (id.empty()) {
@@ -2101,7 +2119,9 @@ NamedSessionsStatus NamedSessionsStore::DeleteSession(std::string_view id,
     return NamedSessionsStatus::kOffTheRecordRefused;
   }
   if (!can_safely_overwrite_) {
-    return NamedSessionsStatus::kNewerSchemaVersion;
+    return read_only_reason_ != NamedSessionsStatus::kOk
+               ? read_only_reason_
+               : NamedSessionsStatus::kNewerSchemaVersion;
   }
   if (id.empty()) {
     return NamedSessionsStatus::kInvalidArgument;

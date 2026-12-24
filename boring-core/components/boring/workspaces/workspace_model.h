@@ -39,7 +39,6 @@ inline constexpr std::string_view kDefaultWorkspaceId = "default";
 inline constexpr std::string_view kDefaultWorkspaceName = "Personal";
 inline constexpr std::string_view kDefaultIconId = "home";
 inline constexpr std::string_view kDefaultAccentId = "indigo";
-inline constexpr std::string_view kStoreFileName = "Boring Workspaces";
 
 inline constexpr size_t kMaxWorkspaces = 32;
 inline constexpr size_t kMaxTabsPerWorkspace = 2000;

@@ -210,6 +210,31 @@ bool ContainsSensitiveKeyToken(std::string_view key) {
   return false;
 }
 
+bool IsAllowedStoreSchemaKey(std::string_view canonical_filename,
+                             std::string_view parent_key,
+                             size_t depth,
+                             std::string_view key,
+                             bool value_is_number) {
+  // Named Sessions store top-level array key ("sessions") holds portable
+  // non-OTR HTTP(S) tab snapshots, never auth/cookie session tokens.
+  if (canonical_filename == "boring_named_sessions.json" && depth == 0 &&
+      key == "sessions") {
+    return true;
+  }
+  // Custom Shortcuts built-in remappable action ID ("forget_session").
+  if (canonical_filename == "boring_shortcuts.json" && depth == 1 &&
+      parent_key == "overrides" && key == "forget_session") {
+    return true;
+  }
+  // Per-site zoom overrides map hostnames (e.g. "history.com", "auth.org")
+  // directly to integer zoom percentages.
+  if (canonical_filename == "Boring Accessibility" && depth == 1 &&
+      parent_key == "site_zoom_overrides" && value_is_number) {
+    return true;
+  }
+  return false;
+}
+
 std::string ChunkContextAad(uint16_t chunk_index, uint16_t chunk_count) {
   return std::string(kProfileBackupContextAad) + ":chunk=" +
          std::to_string(chunk_index) + "/" + std::to_string(chunk_count);
@@ -325,9 +350,11 @@ class StrictJsonParser {
 
   bool ValidateAnyValue(size_t max_depth,
                         bool reject_sensitive_keys,
-                        bool* hit_sensitive_key = nullptr) {
+                        bool* hit_sensitive_key = nullptr,
+                        std::string_view canonical_filename = {}) {
     SkipWs();
-    if (!ScanValue(0, max_depth, reject_sensitive_keys, hit_sensitive_key)) {
+    if (!ScanValue(0, max_depth, reject_sensitive_keys, hit_sensitive_key,
+                   canonical_filename, /*parent_key=*/{})) {
       return false;
     }
     SkipWs();
@@ -683,7 +710,9 @@ class StrictJsonParser {
   bool ScanValue(size_t depth,
                  size_t max_depth,
                  bool reject_sensitive_keys,
-                 bool* hit_sensitive_key) {
+                 bool* hit_sensitive_key,
+                 std::string_view canonical_filename,
+                 std::string_view parent_key) {
     if (depth > max_depth) {
       return false;
     }
@@ -705,19 +734,26 @@ class StrictJsonParser {
         if (!ParseString(&key)) {
           return false;
         }
-        if (reject_sensitive_keys && ContainsSensitiveKeyToken(key)) {
-          if (hit_sensitive_key) {
-            *hit_sensitive_key = true;
-          }
-          return false;
-        }
         SkipWs();
         if (pos_ >= input_.size() || input_[pos_] != ':') {
           return false;
         }
         ++pos_;
+        SkipWs();
+        const bool value_is_number =
+            pos_ < input_.size() &&
+            (input_[pos_] == '-' ||
+             (input_[pos_] >= '0' && input_[pos_] <= '9'));
+        if (reject_sensitive_keys && ContainsSensitiveKeyToken(key) &&
+            !IsAllowedStoreSchemaKey(canonical_filename, parent_key, depth, key,
+                                     value_is_number)) {
+          if (hit_sensitive_key) {
+            *hit_sensitive_key = true;
+          }
+          return false;
+        }
         if (!ScanValue(depth + 1, max_depth, reject_sensitive_keys,
-                       hit_sensitive_key)) {
+                       hit_sensitive_key, canonical_filename, key)) {
           return false;
         }
         SkipWs();
@@ -745,7 +781,7 @@ class StrictJsonParser {
       }
       while (pos_ < input_.size()) {
         if (!ScanValue(depth + 1, max_depth, reject_sensitive_keys,
-                       hit_sensitive_key)) {
+                       hit_sensitive_key, canonical_filename, parent_key)) {
           return false;
         }
         SkipWs();
@@ -792,7 +828,8 @@ class StrictJsonParser {
 
 bool ValidateJsonObjectText(std::string_view text,
                             bool reject_sensitive_keys,
-                            bool* hit_sensitive_key = nullptr) {
+                            bool* hit_sensitive_key = nullptr,
+                            std::string_view canonical_filename = {}) {
   if (text.empty() || text.size() > kMaxBackupLocalFileBytes) {
     return false;
   }
@@ -807,7 +844,7 @@ bool ValidateJsonObjectText(std::string_view text,
   }
   StrictJsonParser parser(text);
   return parser.ValidateAnyValue(kMaxBackupJsonDepth, reject_sensitive_keys,
-                                 hit_sensitive_key);
+                                 hit_sensitive_key, canonical_filename);
 }
 
 bool ValidateJsonValueText(std::string_view text) {
@@ -995,14 +1032,16 @@ BackupError ValidateManifestData(const ProfileBackupManifest& manifest,
       return fail(BackupError::kPathTraversalRejected,
                   "Backup attempted to write a disallowed or traversal path.");
     }
-    if (!seen_files.insert(lf.filename).second) {
+    const std::string_view canonical_name =
+        ResolveBackupRestoreFilename(lf.filename);
+    if (!seen_files.insert(std::string(canonical_name)).second) {
       return fail(BackupError::kInvalidSectionData,
                   "Backup contains duplicate local file entries.");
     }
     bool hit_sensitive = false;
     if (!ValidateJsonObjectText(lf.content_json,
-                                /*reject_sensitive_keys=*/true,
-                                &hit_sensitive)) {
+                                /*reject_sensitive_keys=*/true, &hit_sensitive,
+                                canonical_name)) {
       if (hit_sensitive) {
         return fail(BackupError::kForbiddenOrUnknownKey,
                     "Backup local file contains a forbidden sensitive key.");
@@ -1266,8 +1305,17 @@ bool IsAllowedBackupLocalFilename(std::string_view filename) {
   }
   static constexpr std::string_view kAllowedFiles[] = {
       "boring_containers.json",
-      "boring_workspaces.json",
       "boring_shortcuts.json",
+      "boring_workspaces.json",
+      "Boring Reader Prefs",
+      "Boring Notes",
+      "Boring Search Bangs",
+      "boring_named_sessions.json",
+      "boring_family_safe_mode.json",
+      "boring_translate_prefs.json",
+      "Boring Accessibility",
+      // Legacy filename from earlier .bbackup archives, mapped transparently
+      // to "Boring Reader Prefs" on restore.
       "boring_reader_prefs.json",
   };
   for (std::string_view allowed : kAllowedFiles) {
@@ -1276,6 +1324,13 @@ bool IsAllowedBackupLocalFilename(std::string_view filename) {
     }
   }
   return false;
+}
+
+std::string_view ResolveBackupRestoreFilename(std::string_view filename) {
+  if (filename == "boring_reader_prefs.json") {
+    return "Boring Reader Prefs";
+  }
+  return filename;
 }
 
 bool IsSafeBackupRelativePath(std::string_view path) {
@@ -2125,7 +2180,8 @@ BackupPreviewResult PreviewProfileBackup(std::span<const uint8_t> archive_bytes,
   preview.decrypted_bytes = decrypted_size;
   preview.counts = parsed.counts;
   for (const BackupLocalFile& lf : parsed.manifest.local_files) {
-    preview.local_file_names.push_back(lf.filename);
+    preview.local_file_names.emplace_back(
+        ResolveBackupRestoreFilename(lf.filename));
   }
   preview.message = "Preview ready. No local files were modified.";
   return preview;
@@ -2223,8 +2279,10 @@ BackupRestoreResult RestoreProfileBackup(std::span<const uint8_t> archive_bytes,
       return result;
     }
 
+    const std::string_view target_name =
+        ResolveBackupRestoreFilename(lf.filename);
     StagedFileBackup entry;
-    entry.target_path = profile_dir / Utf8ToPath(lf.filename);
+    entry.target_path = profile_dir / Utf8ToPath(target_name);
     entry.target_utf8 = PathToUtf8(entry.target_path);
 
     std::error_code exists_ec;
@@ -2246,7 +2304,8 @@ BackupRestoreResult RestoreProfileBackup(std::span<const uint8_t> archive_bytes,
             "Could not stage a rollback copy of an existing profile file.";
         return result;
       }
-      const std::string bak_name = lf.filename + ".bbackup-rollback." +
+      const std::string bak_name = std::string(target_name) +
+                                   ".bbackup-rollback." +
                                    std::to_string(batch_seq) + "." +
                                    std::to_string(i);
       entry.backup_path = profile_dir / Utf8ToPath(bak_name);

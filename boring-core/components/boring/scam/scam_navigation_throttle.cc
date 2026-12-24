@@ -9,7 +9,9 @@
 #include "base/command_line.h"
 #include "components/boring/core/boring_capabilities.h"
 #include "components/boring/scam/lookalike_navigation_throttle.h"
+#include "components/boring/scam/phone/phone_scam_tab_helper.h"
 #include "components/boring/scam/quad9_block_throttle.h"
+#include "components/boring/scam/safety_log.h"
 #include "components/boring/scam/scam_blocking_page.h"
 #include "components/boring/scam/scam_service.h"
 #include "components/security_interstitials/content/security_interstitial_tab_helper.h"
@@ -82,6 +84,13 @@ ScamNavigationThrottle::Check() {
       contents ? contents->GetBrowserContext() : nullptr;
   if (!ScamService::GetInstance()->ShouldBlock(context, url)) {
     return content::NavigationThrottle::PROCEED;
+  }
+
+  if (context && !context->IsOffTheRecord() && url.is_valid() &&
+      url.SchemeIsHTTPOrHTTPS() && url.has_host()) {
+    RecordSafetyLogEventAsync(context->GetPath(), /*is_off_the_record=*/false,
+                              SafetyEventCategory::kScamPage, url.GetHost(),
+                              "interstitial_shown");
   }
 
   std::unique_ptr<ScamBlockingPage> page =

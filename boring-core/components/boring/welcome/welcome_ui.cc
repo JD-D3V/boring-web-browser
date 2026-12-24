@@ -1006,12 +1006,17 @@ class WelcomeMessageHandler : public content::WebUIMessageHandler,
     if (undo_path.empty()) {
       return BookmarkHygieneIoStatus::kIoError;
     }
-    // Never clobber an existing undo snapshot written by a newer schema.
+    // Never clobber an existing undo snapshot written by a newer schema or
+    // unreadable due to a transient I/O error. Pass non-OTR with quarantine
+    // disabled so read-only peek never modifies disk or triggers OTR guards.
     BookmarkHygieneLoadOptions peek_opts;
-    peek_opts.is_off_the_record = true;
+    peek_opts.is_off_the_record = false;
     peek_opts.quarantine_corrupt_file = false;
     const BookmarkHygieneUndoLoadResult existing =
         LoadBookmarkHygieneUndoFile(undo_path, peek_opts);
+    if (!existing.can_safely_overwrite()) {
+      return existing.status;
+    }
     BookmarkHygieneSaveOptions save_opts;
     save_opts.is_off_the_record = false;
     save_opts.can_safely_overwrite = existing.can_safely_overwrite();

@@ -1048,7 +1048,7 @@ FamilySafeActionResult EnableFamilySafeMode(
 
   const FamilySafeLoadResult loaded = store.Load();
   if (!loaded.can_safely_overwrite()) {
-    result.status = FamilySafeStoreStatus::kNewerSchemaVersion;
+    result.status = loaded.status;
     result.snapshot = loaded.snapshot;
     return result;
   }
@@ -1085,7 +1085,7 @@ FamilySafeActionResult RevertFamilySafeMode(
 
   const FamilySafeLoadResult loaded = store.Load();
   if (!loaded.can_safely_overwrite()) {
-    result.status = FamilySafeStoreStatus::kNewerSchemaVersion;
+    result.status = loaded.status;
     result.snapshot = loaded.snapshot;
     return result;
   }

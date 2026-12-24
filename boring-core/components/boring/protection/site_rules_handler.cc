@@ -3304,9 +3304,15 @@ base::DictValue ExportProfileBackupOnWorker(
 
   static constexpr const char* kProfileLocalJsonFiles[] = {
       "boring_containers.json",
-      "boring_workspaces.json",
       "boring_shortcuts.json",
-      "boring_reader_prefs.json",
+      "boring_workspaces.json",
+      "Boring Reader Prefs",
+      "Boring Notes",
+      "Boring Search Bangs",
+      "boring_named_sessions.json",
+      "boring_family_safe_mode.json",
+      "boring_translate_prefs.json",
+      "Boring Accessibility",
   };
   for (const char* name : kProfileLocalJsonFiles) {
     const base::FilePath src = profile_path.AppendASCII(name);
