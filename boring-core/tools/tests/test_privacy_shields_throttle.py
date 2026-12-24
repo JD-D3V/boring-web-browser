@@ -505,7 +505,12 @@ class PrivacyShieldsThrottleContractTest(unittest.TestCase):
         self.assertIn('static_library("privacy")', gn)
         self.assertIn('"privacy_shields_throttle.cc"', gn)
         self.assertIn('"privacy_shields_throttle.h"', gn)
-        self.assertIn('public_deps = [ ":privacy_shields_v2" ]', gn)
+        privacy_pub_deps = (
+            gn.split('static_library("privacy")', 1)[1]
+            .split("public_deps", 1)[1]
+            .split("]", 1)[0]
+        )
+        self.assertIn('":privacy_shields_v2"', privacy_pub_deps)
 
         # privacy_shields_v2 must remain strictly pure C++20 with zero Chromium deps.
         v2_block = gn.split('source_set("privacy_shields_v2")', 1)[1].split("}", 1)[0]

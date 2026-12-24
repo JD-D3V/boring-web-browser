@@ -1043,7 +1043,12 @@ class ContractsHygieneAndBuildTest(unittest.TestCase):
         self.assertIn('source_set("doh_providers")', priv_gn)
         self.assertIn('"doh_providers.cc"', priv_gn)
         self.assertIn('"doh_providers.h"', priv_gn)
-        self.assertIn('public_deps += [ ":doh_providers" ]', priv_gn)
+        priv_pub_deps = (
+            priv_gn.split('static_library("privacy")', 1)[1]
+            .split("public_deps", 1)[1]
+            .split("]", 1)[0]
+        )
+        self.assertIn('":doh_providers"', priv_pub_deps)
 
         ws_gn = read(WEBSTORE_GN)
         self.assertIn('source_set("extension_auditor")', ws_gn)

@@ -321,7 +321,10 @@ Measured directly from `python boring-core/tools/patch_budget.py --markdown --to
   `cui-old-colours`, and 7 adjacent single-purpose build/client/renderer
   patches into surviving targets) were consolidated cleanly with
   pristine Chromium `159.0.8154.112` `git apply` parity, zero behavioral
-  regressions, and zero orphan files.
+  regressions, and zero orphan files. Wave 23 added 7 productivity, privacy
+  transparency, storage/media diagnostics, bookmark hygiene, named sessions,
+  and offline article archiving tracks at `+0` patches and `+0` hunks (`17/17`
+  C++ fuzzers, `18` JS suites, `46` feature modules).
 
 ### Remaining optional subset candidate (`60 -> 59`)
 

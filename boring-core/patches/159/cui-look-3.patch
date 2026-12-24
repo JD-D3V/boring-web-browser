@@ -282,10 +282,11 @@ diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/c
 diff --git a/chrome/browser/ui/views/side_panel/BUILD.gn b/chrome/browser/ui/views/side_panel/BUILD.gn
 --- a/chrome/browser/ui/views/side_panel/BUILD.gn
 +++ b/chrome/browser/ui/views/side_panel/BUILD.gn
-@@ -109,6 +109,7 @@ source_set("side_panel") {
+@@ -109,6 +109,8 @@ source_set("side_panel") {
      "//components/bookmarks/browser",
      "//components/boring/downloads",
      "//components/boring/newtab",
++    "//components/boring/notes",
 +    "//components/boring/workspaces",
      "//components/download/public/common:public",
      "//components/reading_list/core",
@@ -709,11 +710,12 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "boring_protection_button.cc",
      "boring_reader_button.cc",
      "boring_toolbar_menu.cc",
-@@ -387,6 +389,7 @@ source_set("impl") {
+@@ -387,6 +389,8 @@ source_set("impl") {
      "//components/boring/accounts",
      "//components/boring/adblock:browser",
      "//components/boring/core",
 +    "//components/boring/media",
      "//components/boring/passport",  # boring: forget its registry answers
      "//components/boring/performance",
++    "//components/boring/privacy",
      "//components/boring/protection",

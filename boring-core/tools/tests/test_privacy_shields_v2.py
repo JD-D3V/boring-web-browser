@@ -171,7 +171,12 @@ class PrivacyShieldsV2ContractTest(unittest.TestCase):
         self.assertIn('source_set("privacy_shields_v2")', gn)
         self.assertIn('"privacy_shields_v2.cc"', gn)
         self.assertIn('"privacy_shields_v2.h"', gn)
-        self.assertIn('public_deps = [ ":privacy_shields_v2" ]', gn)
+        privacy_pub_deps = (
+            gn.split('static_library("privacy")', 1)[1]
+            .split("public_deps", 1)[1]
+            .split("]", 1)[0]
+        )
+        self.assertIn('":privacy_shields_v2"', privacy_pub_deps)
 
         block = gn.split('source_set("privacy_shields_v2")', 1)[1].split("}", 1)[0]
         for forbidden_dep in (

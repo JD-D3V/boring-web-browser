@@ -136,6 +136,50 @@ TARGETS: tuple[FuzzTarget, ...] = (
         windows_defines=("BORING_FUZZ_STANDALONE",),
         posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
     ),
+    FuzzTarget(
+        name="workspace_export",
+        harness="tools/fuzz/fuzz_workspace_export.cc",
+        sources=(
+            "components/boring/workspaces/workspace_export.cc",
+            "components/boring/notes/notes_store.cc",
+        ),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
+    FuzzTarget(
+        name="link_unwrapper",
+        harness="tools/fuzz/fuzz_link_unwrapper.cc",
+        sources=("components/boring/privacy/link_unwrapper.cc",),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
+    FuzzTarget(
+        name="bookmark_hygiene",
+        harness="tools/fuzz/fuzz_bookmark_hygiene.cc",
+        sources=("components/boring/bookmarks/bookmark_hygiene.cc",),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
+    FuzzTarget(
+        name="named_sessions",
+        harness="tools/fuzz/fuzz_named_sessions.cc",
+        sources=(
+            "components/boring/session_guard/named_sessions_store.cc",
+            "components/boring/session_guard/session_snapshot.cc",
+        ),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
+    FuzzTarget(
+        name="article_archiver",
+        harness="tools/fuzz/fuzz_article_archiver.cc",
+        sources=(
+            "components/boring/reader/article_archiver.cc",
+            "components/boring/reader/reader_prefs.cc",
+        ),
+        windows_defines=("BORING_FUZZ_STANDALONE",),
+        posix_standalone_defines=("BORING_FUZZ_STANDALONE",),
+    ),
 )
 
 TARGETS_BY_NAME: dict[str, FuzzTarget] = {t.name: t for t in TARGETS}

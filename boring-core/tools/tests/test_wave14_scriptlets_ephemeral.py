@@ -385,7 +385,13 @@ class Wave14BHygieneAndGuardrailsTest(unittest.TestCase):
         self.assertIn('source_set("privacy_core")', gn)
         self.assertIn('"ephemeral_policy.cc"', gn)
         self.assertIn('"ephemeral_policy.h"', gn)
-        self.assertIn('public_deps = [ ":privacy_shields_v2" ]', gn)
+        privacy_pub_deps = (
+            gn.split('static_library("privacy")', 1)[1]
+            .split("public_deps", 1)[1]
+            .split("]", 1)[0]
+        )
+        self.assertIn('":privacy_shields_v2"', privacy_pub_deps)
+        self.assertIn('":privacy_core"', privacy_pub_deps)
         block = gn.split('source_set("privacy_core")', 1)[1].split("}", 1)[0]
         for forbidden in ("//content/", "//chrome/", "//base", "//net", "//url"):
             self.assertNotIn(forbidden, block)

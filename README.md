@@ -42,13 +42,13 @@ New in release 5:
 Release 5 (`159.0.8154.58.1`) remains the latest compiled and gated download
 until Chromium `159.0.8154.112` finishes final PGO compilation, full
 release-gate verification, and Windows Sandbox upgrade testing. Source work
-staged across Waves 1 to 22 adds:
+staged across Waves 1 to 23 adds:
 
 - **Patch diet and native tests:** consolidated from 110 down to **60 active
   Chromium patches** (`1,008 / 1,100` hunks, `-50` vs Release 5, zero new
-  patch files added), 43 feature modules (expanding Release 6's baseline 40
+  patch files added), 46 feature modules (expanding Release 6's baseline 40
   feature modules) under `boring-core/components/boring/`, a native Chromium
-  `boring_unittests` GN target, **12/12** C++ fuzzers, **17** isolated-world
+  `boring_unittests` GN target, **17/17** C++ fuzzers, **18** isolated-world
   JS suites, **16/16** hot-path microbenchmarks, **36** Rust tests, and an
   automated performance regression gate (`perf_regression_gate.py`) anchored
   to the real measured Release 5 baseline.
@@ -103,6 +103,21 @@ staged across Waves 1 to 22 adds:
   `BDELTA1` + `zstd` delta staging with full-installer fallback, forwarding
   `ContainerProxyBridge` per-container proxy routing, and off-UI-thread
   custom keyboard shortcut hot-reload across open windows.
+- **Wave 23 productivity, transparency, and maintenance suite:** Boring Shelf
+  page-linked Markdown notes (`<Profile>/Boring Notes`), dedicated Reading List
+  controls, and Workspace Markdown/HTML/JSON export/import (`workspace_export.*`);
+  linear redirector/AMP/ClearURLs unwrapper (`link_unwrapper.*`), in-memory
+  CNAME/debounce/bounce privacy audit log, and "Why did this site break?"
+  minimal-fix troubleshooter (`site_troubleshooter.*`); Profile Health,
+  Per-Site Storage Footprint Manager ("Clean bloat, keep logins") &
+  metadata-only Cookie-Jar Audit (`components/boring/storage/`); hardware
+  AV1/HEVC/VP9/H.264 codec, WebRTC, and honest DRM readiness diagnostics +
+  rate-limited 1-click GPU/media restart (`media/media_diagnostics.*`); offline
+  Bookmark Hygiene deduplicator & tracking-param cleaner with atomic rollback
+  (`components/boring/bookmarks/`); Named Session Snapshots & multi-window
+  session manager (`<Profile>/boring_named_sessions.json`); and offline Clean
+  Article Archiver & Web Clipper (`reader/article_archiver.*`,
+  `article_extract.js`, CSP-sandboxed HTML & Markdown export).
 
 See [docs/portfolio/LIMITATIONS.md](docs/portfolio/LIMITATIONS.md) for the
 exact shipped-versus-staged breakdown.

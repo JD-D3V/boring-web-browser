@@ -8,6 +8,8 @@
 
 #include "build/build_config.h"
 #include "components/boring/accessibility/a11y_prefs.h"
+#include "components/boring/adblock/privacy_activity_log.h"
+#include "components/boring/bookmarks/bookmark_hygiene.h"
 #include "components/boring/command_palette/command_palette_model.h"
 #include "components/boring/command_palette/tab_cleanup_planner.h"
 #include "components/boring/command_palette/tab_group_planner.h"
@@ -17,23 +19,31 @@
 #include "components/boring/guards/qr_inspector.h"
 #include "components/boring/i18n/i18n.h"
 #include "components/boring/importer/bookmarks_html_importer.h"
+#include "components/boring/media/media_diagnostics.h"
+#include "components/boring/notes/notes_store.h"
 #include "components/boring/password_hygiene/password_strength.h"
 #include "components/boring/performance/memory_summary.h"
 #include "components/boring/permissions/permissions_audit.h"
 #include "components/boring/privacy/doh_providers.h"
+#include "components/boring/privacy/link_unwrapper.h"
+#include "components/boring/privacy/site_troubleshooter.h"
 #include "components/boring/privacy/tracking_params.h"
+#include "components/boring/reader/article_archiver.h"
 #include "components/boring/reader/reader_prefs.h"
 #include "components/boring/scam/bitb_oauth_guard.h"
 #include "components/boring/scam/family_safe_mode.h"
 #include "components/boring/scam/safety_log.h"
 #include "components/boring/screenshot/pii_redactor.h"
 #include "components/boring/search/search_bangs.h"
+#include "components/boring/session_guard/named_sessions_store.h"
 #include "components/boring/session_guard/session_snapshot.h"
 #include "components/boring/shortcuts/shortcut_model.h"
 #include "components/boring/shortcuts/shortcut_store.h"
+#include "components/boring/storage/storage_footprint.h"
 #include "components/boring/sync/pairing_qr.h"
 #include "components/boring/webstore/extension_auditor.h"
 #include "components/boring/webstore/webstore_integrity.h"
+#include "components/boring/workspaces/workspace_export.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -900,6 +910,261 @@ TEST(BoringSearchBangsTest, CuratedExpansionValidationAndCustomStore) {
       ExpandBangInput("!docs omnibox", &reparsed.store);
   EXPECT_TRUE(custom_exp.ok);
   EXPECT_EQ(custom_exp.expanded_url, "https://example.invalid/search?q=omnibox");
+}
+
+TEST(BoringNotesAndWorkspaceExportTest, NotesOtrAndWorkspaceRoundTrip) {
+  namespace bn = boring::notes;
+  namespace bw = boring::workspaces;
+
+  bn::NotesStore store(/*is_off_the_record=*/false);
+  bn::NoteEntry note;
+  note.scope = bn::NoteScope::kPage;
+  note.url = "https://alice:secret@example.invalid/guide#top";
+  note.title = "Guide Notes";
+  note.body = "Remember to verify hashes.";
+  const bn::NotesUpsertResult inserted = store.UpsertNote(note, 1766500000000);
+  EXPECT_TRUE(inserted.ok());
+  const std::vector<bn::NoteEntry> matched =
+      store.FindNotesForUrl("https://example.invalid/guide");
+  ASSERT_EQ(matched.size(), 1u);
+  EXPECT_EQ(matched[0].url, "https://example.invalid/guide");
+
+  const std::string serialized = bn::SerializeNotesStore(store);
+  const bn::NotesParseResult reparsed = bn::ParseNotesJson(serialized);
+  EXPECT_TRUE(reparsed.ok());
+  EXPECT_EQ(reparsed.store.size(), 1u);
+
+  bn::NotesStore otr_store(/*is_off_the_record=*/true);
+  EXPECT_EQ(otr_store.UpsertNote(note, 1766500000000).status,
+            bn::NotesStatus::kOffTheRecordRefused);
+
+  bw::WorkspaceExportBundle bundle;
+  bw::ExportedWorkspace ws;
+  ws.id = "work";
+  ws.name = "Work <script>";
+  bw::ExportedTab tab;
+  tab.url = "https://user:pw@example.invalid/docs";
+  tab.title = "Docs";
+  ws.tabs.push_back(tab);
+  bundle.workspaces.push_back(ws);
+
+  const std::string html = bw::ExportWorkspacesToHtml(bundle);
+  EXPECT_EQ(html.find("<script>"), std::string::npos);
+  const bw::WorkspaceImportResult imported = bw::ImportWorkspaceHtml(html);
+  EXPECT_TRUE(imported.ok());
+  ASSERT_EQ(imported.bundle.workspaces.size(), 1u);
+  ASSERT_EQ(imported.bundle.workspaces[0].tabs.size(), 1u);
+  EXPECT_EQ(imported.bundle.workspaces[0].tabs[0].url,
+            "https://example.invalid/docs");
+}
+
+TEST(BoringLinkUnwrapperAndTroubleshooterTest, UnwrapAuditAndDiagnose) {
+  namespace bp = boring::privacy;
+
+  const bp::UnwrapResult amp = bp::UnwrapUrl(
+      MakeHttpsTestUrl("www.google.com", "/amp/s/example.invalid/article"));
+  EXPECT_TRUE(amp.modified);
+  EXPECT_EQ(amp.unwrapped_url, "https://example.invalid/article");
+
+  const bp::UnwrapResult blocked = bp::UnwrapUrl(
+      MakeHttpsTestUrl("www.google.com", "/url?q=javascript:alert(1)"));
+  EXPECT_FALSE(blocked.modified);
+
+  PrivacyActivityLog log;
+  EXPECT_FALSE(log.RecordEvent(PrivacyActivityKind::kDebounceUnwrapped,
+                               "https://example.invalid/a?secret=1",
+                               MakeHttpsTestUrl("tracker.example.invalid", "/x"),
+                               /*is_otr=*/true, 1000));
+  EXPECT_EQ(log.Size(), 0u);
+  EXPECT_TRUE(log.RecordEvent(PrivacyActivityKind::kDebounceUnwrapped,
+                              "https://example.invalid/a?secret=1",
+                              MakeHttpsTestUrl("tracker.example.invalid", "/x"),
+                              /*is_otr=*/false, 1000));
+  EXPECT_EQ(log.GetSummaryForSite("example.invalid").debounce_unwrapped_count,
+            1u);
+
+  bp::SiteProtectionState state;
+  state.site_host = "example.invalid";
+  state.js_blocked = true;
+  state.aggressive_mode = true;
+  const bp::TroubleshootReport diag = bp::DiagnoseSiteBreakage(state);
+  EXPECT_TRUE(diag.has_actionable_fix);
+  ASSERT_FALSE(diag.suggestions.empty());
+  EXPECT_EQ(diag.suggestions[0].action,
+            bp::TroubleshootActionKind::kUnblockJavaScript);
+}
+
+TEST(BoringStorageFootprintTest, KeepLoginsInvariantAndPreResolvedPsl) {
+  namespace bs = boring::storage;
+
+  const int64_t now_ms = 1766500000000LL;
+  std::vector<bs::RawSiteStorageEntry> storage = {
+      {"myblog.blogspot.com", bs::StorageItemKind::kCache, 4u * 1024u * 1024u,
+       now_ms},
+      {"other.blogspot.com", bs::StorageItemKind::kIndexedDb,
+       2u * 1024u * 1024u, now_ms},
+  };
+  std::vector<bs::RawCookieMeta> cookies = {
+      {"myblog.blogspot.com", true, false, now_ms + 120 * bs::kMsPerDay,
+       now_ms - bs::kMsPerDay},
+  };
+  const bs::StorageFootprintReport report = bs::BuildStorageFootprintReport(
+      storage, cookies,
+      bs::ScanBoringProfileStoreHealth("", /*is_off_the_record=*/false), now_ms,
+      /*is_off_the_record=*/false, /*hosts_pre_resolved=*/true);
+  ASSERT_EQ(report.sites.size(), 2u);
+  EXPECT_EQ(report.sites[0].site, "myblog.blogspot.com");
+  EXPECT_EQ(report.sites[1].site, "other.blogspot.com");
+
+  const bs::CleanBloatPlan plan = bs::PlanCleanBloatKeepLogins(
+      report, "myblog.blogspot.com", /*site_pre_resolved=*/true);
+  EXPECT_TRUE(plan.ok);
+  EXPECT_TRUE(plan.preserves_cookies);
+  EXPECT_EQ(plan.remove_category_mask & bs::kCookies, 0u);
+  EXPECT_FALSE(bs::PlanClearSiteCookies(report, " all ").ok);
+}
+
+TEST(BoringMediaDiagnosticsTest, CodecMatrixWebRtcAndGpuRestartCooldown) {
+  namespace bm = boring::media;
+
+  bm::MediaDiagnosticsInput input;
+  input.gpu_data_available = true;
+  input.hardware_acceleration_active = true;
+  input.decode_profiles = {
+      {bm::MediaCodecFamily::kAv1, 3840, 2160, false, false},
+      {bm::MediaCodecFamily::kH264, 1920, 1080, false, false},
+  };
+  input.encode_profiles = {
+      {bm::MediaCodecFamily::kH264, 1920, 1080, false, false},
+  };
+  input.capture_devices_enumerated = true;
+  input.audio_input_count = 1u;
+  input.video_input_count = 1u;
+  input.webrtc_ip_handling_policy =
+      std::string(bm::kWebRtcPolicyDisableNonProxiedUdp);
+
+  const bm::MediaDiagnosticsReport report = bm::ClassifyMediaDiagnostics(input);
+  const bm::CodecSupportEntry* av1 =
+      report.codecs.FindCodec(bm::MediaCodecFamily::kAv1);
+  ASSERT_NE(av1, nullptr);
+  EXPECT_TRUE(av1->hw_decode);
+  EXPECT_EQ(av1->max_decode_tier, bm::ResolutionTier::k4K);
+  EXPECT_TRUE(report.webrtc.strict_udp_warning);
+  EXPECT_EQ(report.webrtc.readiness, bm::WebRtcCallReadiness::kRestrictedUdpPolicy);
+
+  bm::GpuRecoveryController recovery;
+  EXPECT_TRUE(recovery.RequestGpuRestart(10000).allowed);
+  EXPECT_FALSE(recovery.RequestGpuRestart(15000).allowed);
+  EXPECT_TRUE(recovery.RequestGpuRestart(20000).allowed);
+}
+
+TEST(BoringBookmarkHygieneTest, CleanDedupAndUndoRoundTrip) {
+  EXPECT_EQ(CleanBookmarkTrackingParams(
+                "https://example.invalid/post?id=7&utm_source=news#sec"),
+            "https://example.invalid/post?id=7#sec");
+  EXPECT_EQ(CleanBookmarkTrackingParams("javascript:alert('utm_source=1')"),
+            "javascript:alert('utm_source=1')");
+  EXPECT_TRUE(IsInsecurePublicHttpUrl("http://example.invalid/"));
+  EXPECT_FALSE(IsInsecurePublicHttpUrl("http://127.0.0.1:8080/"));
+
+  std::vector<BookmarkNodeSnapshot> tree;
+  BookmarkNodeSnapshot bar;
+  bar.id = 1;
+  bar.is_folder = true;
+  bar.is_permanent_root = true;
+  bar.is_bookmark_bar = true;
+  bar.title = "Bookmarks bar";
+  tree.push_back(bar);
+
+  BookmarkNodeSnapshot a;
+  a.id = 10;
+  a.parent_id = 1;
+  a.title = "Article";
+  a.url = "https://example.invalid/a?utm_medium=social";
+  a.date_added_ms = 100;
+  tree.push_back(a);
+
+  BookmarkNodeSnapshot b;
+  b.id = 11;
+  b.parent_id = 1;
+  b.title = "Article copy";
+  b.url = "https://example.invalid/a";
+  b.date_added_ms = 200;
+  tree.push_back(b);
+
+  BookmarkHygieneOptions opts;
+  const BookmarkHygienePlan plan = BuildBookmarkHygienePlan(tree, opts);
+  EXPECT_EQ(plan.error, HygienePlanError::kOk);
+  EXPECT_EQ(plan.urls_to_clean.size(), 1u);
+  EXPECT_EQ(plan.duplicates_to_remove.size(), 1u);
+
+  const BookmarkHygieneUndoRecord undo = BuildUndoRecordFromPlan(plan, 500);
+  const std::string json = SerializeBookmarkHygieneUndo(undo);
+  EXPECT_TRUE(ParseBookmarkHygieneUndoJson(json).ok());
+
+  opts.is_off_the_record = true;
+  EXPECT_EQ(BuildBookmarkHygienePlan(tree, opts).error,
+            HygienePlanError::kOffTheRecordRejected);
+}
+
+TEST(BoringNamedSessionsTest, SanitizeSerializeAndOtrRefusal) {
+  namespace sg = boring::session_guard;
+
+  sg::SessionSnapshot raw;
+  sg::SessionWindow win;
+  win.window_id = 1;
+  win.tabs.push_back({"https://user:pw@example.invalid/work", "Work", false, "",
+                      "", "", 10});
+  raw.windows.push_back(win);
+  sg::SessionWindow otr;
+  otr.window_id = 2;
+  otr.is_incognito = true;
+  otr.tabs.push_back(
+      {"https://example.invalid/secret", "Secret", false, "", "", "", 11});
+  raw.windows.push_back(otr);
+
+  sg::NamedSessionsStore store("", /*is_off_the_record=*/false);
+  const sg::NamedSessionMutationResult saved =
+      store.SaveSession("Morning Research", raw, 1766500000000,
+                        /*persist_to_disk=*/false);
+  ASSERT_TRUE(saved.ok());
+  ASSERT_TRUE(saved.session.has_value());
+  EXPECT_EQ(saved.session->WindowCount(), 1u);
+  EXPECT_EQ(saved.session->TabCount(), 1u);
+
+  const std::string json = sg::SerializeNamedSessions(store.ListSessions());
+  const sg::NamedSessionsParseResult parsed = sg::ParseNamedSessionsJson(json);
+  EXPECT_TRUE(parsed.ok());
+  EXPECT_EQ(parsed.sessions.size(), 1u);
+
+  sg::NamedSessionsStore otr_store("", /*is_off_the_record=*/true);
+  EXPECT_EQ(otr_store
+                .SaveSession("Private", raw, 1766500000000,
+                             /*persist_to_disk=*/false)
+                .status,
+            sg::NamedSessionsStatus::kOffTheRecordRefused);
+}
+
+TEST(BoringArticleArchiverTest, SanitizeMarkdownAndOfflineHtmlCsp) {
+  namespace br = boring::reader;
+
+  br::ArticlePayload payload;
+  payload.title = "Release Notes";
+  payload.source_url = "https://user:pw@example.invalid/news?utm_source=x";
+  payload.html =
+      "<article><h1>Hello</h1><p>Body <a href=\"javascript:alert(1)\">bad</a>"
+      "</p><script>evil()</script></article>";
+
+  const br::ArchiveOutput md = br::ArchiveToMarkdown(payload);
+  EXPECT_TRUE(md.ok);
+  EXPECT_EQ(md.clean_source_url, "https://example.invalid/news");
+  EXPECT_EQ(md.content.find("javascript:"), std::string::npos);
+
+  const br::ArchiveOutput html = br::ArchiveToOfflineHtml(payload);
+  EXPECT_TRUE(html.ok);
+  EXPECT_NE(html.content.find(br::kOfflineHtmlCspContent), std::string::npos);
+  EXPECT_EQ(html.content.find("<script"), std::string::npos);
+  EXPECT_NE(br::SanitizeArchiveFilename("CON.txt", ".md"), "CON.md");
 }
 
 }  // namespace

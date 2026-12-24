@@ -53,10 +53,10 @@ Release 5 is the latest compiled, packaged, and gated Windows x64 binary.
 The Release 6 staging branch consolidates our Chromium 159 patch set from
 `110` down to `60` active patches (`1,008 / 1,100` hunks, `-50` vs Release 5)
 and adds modular features and tooling in source, verified offline through
-`2,700+` Python `pytest` unit tests (expanding on the `2,400+` pre-Wave-21
+`2,760+` Python `pytest` unit tests (expanding on the `2,400+` pre-Wave-21
 suite), standalone C++20 probes, Chromium 159 `clang-cl /Zs /WX` syntax
-checks, **17** isolated-world Node.js `node --test` suites, Rust
-`cargo test --locked` (**36** tests), Go `go test -race`, **12/12**
+checks, **18** isolated-world Node.js `node --test` suites, Rust
+`cargo test --locked` (**36** tests), Go `go test -race`, **17/17**
 standalone + libFuzzer C++ fuzzers, **16/16** hot-path microbenchmarks, and
 `validate_admx.py` / `perf_regression_gate.py --self-check` gates (plus the
 native Chromium `boring_unittests` GN target). **None of the items below has
@@ -215,6 +215,42 @@ binary, or a clean Windows Sandbox install/upgrade test:**
     `boring_bar_provider.cc`, curated offline catalog + atomic
     `<Profile>/Boring Search Bangs` custom store, strict HTTPS-only RFC 3986
     validation, OTR read-only, fuzzed by `fuzz_search_bangs.cc`).
+- Wave 23 staged capabilities (covered by **17/17** C++ fuzzers, **18**
+  isolated-world JS suites, **16/16** microbenchmarks, **36** Rust tests,
+  and native `boring_unittests`, with `+0` new Chromium patches or hunks):
+  - Boring Shelf page-linked Markdown notes (`components/boring/notes/`,
+    `<Profile>/Boring Notes`, OTR read-only), dedicated Reading List controls,
+    and Workspace Markdown/HTML/JSON export/import
+    (`workspaces/workspace_export.*`, fuzzed by `fuzz_workspace_export.cc`).
+  - Linear non-backtracking redirector/AMP/ClearURLs unwrapper
+    (`privacy/link_unwrapper.*`, fuzzed by `fuzz_link_unwrapper.cc`),
+    in-memory host-only CNAME/debounce/bounce privacy audit log
+    (`adblock/privacy_activity_log.*`, zero OTR leakage), and "Why did this
+    site break?" minimal-fix troubleshooter (`privacy/site_troubleshooter.*`)
+    in the Shields popup.
+  - Profile Health, Per-Site Storage Footprint Manager ("Clean bloat, keep
+    logins" strictly excluding `DATA_TYPE_COOKIES`) & metadata-only
+    Cookie-Jar Audit (`components/boring/storage/`, `storage_bridge_impl.cc`,
+    `#storage-footprint-box` on `chrome://boring-protection`, zero cookie
+    values ever read, strict OTR/Guest read-only guards).
+  - Hardware AV1/HEVC/VP9/H.264 codec matrix, counts-only WebRTC call
+    readiness, honest Widevine/Edge DRM status, and rate-limited (`>= 10s`
+    cooldown) 1-click GPU/media restart (`media/media_diagnostics.*`,
+    `boring_gpu_diagnostics_bridge.cc`, `boring_media_popup.*`).
+  - Offline Bookmark Hygiene deduplicator, tracking-param cleaner, cascading
+    empty-folder pruner, and informational public `http://` counter with
+    atomic rollback (`components/boring/bookmarks/`,
+    `<Profile>/boring_bookmarks_undo.json`, `welcome_ui.cc`, fuzzed by
+    `fuzz_bookmark_hygiene.cc`).
+  - Named Session Snapshots & multi-window session manager
+    (`session_guard/named_sessions_store.*`,
+    `<Profile>/boring_named_sessions.json`, HTTP(S)-only, zero OTR/credentials,
+    Command Palette & `BoringSessionRecoveryBridge` integration plus
+    `ExportSessionMarkdown`, fuzzed by `fuzz_named_sessions.cc`).
+  - Offline Clean Article Archiver & Web Clipper (`reader/article_archiver.*`,
+    `reader/article_extract.js`, `test_article_extract.js`,
+    `boring_reader_button.*`, Markdown `.md` and CSP-sandboxed single-file
+    `.html` export, fuzzed by `fuzz_article_archiver.cc`).
 
 Until Chromium `159.0.8154.112` compiles with these modules linked and
 passes the full headless, headful real-window, network audit, performance

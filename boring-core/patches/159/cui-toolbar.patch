@@ -518,10 +518,11 @@ diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/
      "browser_app_menu_button.cc",
      "chrome_labs/chrome_labs_bubble_view.cc",
      "chrome_labs/chrome_labs_coordinator.cc",
-@@ -268,6 +277,7 @@ source_set("impl") {
+@@ -268,6 +277,8 @@ source_set("impl") {
      "//chrome/browser/bookmarks",
      "//chrome/browser/browsing_data:constants",
      "//chrome/browser/content_settings:content_settings_factory",
++    "//chrome/browser/media/webrtc",
 +    "//chrome/browser/reader_mode",
      "//chrome/browser/extensions",
      "//chrome/browser/external_protocol",

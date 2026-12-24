@@ -13,12 +13,12 @@ sandbox and site isolation are all upstream and untouched.
 - Release 6 staging branch: **60 active Chromium 159 patches** (consolidated
   down from 110 in Release 5, `-50` patches, `1,008 / 1,100` hunks, zero new
   patch files added, enforced under a 110-patch / 1,100-hunk ceiling by
-  `patch_budget.py --check`) plus 43 feature modules (expanding Release 6's
-  baseline 40 feature modules with `i18n`, `shortcuts`, and `permissions`),
-  **12/12** standalone + libFuzzer C++ harnesses, **17** isolated-world JS
-  suites, **16/16** Rust/C++20 hot-path microbenchmarks, **36** Rust tests,
-  and native `boring_unittests` ahead of final PGO compile and release-gate
-  verification on Chromium `159.0.8154.112`.
+  `patch_budget.py --check`) plus 46 feature modules (expanding Release 6's
+  baseline 40 feature modules with `i18n`, `shortcuts`, `permissions`,
+  `notes`, `storage`, and `bookmarks`), **17/17** standalone + libFuzzer C++
+  harnesses, **18** isolated-world JS suites, **16/16** Rust/C++20 hot-path
+  microbenchmarks, **36** Rust tests, and native `boring_unittests` ahead of
+  final PGO compile and release-gate verification on Chromium `159.0.8154.112`.
   See [LIMITATIONS.md](LIMITATIONS.md) for what is shipped versus staged.
 
 ## The layers
@@ -41,10 +41,11 @@ the built browser
   `boring-core/patches/series`, resolved via `boring-core/patches/159/`
   overrides and shared `boring-core/patches/`), applied in order by
   `boring-core/tools/apply.py`.
-- Feature code lives in **43 feature modules** (expanding the baseline
-  40 feature modules with `i18n`, `shortcuts`, and `permissions`) under
-  `boring-core/components/boring/*` (plus `unittests/` backing the native
-  `test("boring_unittests")` GN target in `boring-core/components/boring/BUILD.gn`)
+- Feature code lives in **46 feature modules** (expanding the baseline
+  40 feature modules with `i18n`, `shortcuts`, `permissions`, `notes`,
+  `storage`, and `bookmarks`) under `boring-core/components/boring/*` (plus
+  `unittests/` backing the native `test("boring_unittests")` GN target in
+  `boring-core/components/boring/BUILD.gn`)
   and overlay files under `boring-core/chromium_src/`, wired via GN targets
   (including `group(wave4_modules)` in `components/boring/core/BUILD.gn` so
   `gn check` verifies standalone Release 6 modules without adding Chromium
@@ -250,15 +251,16 @@ to rebase onto each new upstream point release.
 
 ## Daily-driver, sync, and enterprise modules (staged in Release 6)
 
-The 43 feature modules under `boring-core/components/boring/` (`accessibility`,
-`accounts`, `adblock`, `ai`, `assistance`, `branding`, `clipboard_shield`,
-`command_palette`, `containers`, `core`, `crashes`, `downloads`, `drm_handoff`,
-`earlier`, `folder_copy`, `guards`, `i18n`, `importer`, `lists`, `media`,
-`newtab`, `notices`, `passport`, `password_hygiene`, `performance`,
-`permissions`, `policy`, `popunder`, `privacy`, `protection`, `reader`, `scam`,
-`screenshot`, `search`, `serp`, `session_guard`, `shortcuts`, `sync`,
-`translate`, `update`, `webstore`, `welcome`, `workspaces`) plus `unittests/`
-add the following staged capabilities:
+The 46 feature modules under `boring-core/components/boring/` (`accessibility`,
+`accounts`, `adblock`, `ai`, `assistance`, `bookmarks`, `branding`,
+`clipboard_shield`, `command_palette`, `containers`, `core`, `crashes`,
+`downloads`, `drm_handoff`, `earlier`, `folder_copy`, `guards`, `i18n`,
+`importer`, `lists`, `media`, `newtab`, `notes`, `notices`, `passport`,
+`password_hygiene`, `performance`, `permissions`, `policy`, `popunder`,
+`privacy`, `protection`, `reader`, `scam`, `screenshot`, `search`, `serp`,
+`session_guard`, `shortcuts`, `storage`, `sync`, `translate`, `update`,
+`webstore`, `welcome`, `workspaces`) plus `unittests/` add the following staged
+capabilities:
 
 - **Multi-browser and Windows Firefox importer + extension assistant**
   (`components/boring/importer/`):
@@ -409,8 +411,8 @@ add the following staged capabilities:
     restore, and Undo last blocked element, paired with right-click "Block
     element" and OTR-safe "Copy clean link" (`StripTrackingParamsForCopy`) in
     both the link context menu and Omnibox context menu.
-  - `downloads/binary_inspector.{h,cc}` (covered alongside 11 other parsers by
-    12/12 standalone + libFuzzer C++ harnesses in `tools/fuzz/run_fuzz.py`)
+  - `downloads/binary_inspector.{h,cc}` (covered alongside 16 other parsers by
+    17/17 standalone + libFuzzer C++ harnesses in `tools/fuzz/run_fuzz.py`)
     adds offline static
     analysis for Windows `.lnk` ShellLinks, bounded ISO-9660/Joliet disc
     images (`<= 256` root entries), PE32/PE32+ Authenticode signature-table
@@ -432,6 +434,44 @@ add the following staged capabilities:
     `<Profile>/Boring Search Bangs` custom store enforcing HTTPS-only RFC 3986
     template validation (rejecting HTTP, embedded credentials, loopback, and
     non-Global-Unicast IPv6) and strict OTR read-only guarantees.
+  - **Wave 23 staged productivity, privacy transparency, and maintenance
+    modules:**
+    - `components/boring/notes/` (`notes_store.{h,cc}`, `<Profile>/Boring Notes`
+      atomic page/origin-linked Markdown store) +
+      `workspaces/workspace_export.{h,cc}` (Markdown/Netscape HTML/JSON export
+      and bounded safe import, fuzzed by `fuzz_workspace_export.cc`) wired into
+      Boring Shelf alongside dedicated Reading List controls.
+    - `privacy/link_unwrapper.{h,cc}` (linear non-backtracking redirector,
+      AMP, and ClearURLs unwrapper, fuzzed by `fuzz_link_unwrapper.cc`),
+      `adblock/privacy_activity_log.{h,cc}` (in-memory host-only CNAME/debounce/
+      bounce ring buffer, zero OTR leakage), and
+      `privacy/site_troubleshooter.{h,cc}` ("Why did this site break?" minimal
+      GPO/OTR-aware remediation advisor inside the Shields popup).
+    - `components/boring/storage/` (`storage_footprint.{h,cc}`,
+      `storage_bridge.h`, and `chrome/browser/boring/storage_bridge_impl.cc`)
+      adding Profile Health (bounded off-UI 8-store inventory), Per-Site
+      Storage Footprint Manager ("Clean bloat, keep logins" strictly excluding
+      `DATA_TYPE_COOKIES`), and metadata-only Cookie-Jar Audit (zero cookie
+      values read) on `chrome://boring-protection`.
+    - `media/media_diagnostics.{h,cc}` + `boring_gpu_diagnostics_bridge.cc` +
+      `boring_media_popup.{h,cc}` surfacing live AV1/HEVC/VP9/H.264 HW decode/
+      encode tiers, counts-only WebRTC call readiness, honest Widevine/Edge
+      DRM status, and rate-limited (`>= 10s` cooldown) 1-click GPU/media restart.
+    - `components/boring/bookmarks/bookmark_hygiene.{h,cc}` (fuzzed by
+      `fuzz_bookmark_hygiene.cc`) + `welcome_ui.cc` card for 100% offline
+      tracking-param cleaning, canonical deduplication, cascading empty-folder
+      pruning, informational public `http://` reporting, and atomic rollback
+      (`<Profile>/boring_bookmarks_undo.json`).
+    - `session_guard/named_sessions_store.{h,cc}` (fuzzed by
+      `fuzz_named_sessions.cc`) persisting up to 64 named multi-window
+      snapshots (`<Profile>/boring_named_sessions.json`, HTTP(S)-only, zero
+      OTR/credentials) with Command Palette (`boring_command_palette_popup.{h,cc}`)
+      and `BoringSessionRecoveryBridge` (`boring_session_recovery_bridge.{h,cc}`)
+      save/restore integration plus `ExportSessionMarkdown`.
+    - `reader/article_archiver.{h,cc}` + `reader/article_extract.js` (fuzzed by
+      `fuzz_article_archiver.cc`, tested by `test_article_extract.js`) +
+      `boring_reader_button.{h,cc}` for 1-click offline Markdown (`.md`) and
+      CSP-sandboxed single-file HTML (`.html`) article archiving.
   - `password_hygiene` provides opt-in Have I Been Pwned k-anonymity
     (`hibp_breach_check` in `connections.json`), `clipboard_shield` guards
     sensitive clipboard handling, `downloads` hardens download hygiene,

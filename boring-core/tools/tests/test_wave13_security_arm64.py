@@ -122,6 +122,11 @@ def test_cpp_fuzz_harnesses_layout_and_no_markdown_files():
         "bookmarks_html": "ParseBookmarksHtml",
         "bitb_oauth": "AnalyzeOAuthAuthorizationUrl",
         "search_bangs": "ExpandBangInput",
+        "workspace_export": "ImportWorkspaceJson",
+        "link_unwrapper": "UnwrapUrl",
+        "bookmark_hygiene": "CleanBookmarkTrackingParams",
+        "named_sessions": "ParseNamedSessionsJson",
+        "article_archiver": "SanitizeArticleHtml",
     }
     assert set(run_fuzz.TARGETS_BY_NAME) == set(expected_targets)
 

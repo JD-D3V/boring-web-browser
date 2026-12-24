@@ -84,6 +84,7 @@ jobs:
             boring-core/components/boring/screenshot/test_region_selector.js
             boring-core/components/boring/screenshot/test_annotation_editor.js
             boring-core/components/boring/media/test_pip_controls.js
+            boring-core/components/boring/reader/test_article_extract.js
             boring-core/components/boring/reader/test_reader_ergonomics.js
             boring-core/components/boring/accessibility/test_high_contrast_helper.js
           )
