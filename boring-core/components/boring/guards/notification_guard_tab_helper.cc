@@ -13,6 +13,9 @@
 #include <utility>
 #include <vector>
 
+#if __has_include("base/files/file_path.h")
+#include "base/files/file_path.h"
+#endif
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
@@ -27,9 +30,11 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "components/boring/core/boring_prefs.h"
+#include "components/boring/guards/clickfix_page_guard.h"
 #include "components/boring/guards/guard_infobar.h"
 #include "components/boring/guards/guards_policy.h"
 #include "components/boring/guards/notification_trap_scripts.h"
+#include "components/boring/scam/safety_log.h"
 #include "components/boring/scam/takeover/takeover_policy.h"
 #include "components/boring/scam/takeover/takeover_tab_helper.h"
 #if __has_include("components/url_formatter/url_formatter.h")
@@ -51,6 +56,19 @@
 #include "url/gurl.h"
 
 namespace boring {
+
+#if __has_include("base/files/file_path.h")
+// Declared here rather than including phone_scam_tab_helper.h because
+// //components/boring/scam/phone depends on //components/boring/guards.
+// Both static libraries are linked together via //components/boring/scam,
+// matching guard_infobar.cc's link-time resolution of CreateConfirmInfoBar().
+void RecordSafetyLogEventAsync(const base::FilePath& profile_path,
+                               bool is_off_the_record,
+                               SafetyEventCategory category,
+                               std::string raw_url_or_host,
+                               std::string action);
+#endif
+
 namespace guards {
 
 namespace {
@@ -242,6 +260,37 @@ constexpr char16_t kBlockedNotificationNotice[] =
 constexpr char16_t kDangerousDestinationFallbackNotice[] =
     u"This link destination looks unsafe. Check the web address before "
     u"continuing.";
+constexpr char16_t kClickFixRunNotice[] =
+    u"This page asks you to press Win+R, paste, and press Enter as a fake "
+    u"verification step. Real sites never ask you to run commands in Windows.";
+constexpr char16_t kFileFixExplorerNotice[] =
+    u"This page asks you to paste into the File Explorer address bar as a "
+    u"fake verification step. Real sites never ask you to run paths or "
+    u"commands in File Explorer.";
+
+std::u16string NoticeForClickFixKind(ClickFixPageKind kind) {
+  switch (kind) {
+    case ClickFixPageKind::kClickFixRunDialog:
+      return std::u16string(kClickFixRunNotice);
+    case ClickFixPageKind::kFileFixExplorerBar:
+      return std::u16string(kFileFixExplorerNotice);
+    case ClickFixPageKind::kNone:
+      return std::u16string(kClickFixRunNotice);
+  }
+  return std::u16string(kClickFixRunNotice);
+}
+
+std::string_view ActionForClickFixKind(ClickFixPageKind kind) {
+  switch (kind) {
+    case ClickFixPageKind::kClickFixRunDialog:
+      return "clickfix_page_warned";
+    case ClickFixPageKind::kFileFixExplorerBar:
+      return "filefix_page_warned";
+    case ClickFixPageKind::kNone:
+      return "clickfix_page_warned";
+  }
+  return "clickfix_page_warned";
+}
 
 std::u16string NoticeForTrapKind(NotificationTrapKind kind) {
   switch (kind) {
@@ -402,6 +451,7 @@ bool NotificationGuardTabHelper::ShouldSuppressNotificationPrompt(
       tab_marked_suspicious_ = true;
       TakeoverTabHelper::MarkLooksLikeScam(contents);
       ShowGuardNoticeIfNeeded(NoticeForTrapKind(verdict.trap_kind));
+      RecordSafetyEvent(effective_url, "notif_trap_blocked");
     } else if (IsUnfamiliarOrSuspiciousTab(effective_url)) {
       ShowGuardNoticeIfNeeded(std::u16string(kBlockedNotificationNotice));
     }
@@ -438,6 +488,11 @@ bool NotificationGuardTabHelper::OnSuspiciousPageText(
     tab_marked_suspicious_ = true;
     TakeoverTabHelper::MarkLooksLikeScam(contents);
     ShowGuardNoticeIfNeeded(NoticeForTrapKind(trap.kind));
+    RecordSafetyEvent(current_url, "notif_trap_warned");
+    return true;
+  }
+
+  if (HandleClickFixPageText(page_text, headline)) {
     return true;
   }
 
@@ -450,11 +505,70 @@ bool NotificationGuardTabHelper::OnSuspiciousPageText(
       tab_marked_suspicious_ = true;
       TakeoverTabHelper::MarkLooksLikeScam(contents);
       ShowGuardNoticeIfNeeded(NoticeForScamKind(payload.kind));
+      RecordSafetyEvent(current_url, "notif_payload_warned");
     }
     return true;
   }
 
   return false;
+}
+
+bool NotificationGuardTabHelper::HandleClickFixPageText(
+    std::string_view page_text,
+    std::string_view headline) {
+#if __has_include("base/files/file_path.h") || \
+    defined(BORING_LINK_CLICKFIX_PAGE_GUARD)
+  content::WebContents* contents = web_contents();
+  if (!contents || !IsEnabled(contents->GetBrowserContext())) {
+    return false;
+  }
+  const GURL& current_url = contents->GetLastCommittedURL();
+  if (!current_url.is_valid() || !current_url.SchemeIsHTTPOrHTTPS()) {
+    return false;
+  }
+  const ClickFixPageResult clickfix =
+      ClassifyClickFixPage(page_text, headline);
+  if (!clickfix.is_clickfix) {
+    return false;
+  }
+  detected_clickfix_ = clickfix;
+  tab_marked_suspicious_ = true;
+  TakeoverTabHelper::MarkLooksLikeScam(contents);
+  ShowGuardNoticeIfNeeded(NoticeForClickFixKind(clickfix.kind));
+  RecordSafetyEvent(current_url, ActionForClickFixKind(clickfix.kind));
+  return true;
+#else
+  (void)page_text;
+  (void)headline;
+  (void)&NoticeForClickFixKind;
+  (void)&ActionForClickFixKind;
+  return false;
+#endif
+}
+
+void NotificationGuardTabHelper::RecordSafetyEvent(const GURL& url,
+                                                   std::string_view action) {
+  if (logged_safety_event_for_document_) {
+    return;
+  }
+#if __has_include("base/files/file_path.h")
+  content::WebContents* contents = web_contents();
+  content::BrowserContext* context =
+      contents ? contents->GetBrowserContext() : nullptr;
+  if (!context || context->IsOffTheRecord() || !url.is_valid() ||
+      !url.SchemeIsHTTPOrHTTPS() || !url.has_host()) {
+    return;
+  }
+  if constexpr (requires(content::BrowserContext* bc) { bc->GetPath(); }) {
+    logged_safety_event_for_document_ = true;
+    boring::RecordSafetyLogEventAsync(
+        context->GetPath(), /*is_off_the_record=*/false,
+        SafetyEventCategory::kNotifTrap, url.GetHost(), std::string(action));
+  }
+#else
+  (void)url;
+  (void)action;
+#endif
 }
 
 bool NotificationGuardTabHelper::ShouldBlockNotificationPayload(
@@ -657,7 +771,8 @@ void NotificationGuardTabHelper::DocumentOnLoadCompletedInPrimaryMainFrame() {
     return;
   }
   ScanPageForNotificationTrap(document_, /*is_second_look=*/false);
-  if (warned_for_document_ || detected_trap_.is_trap || IsTabHidden(contents)) {
+  if (warned_for_document_ || detected_trap_.is_trap ||
+      detected_clickfix_.is_clickfix || IsTabHidden(contents)) {
     return;
   }
 #if __has_include("base/timer/timer.h")
@@ -682,7 +797,7 @@ void NotificationGuardTabHelper::ScanPageForNotificationTrap(
     bool is_second_look) {
   content::WebContents* contents = web_contents();
   if (document != document_ || warned_for_document_ ||
-      detected_trap_.is_trap || !contents ||
+      detected_trap_.is_trap || detected_clickfix_.is_clickfix || !contents ||
       !IsEnabled(contents->GetBrowserContext())) {
     return;
   }
@@ -736,6 +851,13 @@ void NotificationGuardTabHelper::OnTrapScriptResult(int document,
   if (has_overlay || is_compact ||
       ClassifyNotificationPermissionTrap(page_text).is_trap) {
     OnSuspiciousPageText(page_text, headline);
+    return;
+  }
+
+  // Run ClickFix / FileFix step-guard directly on non-overlay pages too
+  // (multi-signal framing + paste-run steps keeps 0 FP on ordinary articles),
+  // reusing the already-extracted DOM text with zero extra IPCs or scripts.
+  if (HandleClickFixPageText(page_text, headline)) {
     return;
   }
 
@@ -820,6 +942,7 @@ void NotificationGuardTabHelper::ResetForNewDocument() {
   observed_page_text_.clear();
   observed_page_text_.shrink_to_fit();
   detected_trap_ = NotificationTrapResult();
+  detected_clickfix_ = ClickFixPageResult();
   detected_payload_scam_ = NotificationPayloadResult();
   last_permission_verdict_ = NotificationPermissionVerdict();
   last_risk_report_ = DestinationRiskReport();
@@ -827,6 +950,7 @@ void NotificationGuardTabHelper::ResetForNewDocument() {
   detected_punycode_spoof_ = false;
   tab_marked_suspicious_ = false;
   warned_for_document_ = false;
+  logged_safety_event_for_document_ = false;
   trap_bundle_installed_for_document_ = false;
   if (active_infobar_) {
     active_infobar_->Close();

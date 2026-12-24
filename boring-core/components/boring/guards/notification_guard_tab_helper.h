@@ -12,6 +12,7 @@
 #include "base/timer/timer.h"
 #endif
 #include "base/values.h"
+#include "components/boring/guards/clickfix_page_guard.h"
 #include "components/boring/guards/notification_guard.h"
 #include "components/boring/guards/qr_url_guard.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -117,6 +118,9 @@ class NotificationGuardTabHelper
   void MarkLookalikeOriginDetected();
 
   bool HasWarnedForCurrentDocument() const { return warned_for_document_; }
+  const ClickFixPageResult& last_clickfix_result() const {
+    return detected_clickfix_;
+  }
   const NotificationPermissionVerdict& last_permission_verdict() const {
     return last_permission_verdict_;
   }
@@ -142,6 +146,9 @@ class NotificationGuardTabHelper
   void ApplyDestinationRiskReport(const DestinationRiskReport& report,
                                   bool show_infobar_on_danger);
   void OnTrapScriptResult(int document, base::Value result);
+  bool HandleClickFixPageText(std::string_view page_text,
+                              std::string_view headline);
+  void RecordSafetyEvent(const GURL& url, std::string_view action);
   SiteFamiliarity DetermineSiteFamiliarity(const GURL& url) const;
   bool IsUnfamiliarOrSuspiciousTab(const GURL& url) const;
   void ShowGuardNoticeIfNeeded(std::u16string message);
@@ -149,6 +156,7 @@ class NotificationGuardTabHelper
 
   std::string observed_page_text_;
   NotificationTrapResult detected_trap_;
+  ClickFixPageResult detected_clickfix_;
   NotificationPayloadResult detected_payload_scam_;
   NotificationPermissionVerdict last_permission_verdict_;
   DestinationRiskReport last_risk_report_;
@@ -160,6 +168,7 @@ class NotificationGuardTabHelper
   bool detected_punycode_spoof_ = false;
   bool tab_marked_suspicious_ = false;
   bool warned_for_document_ = false;
+  bool logged_safety_event_for_document_ = false;
   bool trap_bundle_installed_for_document_ = false;
   int prior_dismissals_ = 0;
   std::string last_site_key_;

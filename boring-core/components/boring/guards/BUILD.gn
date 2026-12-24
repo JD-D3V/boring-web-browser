@@ -3,12 +3,13 @@
 # The scam guards (the headers say what each does):
 #   remote_access_tools / download_guard  ask before AnyDesk, RMMs, and lures
 #   shell_command / clipboard_guard       stop a page copying a command
+#   clickfix_page_guard                   detect on-page ClickFix/FileFix steps
 #   notification_guard                    detect notification traps & spam
 #   qr_url_guard                          analyze risky QR/link destinations
 #   qr_inspector                          offline QR decoder & risk summary
-# remote_access_tools.cc, shell_command.cc, notification_guard.cc,
-# qr_url_guard.cc, and qr_inspector.cc are plain C++ so that tools/tests can
-# build them without Chromium.
+# remote_access_tools.cc, shell_command.cc, clickfix_page_guard.cc,
+# notification_guard.cc, qr_url_guard.cc, and qr_inspector.cc are plain C++ so
+# that tools/tests can build them without Chromium.
 #
 # guard_infobar.cc names CreateConfirmInfoBar() from chrome/browser, the
 # one thing here that lives above components. It is a static build, so the
@@ -39,6 +40,7 @@ static_library("guards") {
   ]
   inputs = [ "remote_access_tools.inc" ]
   public_deps = [
+    ":clickfix_page_guard",
     ":qr_scripts",
     "//components/boring/i18n",
   ]
@@ -48,6 +50,7 @@ static_library("guards") {
     "//components/boring/clipboard_shield",
     "//components/boring/core",
     "//components/boring/downloads",
+    "//components/boring/scam:family_safety",
     "//components/boring/scam:login_impersonation",
     "//components/boring/scam/takeover",
     "//components/download/public/common:public",
@@ -91,5 +94,15 @@ action("qr_scripts") {
   args = [
     rebase_path(outputs[0], root_build_dir),
     "kQrDecoderScript=" + rebase_path("qr_decoder.js", root_build_dir),
+  ]
+}
+
+# Pure C++20 on-page ClickFix / FileFix verification-step classifier. Zero
+# //chrome/, //content/, or //base dependencies so both guards:guards and
+# standalone C++20 fuzzers/tests can depend on it cleanly.
+source_set("clickfix_page_guard") {
+  sources = [
+    "clickfix_page_guard.cc",
+    "clickfix_page_guard.h",
   ]
 }
