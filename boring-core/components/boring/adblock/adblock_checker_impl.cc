@@ -16,6 +16,11 @@
 #include "components/boring/adblock/adblock_service.h"
 #include "components/boring/adblock/blocked_counts.h"
 #include "components/boring/adblock/cname_uncloaker.h"
+#include "components/boring/adblock/privacy_activity_log.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/browser_task_traits.h"
+#include "content/public/browser/browser_thread.h"
+#include "content/public/browser/render_process_host.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 
 namespace boring {
@@ -40,11 +45,30 @@ void BindOnTaskRunner(int render_process_id,
       std::move(receiver));
 }
 
+// Records the actual uncloaked CNAME alias on the UI thread after verifying
+// that the renderer belongs to a regular (non-OTR) BrowserContext. Fail-closed:
+// if the renderer exited or context is OTR, nothing is recorded.
+void RecordCnameUncloakedOnUI(int render_process_id,
+                              std::string page_host,
+                              std::string uncloaked_alias) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  content::RenderProcessHost* host =
+      content::RenderProcessHost::FromID(render_process_id);
+  if (!host) {
+    return;
+  }
+  content::BrowserContext* context = host->GetBrowserContext();
+  const bool is_otr = !context || context->IsOffTheRecord();
+  PrivacyActivityLog::GetInstance().RecordEvent(
+      PrivacyActivityKind::kCnameUncloaked, page_host, uncloaked_alias, is_otr);
+}
+
 // Checks the request again under each name its host is an alias of, the
 // way uBO does by default: the alias's origin only, not the full URL
 // (cnameReplayFullURL off). A tracker behind a first party subdomain is
 // listed under its own domain, so that is where it gets caught.
-void CheckAliases(GURL url,
+void CheckAliases(int render_process_id,
+                  GURL url,
                   GURL initiator,
                   GURL top_frame_url,
                   std::string request_type,
@@ -69,6 +93,14 @@ void CheckAliases(GURL url,
       // Blocked, never stubbed: a stub is chosen for a URL, and this is
       // not the URL the page asked for.
       BlockedCounts::Note(top_frame_url, url, request_type);
+      const GURL& page_url = top_frame_url.is_valid() ? top_frame_url : initiator;
+      if (page_url.is_valid() && page_url.SchemeIsHTTPOrHTTPS() &&
+          !alias.empty()) {
+        content::GetUIThreadTaskRunner({})->PostTask(
+            FROM_HERE,
+            base::BindOnce(&RecordCnameUncloakedOnUI, render_process_id,
+                           std::string(page_url.host()), alias));
+      }
       std::move(callback).Run(true, std::nullopt);
       return;
     }
@@ -118,8 +150,9 @@ void AdblockCheckerImpl::Check(const GURL& url,
   if (!decision.block && AdblockService::GetInstance()->IsReady()) {
     CnameUncloaker::GetAliases(
         render_process_id_, url, initiator, top_frame_url,
-        base::BindOnce(&CheckAliases, url, initiator, top_frame_url,
-                       request_type, lists, std::move(callback)));
+        base::BindOnce(&CheckAliases, render_process_id_, url, initiator,
+                       top_frame_url, request_type, lists,
+                       std::move(callback)));
     return;
   }
   // Offering the stub tells the renderer to let the request go on, for

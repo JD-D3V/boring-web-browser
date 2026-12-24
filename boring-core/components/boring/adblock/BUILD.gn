@@ -61,6 +61,17 @@ source_set("ffi") {
   }
 }
 
+# Pure C++20 lock-guarded in-memory ring buffer for live privacy audit events
+# (CNAME uncloaking, redirect/link unwrapping, bounce tracker purges).
+# Kept dependency-free so both adblock:browser, privacy:privacy, and standalone
+# probes can depend on it with zero circular GN dependencies.
+source_set("privacy_activity_log") {
+  sources = [
+    "privacy_activity_log.cc",
+    "privacy_activity_log.h",
+  ]
+}
+
 static_library("browser") {
   sources = [
     "adblock_checker_impl.cc",
@@ -86,7 +97,10 @@ static_library("browser") {
     "startup_cache.cc",
     "startup_cache.h",
   ]
-  public_deps = [ ":ffi" ]
+  public_deps = [
+    ":ffi",
+    ":privacy_activity_log",
+  ]
   deps = [
     ":buildflags",
     "//base",

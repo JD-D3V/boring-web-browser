@@ -2,6 +2,8 @@
 
 #include "chrome/browser/ui/views/toolbar/boring_protection_button.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -30,9 +32,14 @@
 #include "components/boring/adblock/blocking_off_sites.h"
 #include "components/boring/adblock/custom_rules.h"
 #include "components/boring/adblock/element_picker.h"
+#include "components/boring/adblock/privacy_activity_log.h"
 #include "components/boring/core/boring_capabilities.h"
 #include "components/boring/core/boring_prefs.h"
 #include "components/boring/performance/never_sleep_sites.h"
+#include "components/boring/privacy/bounce_purge_scheduler.h"
+#include "components/boring/privacy/privacy_shields_throttle.h"
+#include "components/boring/privacy/privacy_shields_v2.h"
+#include "components/boring/privacy/site_troubleshooter.h"
 #include "components/boring/scam/scam_service.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/prefs/pref_service.h"
@@ -316,6 +323,77 @@ void AddBlockedSummary(views::View* parent, const boring::BlockedTotals& totals)
   add(headline, ui::kColorLabelForeground);
   if (!kinds.empty()) {
     add(kinds, ui::kColorLabelForegroundSecondary);
+  }
+  parent->AddChildView(std::make_unique<views::Separator>())
+      ->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(4, 0)));
+}
+
+// Compact host-only live privacy audit rows (CNAME uncloaking, redirect/link
+// unwrapping, and bounce-tracker purge state). Never called in OTR windows so
+// private browsing hosts never appear in or leak through regular UI.
+void AddPrivacyAuditSection(views::View* parent,
+                            const boring::SitePrivacyActivitySummary& audit,
+                            size_t pending_bounces) {
+  if (audit.cname_uncloaked_count == 0u &&
+      audit.debounce_unwrapped_count == 0u &&
+      audit.bounce_purged_count == 0u && pending_bounces == 0u) {
+    return;
+  }
+
+  std::u16string parts;
+  auto append_part = [&](const std::u16string& piece) {
+    if (!parts.empty()) {
+      parts += u", ";
+    }
+    parts += piece;
+  };
+  if (audit.cname_uncloaked_count > 0u) {
+    append_part(CountOf(static_cast<uint32_t>(audit.cname_uncloaked_count),
+                        u"CNAME tracker uncloaked",
+                        u"CNAME trackers uncloaked"));
+  }
+  if (audit.debounce_unwrapped_count > 0u) {
+    append_part(CountOf(static_cast<uint32_t>(audit.debounce_unwrapped_count),
+                        u"tracking link unwrapped",
+                        u"tracking links unwrapped"));
+  }
+  if (pending_bounces > 0u) {
+    append_part(CountOf(static_cast<uint32_t>(pending_bounces),
+                        u"bounce tracker pending purge",
+                        u"bounce trackers pending purge"));
+  } else if (audit.bounce_purged_count > 0u) {
+    append_part(CountOf(static_cast<uint32_t>(audit.bounce_purged_count),
+                        u"bounce tracker purged", u"bounce trackers purged"));
+  }
+
+  auto add_audit_label = [&](const std::u16string& text, ui::ColorId color) {
+    auto* label = parent->AddChildView(std::make_unique<views::Label>(
+        text, views::style::CONTEXT_LABEL, kTextStyle));
+    label->SetEnabledColor(color);
+    label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    label->SetMultiLine(true);
+    label->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(2, kRowInset)));
+  };
+
+  add_audit_label(u"Live privacy audit: " + parts, ui::kColorLabelForeground);
+  for (const boring::PrivacyActivityEvent& event : audit.recent_events) {
+    if (event.detail_host.empty()) {
+      continue;
+    }
+    std::u16string prefix;
+    switch (event.kind) {
+      case boring::PrivacyActivityKind::kCnameUncloaked:
+        prefix = u"CNAME uncloaked: ";
+        break;
+      case boring::PrivacyActivityKind::kDebounceUnwrapped:
+        prefix = u"Link unwrapped: ";
+        break;
+      case boring::PrivacyActivityKind::kBouncePurged:
+        prefix = u"Bounce purged: ";
+        break;
+    }
+    add_audit_label(prefix + base::UTF8ToUTF16(event.detail_host),
+                    ui::kColorLabelForegroundSecondary);
   }
   parent->AddChildView(std::make_unique<views::Separator>())
       ->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(4, 0)));
@@ -783,12 +861,28 @@ void BoringProtectionButton::ShowPanel() {
   heading->SetBorder(views::CreateEmptyBorder(
       gfx::Insets::TLBR(16, kRowInset, 2, kRowInset)));
 
+  const bool is_otr = profile->IsOffTheRecord();
+  const boring::BlockedTotals blocked_totals =
+      boring::BlockedCounts::Get(panel_url_);
+
   // boring: what was blocked here, so a broken page can be explained.
   if (!off) {
-    AddBlockedSummary(contents.get(), boring::BlockedCounts::Get(panel_url_));
+    AddBlockedSummary(contents.get(), blocked_totals);
   }
 
-  const bool is_otr = profile->IsOffTheRecord();
+  // Live host-only CNAME / Debounce / Bounce audit rows (strictly empty/clean
+  // in off-the-record windows so private hosts never leak into regular UI).
+  boring::SitePrivacyActivitySummary privacy_audit;
+  size_t pending_bounces = 0u;
+  if (!is_otr) {
+    privacy_audit = boring::PrivacyActivityLog::GetInstance().GetSummaryForSite(
+        panel_site_, /*max_recent=*/3);
+    if (boring::PrivacyShieldsContextState* shields_state =
+            boring::PrivacyShieldsContextState::ForContext(profile)) {
+      pending_bounces = shields_state->PendingBounceCount();
+    }
+    AddPrivacyAuditSection(contents.get(), privacy_audit, pending_bounces);
+  }
 
   // The level belongs to the profile, not the site. The engine picks it
   // up from the next page load.
@@ -915,6 +1009,259 @@ void BoringProtectionButton::ShowPanel() {
                             base::Unretained(this)),
         u"Undo last blocked element");
   }
+  if (!is_otr && pending_bounces > 0u) {
+    AddActionRow(
+        contents.get(),
+        base::BindRepeating(
+            [](BoringProtectionButton* self) {
+              Profile* cb_profile = self->browser_->GetProfile();
+              if (!cb_profile || cb_profile->IsOffTheRecord()) {
+                return;
+              }
+              boring::BouncePurgeScheduler::StartForBrowserContext(cb_profile);
+              boring::BouncePurgeScheduler* scheduler =
+                  boring::BouncePurgeScheduler::GetForBrowserContext(
+                      cb_profile);
+              boring::PrivacyShieldsContextState* state =
+                  boring::PrivacyShieldsContextState::ForContext(cb_profile);
+              if (!scheduler || !state) {
+                return;
+              }
+              const int64_t now_ms =
+                  base::Time::Now().InMillisecondsSinceUnixEpoch();
+              const int64_t purge_at_ms =
+                  now_ms + boring::privacy::kDefaultPurgeGraceWindowMs + 1;
+              const std::vector<boring::privacy::BouncePurgeCandidate>
+                  candidates = state->CollectSitesDueForStoragePurge(
+                      purge_at_ms, /*consume_collected=*/false);
+              const size_t purged = scheduler->RunPurgeCycleAt(purge_at_ms);
+              if (purged > 0u) {
+                for (const boring::privacy::BouncePurgeCandidate& cand :
+                     candidates) {
+                  boring::PrivacyActivityLog::GetInstance().RecordEvent(
+                      boring::PrivacyActivityKind::kBouncePurged,
+                      self->panel_site_, cand.site, /*is_otr=*/false, now_ms);
+                }
+              }
+              self->ClosePanel();
+            },
+            base::Unretained(this)),
+        u"Purge bounce trackers now (" +
+            base::NumberToString16(pending_bounces) + u")");
+  }
+
+  // Targeted minimal-relaxation site troubleshooter (strictly respects OTR
+  // and enterprise GPO locks before suggesting or applying any fix).
+  {
+    boring::privacy::SiteProtectionState ts_state;
+    ts_state.site_host = panel_site_;
+    ts_state.blocking_enabled = !off && !boring::AdblockService::IsDisabled();
+    ts_state.aggressive_mode =
+        prefs->GetInteger(boring::prefs::kBoringBlockingLevel) == 1;
+    ts_state.fingerprint_shield_enabled =
+        prefs->GetBoolean(boring::prefs::kFingerprintNoise) &&
+        !IsFingerprintAllowlistedHere();
+    ts_state.js_blocked = IsJavaScriptBlockedHere();
+    ts_state.blocked_request_count = blocked_totals.total();
+    ts_state.cname_blocked_count =
+        is_otr ? 0u : static_cast<uint32_t>(privacy_audit.cname_uncloaked_count);
+    ts_state.debounce_hop_count =
+        is_otr ? 0u
+               : static_cast<uint32_t>(privacy_audit.debounce_unwrapped_count);
+    ts_state.bounce_tracker_flagged = !is_otr && pending_bounces > 0u;
+    ts_state.is_otr = is_otr;
+    ts_state.already_relaxed = relaxed_sites_.contains(panel_site_);
+    const bool lna_already_allowlisted =
+        boring::IsHostInPrivacyAllowlist(
+            prefs, boring::prefs::kBoringLnaAllowlist, panel_site_) ||
+        (panel_url_.is_valid() &&
+         boring::IsHostInPrivacyAllowlist(
+             prefs, boring::prefs::kBoringLnaAllowlist,
+             panel_url_.HostNoBrackets()));
+    const boring::privacy::HostClassificationResult host_cls =
+        boring::privacy::ClassifyHost(panel_site_);
+    ts_state.is_local_or_private_host =
+        !lna_already_allowlisted && host_cls.valid &&
+        (host_cls.space == boring::privacy::NetworkAddressSpace::kLoopback ||
+         host_cls.space == boring::privacy::NetworkAddressSpace::kPrivate);
+
+    if (blocking_level_managed) {
+      ts_state.gpo_locked_flags |= boring::privacy::kGpoLockBlockingLevel;
+    }
+    if (prefs->IsManagedPreference(boring::prefs::kBlockingOffSites)) {
+      ts_state.gpo_locked_flags |= boring::privacy::kGpoLockBlockingOffSites;
+    }
+    if (IsFingerprintShieldManaged(prefs)) {
+      ts_state.gpo_locked_flags |= boring::privacy::kGpoLockFingerprintShield;
+    }
+    if (IsJavaScriptManagedHere()) {
+      ts_state.gpo_locked_flags |= boring::privacy::kGpoLockJavaScript;
+    }
+    if (prefs->FindPreference(boring::prefs::kBoringLnaAllowlist) &&
+        prefs->IsManagedPreference(boring::prefs::kBoringLnaAllowlist)) {
+      ts_state.gpo_locked_flags |= boring::privacy::kGpoLockLocalNetwork;
+    }
+    if (prefs->FindPreference(boring::prefs::kBoringEphemeralGlobal) &&
+        prefs->IsManagedPreference(boring::prefs::kBoringEphemeralGlobal)) {
+      ts_state.gpo_locked_flags |= boring::privacy::kGpoLockEphemeralGlobal;
+    }
+
+    const boring::privacy::TroubleshootReport ts_report =
+        boring::privacy::DiagnoseSiteBreakage(ts_state);
+    auto troubleshoot_box = std::make_unique<views::View>();
+    troubleshoot_box->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical, gfx::Insets::TLBR(2, 8, 4, 0),
+        2));
+    auto* ts_summary = troubleshoot_box->AddChildView(
+        std::make_unique<views::Label>(base::UTF8ToUTF16(ts_report.summary),
+                                       views::style::CONTEXT_LABEL,
+                                       kTextStyle));
+    ts_summary->SetEnabledColor(ui::kColorLabelForegroundSecondary);
+    ts_summary->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    ts_summary->SetMultiLine(true);
+    ts_summary->SetBorder(
+        views::CreateEmptyBorder(gfx::Insets::VH(2, kRowInset)));
+
+    const size_t max_rows = std::min<size_t>(ts_report.suggestions.size(), 4u);
+    for (size_t i = 0u; i < max_rows; ++i) {
+      const boring::privacy::TroubleshootSuggestion& suggestion =
+          ts_report.suggestions[i];
+      if (!suggestion.actionable) {
+        auto* locked_label = troubleshoot_box->AddChildView(
+            std::make_unique<views::Label>(
+                base::UTF8ToUTF16(suggestion.title + " (" +
+                                  suggestion.lock_reason + ")"),
+                views::style::CONTEXT_LABEL, kTextStyle));
+        locked_label->SetEnabledColor(ui::kColorLabelForegroundSecondary);
+        locked_label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+        locked_label->SetMultiLine(true);
+        locked_label->SetBorder(
+            views::CreateEmptyBorder(gfx::Insets::VH(2, kRowInset)));
+        continue;
+      }
+
+      auto* fix_row = AddActionRow(
+          troubleshoot_box.get(),
+          base::BindRepeating(
+              [](BoringProtectionButton* self,
+                 boring::privacy::TroubleshootActionKind action) {
+                Profile* cb_profile = self->browser_->GetProfile();
+                PrefService* cb_prefs =
+                    cb_profile ? cb_profile->GetPrefs() : nullptr;
+                if (!cb_profile || !cb_prefs) {
+                  return;
+                }
+                const bool cb_otr = cb_profile->IsOffTheRecord();
+                switch (action) {
+                  case boring::privacy::TroubleshootActionKind::
+                      kUnblockJavaScript: {
+                    if (!self->panel_url_.is_valid() ||
+                        !self->panel_url_.SchemeIsHTTPOrHTTPS() ||
+                        self->IsJavaScriptManagedHere()) {
+                      return;
+                    }
+                    HostContentSettingsMap* map =
+                        HostContentSettingsMapFactory::GetForProfile(
+                            cb_profile);
+                    if (!map) {
+                      return;
+                    }
+                    const ContentSetting global_default =
+                        map->GetDefaultContentSetting(
+                            ContentSettingsType::JAVASCRIPT);
+                    const ContentSetting next =
+                        (global_default == CONTENT_SETTING_BLOCK)
+                            ? CONTENT_SETTING_ALLOW
+                            : CONTENT_SETTING_DEFAULT;
+                    map->SetContentSettingDefaultScope(
+                        self->panel_url_, self->panel_url_,
+                        ContentSettingsType::JAVASCRIPT, next);
+                    self->ClosePanel();
+                    self->ReloadPanelSite();
+                    break;
+                  }
+                  case boring::privacy::TroubleshootActionKind::
+                      kRelaxFingerprintShield: {
+                    if (cb_otr || IsFingerprintShieldManaged(cb_prefs) ||
+                        !cb_prefs->GetBoolean(
+                            boring::prefs::kFingerprintNoise) ||
+                        self->panel_site_.empty()) {
+                      return;
+                    }
+                    boring::AddPrivacyAllowlistHost(
+                        cb_prefs, boring::prefs::kBoringFingerprintAllowlist,
+                        self->panel_site_, /*allow_ip_literals=*/false);
+                    self->ClosePanel();
+                    self->ReloadPanelSite();
+                    break;
+                  }
+                  case boring::privacy::TroubleshootActionKind::
+                      kAllowLocalNetworkAccess: {
+                    if (cb_otr || self->panel_site_.empty() ||
+                        !cb_prefs->FindPreference(
+                            boring::prefs::kBoringLnaAllowlist) ||
+                        cb_prefs->IsManagedPreference(
+                            boring::prefs::kBoringLnaAllowlist)) {
+                      return;
+                    }
+                    boring::AddPrivacyAllowlistHost(
+                        cb_prefs, boring::prefs::kBoringLnaAllowlist,
+                        self->panel_site_, /*allow_ip_literals=*/true);
+                    self->ClosePanel();
+                    self->ReloadPanelSite();
+                    break;
+                  }
+                  case boring::privacy::TroubleshootActionKind::
+                      kDisableAggressiveBlocking: {
+                    if (cb_otr ||
+                        cb_prefs->IsManagedPreference(
+                            boring::prefs::kBoringBlockingLevel)) {
+                      return;
+                    }
+                    cb_prefs->SetInteger(boring::prefs::kBoringBlockingLevel,
+                                         0);
+                    self->ClosePanel();
+                    self->ReloadPanelSite();
+                    break;
+                  }
+                  case boring::privacy::TroubleshootActionKind::
+                      kRelaxAllProtections:
+                    self->OnRelaxSite();
+                    break;
+                  case boring::privacy::TroubleshootActionKind::
+                      kRestoreProtections:
+                    self->OnRestoreSite();
+                    break;
+                  case boring::privacy::TroubleshootActionKind::
+                      kInspectSiteSettings:
+                    self->OnOpenSiteSettings();
+                    break;
+                }
+              },
+              base::Unretained(this), suggestion.action),
+          base::UTF8ToUTF16(suggestion.title));
+      fix_row->SetTooltipText(base::UTF8ToUTF16(suggestion.explanation));
+    }
+
+    troubleshoot_box->SetVisible(false);
+    views::View* ts_box_ptr = troubleshoot_box.get();
+    AddActionRow(
+        contents.get(),
+        base::BindRepeating(
+            [](BoringProtectionButton* self, views::View* box) {
+              if (!box) {
+                return;
+              }
+              box->SetVisible(!box->GetVisible());
+              if (self->panel_delegate_) {
+                self->panel_delegate_->SizeToContents();
+              }
+            },
+            base::Unretained(this), base::Unretained(ts_box_ptr)),
+        u"Troubleshoot this site");
+    contents->AddChildView(std::move(troubleshoot_box));
+  }
+
   contents->AddChildView(std::make_unique<views::Separator>())
       ->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(4, 0)));
   // boring: this site's rules in one place (feat/site-panel).

@@ -182,5 +182,42 @@ R"JSON([
     "exclude": [],
     "action": "redirect",
     "param": "to"
+  },
+  {
+    "include": [
+      "*://*.safelinks.protection.outlook.com/?*"
+    ],
+    "exclude": [],
+    "action": "redirect",
+    "param": "url"
+  },
+  {
+    "include": [
+      "*://medium.com/r?*",
+      "*://medium.com/r/?*",
+      "*://*.medium.com/r?*",
+      "*://*.medium.com/r/?*"
+    ],
+    "exclude": [],
+    "action": "redirect",
+    "param": "url"
+  },
+  {
+    "include": [
+      "*://substack.com/redirect?*",
+      "*://*.substack.com/redirect?*"
+    ],
+    "exclude": [],
+    "action": "redirect",
+    "param": "url"
+  },
+  {
+    "include": [
+      "*://*.cdn.ampproject.org/i/s/*"
+    ],
+    "exclude": [],
+    "prepend_scheme": "https",
+    "action": "regex-path",
+    "param": "^/i/s/(.*)$"
   }
 ])JSON"
