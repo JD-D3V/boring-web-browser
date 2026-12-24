@@ -57,6 +57,8 @@ enum class ItemKind {
   kSessionSave,
   kSessionRestore,
   kSessionDelete,
+  kPanicLockdown,
+  kFamilySafetyAudit,
 };
 
 // Prefix filter scope parsed from the start of a user query:
@@ -375,6 +377,13 @@ class CommandPaletteModel {
   size_t ReplaceSavedSessions(
       std::span<const boring::session_guard::NamedSession> sessions,
       bool is_off_the_record = false);
+
+  // Adds emergency safety actions ("Panic / Lockdown Mode" and "Copy Family
+  // Safety Audit") under the '>' Actions scope without altering the 22-entry
+  // BuiltinActionCatalog(). Safe in both regular and OTR sessions.
+  bool AddPanicLockdownAction();
+  bool AddFamilySafetyAuditAction();
+  size_t AddSafetyActions();
 
   // Low-level sanitized item insertion/upsert by unique item.id.
   bool AddItem(PaletteItem item);

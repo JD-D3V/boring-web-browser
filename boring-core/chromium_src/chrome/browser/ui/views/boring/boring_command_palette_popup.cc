@@ -46,6 +46,7 @@
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/bookmarks/browser/bookmark_utils.h"
+#include "components/boring/command_palette/panic_lockdown.h"
 #include "components/boring/command_palette/tab_cleanup_planner.h"
 #include "components/boring/command_palette/tab_group_planner.h"
 #include "components/boring/containers/container_model.h"
@@ -55,6 +56,8 @@
 #include "components/boring/folder_copy/folder_sync_service.h"
 #include "components/boring/media/media_hub_controller.h"
 #include "components/boring/reader/reader_scroll_keeper.h"
+#include "components/boring/scam/family_safe_mode.h"
+#include "components/boring/scam/safety_log.h"
 #include "components/boring/screenshot/screenshot_service.h"
 #include "components/boring/session_guard/named_sessions_store.h"
 #include "components/boring/session_guard/session_snapshot.h"
@@ -82,6 +85,9 @@
 #include "content/public/browser/web_contents.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/base_window.h"
+#include "ui/base/clipboard/clipboard.h"
+#include "ui/base/clipboard/scoped_clipboard_writer.h"
+#include "ui/base/data_transfer_policy/data_transfer_endpoint.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
@@ -506,6 +512,155 @@ constexpr int kMaxHistoryResults = 20;
 constexpr int kHistorySearchDays = 90;
 constexpr base::TimeDelta kHistoryQueryDebounce = base::Milliseconds(80);
 constexpr size_t kMinHistoryQueryLength = 2;
+// Matches display::kInvalidDisplayId (-1) so ForSecurityDropFullscreen drops
+// fullscreen across all displays without adding an extra //ui/display dep.
+constexpr int64_t kDropFullscreenAllDisplays = -1;
+
+uint32_t ReadSafetyGpoLockFlags(const PrefService* prefs) {
+  if (!prefs) {
+    return cp::kGpoLockNone;
+  }
+  uint32_t mask = cp::kGpoLockNone;
+  auto check = [&](const char* pref_name, uint32_t flag) {
+    if (prefs->FindPreference(pref_name) &&
+        prefs->IsManagedPreference(pref_name)) {
+      mask |= flag;
+    }
+  };
+  check(boring::prefs::kStopTakeovers, cp::kGpoLockStopTakeovers);
+  check(boring::prefs::kWarnScamTricks, cp::kGpoLockWarnScamTricks);
+  check(boring::prefs::kNoScamBypass, cp::kGpoLockNoScamBypass);
+  check(boring::kHttpsOnlyModeEnabledPref, cp::kGpoLockHttpsOnlyMode);
+  check(boring::prefs::kHideSponsoredResults,
+        cp::kGpoLockHideSponsoredResults);
+  check(boring::prefs::kSkipRedirects, cp::kGpoLockSkipRedirects);
+  check(boring::prefs::kFingerprintNoise, cp::kGpoLockFingerprintNoise);
+  check(boring::prefs::kStripTrackingParams, cp::kGpoLockStripTrackingParams);
+  check(boring::prefs::kBoringBlockCookieBanners,
+        cp::kGpoLockBlockCookieBanners);
+  check(boring::prefs::kBoringBlockingLevel, cp::kGpoLockBlockingLevel);
+  check(boring::prefs::kListUpdates, cp::kGpoLockListUpdates);
+  return mask;
+}
+
+cp::ProtectionSwitchState ReadProtectionSwitch(const PrefService* prefs,
+                                               const char* pref_name,
+                                               bool fallback_value) {
+  cp::ProtectionSwitchState state;
+  if (!prefs || !prefs->FindPreference(pref_name)) {
+    state.enabled = fallback_value;
+    state.gpo_locked = false;
+    return state;
+  }
+  state.enabled = prefs->GetBoolean(pref_name);
+  state.gpo_locked = prefs->IsManagedPreference(pref_name);
+  return state;
+}
+
+cp::FamilySafetyAuditInput BuildBaseFamilySafetyAuditInput(Profile* profile) {
+  cp::FamilySafetyAuditInput input;
+  const bool is_otr =
+      !profile || profile->IsOffTheRecord() || profile->IsGuestSession();
+  input.is_otr = is_otr;
+  input.generated_at_utc_sec =
+      base::Time::Now().InMillisecondsSinceUnixEpoch() / 1000;
+  input.safety_log_available = !is_otr;
+
+  const PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  input.stop_takeovers =
+      ReadProtectionSwitch(prefs, boring::prefs::kStopTakeovers, true);
+  input.warn_scam_tricks =
+      ReadProtectionSwitch(prefs, boring::prefs::kWarnScamTricks, true);
+  input.no_scam_bypass =
+      ReadProtectionSwitch(prefs, boring::prefs::kNoScamBypass, false);
+  input.https_only_mode =
+      ReadProtectionSwitch(prefs, boring::kHttpsOnlyModeEnabledPref, false);
+  input.hide_sponsored_results =
+      ReadProtectionSwitch(prefs, boring::prefs::kHideSponsoredResults, true);
+  input.skip_redirects =
+      ReadProtectionSwitch(prefs, boring::prefs::kSkipRedirects, true);
+  input.strip_tracking_params =
+      ReadProtectionSwitch(prefs, boring::prefs::kStripTrackingParams, true);
+  input.fingerprint_noise =
+      ReadProtectionSwitch(prefs, boring::prefs::kFingerprintNoise, true);
+  input.block_cookie_banners = ReadProtectionSwitch(
+      prefs, boring::prefs::kBoringBlockCookieBanners, true);
+  input.list_updates =
+      ReadProtectionSwitch(prefs, boring::prefs::kListUpdates, true);
+
+  if (prefs && prefs->FindPreference(boring::prefs::kBoringBlockingLevel)) {
+    input.aggressive_blocking =
+        prefs->GetInteger(boring::prefs::kBoringBlockingLevel) > 0;
+    input.blocking_level_gpo_locked =
+        prefs->IsManagedPreference(boring::prefs::kBoringBlockingLevel);
+  }
+  return input;
+}
+
+cp::FamilySafetyAuditInput EnrichFamilySafetyAuditOnWorker(
+    std::string profile_dir_utf8,
+    cp::FamilySafetyAuditInput input) {
+  if (input.is_otr || profile_dir_utf8.empty()) {
+    input.safety_log_available = false;
+    input.safety_event_counts.clear();
+    return input;
+  }
+
+  const boring::FamilySafeSnapshotStore fsm_store(profile_dir_utf8,
+                                                  /*is_off_the_record=*/false);
+  const boring::FamilySafeLoadResult fsm_loaded = fsm_store.Load();
+  if (fsm_loaded.ok() ||
+      fsm_loaded.status == boring::FamilySafeStoreStatus::kRecoveredPartial) {
+    input.family_safe_mode_active = fsm_loaded.snapshot.active;
+  }
+
+  const boring::SafetyLogStore log_store(profile_dir_utf8,
+                                         /*is_off_the_record=*/false);
+  const boring::SafetyLogLoadResult log_loaded = log_store.Load();
+  if (log_loaded.status == boring::SafetyLogStatus::kOk ||
+      log_loaded.status == boring::SafetyLogStatus::kRecoveredPartial ||
+      log_loaded.status == boring::SafetyLogStatus::kNotFound) {
+    std::map<std::string_view, uint64_t> counts_by_category;
+    for (const boring::SafetyLogEntry& entry : log_loaded.entries) {
+      const char* raw_cat = boring::SafetyEventCategoryToString(entry.category);
+      const std::string_view canon =
+          cp::CanonicalSafetyCategoryKey(raw_cat ? raw_cat : "");
+      ++counts_by_category[canon];
+    }
+    input.safety_event_counts.clear();
+    input.safety_event_counts.reserve(counts_by_category.size());
+    for (const auto& [key, count] : counts_by_category) {
+      input.safety_event_counts.push_back(
+          {.category_key = std::string(key), .count = count});
+    }
+    input.safety_log_available = true;
+  } else {
+    input.safety_log_available = false;
+    input.safety_event_counts.clear();
+  }
+  return input;
+}
+
+void WriteFamilySafetyAuditToClipboard(const cp::FamilySafetyAuditInput& input) {
+  if (!ui::Clipboard::GetForCurrentThread()) {
+    return;
+  }
+  const std::string markdown = cp::FormatFamilySafetyAuditMarkdown(input);
+  if (markdown.empty()) {
+    return;
+  }
+  ui::DataTransferEndpointOptions dte_options;
+  dte_options.notify_if_restricted = false;
+  dte_options.off_the_record = input.is_otr;
+  auto endpoint = std::make_unique<ui::DataTransferEndpoint>(
+      ui::EndpointType::kDefault, dte_options);
+  ui::ScopedClipboardWriter scw(ui::ClipboardBuffer::kCopyPaste,
+                                std::move(endpoint));
+  if (input.is_otr) {
+    scw.MarkAsOffTheRecord();
+  }
+  scw.WriteText(base::UTF8ToUTF16(markdown));
+}
 
 bool IsPaletteEligibleWindow(const BrowserWindowInterface* candidate) {
   if (!candidate || candidate->IsDeleteScheduled()) {
@@ -610,6 +765,9 @@ const gfx::VectorIcon& VectorIconForItem(const cp::PaletteItem& item) {
       return kBoringTabIcon;
     case cp::ItemKind::kSessionDelete:
       return kBoringTrashIcon;
+    case cp::ItemKind::kPanicLockdown:
+    case cp::ItemKind::kFamilySafetyAudit:
+      return kBoringProtectionIcon;
     case cp::ItemKind::kQuickAction:
       switch (item.action_id) {
         case cp::BuiltinActionId::kCaptureScreenshotRegion:
@@ -1550,6 +1708,148 @@ bool BoringCommandPalettePopup::UnsplitActiveTabForBrowser(
   return true;
 }
 
+// static
+cp::PanicLockdownPlan
+BoringCommandPalettePopup::ExecutePanicLockdownForBrowser(
+    BrowserWindowInterface* browser) {
+  if (!browser || browser->IsDeleteScheduled()) {
+    return {};
+  }
+
+  Profile* profile = browser->GetProfile();
+  const bool is_otr =
+      !profile || profile->IsOffTheRecord() || profile->IsGuestSession();
+
+  std::vector<base::WeakPtr<content::WebContents>> weak_tabs;
+  size_t audible_count = 0;
+  bool fullscreen_active = false;
+
+  auto collect_tabs = [&](BrowserWindowInterface* target) {
+    if (!target || target->IsDeleteScheduled()) {
+      return;
+    }
+    TabStripModel* strip = target->GetTabStripModel();
+    if (!strip) {
+      return;
+    }
+    for (int i = 0; i < strip->count(); ++i) {
+      content::WebContents* wc = strip->GetWebContentsAt(i);
+      if (!wc || wc->IsBeingDestroyed()) {
+        continue;
+      }
+      if (wc->IsCurrentlyAudible() && !wc->IsAudioMuted()) {
+        ++audible_count;
+      }
+      if (wc->IsFullscreen()) {
+        fullscreen_active = true;
+      }
+      weak_tabs.push_back(wc->GetWeakPtr());
+    }
+  };
+
+  collect_tabs(browser);
+  if (profile) {
+    if (GlobalBrowserCollection* collection =
+            GlobalBrowserCollection::GetInstance()) {
+      collection->ForEach([&](BrowserWindowInterface* candidate) {
+        if (!candidate || candidate == browser ||
+            !IsPaletteEligibleWindow(candidate)) {
+          return true;
+        }
+        if (!ProfilesMatchForPalette(profile, candidate->GetProfile())) {
+          return true;
+        }
+        collect_tabs(candidate);
+        return true;
+      });
+    }
+  }
+
+  cp::PanicLockdownPosture posture;
+  posture.is_otr = is_otr;
+  posture.open_tab_count = weak_tabs.size();
+  posture.audible_tab_count = audible_count;
+  posture.fullscreen_active = fullscreen_active;
+  posture.gpo_locked_flags =
+      ReadSafetyGpoLockFlags(profile ? profile->GetPrefs() : nullptr);
+  // Keep 1-click emergency lockdown reversible and strictly non-mutating on
+  // persistent user/GPO preferences (never mutates prefs in OTR or GPO).
+  posture.harden_unlocked_prefs = false;
+
+  const cp::PanicLockdownPlan plan = cp::PlanPanicLockdown(posture);
+
+  // Step 1: Drop fullscreen across all collected browser tabs immediately.
+  if (plan.drop_fullscreen) {
+    for (const base::WeakPtr<content::WebContents>& wc : weak_tabs) {
+      if (!wc || wc->IsBeingDestroyed()) {
+        continue;
+      }
+      auto drop_fullscreen_guard =
+          wc->ForSecurityDropFullscreen(kDropFullscreenAllDisplays);
+      (void)drop_fullscreen_guard;
+    }
+  }
+
+  // Step 2: Mute all audible tabs so fake-virus screaming pages go silent.
+  if (plan.mute_audio_tabs || !weak_tabs.empty()) {
+    if (profile) {
+      if (boring::media::MediaHubController* media =
+              boring::media::MediaHubController::GetForProfile(profile)) {
+        media->MuteAll();
+      }
+    }
+    for (const base::WeakPtr<content::WebContents>& wc : weak_tabs) {
+      if (!wc || wc->IsBeingDestroyed()) {
+        continue;
+      }
+      if (plan.mute_audio_tabs || wc->IsCurrentlyAudible()) {
+        wc->SetAudioMuted(true);
+      }
+    }
+  }
+
+  // Step 3: Clear the system clipboard to purge any ClickFix/scam payload.
+  if (plan.clear_clipboard) {
+    if (ui::Clipboard* clipboard = ui::Clipboard::GetForCurrentThread()) {
+      clipboard->Clear(ui::ClipboardBuffer::kCopyPaste);
+    }
+  }
+
+  // Step 4: Trigger safe session forget (respecting OTR & GPO locks).
+  if (plan.trigger_forget_session && !browser->IsDeleteScheduled()) {
+    chrome::ExecuteCommand(browser, IDC_BORING_FORGET_SESSION);
+  }
+
+  return plan;
+}
+
+// static
+void BoringCommandPalettePopup::CopyFamilySafetyAuditForBrowser(
+    BrowserWindowInterface* browser) {
+  if (!browser || browser->IsDeleteScheduled()) {
+    return;
+  }
+  Profile* profile = browser->GetProfile();
+  cp::FamilySafetyAuditInput input = BuildBaseFamilySafetyAuditInput(profile);
+
+  // Strictly skip all disk I/O in Off-the-Record / Guest sessions and mark
+  // clipboard writes with MarkAsOffTheRecord().
+  if (input.is_otr || !profile || profile->GetPath().empty()) {
+    input.safety_log_available = false;
+    input.safety_event_counts.clear();
+    WriteFamilySafetyAuditToClipboard(input);
+    return;
+  }
+
+  // Regular profile: read aggregate non-PII safety log category counts off
+  // the UI thread, then copy the formatted zero-PII Markdown on the UI thread.
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&EnrichFamilySafetyAuditOnWorker,
+                     profile->GetPath().AsUTF8Unsafe(), std::move(input)),
+      base::BindOnce(&WriteFamilySafetyAuditToClipboard));
+}
+
 void BoringCommandPalettePopup::SetQuery(std::string_view query) {
   if (search_field_) {
     search_field_->SetText(base::UTF8ToUTF16(query));
@@ -1620,6 +1920,7 @@ void BoringCommandPalettePopup::PopulateModelFromBrowser() {
   named_sessions_by_id_.clear();
   model_.Clear();
   model_.AddBuiltInActions();
+  model_.AddSafetyActions();
 
   if (!browser_ || browser_->IsDeleteScheduled()) {
     return;
@@ -2125,6 +2426,12 @@ void BoringCommandPalettePopup::ActivateResultAt(size_t index) {
       case cp::ItemKind::kSessionDelete:
         delegate->OnDeleteNamedSession(chosen.target_id);
         break;
+      case cp::ItemKind::kPanicLockdown:
+        delegate->OnTriggerPanicLockdown();
+        break;
+      case cp::ItemKind::kFamilySafetyAudit:
+        delegate->OnCopyFamilySafetyAudit();
+        break;
     }
   } else {
     DispatchFallbackAction(chosen);
@@ -2557,6 +2864,12 @@ void BoringCommandPalettePopup::DispatchFallbackAction(
             base::BindOnce(&DeleteNamedSessionOnWorker,
                            profile->GetPath().AsUTF8Unsafe(), item.target_id));
       }
+      return;
+    case cp::ItemKind::kPanicLockdown:
+      ExecutePanicLockdownForBrowser(browser_.get());
+      return;
+    case cp::ItemKind::kFamilySafetyAudit:
+      CopyFamilySafetyAuditForBrowser(browser_.get());
       return;
   }
 }

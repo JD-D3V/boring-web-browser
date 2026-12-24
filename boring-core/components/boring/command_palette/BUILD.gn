@@ -9,6 +9,8 @@ source_set("command_palette_core") {
   sources = [
     "command_palette_model.cc",
     "command_palette_model.h",
+    "panic_lockdown.cc",
+    "panic_lockdown.h",
     "tab_cleanup_planner.cc",
     "tab_cleanup_planner.h",
     "tab_group_planner.cc",
@@ -24,5 +26,6 @@ source_set("command_palette") {
   public_deps = [
     ":command_palette_core",
     "//components/boring/performance:memory_summary",
+    "//components/boring/scam:family_safety",
   ]
 }

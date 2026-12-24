@@ -22,6 +22,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
 #include "components/boring/command_palette/command_palette_model.h"
+#include "components/boring/command_palette/panic_lockdown.h"
 #include "components/boring/session_guard/named_sessions_store.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/controls/textfield/textfield_controller.h"
@@ -84,6 +85,8 @@ class BoringCommandPalettePopup : public views::TextfieldController {
     virtual void OnSaveNamedSession(const std::string& session_name) {}
     virtual void OnRestoreNamedSession(const std::string& session_id) {}
     virtual void OnDeleteNamedSession(const std::string& session_id) {}
+    virtual void OnTriggerPanicLockdown() {}
+    virtual void OnCopyFamilySafetyAudit() {}
   };
 
   // `closed` is posted asynchronously once the popup closes so the owner may
@@ -121,6 +124,9 @@ class BoringCommandPalettePopup : public views::TextfieldController {
   static bool ToggleSplitLayoutForBrowser(BrowserWindowInterface* browser);
   static bool CycleSplitRatioForBrowser(BrowserWindowInterface* browser);
   static bool UnsplitActiveTabForBrowser(BrowserWindowInterface* browser);
+  static boring::command_palette::PanicLockdownPlan
+  ExecutePanicLockdownForBrowser(BrowserWindowInterface* browser);
+  static void CopyFamilySafetyAuditForBrowser(BrowserWindowInterface* browser);
 
   // Updates the live search text and re-ranks results immediately.
   void SetQuery(std::string_view query);

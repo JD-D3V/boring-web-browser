@@ -480,6 +480,10 @@ int KindBasePriority(ItemKind kind) {
       return 20;
     case ItemKind::kSessionDelete:
       return 12;
+    case ItemKind::kPanicLockdown:
+      return 36;
+    case ItemKind::kFamilySafetyAudit:
+      return 34;
     case ItemKind::kEarlierTab:
       return 15;
     case ItemKind::kBookmark:
@@ -931,6 +935,9 @@ std::string_view CategoryLabel(ItemKind kind) {
     case ItemKind::kSessionRestore:
     case ItemKind::kSessionDelete:
       return "Session";
+    case ItemKind::kPanicLockdown:
+    case ItemKind::kFamilySafetyAudit:
+      return "Safety";
   }
   return "Item";
 }
@@ -977,6 +984,10 @@ std::string_view ItemKindToString(ItemKind kind) {
       return "session_restore";
     case ItemKind::kSessionDelete:
       return "session_delete";
+    case ItemKind::kPanicLockdown:
+      return "panic_lockdown";
+    case ItemKind::kFamilySafetyAudit:
+      return "family_safety_audit";
   }
   return "unknown";
 }
@@ -1060,7 +1071,9 @@ bool KindMatchesScope(ItemKind kind, FilterScope scope) {
     case FilterScope::kActions:
       return kind == ItemKind::kQuickAction || kind == ItemKind::kSessionSave ||
              kind == ItemKind::kSessionRestore ||
-             kind == ItemKind::kSessionDelete;
+             kind == ItemKind::kSessionDelete ||
+             kind == ItemKind::kPanicLockdown ||
+             kind == ItemKind::kFamilySafetyAudit;
     case FilterScope::kTabs:
       return kind == ItemKind::kOpenTab || kind == ItemKind::kEarlierTab;
     case FilterScope::kWorkspacesAndContainers:
@@ -1999,6 +2012,42 @@ size_t CommandPaletteModel::ReplaceSavedSessions(
   size_t added = 0;
   for (const boring::session_guard::NamedSession& session : sessions) {
     added += AddNamedSession(session, /*is_off_the_record=*/false);
+  }
+  return added;
+}
+
+bool CommandPaletteModel::AddPanicLockdownAction() {
+  PaletteItem item;
+  item.id = "safety:panic_lockdown";
+  item.kind = ItemKind::kPanicLockdown;
+  item.target_id = "panic_lockdown";
+  item.title = "Panic / Lockdown Mode";
+  item.subtitle =
+      "Drop fullscreen, mute tabs, clear clipboard, and forget session";
+  item.keywords =
+      "panic lockdown emergency scam mute fullscreen clipboard forget lock";
+  return AddItem(std::move(item));
+}
+
+bool CommandPaletteModel::AddFamilySafetyAuditAction() {
+  PaletteItem item;
+  item.id = "safety:family_audit";
+  item.kind = ItemKind::kFamilySafetyAudit;
+  item.target_id = "family_safety_audit";
+  item.title = "Copy Family Safety Audit";
+  item.subtitle = "Copy zero-PII Markdown safety summary to clipboard";
+  item.keywords =
+      "safety audit family audit export report summary markdown checklist";
+  return AddItem(std::move(item));
+}
+
+size_t CommandPaletteModel::AddSafetyActions() {
+  size_t added = 0;
+  if (AddPanicLockdownAction()) {
+    ++added;
+  }
+  if (AddFamilySafetyAuditAction()) {
+    ++added;
   }
   return added;
 }
