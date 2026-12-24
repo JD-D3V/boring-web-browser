@@ -52,6 +52,8 @@ void RecordSafetyLogEventAsync(const base::FilePath& profile_path,
 //      + bitb_oauth_guard.h.
 //   5. OAuth/SSO over-privileged consent phishing and device-code phishing
 //      lures on real identity-provider navigation URLs, via bitb_oauth_guard.h.
+//   6. Crypto-wallet seed-phrase phishing and Web3 drainer lures, via
+//      wallet_seed_detect.js + wallet_seed_guard.h.
 //
 // When any fires it puts a quiet bar on the tab before the user acts, marks
 // the tab as one that looked like a scam (so the scam guards and Passport risk
@@ -102,6 +104,9 @@ class PhoneScamTabHelper
   void OnBitbScanned(int document,
                      const GURL& scanned_url,
                      const base::DictValue& dict);
+  void OnWalletSeedScanned(int document,
+                           const GURL& scanned_url,
+                           const base::DictValue& dict);
   void OnFakeUpdateScanned(int document,
                            const GURL& scanned_url,
                            const base::DictValue& dict);

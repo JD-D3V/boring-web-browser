@@ -37,6 +37,16 @@ source_set("bitb_oauth_guard") {
   deps = [ ":login_impersonation" ]
 }
 
+# Pure C++20 Crypto-Wallet Seed-Phrase Phishing and Web3 Drainer classifier.
+# Zero //chrome/, //content/, or //base/ deps so //components/boring/scam/phone
+# and standalone C++20 fuzzers/tests can depend on it cleanly without cycles.
+source_set("wallet_seed_guard") {
+  sources = [
+    "wallet_seed_guard.cc",
+    "wallet_seed_guard.h",
+  ]
+}
+
 static_library("scam") {
   sources = [
     "lookalike_blocking_page.cc",
@@ -70,6 +80,7 @@ static_library("scam") {
     ":bitb_oauth_guard",
     ":family_safety",
     ":login_impersonation",
+    ":wallet_seed_guard",
     "//components/boring/guards",
     "//components/boring/scam/phone",
   ]

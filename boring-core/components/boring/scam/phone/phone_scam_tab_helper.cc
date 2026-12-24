@@ -29,6 +29,7 @@
 #include "components/boring/scam/phone/phone_scam_scripts.h"
 #include "components/boring/scam/safety_log.h"
 #include "components/boring/scam/takeover/takeover_tab_helper.h"
+#include "components/boring/scam/wallet_seed_guard.h"
 #include "components/lookalikes/core/lookalike_url_util.h"
 #include "components/url_formatter/url_formatter.h"
 #include "content/public/browser/browser_context.h"
@@ -61,6 +62,15 @@ inline constexpr char kBitbDetectScript[] =
     "(() => Object.freeze({extractSignals: () => ({hasFloatingOverlay: false})}))()";
 }  // namespace boring_bitb_detect_fallback
 
+namespace boring_wallet_seed_detect_fallback {
+// Fallback selected only if an older offline test harness invokes
+// embed_scripts.py without kWalletSeedDetectScript. In real GN builds
+// (scam/phone/BUILD.gn), boring::kWalletSeedDetectScript is defined in
+// phone_scam_scripts.h and wins unqualified lookup inside namespace boring.
+inline constexpr char kWalletSeedDetectScript[] =
+    "(() => Object.freeze({extractSignals: () => ({hasCandidateSignals: false})}))()";
+}  // namespace boring_wallet_seed_detect_fallback
+
 namespace boring {
 
 namespace {
@@ -91,6 +101,11 @@ std::string_view ResolveFakeUpdateDetectScript() {
 std::string_view ResolveBitbDetectScript() {
   using namespace boring_bitb_detect_fallback;
   return kBitbDetectScript;
+}
+
+std::string_view ResolveWalletSeedDetectScript() {
+  using namespace boring_wallet_seed_detect_fallback;
+  return kWalletSeedDetectScript;
 }
 
 std::string NormalizeSafetyLogProfileKey(const base::FilePath& profile_path) {
@@ -130,15 +145,16 @@ void RecordSafetyLogEventOnWorker(base::FilePath profile_path,
 
 // Coalesced isolated-world bundle cached on `globalThis.__boringScamBundle`.
 // On first look, installs the phone-scam, fake-update, login-impersonation,
-// and BitB popup detectors once and runs them in a single
-// ExecuteJavaScriptInIsolatedWorld IPC. On the t+3s second look, invokes the
-// cached functions directly without recompiling any detector in V8. Scripts
-// are pre-built once as UTF-16 via base::NoDestructor to avoid repeated
-// concatenation and UTF-8->UTF-16 work.
+// BitB popup, and crypto-wallet seed-phrase/drainer detectors once and runs
+// them in a single ExecuteJavaScriptInIsolatedWorld IPC. On the t+3s second
+// look, invokes the cached functions directly without recompiling any detector
+// in V8. Scripts are pre-built once as UTF-16 via base::NoDestructor to avoid
+// repeated concatenation and UTF-8->UTF-16 work.
 const std::u16string& GetCombinedScamBootstrapScript(bool tab_suspicious,
                                                      bool include_login) {
   auto make_script = [](const char* suspicious_lit, const char* login_expr,
-                        const char* bitb_expr, bool embed_untrusted) {
+                        const char* bitb_expr, const char* wallet_seed_expr,
+                        bool embed_untrusted) {
     return base::UTF8ToUTF16(base::StrCat({
         "(function() {\n"
         "var b = globalThis.__boringScamBundle || "
@@ -155,6 +171,9 @@ const std::u16string& GetCombinedScamBootstrapScript(bool tab_suspicious,
         embed_untrusted ? "if (!b.bitb) { b.bitb =\n" : "",
         embed_untrusted ? ResolveBitbDetectScript() : "",
         embed_untrusted ? "\n; }\n" : "",
+        embed_untrusted ? "if (!b.walletSeed) { b.walletSeed =\n" : "",
+        embed_untrusted ? ResolveWalletSeedDetectScript() : "",
+        embed_untrusted ? "\n; }\n" : "",
         "return { phone: b.phone.scanDocument(document, window, ",
         suspicious_lit,
         "), fakeUpdate: b.fakeUpdate.scanDocument(document, window, ",
@@ -163,19 +182,23 @@ const std::u16string& GetCombinedScamBootstrapScript(bool tab_suspicious,
         login_expr,
         ", bitb: ",
         bitb_expr,
+        ", walletSeed: ",
+        wallet_seed_expr,
         " };\n})()",
     }));
   };
   static const base::NoDestructor<std::u16string> kNormalWithLogin(
       make_script("false", "b.login.extractSignals(document, window)",
-                  "b.bitb.extractSignals(document, window)", true));
+                  "b.bitb.extractSignals(document, window)",
+                  "b.walletSeed.extractSignals(document, window)", true));
   static const base::NoDestructor<std::u16string> kSuspiciousWithLogin(
       make_script("true", "b.login.extractSignals(document, window)",
-                  "b.bitb.extractSignals(document, window)", true));
+                  "b.bitb.extractSignals(document, window)",
+                  "b.walletSeed.extractSignals(document, window)", true));
   static const base::NoDestructor<std::u16string> kSuspiciousPhoneOnly(
-      make_script("true", "null", "null", false));
+      make_script("true", "null", "null", "null", false));
   static const base::NoDestructor<std::u16string> kNormalPhoneOnly(
-      make_script("false", "null", "null", false));
+      make_script("false", "null", "null", "null", false));
   if (include_login) {
     return tab_suspicious ? *kSuspiciousWithLogin : *kNormalWithLogin;
   }
@@ -191,7 +214,8 @@ const std::u16string& GetCombinedScamInvokeScript(bool tab_suspicious,
       u"return { phone: b.phone.scanDocument(document, window, false), "
       u"fakeUpdate: b.fakeUpdate ? b.fakeUpdate.scanDocument(document, window, false) : null, "
       u"login: b.login ? b.login.extractSignals(document, window) : null, "
-      u"bitb: b.bitb ? b.bitb.extractSignals(document, window) : null };\n"
+      u"bitb: b.bitb ? b.bitb.extractSignals(document, window) : null, "
+      u"walletSeed: b.walletSeed ? b.walletSeed.extractSignals(document, window) : null };\n"
       u"})()");
   static const base::NoDestructor<std::u16string> kSuspiciousWithLogin(
       u"(function() {\n"
@@ -200,7 +224,8 @@ const std::u16string& GetCombinedScamInvokeScript(bool tab_suspicious,
       u"return { phone: b.phone.scanDocument(document, window, true), "
       u"fakeUpdate: b.fakeUpdate ? b.fakeUpdate.scanDocument(document, window, true) : null, "
       u"login: b.login ? b.login.extractSignals(document, window) : null, "
-      u"bitb: b.bitb ? b.bitb.extractSignals(document, window) : null };\n"
+      u"bitb: b.bitb ? b.bitb.extractSignals(document, window) : null, "
+      u"walletSeed: b.walletSeed ? b.walletSeed.extractSignals(document, window) : null };\n"
       u"})()");
   static const base::NoDestructor<std::u16string> kSuspiciousPhoneOnly(
       u"(function() {\n"
@@ -208,7 +233,7 @@ const std::u16string& GetCombinedScamInvokeScript(bool tab_suspicious,
       u"if (!b || !b.phone) return null;\n"
       u"return { phone: b.phone.scanDocument(document, window, true), "
       u"fakeUpdate: b.fakeUpdate ? b.fakeUpdate.scanDocument(document, window, true) : null, "
-      u"login: null, bitb: null };\n"
+      u"login: null, bitb: null, walletSeed: null };\n"
       u"})()");
   static const base::NoDestructor<std::u16string> kNormalPhoneOnly(
       u"(function() {\n"
@@ -216,7 +241,7 @@ const std::u16string& GetCombinedScamInvokeScript(bool tab_suspicious,
       u"if (!b || !b.phone) return null;\n"
       u"return { phone: b.phone.scanDocument(document, window, false), "
       u"fakeUpdate: b.fakeUpdate ? b.fakeUpdate.scanDocument(document, window, false) : null, "
-      u"login: null, bitb: null };\n"
+      u"login: null, bitb: null, walletSeed: null };\n"
       u"})()");
   if (include_login) {
     return tab_suspicious ? *kSuspiciousWithLogin : *kNormalWithLogin;
@@ -522,6 +547,11 @@ void PhoneScamTabHelper::OnCombinedScanned(int document,
     }
   }
   if (!warned_ && scan_untrusted_dom) {
+    if (const base::DictValue* wallet_seed_dict = dict->FindDict("walletSeed")) {
+      OnWalletSeedScanned(document, scanned_url, *wallet_seed_dict);
+    }
+  }
+  if (!warned_ && scan_untrusted_dom) {
     if (const base::DictValue* login_dict = dict->FindDict("login")) {
       OnLoginScanned(document, scanned_url, *login_dict);
     }
@@ -646,6 +676,61 @@ void PhoneScamTabHelper::OnBitbScanned(int document,
     WarnWithMessage(base::UTF8ToUTF16(verdict.warning_message));
     RecordSafetyEvent(SafetyEventCategory::kLoginImpersonation, current_url,
                       "bitb_banner_shown");
+  }
+}
+
+void PhoneScamTabHelper::OnWalletSeedScanned(int document,
+                                             const GURL& scanned_url,
+                                             const base::DictValue& dict) {
+  if (document != document_ || warned_) {
+    return;
+  }
+  if (!dict.FindBool("hasCandidateSignals").value_or(false)) {
+    return;
+  }
+  content::WebContents* contents = web_contents();
+  if (!contents || !guards::IsEnabled(contents->GetBrowserContext())) {
+    return;
+  }
+  const GURL current_url = contents->GetLastCommittedURL();
+  if (!current_url.SchemeIsHTTPOrHTTPS() ||
+      !url::Origin::Create(current_url)
+           .IsSameOriginWith(url::Origin::Create(scanned_url))) {
+    return;
+  }
+
+  WalletSeedSignal signal;
+  signal.page_host = current_url.GetHost();
+  signal.page_registrable_domain = GetBlockingSite(current_url);
+  signal.seed_word_input_count =
+      std::clamp(dict.FindInt("seedWordInputCount").value_or(0), 0,
+                 kMaxWalletWordGridCount);
+  signal.total_grid_text_inputs =
+      std::clamp(dict.FindInt("totalGridTextInputs").value_or(0), 0,
+                 kMaxWalletWordGridCount);
+  signal.has_seed_textarea =
+      dict.FindBool("hasSeedTextarea").value_or(false);
+  signal.has_private_key_input =
+      dict.FindBool("hasPrivateKeyInput").value_or(false);
+  signal.has_word_count_selector =
+      dict.FindBool("hasWordCountSelector").value_or(false);
+  signal.has_wallet_connect_cta =
+      dict.FindBool("hasWalletConnectCta").value_or(false);
+  signal.has_floating_overlay =
+      dict.FindBool("hasFloatingOverlay").value_or(false);
+  signal.is_code_or_article_context =
+      dict.FindBool("isCodeOrArticleContext").value_or(false);
+  signal.title = ClampedString(dict, "title");
+  signal.primary_heading = ClampedString(dict, "primaryHeading");
+  signal.form_context_text = ClampedString(dict, "formContextText");
+  signal.cta_text = ClampedString(dict, "ctaText");
+  signal.brand_hint = ClampedString(dict, "brandHint");
+
+  const WalletSeedVerdict verdict = AnalyzeWalletSeedSignal(signal);
+  if (verdict.is_phishing && !verdict.warning_message.empty()) {
+    WarnWithMessage(base::UTF8ToUTF16(verdict.warning_message));
+    RecordSafetyEvent(SafetyEventCategory::kLoginImpersonation, current_url,
+                      "wallet_seed_banner_shown");
   }
 }
 

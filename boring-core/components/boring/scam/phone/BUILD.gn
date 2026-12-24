@@ -9,6 +9,7 @@ action("scripts") {
   sources = [
     "../bitb_detect.js",
     "../login_impersonation_detect.js",
+    "../wallet_seed_detect.js",
     "fake_update_detect.js",
     "phone_scam_detect.js",
   ]
@@ -22,6 +23,8 @@ action("scripts") {
     "kFakeUpdateDetectScript=" +
         rebase_path("fake_update_detect.js", root_build_dir),
     "kBitbDetectScript=" + rebase_path("../bitb_detect.js", root_build_dir),
+    "kWalletSeedDetectScript=" +
+        rebase_path("../wallet_seed_detect.js", root_build_dir),
   ]
 }
 
@@ -42,6 +45,7 @@ static_library("phone") {
     "//components/boring/scam:bitb_oauth_guard",
     "//components/boring/scam:family_safety",
     "//components/boring/scam:login_impersonation",
+    "//components/boring/scam:wallet_seed_guard",
     "//components/boring/scam/takeover",
     "//components/lookalikes/core",
     "//components/url_formatter",
