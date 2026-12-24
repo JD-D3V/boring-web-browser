@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "base/callback_list.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
@@ -18,6 +19,7 @@
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "components/boring/session_guard/named_sessions_store.h"
 #include "components/boring/session_guard/session_recovery_store.h"
 
 class BrowserWindowInterface;
@@ -64,6 +66,22 @@ class BoringSessionRecoveryBridge : public base::SupportsUserData::Data,
 
   static BoringSessionRecoveryBridge* FromProfile(Profile* profile);
 
+  // Captures all normal non-OTR TYPE_NORMAL browser windows belonging to
+  // |profile| via GlobalBrowserCollection (strictly filtering out
+  // TYPE_DEVTOOLS, TYPE_POPUP, TYPE_APP_POPUP, and any OTR/Guest browsers)
+  // into a sanitized, bounded SessionSnapshot. Returns empty snapshot for
+  // Incognito/Guest profiles.
+  static session_guard::SessionSnapshot CaptureNormalWindowsSnapshot(
+      Profile* profile);
+
+  // Restores a saved named session into new TYPE_NORMAL browser window(s) for
+  // |profile|. Enforces strict OTR/Guest refusal, HTTP(S)-only URL re-check,
+  // opener_suppressed WebContents creation, active tab restoration, and
+  // bounded window/tab caps. Returns count of restored tabs.
+  static size_t RestoreNamedSession(
+      Profile* profile,
+      const session_guard::NamedSession& session);
+
   explicit BoringSessionRecoveryBridge(Profile* profile);
   BoringSessionRecoveryBridge(const BoringSessionRecoveryBridge&) = delete;
   BoringSessionRecoveryBridge& operator=(const BoringSessionRecoveryBridge&) =
@@ -79,6 +97,20 @@ class BoringSessionRecoveryBridge : public base::SupportsUserData::Data,
   }
 
   void ClearPickerState();
+
+  // Asynchronous off-UI-thread Named Session Snapshots operations running on
+  // the bridge's MayBlock SequencedTaskRunner with WeakPtr + alive guard
+  // (strictly refused in OTR/Guest).
+  void LoadNamedSessionsAsync(
+      base::OnceCallback<void(session_guard::NamedSessionsLoadResult)>
+          callback);
+  void SaveCurrentSessionAsNamedAsync(
+      std::string name,
+      base::OnceCallback<void(session_guard::NamedSessionMutationResult)>
+          callback);
+  void DeleteNamedSessionAsync(
+      std::string session_id,
+      base::OnceCallback<void(session_guard::NamedSessionsStatus)> callback);
 
  private:
   bool RunStartupOnce(bool is_process_startup);
@@ -127,6 +159,7 @@ class BoringSessionRecoveryBridge : public base::SupportsUserData::Data,
   // Shared monotonically-increasing write generation used to cancel in-flight
   // worker snapshot writes atomically when Forget-this-session runs.
   std::shared_ptr<std::atomic<uint64_t>> write_generation_;
+  std::shared_ptr<std::atomic<bool>> alive_guard_;
   std::shared_ptr<session_guard::SessionRecoveryStore> store_;
   scoped_refptr<base::SequencedTaskRunner> io_task_runner_;
 

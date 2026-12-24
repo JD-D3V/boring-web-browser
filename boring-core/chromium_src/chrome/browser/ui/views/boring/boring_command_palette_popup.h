@@ -3,6 +3,7 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_BORING_BORING_COMMAND_PALETTE_POPUP_H_
 #define CHROME_BROWSER_UI_VIEWS_BORING_BORING_COMMAND_PALETTE_POPUP_H_
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -15,10 +16,13 @@
 #include "base/callback_list.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/cancelable_task_tracker.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
 #include "components/boring/command_palette/command_palette_model.h"
+#include "components/boring/session_guard/named_sessions_store.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/controls/textfield/textfield_controller.h"
 #include "ui/views/widget/widget.h"
@@ -77,6 +81,9 @@ class BoringCommandPalettePopup : public views::TextfieldController {
     virtual void OnClearContainerCookies(const std::string& container_id) = 0;
     virtual void OnExecuteBuiltinAction(
         boring::command_palette::BuiltinActionId action_id) = 0;
+    virtual void OnSaveNamedSession(const std::string& session_name) {}
+    virtual void OnRestoreNamedSession(const std::string& session_id) {}
+    virtual void OnDeleteNamedSession(const std::string& session_id) {}
   };
 
   // `closed` is posted asynchronously once the popup closes so the owner may
@@ -153,6 +160,11 @@ class BoringCommandPalettePopup : public views::TextfieldController {
                               std::string raw_query,
                               history::QueryResults results);
   void CancelPendingHistoryQueries();
+  void StartNamedSessionsLoad();
+  void OnNamedSessionsLoaded(
+      uint64_t generation,
+      boring::session_guard::NamedSessionsLoadResult result);
+  void CancelPendingNamedSessionLoads();
   void RebuildResultsList();
   void MoveSelectionBy(int delta, bool wrap = true);
   void ApplyRowSelectionStates();
@@ -183,6 +195,13 @@ class BoringCommandPalettePopup : public views::TextfieldController {
   base::CancelableTaskTracker history_task_tracker_;
   std::map<std::string, GURL> history_urls_by_id_;
   uint64_t history_query_generation_ = 0;
+
+  // Off-UI-thread Named Session Snapshots state (regular profiles only;
+  // strictly skipped and never exposed in OTR/Guest).
+  std::shared_ptr<std::atomic<bool>> alive_guard_;
+  std::map<std::string, boring::session_guard::NamedSession>
+      named_sessions_by_id_;
+  uint64_t named_sessions_generation_ = 0;
 
   // The delegate must outlive the widget, so it is declared first and
   // destroyed last (matching BoringMediaPopup and BoringEarlierPopup).

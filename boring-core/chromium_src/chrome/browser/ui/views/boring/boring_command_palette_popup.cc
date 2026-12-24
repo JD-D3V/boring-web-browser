@@ -12,6 +12,8 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/task_traits.h"
+#include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/app/vector_icons/vector_icons.h"
@@ -54,6 +56,8 @@
 #include "components/boring/media/media_hub_controller.h"
 #include "components/boring/reader/reader_scroll_keeper.h"
 #include "components/boring/screenshot/screenshot_service.h"
+#include "components/boring/session_guard/named_sessions_store.h"
+#include "components/boring/session_guard/session_snapshot.h"
 #include "components/boring/translate/translate_tab_helper.h"
 #include "components/boring/workspaces/workspace_controller.h"
 #include "components/history/core/browser/history_service.h"
@@ -64,8 +68,10 @@
 #include "components/performance_manager/public/performance_manager.h"
 #include "components/performance_manager/public/user_tuning/prefs.h"
 #include "components/prefs/pref_service.h"
+#include "components/sessions/core/session_id.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tab_groups/tab_group_color.h"
+#include "components/tab_groups/tab_group_id.h"
 #include "components/tab_groups/tab_group_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
 #include "components/tabs/public/tab_interface.h"
@@ -112,6 +118,295 @@
 namespace {
 
 namespace cp = boring::command_palette;
+namespace sg = boring::session_guard;
+
+void* CreateSharedNamedSessionsIoTaskRunner() {
+  return new scoped_refptr<base::SequencedTaskRunner>(
+      base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+           base::TaskShutdownBehavior::BLOCK_SHUTDOWN}));
+}
+
+scoped_refptr<base::SequencedTaskRunner> NamedSessionsIoTaskRunner() {
+  auto* holder = static_cast<scoped_refptr<base::SequencedTaskRunner>*>(
+      sg::GetOrInitSharedNamedSessionsRunnerSlot(
+          &CreateSharedNamedSessionsIoTaskRunner));
+  return *holder;
+}
+
+bool IsRegularNamedSessionProfile(const Profile* profile) {
+  return profile && !profile->IsOffTheRecord() && !profile->IsGuestSession() &&
+         profile->IsRegularProfile();
+}
+
+bool IsCapturableNormalWindow(const BrowserWindowInterface* candidate) {
+  if (!candidate || candidate->IsDeleteScheduled()) {
+    return false;
+  }
+  const auto window_type = candidate->GetType();
+  if (window_type == BrowserWindowInterface::TYPE_DEVTOOLS ||
+      window_type == BrowserWindowInterface::TYPE_POPUP ||
+      window_type == BrowserWindowInterface::TYPE_APP_POPUP) {
+    return false;
+  }
+  return window_type == BrowserWindowInterface::TYPE_NORMAL;
+}
+
+sg::NamedSessionsLoadResult LoadNamedSessionsOnWorker(
+    std::string profile_dir_utf8,
+    std::shared_ptr<std::atomic<bool>> alive_guard) {
+  sg::NamedSessionsLoadResult result;
+  if (!alive_guard || !alive_guard->load(std::memory_order_acquire) ||
+      profile_dir_utf8.empty()) {
+    result.status = sg::NamedSessionsStatus::kOffTheRecordRefused;
+    return result;
+  }
+  sg::NamedSessionsStore store(std::move(profile_dir_utf8),
+                               /*is_off_the_record=*/false);
+  return store.Load();
+}
+
+void SaveNamedSessionOnWorker(std::string profile_dir_utf8,
+                              std::string name,
+                              sg::SessionSnapshot snapshot,
+                              int64_t now_ms) {
+  if (profile_dir_utf8.empty() || snapshot.IsEmpty()) {
+    return;
+  }
+  (void)sg::SaveSessionToDiskAtomic(profile_dir_utf8, name, snapshot, now_ms,
+                                    /*is_off_the_record=*/false);
+}
+
+void DeleteNamedSessionOnWorker(std::string profile_dir_utf8,
+                                std::string session_id) {
+  if (profile_dir_utf8.empty() || session_id.empty()) {
+    return;
+  }
+  (void)sg::DeleteSessionFromDiskAtomic(profile_dir_utf8, session_id,
+                                        /*is_off_the_record=*/false);
+}
+
+sg::SessionSnapshot CaptureAllNormalWindowsForProfile(Profile* profile,
+                                                      int64_t now_ms) {
+  if (!IsRegularNamedSessionProfile(profile)) {
+    return {};
+  }
+  GlobalBrowserCollection* collection = GlobalBrowserCollection::GetInstance();
+  if (!collection) {
+    return {};
+  }
+
+  sg::SessionSnapshot snapshot;
+  snapshot.schema_version = sg::kSnapshotSchemaVersion;
+  snapshot.captured_at_ms = now_ms;
+  snapshot.active_window_index = 0;
+
+  uint64_t fallback_window_id = 1;
+  size_t captured_tabs = 0;
+
+  collection->ForEach(
+      [&](BrowserWindowInterface* candidate) {
+        if (snapshot.windows.size() >= sg::kMaxNamedSessionWindows ||
+            captured_tabs >= sg::kMaxNamedSessionTabs) {
+          return false;
+        }
+        if (!IsCapturableNormalWindow(candidate)) {
+          return true;
+        }
+        Profile* candidate_profile = candidate->GetProfile();
+        if (!IsRegularNamedSessionProfile(candidate_profile) ||
+            candidate_profile != profile ||
+            candidate_profile->GetOriginalProfile() !=
+                profile->GetOriginalProfile()) {
+          return true;
+        }
+        TabStripModel* strip = candidate->GetTabStripModel();
+        if (!strip || strip->empty() || strip->closing_all()) {
+          return true;
+        }
+
+        sg::SessionWindow win;
+        const SessionID::id_type raw_id = candidate->GetSessionID().id();
+        win.window_id =
+            raw_id > 0 ? static_cast<uint64_t>(raw_id) : fallback_window_id++;
+        win.is_incognito = false;
+
+        const int active_index = strip->active_index();
+        size_t mapped_active_index = 0;
+        for (int i = 0;
+             i < strip->count() && captured_tabs < sg::kMaxNamedSessionTabs;
+             ++i) {
+          content::WebContents* wc = strip->GetWebContentsAt(i);
+          if (!wc || wc->IsBeingDestroyed()) {
+            continue;
+          }
+          const GURL& raw_url = wc->GetLastCommittedURL().is_valid()
+                                    ? wc->GetLastCommittedURL()
+                                    : wc->GetVisibleURL();
+          if (!raw_url.is_valid() || !raw_url.SchemeIsHTTPOrHTTPS()) {
+            continue;
+          }
+          const std::optional<std::string> clean_url =
+              sg::SanitizeSessionUrl(raw_url.spec());
+          if (!clean_url.has_value()) {
+            continue;
+          }
+          if (i == active_index) {
+            mapped_active_index = win.tabs.size();
+          }
+          sg::SessionTab tab;
+          tab.url = *clean_url;
+          tab.title = base::UTF16ToUTF8(wc->GetTitle());
+          tab.pinned = strip->IsTabPinned(i);
+          if (const std::optional<tab_groups::TabGroupId> group =
+                  strip->GetTabGroupForTab(i)) {
+            tab.tab_group_id = group->ToString();
+          }
+          tab.last_active_ms = now_ms;
+          win.tabs.push_back(std::move(tab));
+          ++captured_tabs;
+        }
+
+        if (!win.tabs.empty()) {
+          win.active_tab_index =
+              std::min(mapped_active_index, win.tabs.size() - 1);
+          if (candidate->GetWindow() && candidate->GetWindow()->IsActive()) {
+            snapshot.active_window_index = snapshot.windows.size();
+          }
+          snapshot.windows.push_back(std::move(win));
+        }
+        return true;
+      },
+      BrowserCollection::Order::kActivation);
+
+  return sg::SanitizeNamedSessionSnapshot(snapshot);
+}
+
+size_t RestoreNamedSessionIntoNewWindows(Profile* profile,
+                                         const sg::NamedSession& session) {
+  if (!IsRegularNamedSessionProfile(profile)) {
+    return 0;
+  }
+
+  const sg::SessionSnapshot clean =
+      sg::SanitizeNamedSessionSnapshot(session.snapshot);
+  if (clean.IsEmpty()) {
+    return 0;
+  }
+
+  size_t restored_windows = 0;
+  size_t restored_tabs = 0;
+  BrowserWindowInterface* active_restored_browser = nullptr;
+
+  for (size_t wi = 0; wi < clean.windows.size(); ++wi) {
+    if (restored_windows >= sg::kMaxNamedSessionWindows ||
+        restored_tabs >= sg::kMaxNamedSessionTabs) {
+      break;
+    }
+    const sg::SessionWindow& win = clean.windows[wi];
+    if (win.is_incognito || win.tabs.empty()) {
+      continue;
+    }
+
+    struct ValidatedTab {
+      GURL url;
+      bool pinned = false;
+      bool is_active = false;
+    };
+    std::vector<ValidatedTab> valid_tabs;
+    valid_tabs.reserve(win.tabs.size());
+
+    for (size_t ti = 0;
+         ti < win.tabs.size() &&
+         restored_tabs + valid_tabs.size() < sg::kMaxNamedSessionTabs;
+         ++ti) {
+      const sg::SessionTab& tab = win.tabs[ti];
+      const std::optional<std::string> clean_url =
+          sg::SanitizeSessionUrl(tab.url);
+      if (!clean_url.has_value()) {
+        continue;
+      }
+      const GURL gurl(*clean_url);
+      if (!gurl.is_valid() || !gurl.SchemeIsHTTPOrHTTPS() ||
+          gurl.has_username() || gurl.has_password()) {
+        continue;
+      }
+      valid_tabs.push_back({gurl, tab.pinned, ti == win.active_tab_index});
+    }
+    if (valid_tabs.empty()) {
+      continue;
+    }
+
+    BrowserWindowInterface* new_browser = chrome::OpenEmptyWindow(
+        profile, /*should_trigger_session_restore=*/false);
+    if (!new_browser || new_browser->IsDeleteScheduled()) {
+      break;
+    }
+    TabStripModel* strip = new_browser->GetTabStripModel();
+    if (!strip) {
+      continue;
+    }
+
+    content::WebContents* placeholder_wc =
+        strip->count() == 1 ? strip->GetWebContentsAt(0) : nullptr;
+    content::WebContents* active_wc = nullptr;
+
+    for (const ValidatedTab& vt : valid_tabs) {
+      if (restored_tabs >= sg::kMaxNamedSessionTabs) {
+        break;
+      }
+      content::WebContents::CreateParams create_params(profile);
+      create_params.opener_suppressed = true;
+      std::unique_ptr<content::WebContents> wc =
+          content::WebContents::Create(create_params);
+      if (!wc) {
+        continue;
+      }
+      content::WebContents* raw_wc = wc.get();
+      int add_types = AddTabTypes::ADD_NONE;
+      if (vt.pinned) {
+        add_types |= AddTabTypes::ADD_PINNED;
+      }
+      if (vt.is_active) {
+        add_types |= AddTabTypes::ADD_ACTIVE;
+        active_wc = raw_wc;
+      }
+      strip->AddWebContents(std::move(wc), TabStripModel::kNoTab,
+                            ui::PAGE_TRANSITION_AUTO_TOPLEVEL, add_types);
+      content::NavigationController::LoadURLParams load_params(vt.url);
+      load_params.transition_type = ui::PAGE_TRANSITION_AUTO_TOPLEVEL;
+      load_params.has_user_gesture = false;
+      raw_wc->GetController().LoadURLWithParams(load_params);
+      ++restored_tabs;
+    }
+
+    if (placeholder_wc && strip->count() > 1) {
+      const int placeholder_idx = strip->GetIndexOfWebContents(placeholder_wc);
+      if (placeholder_idx != TabStripModel::kNoTab) {
+        strip->CloseWebContentsAt(placeholder_idx, TabCloseTypes::CLOSE_NONE);
+      }
+    }
+    if (active_wc) {
+      const int active_idx = strip->GetIndexOfWebContents(active_wc);
+      if (active_idx != TabStripModel::kNoTab) {
+        strip->ActivateTabAt(
+            active_idx, TabStripUserGestureDetails(
+                            TabStripUserGestureDetails::GestureType::kOther));
+      }
+    }
+    if (wi == clean.active_window_index) {
+      active_restored_browser = new_browser;
+    }
+    ++restored_windows;
+  }
+
+  if (active_restored_browser && !active_restored_browser->IsDeleteScheduled()) {
+    if (ui::BaseWindow* base_window = active_restored_browser->GetWindow()) {
+      base_window->Activate();
+    }
+  }
+  return restored_tabs;
+}
 
 std::map<BrowserWindowInterface*, std::unique_ptr<BoringCommandPalettePopup>>&
 LivePalettes() {
@@ -309,6 +604,12 @@ const gfx::VectorIcon& VectorIconForItem(const cp::PaletteItem& item) {
       return kBoringBoxIcon;
     case cp::ItemKind::kContainerClearCookies:
       return kBoringEraseIcon;
+    case cp::ItemKind::kSessionSave:
+      return kBoringSaveIcon;
+    case cp::ItemKind::kSessionRestore:
+      return kBoringTabIcon;
+    case cp::ItemKind::kSessionDelete:
+      return kBoringTrashIcon;
     case cp::ItemKind::kQuickAction:
       switch (item.action_id) {
         case cp::BuiltinActionId::kCaptureScreenshotRegion:
@@ -784,7 +1085,8 @@ BoringCommandPalettePopup::BoringCommandPalettePopup(
                         ? anchor->GetWidget()->GetWeakPtr()
                         : nullptr),
       closed_(std::move(closed)),
-      instance_id_(NextPaletteInstanceId()) {
+      instance_id_(NextPaletteInstanceId()),
+      alive_guard_(std::make_shared<std::atomic<bool>>(true)) {
   if (initial_model.has_value()) {
     using_custom_model_ = true;
     model_ = std::move(*initial_model);
@@ -917,8 +1219,13 @@ BoringCommandPalettePopup::BoringCommandPalettePopup(
 
 BoringCommandPalettePopup::~BoringCommandPalettePopup() {
   weak_factory_.InvalidateWeakPtrs();
+  if (alive_guard_) {
+    alive_guard_->store(false, std::memory_order_release);
+  }
   CancelPendingHistoryQueries();
+  CancelPendingNamedSessionLoads();
   history_urls_by_id_.clear();
+  named_sessions_by_id_.clear();
   browser_did_close_subscription_ = {};
   close_pending_ = true;
   closed_.Reset();
@@ -965,6 +1272,7 @@ void BoringCommandPalettePopup::Show(std::string_view initial_query) {
 
 void BoringCommandPalettePopup::Close() {
   CancelPendingHistoryQueries();
+  CancelPendingNamedSessionLoads();
   if (widget_ && !widget_->IsClosed()) {
     close_pending_ = true;
     widget_->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
@@ -1253,7 +1561,9 @@ void BoringCommandPalettePopup::SetQuery(std::string_view query) {
 
 void BoringCommandPalettePopup::RefreshModel(cp::CommandPaletteModel model) {
   CancelPendingHistoryQueries();
+  CancelPendingNamedSessionLoads();
   history_urls_by_id_.clear();
+  named_sessions_by_id_.clear();
   using_custom_model_ = true;
   model_ = std::move(model);
   const std::string query =
@@ -1305,7 +1615,9 @@ bool BoringCommandPalettePopup::HandleKeyEvent(views::Textfield* /*sender*/,
 
 void BoringCommandPalettePopup::PopulateModelFromBrowser() {
   CancelPendingHistoryQueries();
+  CancelPendingNamedSessionLoads();
   history_urls_by_id_.clear();
+  named_sessions_by_id_.clear();
   model_.Clear();
   model_.AddBuiltInActions();
 
@@ -1459,6 +1771,14 @@ void BoringCommandPalettePopup::PopulateModelFromBrowser() {
                              &added);
     CollectBookmarksFromNode(bm->mobile_node(), "Mobile bookmarks", &model_,
                              &added);
+  }
+
+  // 6. Named Session Snapshots (regular profiles only; strictly gated off in
+  //    OTR/Guest so private sessions never expose or persist regular-profile
+  //    snapshots, and disk I/O runs strictly off the UI thread).
+  if (IsRegularNamedSessionProfile(profile)) {
+    model_.AddSaveSessionAction(/*is_off_the_record=*/false);
+    StartNamedSessionsLoad();
   }
 }
 
@@ -1630,6 +1950,56 @@ void BoringCommandPalettePopup::CancelPendingHistoryQueries() {
   history_task_tracker_.TryCancelAll();
 }
 
+void BoringCommandPalettePopup::StartNamedSessionsLoad() {
+  if (close_pending_ || using_custom_model_ || !browser_ ||
+      browser_->IsDeleteScheduled()) {
+    return;
+  }
+  Profile* profile = browser_->GetProfile();
+  if (!IsRegularNamedSessionProfile(profile) || profile->GetPath().empty()) {
+    return;
+  }
+  const uint64_t generation = ++named_sessions_generation_;
+  NamedSessionsIoTaskRunner()->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(&LoadNamedSessionsOnWorker,
+                     profile->GetPath().AsUTF8Unsafe(), alive_guard_),
+      base::BindOnce(&BoringCommandPalettePopup::OnNamedSessionsLoaded,
+                     weak_factory_.GetWeakPtr(), generation));
+}
+
+void BoringCommandPalettePopup::OnNamedSessionsLoaded(
+    uint64_t generation,
+    sg::NamedSessionsLoadResult result) {
+  if (close_pending_ || using_custom_model_ ||
+      generation != named_sessions_generation_ || !browser_ ||
+      browser_->IsDeleteScheduled()) {
+    return;
+  }
+  Profile* profile = browser_->GetProfile();
+  if (!IsRegularNamedSessionProfile(profile)) {
+    return;
+  }
+
+  named_sessions_by_id_.clear();
+  if (result.has_usable_data()) {
+    for (const sg::NamedSession& session : result.sessions) {
+      named_sessions_by_id_[session.id] = session;
+    }
+    model_.ReplaceSavedSessions(result.sessions, /*is_off_the_record=*/false);
+  } else {
+    model_.ClearSavedSessions();
+  }
+
+  const std::string query =
+      search_field_ ? base::UTF16ToUTF8(search_field_->GetText()) : "";
+  ApplyModelSearchResults(query, /*preserve_selection=*/true);
+}
+
+void BoringCommandPalettePopup::CancelPendingNamedSessionLoads() {
+  ++named_sessions_generation_;
+}
+
 void BoringCommandPalettePopup::RebuildResultsList() {
   if (!results_container_) {
     return;
@@ -1745,6 +2115,15 @@ void BoringCommandPalettePopup::ActivateResultAt(size_t index) {
         break;
       case cp::ItemKind::kQuickAction:
         delegate->OnExecuteBuiltinAction(chosen.action_id);
+        break;
+      case cp::ItemKind::kSessionSave:
+        delegate->OnSaveNamedSession(chosen.target_id);
+        break;
+      case cp::ItemKind::kSessionRestore:
+        delegate->OnRestoreNamedSession(chosen.target_id);
+        break;
+      case cp::ItemKind::kSessionDelete:
+        delegate->OnDeleteNamedSession(chosen.target_id);
         break;
     }
   } else {
@@ -2137,6 +2516,48 @@ void BoringCommandPalettePopup::DispatchFallbackAction(
                                                       base::DoNothing());
       }
       return;
+    case cp::ItemKind::kSessionSave:
+      if (Profile* profile = browser_->GetProfile();
+          IsRegularNamedSessionProfile(profile) &&
+          !profile->GetPath().empty()) {
+        const int64_t now_ms = NowEpochMs();
+        sg::SessionSnapshot snapshot =
+            CaptureAllNormalWindowsForProfile(profile, now_ms);
+        if (!snapshot.IsEmpty()) {
+          std::string session_name =
+              sg::SanitizeNamedSessionName(item.target_id);
+          if (session_name.empty()) {
+            session_name = sg::GenerateDefaultSessionName(now_ms);
+          }
+          NamedSessionsIoTaskRunner()->PostTask(
+              FROM_HERE,
+              base::BindOnce(&SaveNamedSessionOnWorker,
+                             profile->GetPath().AsUTF8Unsafe(),
+                             std::move(session_name), std::move(snapshot),
+                             now_ms));
+        }
+      }
+      return;
+    case cp::ItemKind::kSessionRestore:
+      if (Profile* profile = browser_->GetProfile();
+          IsRegularNamedSessionProfile(profile)) {
+        auto it = named_sessions_by_id_.find(item.target_id);
+        if (it != named_sessions_by_id_.end()) {
+          RestoreNamedSessionIntoNewWindows(profile, it->second);
+        }
+      }
+      return;
+    case cp::ItemKind::kSessionDelete:
+      if (Profile* profile = browser_->GetProfile();
+          IsRegularNamedSessionProfile(profile) &&
+          !profile->GetPath().empty() && !item.target_id.empty()) {
+        named_sessions_by_id_.erase(item.target_id);
+        NamedSessionsIoTaskRunner()->PostTask(
+            FROM_HERE,
+            base::BindOnce(&DeleteNamedSessionOnWorker,
+                           profile->GetPath().AsUTF8Unsafe(), item.target_id));
+      }
+      return;
   }
 }
 
@@ -2152,8 +2573,13 @@ void BoringCommandPalettePopup::DetachChildReferences() {
 
 void BoringCommandPalettePopup::OnBrowserDidClose(
     BrowserWindowInterface* browser) {
+  if (alive_guard_) {
+    alive_guard_->store(false, std::memory_order_release);
+  }
   CancelPendingHistoryQueries();
+  CancelPendingNamedSessionLoads();
   history_urls_by_id_.clear();
+  named_sessions_by_id_.clear();
   browser_did_close_subscription_ = {};
   browser_ = nullptr;
   close_pending_ = true;
@@ -2176,6 +2602,7 @@ void BoringCommandPalettePopup::OnBrowserDidClose(
 void BoringCommandPalettePopup::OnCloseRequested(
     views::Widget::ClosedReason /*reason*/) {
   CancelPendingHistoryQueries();
+  CancelPendingNamedSessionLoads();
   close_pending_ = true;
   if (closed_) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(

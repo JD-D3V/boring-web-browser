@@ -16,6 +16,8 @@
 # production sources directly.
 source_set("session_guard_core") {
   sources = [
+    "named_sessions_store.cc",
+    "named_sessions_store.h",
     "session_recovery_store.cc",
     "session_recovery_store.h",
     "session_snapshot.cc",

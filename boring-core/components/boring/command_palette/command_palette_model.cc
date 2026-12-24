@@ -474,6 +474,12 @@ int KindBasePriority(ItemKind kind) {
       return 22;
     case ItemKind::kContainerClearCookies:
       return 18;
+    case ItemKind::kSessionSave:
+      return 33;
+    case ItemKind::kSessionRestore:
+      return 20;
+    case ItemKind::kSessionDelete:
+      return 12;
     case ItemKind::kEarlierTab:
       return 15;
     case ItemKind::kBookmark:
@@ -832,6 +838,14 @@ std::string FormatCountSuffix(size_t count) {
   return out;
 }
 
+std::string FormatWindowTabSummary(size_t window_count, size_t tab_count) {
+  std::string out = std::to_string(window_count);
+  out += (window_count == 1 ? " window, " : " windows, ");
+  out += std::to_string(tab_count);
+  out += (tab_count == 1 ? " tab" : " tabs");
+  return out;
+}
+
 // Extracts bounded, credential-free ASCII path tokens from an HTTP(S) URL so
 // SQLite History path matches remain searchable in CommandPaletteModel::Search()
 // without ever leaking userinfo, query parameters, or fragments.
@@ -913,6 +927,10 @@ std::string_view CategoryLabel(ItemKind kind) {
       return "Container";
     case ItemKind::kQuickAction:
       return "Action";
+    case ItemKind::kSessionSave:
+    case ItemKind::kSessionRestore:
+    case ItemKind::kSessionDelete:
+      return "Session";
   }
   return "Item";
 }
@@ -953,6 +971,12 @@ std::string_view ItemKindToString(ItemKind kind) {
       return "container_clear_cookies";
     case ItemKind::kQuickAction:
       return "quick_action";
+    case ItemKind::kSessionSave:
+      return "session_save";
+    case ItemKind::kSessionRestore:
+      return "session_restore";
+    case ItemKind::kSessionDelete:
+      return "session_delete";
   }
   return "unknown";
 }
@@ -1034,7 +1058,9 @@ bool KindMatchesScope(ItemKind kind, FilterScope scope) {
     case FilterScope::kAll:
       return true;
     case FilterScope::kActions:
-      return kind == ItemKind::kQuickAction;
+      return kind == ItemKind::kQuickAction || kind == ItemKind::kSessionSave ||
+             kind == ItemKind::kSessionRestore ||
+             kind == ItemKind::kSessionDelete;
     case FilterScope::kTabs:
       return kind == ItemKind::kOpenTab || kind == ItemKind::kEarlierTab;
     case FilterScope::kWorkspacesAndContainers:
@@ -1128,6 +1154,65 @@ ParsedQuery ParseQuery(std::string_view raw_query) {
     parsed.query = ToLowerAscii(view);
   }
   return parsed;
+}
+
+std::optional<std::string> ParseSaveSessionCommandName(
+    std::string_view raw_query) {
+  std::string cleaned;
+  cleaned.reserve(std::min(raw_query.size(),
+                           boring::session_guard::kMaxNamedSessionNameBytes + 32));
+  bool prev_space = true;
+  for (unsigned char uc : raw_query) {
+    if (uc < 0x20u || uc == 0x7Fu) {
+      if (!prev_space) {
+        cleaned.push_back(' ');
+        prev_space = true;
+      }
+      continue;
+    }
+    const char c = static_cast<char>(uc);
+    if (IsAsciiWhitespace(c)) {
+      if (!prev_space) {
+        cleaned.push_back(' ');
+        prev_space = true;
+      }
+      continue;
+    }
+    cleaned.push_back(c);
+    prev_space = false;
+    if (cleaned.size() >
+        boring::session_guard::kMaxNamedSessionNameBytes + 64) {
+      break;
+    }
+  }
+  if (!cleaned.empty() && cleaned.back() == ' ') {
+    cleaned.pop_back();
+  }
+
+  std::string_view view(cleaned);
+  if (!view.empty() && view.front() == '>') {
+    view.remove_prefix(1);
+    view = TrimAscii(view);
+  }
+
+  const std::string lower = ToLowerAscii(view);
+  std::string_view remainder;
+  constexpr std::string_view kSaveSessionPrefix = "save session ";
+  constexpr std::string_view kSaveSnapshotPrefix = "save snapshot ";
+  if (lower.starts_with(kSaveSessionPrefix)) {
+    remainder = view.substr(kSaveSessionPrefix.size());
+  } else if (lower.starts_with(kSaveSnapshotPrefix)) {
+    remainder = view.substr(kSaveSnapshotPrefix.size());
+  } else {
+    return std::nullopt;
+  }
+
+  const std::string clean_name = SanitizePaletteText(
+      remainder, boring::session_guard::kMaxNamedSessionNameBytes);
+  if (clean_name.empty()) {
+    return std::nullopt;
+  }
+  return clean_name;
 }
 
 std::string ExtractSafeDisplayHost(std::string_view raw_url_or_host) {
@@ -1820,6 +1905,104 @@ size_t CommandPaletteModel::AddContainer(const ContainerInput& container) {
   return added;
 }
 
+bool CommandPaletteModel::AddSaveSessionAction(bool is_off_the_record) {
+  if (is_off_the_record) {
+    return false;
+  }
+  PaletteItem item;
+  item.id = "session:save";
+  item.kind = ItemKind::kSessionSave;
+  item.target_id.clear();
+  item.title = "Save current session as snapshot...";
+  item.subtitle = "Save open windows and tabs (or type > save session <name>)";
+  item.keywords = "save session snapshot windows tabs named backup store";
+  return AddItem(std::move(item));
+}
+
+size_t CommandPaletteModel::AddSavedSession(const SavedSessionInput& session,
+                                            bool is_off_the_record) {
+  if (is_off_the_record || session.window_count == 0 ||
+      session.tab_count == 0) {
+    return 0;
+  }
+  const std::string clean_id = CleanId(session.session_id);
+  const std::string clean_name = SanitizePaletteText(
+      session.name, boring::session_guard::kMaxNamedSessionNameBytes);
+  if (clean_id.empty() || clean_name.empty()) {
+    return 0;
+  }
+
+  const std::string summary =
+      FormatWindowTabSummary(session.window_count, session.tab_count);
+  const int64_t ts = std::max<int64_t>(0, session.updated_at_ms);
+
+  size_t added = 0;
+  {
+    PaletteItem restore;
+    restore.id = "session:restore:" + clean_id;
+    restore.kind = ItemKind::kSessionRestore;
+    restore.target_id = clean_id;
+    restore.title = "Restore session: " + clean_name + " (" + summary + ")";
+    restore.subtitle = "Open saved multi-window session snapshot";
+    restore.keywords = "restore session open snapshot named " + clean_name;
+    restore.last_used_ms = ts;
+    if (AddItem(std::move(restore))) {
+      ++added;
+    }
+  }
+  {
+    PaletteItem del;
+    del.id = "session:delete:" + clean_id;
+    del.kind = ItemKind::kSessionDelete;
+    del.target_id = clean_id;
+    del.title = "Delete session: " + clean_name;
+    del.subtitle = "Remove saved session snapshot (" + summary + ")";
+    del.keywords = "delete remove session snapshot named " + clean_name;
+    del.last_used_ms = ts;
+    if (AddItem(std::move(del))) {
+      ++added;
+    }
+  }
+  return added;
+}
+
+size_t CommandPaletteModel::AddNamedSession(
+    const boring::session_guard::NamedSession& session,
+    bool is_off_the_record) {
+  if (is_off_the_record) {
+    return 0;
+  }
+  SavedSessionInput input;
+  input.session_id = session.id;
+  input.name = session.name;
+  input.window_count = session.WindowCount();
+  input.tab_count = session.TabCount();
+  input.updated_at_ms =
+      session.updated_at_ms > 0 ? session.updated_at_ms : session.created_at_ms;
+  return AddSavedSession(input, /*is_off_the_record=*/false);
+}
+
+void CommandPaletteModel::ClearSavedSessions() {
+  std::erase_if(items_, [](const PaletteItem& item) {
+    return item.kind == ItemKind::kSessionRestore ||
+           item.kind == ItemKind::kSessionDelete;
+  });
+}
+
+size_t CommandPaletteModel::ReplaceSavedSessions(
+    std::span<const boring::session_guard::NamedSession> sessions,
+    bool is_off_the_record) {
+  ClearSavedSessions();
+  if (is_off_the_record) {
+    return 0;
+  }
+  size_t added = 0;
+  for (const boring::session_guard::NamedSession& session : sessions) {
+    added += AddNamedSession(session, /*is_off_the_record=*/false);
+  }
+  return added;
+}
+
 bool CommandPaletteModel::AddItem(PaletteItem item) {
   item.id = CleanId(item.id);
   if (item.id.empty()) {
@@ -1910,13 +2093,33 @@ SearchResponse CommandPaletteModel::Search(std::string_view raw_query,
   };
 
   std::vector<RankedEntry> candidates;
-  candidates.reserve(items_.size());
+  candidates.reserve(items_.size() + 1);
+  std::optional<PaletteItem> dynamic_save_item;
 
   const std::string_view effective_query = response.parsed_query.query;
   const FilterScope scope = response.parsed_query.scope;
 
+  if (scope == FilterScope::kAll || scope == FilterScope::kActions) {
+    const PaletteItem* save_base = FindById("session:save");
+    if (save_base && save_base->kind == ItemKind::kSessionSave) {
+      if (const std::optional<std::string> typed_name =
+              ParseSaveSessionCommandName(raw_query);
+          typed_name.has_value()) {
+        PaletteItem dyn = *save_base;
+        dyn.target_id = CleanId(*typed_name);
+        dyn.title = SanitizePaletteText(
+            "Save current session as \"" + *typed_name + "\"", kMaxTitleLength);
+        dyn.subtitle = "Save open windows and tabs as named session snapshot";
+        dynamic_save_item = std::move(dyn);
+      }
+    }
+  }
+
   for (const PaletteItem& item : items_) {
     if (!KindMatchesScope(item.kind, scope)) {
+      continue;
+    }
+    if (dynamic_save_item.has_value() && item.id == "session:save") {
       continue;
     }
 
@@ -1951,6 +2154,16 @@ SearchResponse CommandPaletteModel::Search(std::string_view raw_query,
     entry.lower_title = ToLowerAscii(item.title);
     entry.matched_title_indices = std::move(eval.matched_title_indices);
     candidates.push_back(std::move(entry));
+  }
+
+  if (dynamic_save_item.has_value()) {
+    RankedEntry dyn_entry;
+    dyn_entry.item = &*dynamic_save_item;
+    dyn_entry.score = 2000;
+    dyn_entry.tier = MatchTier::kExact;
+    dyn_entry.kind_priority = KindBasePriority(ItemKind::kSessionSave);
+    dyn_entry.lower_title = ToLowerAscii(dynamic_save_item->title);
+    candidates.push_back(std::move(dyn_entry));
   }
 
   response.total_matches = candidates.size();

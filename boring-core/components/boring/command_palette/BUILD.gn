@@ -14,6 +14,7 @@ source_set("command_palette_core") {
     "tab_group_planner.cc",
     "tab_group_planner.h",
   ]
+  public_deps = [ "//components/boring/session_guard:session_guard_core" ]
 }
 
 # Chromium 159 umbrella target exposing the Quick-Command Palette component

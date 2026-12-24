@@ -5,10 +5,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "components/boring/session_guard/named_sessions_store.h"
 
 namespace boring::command_palette {
 
@@ -51,6 +54,9 @@ enum class ItemKind {
   kContainerOpen,
   kContainerClearCookies,
   kQuickAction,
+  kSessionSave,
+  kSessionRestore,
+  kSessionDelete,
 };
 
 // Prefix filter scope parsed from the start of a user query:
@@ -195,6 +201,14 @@ struct ContainerInput {
   int64_t last_used_ms = 0;
 };
 
+struct SavedSessionInput {
+  std::string session_id;
+  std::string name;
+  size_t window_count = 0;
+  size_t tab_count = 0;
+  int64_t updated_at_ms = 0;
+};
+
 // Canonical indexed item stored in CommandPaletteModel.
 struct PaletteItem {
   std::string id;
@@ -258,6 +272,13 @@ bool KindMatchesScope(ItemKind kind, FilterScope scope);
 // extraction.
 std::string ToLowerAscii(std::string_view input);
 ParsedQuery ParseQuery(std::string_view raw_query);
+
+// Extracts a sanitized typed session name from a save-session command query
+// such as "> save session Work Sprint" or "save session Q4 Docs" (preserving
+// user casing and redacting any embedded credentialed URLs). Returns
+// std::nullopt when |raw_query| is not a save-session command with a name.
+std::optional<std::string> ParseSaveSessionCommandName(
+    std::string_view raw_query);
 
 // Extracts a safe, lowercase display host from a URL or hostname while
 // strictly stripping any embedded userinfo (username:password@), port, path,
@@ -331,6 +352,29 @@ class CommandPaletteModel {
   // Adds "Open in <Name>" and (when !is_default) "Clear <Name> cookies".
   // Returns number of items added/updated.
   size_t AddContainer(const ContainerInput& container);
+
+  // Adds the "Save current session as snapshot..." palette action (strictly
+  // gated off when |is_off_the_record| is true).
+  bool AddSaveSessionAction(bool is_off_the_record = false);
+
+  // Adds searchable "Restore session: <name> (<W> windows, <T> tabs)" and
+  // "Delete session: <name>" entries (strictly gated off when
+  // |is_off_the_record| is true). Returns number of items added/updated.
+  size_t AddSavedSession(const SavedSessionInput& session,
+                         bool is_off_the_record = false);
+  size_t AddNamedSession(const boring::session_guard::NamedSession& session,
+                         bool is_off_the_record = false);
+
+  // Removes all ItemKind::kSessionRestore and ItemKind::kSessionDelete entries
+  // while preserving tabs, bookmarks, history, workspaces, containers, and
+  // actions.
+  void ClearSavedSessions();
+
+  // Replaces all saved session entries with |sessions| (strictly cleared and
+  // empty when |is_off_the_record| is true). Returns count of items added.
+  size_t ReplaceSavedSessions(
+      std::span<const boring::session_guard::NamedSession> sessions,
+      bool is_off_the_record = false);
 
   // Low-level sanitized item insertion/upsert by unique item.id.
   bool AddItem(PaletteItem item);
