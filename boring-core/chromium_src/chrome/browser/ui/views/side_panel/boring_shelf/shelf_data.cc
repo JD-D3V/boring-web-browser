@@ -14,6 +14,7 @@
 #include "base/files/file_util.h"
 #include "base/i18n/case_conversion.h"
 #include "base/i18n/time_formatting.h"
+#include "base/path_service.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -22,6 +23,8 @@
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/views/boring/boring_earlier_tabs_service.h"
+#include "chrome/common/chrome_paths.h"
+#include "chrome/common/pref_names.h"
 #include "components/boring/downloads/archive_inspector.h"
 #include "components/boring/downloads/binary_inspector.h"
 #include "components/boring/downloads/download_hygiene.h"
@@ -158,6 +161,28 @@ DownloadSafetySnapshot& DownloadSafetySnapshot::operator=(
 DownloadSafetySnapshot& DownloadSafetySnapshot::operator=(
     DownloadSafetySnapshot&&) = default;
 DownloadSafetySnapshot::~DownloadSafetySnapshot() = default;
+
+WorkspaceExportWriteResult::WorkspaceExportWriteResult() = default;
+WorkspaceExportWriteResult::WorkspaceExportWriteResult(
+    const WorkspaceExportWriteResult&) = default;
+WorkspaceExportWriteResult::WorkspaceExportWriteResult(
+    WorkspaceExportWriteResult&&) = default;
+WorkspaceExportWriteResult& WorkspaceExportWriteResult::operator=(
+    const WorkspaceExportWriteResult&) = default;
+WorkspaceExportWriteResult& WorkspaceExportWriteResult::operator=(
+    WorkspaceExportWriteResult&&) = default;
+WorkspaceExportWriteResult::~WorkspaceExportWriteResult() = default;
+
+WorkspaceImportFileResult::WorkspaceImportFileResult() = default;
+WorkspaceImportFileResult::WorkspaceImportFileResult(
+    const WorkspaceImportFileResult&) = default;
+WorkspaceImportFileResult::WorkspaceImportFileResult(
+    WorkspaceImportFileResult&&) = default;
+WorkspaceImportFileResult& WorkspaceImportFileResult::operator=(
+    const WorkspaceImportFileResult&) = default;
+WorkspaceImportFileResult& WorkspaceImportFileResult::operator=(
+    WorkspaceImportFileResult&&) = default;
+WorkspaceImportFileResult::~WorkspaceImportFileResult() = default;
 
 std::u16string ShelfTitle(std::u16string_view title, const GURL& url) {
   // A page controls its title, so it is flattened to one plain line: every
@@ -482,6 +507,194 @@ bool DeleteDownloadFileOffThread(const base::FilePath& file_path) {
     return false;
   }
   return base::DeleteFile(file_path);
+}
+
+boring::notes::NotesLoadResult LoadNotesOffThread(base::FilePath profile_dir,
+                                                  bool is_off_the_record) {
+  boring::notes::NotesLoadResult out;
+  out.store.set_off_the_record(is_off_the_record);
+  if (is_off_the_record) {
+    out.store.set_can_safely_overwrite(false);
+    out.status = boring::notes::NotesIoStatus::kOffTheRecordRefused;
+    return out;
+  }
+  if (profile_dir.empty()) {
+    out.store.set_load_error_read_only(true);
+    out.status = boring::notes::NotesIoStatus::kIoError;
+    return out;
+  }
+  boring::notes::NotesLoadOptions opts;
+  opts.is_off_the_record = false;
+  opts.quarantine_corrupt_file = true;
+  return boring::notes::LoadNotesFile(
+      boring::notes::NotesFilePathUtf8(profile_dir.AsUTF8Unsafe()), opts);
+}
+
+boring::notes::NotesIoStatus SaveNotesOffThread(base::FilePath profile_dir,
+                                                boring::notes::NotesStore store,
+                                                bool is_off_the_record,
+                                                bool can_safely_overwrite) {
+  if (is_off_the_record || store.is_off_the_record()) {
+    return boring::notes::NotesIoStatus::kOffTheRecordRefused;
+  }
+  if (!can_safely_overwrite || !store.can_safely_overwrite()) {
+    return boring::notes::NotesIoStatus::kNewerSchemaVersion;
+  }
+  if (profile_dir.empty()) {
+    return boring::notes::NotesIoStatus::kIoError;
+  }
+  boring::notes::NotesSaveOptions opts;
+  opts.is_off_the_record = false;
+  opts.can_safely_overwrite = true;
+  return boring::notes::SaveNotesFile(
+      boring::notes::NotesFilePathUtf8(profile_dir.AsUTF8Unsafe()), store,
+      opts);
+}
+
+boring::workspaces::WorkspaceExportBundle BuildWorkspaceExportBundle(
+    const boring::workspaces::WorkspaceModel& model,
+    std::string_view only_workspace_id) {
+  boring::workspaces::WorkspaceExportBundle bundle;
+  bundle.schema_version = boring::workspaces::kWorkspaceExportSchemaVersion;
+  bundle.exported_at_ms =
+      base::Time::Now().InMillisecondsSinceUnixEpoch();
+
+  for (const boring::workspaces::Workspace& ws : model.workspaces()) {
+    if (!only_workspace_id.empty() && ws.id != only_workspace_id) {
+      continue;
+    }
+    if (bundle.workspaces.size() >=
+        boring::workspaces::kMaxImportedWorkspaces) {
+      break;
+    }
+    boring::workspaces::ExportedWorkspace out_ws;
+    out_ws.id = ws.id;
+    out_ws.name = ws.name;
+    out_ws.icon_id = ws.icon_id;
+    out_ws.accent_id = ws.accent_id;
+    out_ws.is_default = ws.is_default;
+
+    for (boring::workspaces::TabId tid : ws.tab_ids) {
+      if (out_ws.tabs.size() >=
+          boring::workspaces::kMaxImportedTabsPerWorkspace) {
+        break;
+      }
+      const boring::workspaces::WorkspaceTab* tab = model.FindTab(tid);
+      if (!tab) {
+        continue;
+      }
+      const std::string clean_url =
+          boring::workspaces::SanitizeExportUrl(tab->url);
+      if (clean_url.empty()) {
+        continue;
+      }
+      boring::workspaces::ExportedTab out_tab;
+      out_tab.url = clean_url;
+      out_tab.title = tab->title;
+      out_tab.pinned = tab->pinned;
+      if (!tab->group_id.empty()) {
+        if (const boring::workspaces::WorkspaceTabGroup* grp =
+                model.FindGroup(tab->group_id)) {
+          out_tab.group_title = grp->title;
+        }
+      }
+      out_ws.tabs.push_back(std::move(out_tab));
+    }
+    bundle.workspaces.push_back(std::move(out_ws));
+  }
+  return bundle;
+}
+
+base::FilePath ResolveWorkspaceExportDirectory(Profile* profile) {
+  if (!profile || profile->IsOffTheRecord() || !profile->IsRegularProfile()) {
+    return base::FilePath();
+  }
+  if (PrefService* prefs = profile->GetPrefs()) {
+    const base::FilePath configured =
+        prefs->GetFilePath(prefs::kDownloadDefaultDirectory);
+    if (!configured.empty()) {
+      return configured;
+    }
+  }
+  base::FilePath downloads_dir;
+  if (base::PathService::Get(chrome::DIR_DEFAULT_DOWNLOADS, &downloads_dir) &&
+      !downloads_dir.empty()) {
+    return downloads_dir;
+  }
+  return base::FilePath();
+}
+
+WorkspaceExportWriteResult ExportWorkspacesOffThread(
+    boring::workspaces::WorkspaceExportBundle bundle,
+    boring::workspaces::WorkspaceExportFormat format,
+    base::FilePath target_dir,
+    std::string label,
+    bool is_off_the_record) {
+  WorkspaceExportWriteResult result;
+  if (is_off_the_record) {
+    result.error = "Export is disabled in private windows.";
+    return result;
+  }
+  if (target_dir.empty()) {
+    result.error = "Downloads folder is unavailable.";
+    return result;
+  }
+  const std::string filename =
+      boring::workspaces::SanitizeWorkspaceExportFilename(label, format);
+  const base::FilePath out_path =
+      target_dir.Append(base::FilePath::FromUTF8Unsafe(filename));
+  const std::string payload =
+      boring::workspaces::ExportWorkspaces(bundle, format);
+  if (!boring::workspaces::WriteWorkspaceExportFileAtomically(
+          out_path.AsUTF8Unsafe(), payload)) {
+    result.error = "Could not write workspace export file.";
+    return result;
+  }
+  result.ok = true;
+  result.output_path = out_path;
+  return result;
+}
+
+WorkspaceImportFileResult ReadAndImportWorkspaceFileOffThread(
+    base::FilePath file_path,
+    bool is_off_the_record) {
+  WorkspaceImportFileResult result;
+  if (is_off_the_record) {
+    result.error = "Import is disabled in private windows.";
+    return result;
+  }
+  if (file_path.empty()) {
+    result.error = "Enter a workspace file path to import.";
+    return result;
+  }
+  std::string content;
+  bool too_large = false;
+  if (!boring::workspaces::ReadWorkspaceImportFileBounded(
+          file_path.AsUTF8Unsafe(), &content, &too_large)) {
+    result.error = too_large ? "File exceeds the 2 MB import limit."
+                             : "Could not read workspace file.";
+    return result;
+  }
+  result.import_result = boring::workspaces::ImportWorkspaceAuto(content);
+  if (!result.import_result.ok()) {
+    switch (result.import_result.status) {
+      case boring::workspaces::WorkspaceImportStatus::kInputTooLarge:
+        result.error = "File exceeds the 2 MB import limit.";
+        break;
+      case boring::workspaces::WorkspaceImportStatus::kUnsupportedSchemaVersion:
+        result.error = "Workspace file uses an unsupported newer version.";
+        break;
+      case boring::workspaces::WorkspaceImportStatus::kEmpty:
+        result.error = "No workspaces or web links found in file.";
+        break;
+      default:
+        result.error = "Workspace file could not be parsed.";
+        break;
+    }
+    return result;
+  }
+  result.ok = true;
+  return result;
 }
 
 }  // namespace boring::shelf

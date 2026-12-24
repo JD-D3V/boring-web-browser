@@ -11,6 +11,9 @@
 #include "base/files/file_path.h"
 #include "base/time/time.h"
 #include "components/boring/downloads/binary_inspector.h"
+#include "components/boring/notes/notes_store.h"
+#include "components/boring/workspaces/workspace_export.h"
+#include "components/boring/workspaces/workspace_model.h"
 #include "url/gurl.h"
 
 namespace gfx {
@@ -91,6 +94,34 @@ struct DownloadSafetySnapshot {
   bool has_authenticode_table = false;
 };
 
+// Result of an off-UI-thread atomic workspace export write.
+struct WorkspaceExportWriteResult {
+  WorkspaceExportWriteResult();
+  WorkspaceExportWriteResult(const WorkspaceExportWriteResult&);
+  WorkspaceExportWriteResult(WorkspaceExportWriteResult&&);
+  WorkspaceExportWriteResult& operator=(const WorkspaceExportWriteResult&);
+  WorkspaceExportWriteResult& operator=(WorkspaceExportWriteResult&&);
+  ~WorkspaceExportWriteResult();
+
+  bool ok = false;
+  base::FilePath output_path;
+  std::string error;
+};
+
+// Result of an off-UI-thread bounded workspace import file read & parse.
+struct WorkspaceImportFileResult {
+  WorkspaceImportFileResult();
+  WorkspaceImportFileResult(const WorkspaceImportFileResult&);
+  WorkspaceImportFileResult(WorkspaceImportFileResult&&);
+  WorkspaceImportFileResult& operator=(const WorkspaceImportFileResult&);
+  WorkspaceImportFileResult& operator=(WorkspaceImportFileResult&&);
+  ~WorkspaceImportFileResult();
+
+  bool ok = false;
+  boring::workspaces::WorkspaceImportResult import_result;
+  std::string error;
+};
+
 // Converts raw 32-byte SHA-256 bytes (e.g. DownloadItem::GetHash()) into
 // lowercase 64-char hex, or empty string if input is not 32 bytes.
 std::string EncodeRawSha256Hex(std::string_view raw_hash);
@@ -123,6 +154,45 @@ DownloadSafetySnapshot InspectDownloadFileOffThread(
 // directories.
 bool DeleteDownloadFileOffThread(const base::FilePath& file_path);
 
+// Loads `<Profile>/Boring Notes` strictly OFF the UI thread on a MayBlock
+// sequence. Refuses all disk I/O in Off-The-Record mode.
+boring::notes::NotesLoadResult LoadNotesOffThread(base::FilePath profile_dir,
+                                                  bool is_off_the_record);
+
+// Atomically persists `<Profile>/Boring Notes` strictly OFF the UI thread on a
+// MayBlock sequence. Refuses all writes in OTR mode or when
+// `can_safely_overwrite` is false (`kNewerSchemaVersion`).
+boring::notes::NotesIoStatus SaveNotesOffThread(base::FilePath profile_dir,
+                                                boring::notes::NotesStore store,
+                                                bool is_off_the_record,
+                                                bool can_safely_overwrite);
+
+// Snapshots a WorkspaceModel into a portable sanitized WorkspaceExportBundle
+// (all workspaces when `only_workspace_id` is empty, or one workspace).
+boring::workspaces::WorkspaceExportBundle BuildWorkspaceExportBundle(
+    const boring::workspaces::WorkspaceModel& model,
+    std::string_view only_workspace_id = {});
+
+// Resolves the profile's default Downloads directory for workspace exports, or
+// empty path for Off-The-Record / Guest profiles.
+base::FilePath ResolveWorkspaceExportDirectory(Profile* profile);
+
+// Atomically exports `bundle` strictly OFF the UI thread to `target_dir` using
+// a strictly sanitized filename. Refuses all writes when `is_off_the_record`.
+WorkspaceExportWriteResult ExportWorkspacesOffThread(
+    boring::workspaces::WorkspaceExportBundle bundle,
+    boring::workspaces::WorkspaceExportFormat format,
+    base::FilePath target_dir,
+    std::string label,
+    bool is_off_the_record);
+
+// Reads (bounded <= 2 MiB, non-symlink regular file) and parses a workspace
+// export file (JSON / Netscape HTML / Markdown) strictly OFF the UI thread.
+// Refuses all I/O when `is_off_the_record`.
+WorkspaceImportFileResult ReadAndImportWorkspaceFileOffThread(
+    base::FilePath file_path,
+    bool is_off_the_record);
+
 // Row text for a title from a page or a file: one line, no control
 // characters, at most 200 characters, and the host when there is no title.
 // The label that draws it elides the rest.
@@ -147,8 +217,12 @@ std::vector<ShelfItem> PinnedItems(Profile* profile);
 inline constexpr size_t kMaxPinned = 8;
 // The most Earlier rows the Shelf holds when it is opened out.
 inline constexpr size_t kMaxEarlierRows = 50;
-// The newest rows shown in "Saved and downloaded", all kinds together.
+// The newest rows shown in "Saved and downloaded" (bookmarks and downloads).
 inline constexpr size_t kMaxSaved = 3;
+// Maximum rows rendered in the dedicated Reading List section.
+inline constexpr size_t kMaxReadingListRows = 25;
+// Maximum notes rendered in the Sidebar Notes list at once.
+inline constexpr size_t kMaxVisibleNotes = 15;
 // Pref: also list the bookmark bar's top-level bookmarks in the Shelf.
 inline constexpr char kShowBookmarksPref[] = "boring.shelf.show_bookmarks";
 

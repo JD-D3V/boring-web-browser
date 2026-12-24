@@ -8,6 +8,15 @@
 # workspace_controller.{h,cc} are pure standard C++20 (when built with
 # BORING_WORKSPACES_STANDALONE) so offline unit probes compile and exercise
 # the exact production code directly.
+# Pure C++20 Workspace Export/Import (Markdown, Netscape Bookmark HTML,
+# versioned deterministic JSON) with zero //chrome/, //content/, or //base deps.
+source_set("workspace_export") {
+  sources = [
+    "workspace_export.cc",
+    "workspace_export.h",
+  ]
+}
+
 static_library("workspaces") {
   sources = [
     "workspace_controller.cc",
@@ -17,7 +26,10 @@ static_library("workspaces") {
     "workspace_store.cc",
     "workspace_store.h",
   ]
-  public_deps = [ "//components/boring/i18n" ]
+  public_deps = [
+    ":workspace_export",
+    "//components/boring/i18n",
+  ]
   deps = [
     "//base",
     "//chrome/browser/profiles:profile",

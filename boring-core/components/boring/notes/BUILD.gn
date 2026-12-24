@@ -1,0 +1,11 @@
+# Copyright 2026 boring. BSD style license.
+
+# Pure C++20 local page-linked Markdown notes store (<Profile>/Boring Notes).
+# Kept free of //chrome/, //content/, and //base dependencies so offline probes
+# and libFuzzer targets compile and execute the exact production code directly.
+source_set("notes") {
+  sources = [
+    "notes_store.cc",
+    "notes_store.h",
+  ]
+}
