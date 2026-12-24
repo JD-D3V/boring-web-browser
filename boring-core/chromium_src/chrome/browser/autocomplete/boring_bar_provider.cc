@@ -280,7 +280,8 @@ BoringBarProvider::BoringBarProvider(AutocompleteProviderClient* client,
     : AutocompleteProvider(AutocompleteProvider::Type::kBoringBar),
       client_(client),
       profile_(profile) {
-  ScheduleCustomBangsLoad();
+  // Defer LoadCustomBangsFile() until the first omnibox input starting with '!'
+  // so browser startup and profile init perform zero bangs disk I/O.
 }
 
 BoringBarProvider::~BoringBarProvider() = default;
@@ -328,9 +329,6 @@ void BoringBarProvider::Start(const AutocompleteInput& input,
                               bool minimal_changes) {
   matches_.clear();
   done_ = true;
-  if (!custom_bangs_load_started_) {
-    ScheduleCustomBangsLoad();
-  }
   // Typed text only: not on focus, not in a keyword mode, and not for the
   // classifier (paste and go, drops), which asks for synchronous results
   // only and must keep treating text as a search or an address.
@@ -370,6 +368,9 @@ bool BoringBarProvider::AddSearchBangRows(const AutocompleteInput& input) {
       base::TrimWhitespace(input.text(), base::TRIM_LEADING);
   if (trimmed.empty() || trimmed.front() != u'!') {
     return false;
+  }
+  if (!custom_bangs_load_started_) {
+    ScheduleCustomBangsLoad();
   }
 
   const std::string utf8_input = base::UTF16ToUTF8(input.text());

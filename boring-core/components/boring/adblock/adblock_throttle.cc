@@ -7,6 +7,7 @@
 #include "components/boring/adblock/adblock_service.h"
 #include "components/boring/adblock/blocked_counts.h"
 #include "components/boring/adblock/blocking_off_sites.h"
+#include "content/public/browser/browser_context.h"
 #include "net/base/net_errors.h"
 #include "net/url_request/redirect_info.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -35,6 +36,9 @@ std::unique_ptr<AdblockThrottle> AdblockThrottle::MaybeCreate(
   EnabledLists lists;
   if (browser_context) {
     lists = ProfileLists::GetSnapshotForContext(browser_context);
+    if (browser_context->IsOffTheRecord()) {
+      lists.is_off_the_record = true;
+    }
   }
   AdblockService::GetInstance()->EnsureLoading();
   return std::make_unique<AdblockThrottle>(std::move(lists), top_frame_url);
@@ -70,9 +74,11 @@ void AdblockThrottle::WillStartRequest(network::ResourceRequest* request,
   // blocker's.
   if (request_type_ == "document") {
     // A page starts loading: what it has blocked so far is the last
-    // page's, so the count starts again.
-    if (request->destination == network::mojom::RequestDestination::kDocument) {
-      BlockedCounts::Reset(request->url);
+    // page's, so the count starts again. Never reset regular-profile
+    // counts from an Incognito/Guest navigation.
+    if (request->destination == network::mojom::RequestDestination::kDocument &&
+        !lists_.is_off_the_record) {
+      BlockedCounts::Reset(request->url, /*is_off_the_record=*/false);
     }
     return;
   }
@@ -85,7 +91,10 @@ void AdblockThrottle::WillRedirectRequest(
     bool* defer,
     network::HttpRequestHeadersUpdateParams* headers_update_params) {
   if (request_type_ == "document") {
-    BlockedCounts::Reset(redirect_info->new_url);
+    if (!lists_.is_off_the_record) {
+      BlockedCounts::Reset(redirect_info->new_url,
+                           /*is_off_the_record=*/false);
+    }
     return;
   }
   CheckUrl(redirect_info->new_url);
@@ -103,7 +112,10 @@ void AdblockThrottle::CheckUrl(const GURL& url) {
   if (AdblockService::GetInstance()
           ->Check(url, initiator_, request_type_, lists_)
           .block) {
-    BlockedCounts::Note(top_frame_url_, url, request_type_);
+    if (!lists_.is_off_the_record) {
+      BlockedCounts::Note(top_frame_url_, url, request_type_,
+                          /*is_off_the_record=*/false);
+    }
     delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT, "boring-adblock");
   }
 }

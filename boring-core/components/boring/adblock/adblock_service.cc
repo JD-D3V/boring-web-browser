@@ -31,6 +31,7 @@
 #include "base/strings/string_view_util.h"
 #include "base/supports_user_data.h"
 #include "base/task/thread_pool.h"
+#include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "components/boring/adblock/adblock_ffi.h"
@@ -82,11 +83,13 @@ constexpr char kCacheReportSwitch[] = "boring-adblock-cache-report";
 // PrefChangeRegistrar to OTR BrowserContexts whose PrefService tears down
 // before ~SupportsUserData().
 struct ProfileListsHolder : public base::SupportsUserData::Data {
+  explicit ProfileListsHolder(bool is_off_the_record)
+      : lists(base::MakeRefCounted<ProfileLists>(is_off_the_record)) {}
   ~ProfileListsHolder() override { pref_registrar.Reset(); }
 
   void MarkDirty() { prefs_dirty = true; }
 
-  scoped_refptr<ProfileLists> lists = base::MakeRefCounted<ProfileLists>();
+  scoped_refptr<ProfileLists> lists;
   PrefChangeRegistrar pref_registrar;
   bool observing_prefs = false;
   bool initialized = false;
@@ -109,15 +112,15 @@ constexpr const char* kWatchedAdblockPrefs[] = {
 
 ProfileListsHolder* RefreshProfileListsHolder(
     content::BrowserContext* context) {
+  const bool is_otr = context->IsOffTheRecord();
   auto* holder =
       static_cast<ProfileListsHolder*>(context->GetUserData(kProfileListsKey));
   if (!holder) {
-    auto owned = std::make_unique<ProfileListsHolder>();
+    auto owned = std::make_unique<ProfileListsHolder>(is_otr);
     holder = owned.get();
     context->SetUserData(kProfileListsKey, std::move(owned));
   }
 
-  const bool is_otr = context->IsOffTheRecord();
   PrefService* prefs = user_prefs::UserPrefs::IsInitialized(context)
                            ? user_prefs::UserPrefs::Get(context)
                            : nullptr;
@@ -149,6 +152,7 @@ ProfileListsHolder* RefreshProfileListsHolder(
   }
 
   EnabledLists lists;
+  lists.is_off_the_record = is_otr;
   if (prefs) {
     lists.cookie_notices = prefs->GetBoolean(prefs::kBoringBlockCookieBanners);
     const base::ListValue& regional_pref =
@@ -170,6 +174,7 @@ ProfileListsHolder* RefreshProfileListsHolder(
       !holder->initialized ||
       lists.cookie_notices != holder->ui_snapshot.cookie_notices ||
       lists.aggressive != holder->ui_snapshot.aggressive ||
+      lists.is_off_the_record != holder->ui_snapshot.is_off_the_record ||
       lists.regional != holder->ui_snapshot.regional;
   if (lists_changed) {
     holder->initialized = true;
@@ -243,6 +248,22 @@ struct EngineString {
   EngineString& operator=(const EngineString&) = delete;
 
   char* value;
+};
+
+// Owns a packed byte buffer returned by the engine (freed via
+// adblock_bytes_free).
+struct EngineBytes {
+  EngineBytes(unsigned char* b, size_t l) : bytes(b), len(l) {}
+  ~EngineBytes() {
+    if (bytes) {
+      GetBoringLibrary()->adblock_bytes_free(bytes, len);
+    }
+  }
+  EngineBytes(const EngineBytes&) = delete;
+  EngineBytes& operator=(const EngineBytes&) = delete;
+
+  unsigned char* bytes;
+  size_t len;
 };
 
 // Where the cache for one engine is kept: beside the downloaded lists,
@@ -416,18 +437,23 @@ EnabledLists ProfileLists::GetSnapshotForContext(
   return holder->lists->Get();
 }
 
-ProfileLists::ProfileLists() = default;
+ProfileLists::ProfileLists(bool is_off_the_record)
+    : is_off_the_record_(is_off_the_record) {
+  lists_.is_off_the_record = is_off_the_record_;
+}
 ProfileLists::~ProfileLists() = default;
 
 EnabledLists ProfileLists::Get() const {
   base::AutoLock lock(lock_);
   EnabledLists lists = lists_;
+  lists.is_off_the_record = is_off_the_record_;
   lists.custom = custom_;
   return lists;
 }
 
 void ProfileLists::Set(EnabledLists lists) {
   base::AutoLock lock(lock_);
+  lists.is_off_the_record = is_off_the_record_;
   lists_ = std::move(lists);
 }
 
@@ -539,7 +565,7 @@ void AdblockService::LoadOnBackgroundThread() {
     LOG(ERROR) << "boring adblock: the engine did not load, ad and tracker "
                   "blocking is OFF";
     base::AutoLock lock(lock_);
-    status_ = Status::kFailed;
+    status_.store(Status::kFailed, std::memory_order_release);
     status_message_ = "the engine did not load";
     return;
   }
@@ -820,7 +846,7 @@ void AdblockService::LoadMain() {
     // A failed refresh leaves the engine already in use alone. Only
     // report blocking as off when there is genuinely nothing loaded.
     if (!main_) {
-      status_ = Status::kFailed;
+      status_.store(Status::kFailed, std::memory_order_release);
       status_message_ = why;
     }
   };
@@ -857,8 +883,9 @@ void AdblockService::LoadMain() {
     main_ = std::move(built);
     main_sources_ = std::move(read);
     list_time_ = made_at;
-    status_ = Status::kReady;
     status_message_.clear();
+    PublishSnapshotLocked();
+    status_.store(Status::kReady, std::memory_order_release);
   }
   VLOG(1) << "boring adblock: main engine ready";
 }
@@ -887,6 +914,7 @@ void AdblockService::LoadCookies() {
   base::AutoLock lock(lock_);
   cookies_ = std::move(built);
   cookies_sources_ = std::move(read);
+  PublishSnapshotLocked();
 }
 
 void AdblockService::LoadRegional(const std::string& id) {
@@ -918,6 +946,7 @@ void AdblockService::LoadRegional(const std::string& id) {
   base::AutoLock lock(lock_);
   regional_[id] = std::move(built);
   regional_sources_[id] = std::move(read);
+  PublishSnapshotLocked();
 }
 
 void AdblockService::LoadAggressive() {
@@ -958,6 +987,7 @@ void AdblockService::LoadAggressive() {
   base::AutoLock lock(lock_);
   aggressive_ = std::move(built);
   aggressive_sources_ = std::move(read);
+  PublishSnapshotLocked();
 }
 
 void AdblockService::BuildCustomRules(scoped_refptr<ProfileLists> lists,
@@ -1031,9 +1061,13 @@ void AdblockService::WantLists(const EnabledLists& lists) {
   bool need_load = false;
   {
     base::AutoLock lock(lock_);
-    if (lists.cookie_notices && !cookies_ && !cookies_wanted_) {
-      cookies_wanted_ = true;
-      need_load = true;
+    if (lists.cookie_notices) {
+      if (cookies_) {
+        // Already loaded.
+      } else if (!cookies_wanted_) {
+        cookies_wanted_ = true;
+        need_load = true;
+      }
     }
     if (lists.aggressive && !aggressive_ && !aggressive_wanted_) {
       aggressive_wanted_ = true;
@@ -1044,6 +1078,9 @@ void AdblockService::WantLists(const EnabledLists& lists) {
           regional_wanted_.insert(id).second) {
         need_load = true;
       }
+    }
+    if (need_load) {
+      PublishSnapshotLocked();
     }
   }
   if (!need_load) {
@@ -1057,6 +1094,95 @@ void AdblockService::WantLists(const EnabledLists& lists) {
         std::memory_order_relaxed);
   }
   PostLoad();
+}
+
+AdblockService::EngineSnapshot::EngineSnapshot() = default;
+AdblockService::EngineSnapshot::~EngineSnapshot() = default;
+
+scoped_refptr<AdblockEngine> AdblockService::EngineSnapshot::FindRegional(
+    std::string_view id) const {
+  for (const auto& [entry_id, engine] : regional) {
+    if (entry_id == id) {
+      return engine;
+    }
+  }
+  return nullptr;
+}
+
+bool AdblockService::EngineSnapshot::IsRegionalWanted(
+    std::string_view id) const {
+  return std::ranges::find(regional_wanted, id) != regional_wanted.end();
+}
+
+AdblockService::SnapshotCell::Slot::Slot() = default;
+AdblockService::SnapshotCell::Slot::~Slot() = default;
+
+AdblockService::SnapshotCell::SnapshotCell() = default;
+AdblockService::SnapshotCell::~SnapshotCell() = default;
+
+// static
+size_t AdblockService::SnapshotCell::ThreadStripe() {
+  static std::atomic<size_t> next_stripe{0};
+  thread_local const size_t stripe =
+      next_stripe.fetch_add(1, std::memory_order_relaxed) % kReaderStripes;
+  return stripe;
+}
+
+scoped_refptr<const AdblockService::EngineSnapshot>
+AdblockService::SnapshotCell::Load() const {
+  const size_t stripe = ThreadStripe();
+  while (true) {
+    const size_t idx = active_slot_.load(std::memory_order_acquire);
+    Slot& slot = slots_[idx];
+    slot.stripes[stripe].count.fetch_add(1, std::memory_order_seq_cst);
+    if (active_slot_.load(std::memory_order_seq_cst) == idx) {
+      const EngineSnapshot* raw = slot.ptr.load(std::memory_order_acquire);
+      scoped_refptr<const EngineSnapshot> snap(raw);
+      slot.stripes[stripe].count.fetch_sub(1, std::memory_order_release);
+      return snap;
+    }
+    slot.stripes[stripe].count.fetch_sub(1, std::memory_order_release);
+  }
+}
+
+void AdblockService::SnapshotCell::WaitForZeroReaders(
+    size_t slot_index) const {
+  const Slot& slot = slots_[slot_index];
+  for (const ReaderStripe& stripe : slot.stripes) {
+    while (stripe.count.load(std::memory_order_seq_cst) != 0) {
+      base::PlatformThread::YieldCurrentThread();
+    }
+  }
+}
+
+void AdblockService::SnapshotCell::Store(
+    scoped_refptr<const EngineSnapshot> next) {
+  const size_t old_idx = active_slot_.load(std::memory_order_relaxed);
+  const size_t new_idx = old_idx ^ 1u;
+  WaitForZeroReaders(new_idx);
+  slots_[new_idx].owned = std::move(next);
+  slots_[new_idx].ptr.store(slots_[new_idx].owned.get(),
+                            std::memory_order_release);
+  active_slot_.store(new_idx, std::memory_order_seq_cst);
+  WaitForZeroReaders(old_idx);
+  slots_[old_idx].ptr.store(nullptr, std::memory_order_release);
+  slots_[old_idx].owned.reset();
+}
+
+void AdblockService::PublishSnapshotLocked() {
+  auto snap = base::MakeRefCounted<EngineSnapshot>();
+  snap->main = main_;
+  snap->cookies = cookies_;
+  snap->aggressive = aggressive_;
+  snap->regional.reserve(regional_.size());
+  for (const auto& [id, engine] : regional_) {
+    snap->regional.emplace_back(id, engine);
+  }
+  snap->cookies_wanted = cookies_wanted_;
+  snap->aggressive_wanted = aggressive_wanted_;
+  snap->regional_wanted.assign(regional_wanted_.begin(),
+                               regional_wanted_.end());
+  snapshot_cell_.Store(std::move(snap));
 }
 
 AdblockService::EngineList::EngineList() = default;
@@ -1078,36 +1204,31 @@ void AdblockService::EngineList::push_back(
 AdblockService::EngineList AdblockService::EnginesFor(
     const EnabledLists& lists) {
   EngineList engines;
-  bool need_load = false;
-  {
-    base::AutoLock lock(lock_);
-    if (!main_) {
-      return engines;
+  scoped_refptr<const EngineSnapshot> snap = snapshot_cell_.Load();
+  if (!snap || !snap->main) {
+    return engines;
+  }
+  engines.push_back(snap->main);
+  bool need_want = false;
+  if (lists.cookie_notices) {
+    if (snap->cookies) {
+      engines.push_back(snap->cookies);
+    } else if (!snap->cookies_wanted) {
+      need_want = true;
     }
-    engines.push_back(main_);
-    if (lists.cookie_notices) {
-      if (cookies_) {
-        engines.push_back(cookies_);
-      } else if (!cookies_wanted_) {
-        cookies_wanted_ = true;
-        need_load = true;
-      }
+  }
+  for (const std::string& id : lists.regional) {
+    if (scoped_refptr<AdblockEngine> regional_engine = snap->FindRegional(id)) {
+      engines.push_back(std::move(regional_engine));
+    } else if (IsPlainId(id) && !snap->IsRegionalWanted(id)) {
+      need_want = true;
     }
-    for (const std::string& id : lists.regional) {
-      auto it = regional_.find(id);
-      if (it != regional_.end()) {
-        engines.push_back(it->second);
-      } else if (IsPlainId(id) && regional_wanted_.insert(id).second) {
-        need_load = true;
-      }
-    }
-    if (lists.aggressive) {
-      if (aggressive_) {
-        engines.push_back(aggressive_);
-      } else if (!aggressive_wanted_) {
-        aggressive_wanted_ = true;
-        need_load = true;
-      }
+  }
+  if (lists.aggressive) {
+    if (snap->aggressive) {
+      engines.push_back(snap->aggressive);
+    } else if (!snap->aggressive_wanted) {
+      need_want = true;
     }
   }
   // The person's own rules go last, like uBO's "My filters": their
@@ -1116,8 +1237,10 @@ AdblockService::EngineList AdblockService::EnginesFor(
     engines.push_back(lists.custom);
   }
   // Until an optional engine is built, its lists are simply not used.
-  if (need_load) {
-    PostLoad();
+  // Only touches lock_ once when a newly requested optional list has never
+  // been queued yet.
+  if (need_want) {
+    WantLists(lists);
   }
   return engines;
 }
@@ -1127,8 +1250,7 @@ bool AdblockService::IsReady() const {
 }
 
 AdblockService::Status AdblockService::status() const {
-  base::AutoLock lock(lock_);
-  return status_;
+  return status_.load(std::memory_order_acquire);
 }
 
 std::string AdblockService::status_message() const {
@@ -1154,15 +1276,13 @@ AdblockService::Decision AdblockService::Check(const GURL& url,
   const char* spec = url.spec().c_str();
   const char* source = initiator.is_valid() ? initiator.spec().c_str() : "";
 
-  // Fast path when only the main engine is enabled: avoids allocating a
-  // std::vector<scoped_refptr<AdblockEngine>> on every network request.
+  // Fast path when only the main engine is enabled: lock-free snapshot read
+  // avoids both lock_ contention and vector allocations on every subresource.
   if (!lists.cookie_notices && !lists.aggressive && lists.regional.empty() &&
       !lists.custom) {
-    scoped_refptr<AdblockEngine> main_engine;
-    {
-      base::AutoLock lock(lock_);
-      main_engine = main_;
-    }
+    scoped_refptr<const EngineSnapshot> snap = snapshot_cell_.Load();
+    const scoped_refptr<AdblockEngine> main_engine =
+        snap ? snap->main : nullptr;
     if (!main_engine) {
       return decision;
     }
@@ -1392,9 +1512,46 @@ std::vector<std::string> AdblockService::GetHiddenClassIdSelectors(
   const std::vector<const char*> id_ptrs = CStrings(ids);
   const std::vector<const char*> exception_ptrs = CStrings(exceptions);
 
-  // Multi-engine fast path: build classes/ids/exceptions once in Rust,
-  // deduplicate across all active engines, and parse 1 JSON list directly
-  // into `selectors` with zero std::set allocations.
+  // Zero-JSON packed fast path: Rust writes NUL-separated UTF-8 CSS selectors
+  // into a flat buffer, eliminating both serde_json encoding and
+  // base::JSONReader::ReadList on every DOM mutation batch.
+  if (engines.size() <= kMaxAdblockMultiEngines &&
+      lib->adblock_hidden_class_id_selectors_multi_packed) {
+    std::array<const void*, kMaxAdblockMultiEngines> handles{};
+    for (size_t i = 0; i < engines.size(); ++i) {
+      handles[i] = engines[i]->handle();
+    }
+    size_t packed_len = 0;
+    EngineBytes packed(lib->adblock_hidden_class_id_selectors_multi_packed(
+                           handles.data(), engines.size(), class_ptrs.data(),
+                           class_ptrs.size(), id_ptrs.data(), id_ptrs.size(),
+                           exception_ptrs.data(), exception_ptrs.size(),
+                           &packed_len),
+                       packed_len);
+    if (!packed.bytes || packed.len == 0) {
+      return selectors;
+    }
+    // SAFETY: `packed.bytes` points to `packed.len` readable bytes allocated by
+    // Rust until `packed` frees them via `adblock_bytes_free` at scope exit.
+    const base::span<const uint8_t> payload =
+        UNSAFE_BUFFERS(base::span<const uint8_t>(packed.bytes, packed.len));
+    const std::string_view view = base::as_string_view(payload);
+    size_t pos = 0;
+    while (pos < view.size()) {
+      const size_t nul = view.find('\0', pos);
+      const size_t end = nul == std::string_view::npos ? view.size() : nul;
+      if (end > pos) {
+        selectors.emplace_back(view.substr(pos, end - pos));
+      }
+      if (nul == std::string_view::npos) {
+        break;
+      }
+      pos = nul + 1;
+    }
+    return selectors;
+  }
+
+  // Fallback JSON multi-engine fast path (retained for ABI compatibility).
   if (engines.size() <= kMaxAdblockMultiEngines &&
       lib->adblock_hidden_class_id_selectors_multi) {
     std::array<const void*, kMaxAdblockMultiEngines> handles{};

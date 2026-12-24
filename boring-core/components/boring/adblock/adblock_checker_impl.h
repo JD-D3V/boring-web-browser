@@ -12,12 +12,13 @@
 namespace boring {
 
 // Answers ad block questions from renderers. Lives in the browser
-// process on a background sequence, self owned by its mojo pipe.
+// process on a per-renderer background sequence so concurrent tabs check
+// in parallel, self owned by its mojo pipe.
 class AdblockCheckerImpl : public mojom::AdblockChecker {
  public:
-  // Binds a new instance on a background sequence. Safe to call from
-  // any thread. `off_sites` is the renderer's profile's list of sites
-  // with blocking turned off, `lists` its optional lists.
+  // Binds a new instance on a dedicated per-renderer background sequence.
+  // Safe to call from any thread. `off_sites` is the renderer's profile's
+  // list of sites with blocking turned off, `lists` its optional lists.
   // `render_process_id` is the renderer asking, so a $redirect stub is
   // only offered once that renderer's requests go through the proxy
   // that serves it (AdblockRedirectProxy).
@@ -28,7 +29,8 @@ class AdblockCheckerImpl : public mojom::AdblockChecker {
 
   AdblockCheckerImpl(int render_process_id,
                      scoped_refptr<BlockingOffSites> off_sites,
-                     scoped_refptr<ProfileLists> lists);
+                     scoped_refptr<ProfileLists> lists,
+                     bool is_off_the_record = false);
   ~AdblockCheckerImpl() override;
 
   // mojom::AdblockChecker:
@@ -43,6 +45,7 @@ class AdblockCheckerImpl : public mojom::AdblockChecker {
   const int render_process_id_;
   const scoped_refptr<BlockingOffSites> off_sites_;
   const scoped_refptr<ProfileLists> lists_;
+  const bool is_off_the_record_;
 };
 
 }  // namespace boring

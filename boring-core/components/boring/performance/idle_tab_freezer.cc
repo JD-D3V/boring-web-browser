@@ -30,15 +30,22 @@ using performance_manager::freezing::FreezingVote;
 // inside that.
 constexpr base::TimeDelta kRecheckInterval = base::Seconds(30);
 
-// Things that keep a tab awake which Chromium's FreezingPolicy does not
-// check for itself.
-bool KeepAwake(const PageNode* page) {
+// Properties that keep a tab awake AND notify IdleTabFreezer via graph
+// observers (OnIsPinnedTabChanged / OnHadFormInteractionChanged /
+// OnHadUserEditsChanged), so they never require periodic polling.
+bool HasObservedKeepAwake(const PageNode* page) {
   const PageLiveStateDecorator::Data* live_state =
       PageLiveStateDecorator::Data::FromPageNode(page);
   if (live_state && live_state->IsPinnedTab()) {
     return true;
   }
-  if (page->HadFormInteraction() || page->HadUserEdits()) {
+  return page->HadFormInteraction() || page->HadUserEdits();
+}
+
+// Things that keep a tab awake which Chromium's FreezingPolicy does not
+// check for itself.
+bool KeepAwake(const PageNode* page) {
+  if (HasObservedKeepAwake(page)) {
     return true;
   }
   return IsBusyInBackground(page->GetWebContents().get());
@@ -124,14 +131,17 @@ void IdleTabFreezer::OnIsVisibleChanged(const PageNode* page) {
 
 void IdleTabFreezer::OnHadFormInteractionChanged(const PageNode* page) {
   Update(page);
+  UpdateRecheckTimer();
 }
 
 void IdleTabFreezer::OnHadUserEditsChanged(const PageNode* page) {
   Update(page);
+  UpdateRecheckTimer();
 }
 
 void IdleTabFreezer::OnIsPinnedTabChanged(const PageNode* page) {
   Update(page);
+  UpdateRecheckTimer();
 }
 
 void IdleTabFreezer::Update(const PageNode* page) {
@@ -165,28 +175,41 @@ void IdleTabFreezer::Update(const PageNode* page) {
 
 void IdleTabFreezer::UpdateRecheckTimer(const PageNode* excluding) {
   Graph* graph = GetOwningGraph();
-  bool has_active_hidden_tab = false;
+  // Steady-state 0-Hz idle CPU: only arm recheck_timer_ when at least one
+  // background tab has no freezing vote because it is temporarily held awake
+  // by KeepAwake() via unobserved background activity (video or download).
+  // Tabs that already hold a freezing vote, are frozen/discarded, or are only
+  // kept awake by observed graph properties (pinned/form-edited) need 0 Hz.
+  bool has_temporarily_held_awake_tab = false;
   if (graph) {
     for (const PageNode* page : graph->GetAllPageNodes()) {
       if (page == excluding || page->GetType() != PageType::kTab ||
           page->IsVisible()) {
         continue;
       }
-      if (page->GetLifecycleState() == PageNode::LifecycleState::kFrozen) {
+      if (votes_.contains(page) ||
+          page->GetLifecycleState() == PageNode::LifecycleState::kFrozen) {
         continue;
       }
       content::WebContents* contents = page->GetWebContents().get();
       if (!contents || contents->WasDiscarded()) {
         continue;
       }
-      has_active_hidden_tab = true;
-      break;
+      if (performance_manager::PerformanceManager::
+              GetPrimaryPageNodeForWebContents(contents)
+                  .get() != page) {
+        continue;
+      }
+      if (!HasObservedKeepAwake(page) && KeepAwake(page)) {
+        has_temporarily_held_awake_tab = true;
+        break;
+      }
     }
   }
-  if (has_active_hidden_tab && !recheck_timer_.IsRunning()) {
+  if (has_temporarily_held_awake_tab && !recheck_timer_.IsRunning()) {
     recheck_timer_.Start(FROM_HERE, kRecheckInterval, this,
                          &IdleTabFreezer::UpdateAll);
-  } else if (!has_active_hidden_tab && recheck_timer_.IsRunning()) {
+  } else if (!has_temporarily_held_awake_tab && recheck_timer_.IsRunning()) {
     recheck_timer_.Stop();
   }
 }

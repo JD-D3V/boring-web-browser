@@ -38,8 +38,13 @@ CPP_HARNESS = "tools/bench/bench_hotpaths.cc"
 CPP_SOURCES: tuple[str, ...] = (
     "components/boring/adblock/startup_cache.cc",
     "components/boring/privacy/privacy_shields_v2.cc",
+    "components/boring/privacy/link_unwrapper.cc",
     "components/boring/scam/login_impersonation.cc",
     "components/boring/scam/lookalike_brands.cc",
+    "components/boring/scam/bitb_oauth_guard.cc",
+    "components/boring/search/search_bangs.cc",
+    "components/boring/reader/reader_prefs.cc",
+    "components/boring/reader/article_archiver.cc",
     "components/boring/folder_copy/folder_sync_crypto.cc",
 )
 
@@ -51,6 +56,10 @@ CPP_BENCH_IDS: tuple[str, ...] = (
     "login_impersonation_detect",
     "folder_sync_encrypt",
     "folder_sync_decrypt",
+    "link_unwrapper_unwrap",
+    "bitb_oauth_classify",
+    "search_bang_expand",
+    "article_archiver_sanitize",
 )
 
 RUST_BENCH_IDS: tuple[str, ...] = (
@@ -60,6 +69,7 @@ RUST_BENCH_IDS: tuple[str, ...] = (
     "boring_adblock_url_cosmetic_resources_multi_2",
     "boring_adblock_hidden_class_id_selectors",
     "boring_adblock_hidden_class_id_selectors_multi_2",
+    "adblock_hidden_selectors_packed",
     "boring_adblock_check_rules",
     "boring_adblock_deserialize",
     "boring_scamlist_contains",

@@ -17,8 +17,9 @@ use boring_adblock::{
     boring_adblock_bytes_free, boring_adblock_check_request, boring_adblock_check_request_multi,
     boring_adblock_check_rules, boring_adblock_crate_version, boring_adblock_deserialize,
     boring_adblock_free, boring_adblock_hidden_class_id_selectors,
-    boring_adblock_hidden_class_id_selectors_multi, boring_adblock_new, boring_adblock_serialize,
-    boring_adblock_string_free, boring_adblock_url_cosmetic_resources,
+    boring_adblock_hidden_class_id_selectors_multi,
+    boring_adblock_hidden_class_id_selectors_multi_packed, boring_adblock_new,
+    boring_adblock_serialize, boring_adblock_string_free, boring_adblock_url_cosmetic_resources,
     boring_adblock_url_cosmetic_resources_multi, boring_scamlist_contains, boring_scamlist_free,
     boring_scamlist_new, EngineHandle, ScamList,
 };
@@ -464,6 +465,28 @@ fn run_benchmarks(cfg: &Config) -> Result<serde_json::Value, String> {
         }
     });
 
+    // 2c-packed. boring_adblock_hidden_class_id_selectors_multi_packed (zero-JSON packed buffer)
+    let hidden_packed_stats = measure(cfg.iters, 8, cfg.warmup, |_| {
+        let mut packed_len: usize = 0;
+        let packed_ptr = unsafe {
+            boring_adblock_hidden_class_id_selectors_multi_packed(
+                multi_handles.as_ptr(),
+                multi_handles.len(),
+                hidden_class_ptrs.as_ptr(),
+                hidden_class_ptrs.len(),
+                hidden_id_ptrs.as_ptr(),
+                hidden_id_ptrs.len(),
+                hidden_exc_ptrs.as_ptr(),
+                hidden_exc_ptrs.len(),
+                &mut packed_len,
+            )
+        };
+        black_box((packed_ptr, packed_len));
+        if !packed_ptr.is_null() {
+            unsafe { boring_adblock_bytes_free(packed_ptr, packed_len) };
+        }
+    });
+
     // 2d. boring_adblock_check_rules (custom filter list syntax validation)
     let custom_rules_sample = "! Custom user filters\n\
         ||ads.example.test^$third-party\n\
@@ -535,6 +558,7 @@ fn run_benchmarks(cfg: &Config) -> Result<serde_json::Value, String> {
             "boring_adblock_url_cosmetic_resources_multi_2": cosmetic_multi_2_stats.to_json(),
             "boring_adblock_hidden_class_id_selectors": hidden_single_stats.to_json(),
             "boring_adblock_hidden_class_id_selectors_multi_2": hidden_multi_2_stats.to_json(),
+            "adblock_hidden_selectors_packed": hidden_packed_stats.to_json(),
             "boring_adblock_check_rules": check_rules_stats.to_json(),
             "boring_adblock_deserialize": deserialize_stats.to_json(),
             "boring_scamlist_contains": scam_stats.to_json(),

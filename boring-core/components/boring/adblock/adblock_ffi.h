@@ -97,6 +97,19 @@ struct BoringLibrary {
       size_t id_count,
       const char* const* exceptions,
       size_t exception_count) = nullptr;
+  // Zero-JSON packed variant of adblock_hidden_class_id_selectors_multi:
+  // writes NUL-separated UTF-8 CSS selectors into a flat buffer of `*len_out`
+  // bytes (free with adblock_bytes_free). Returns null when empty or invalid.
+  unsigned char* (*adblock_hidden_class_id_selectors_multi_packed)(
+      const void* const* engines,
+      size_t engine_count,
+      const char* const* classes,
+      size_t class_count,
+      const char* const* ids,
+      size_t id_count,
+      const char* const* exceptions,
+      size_t exception_count,
+      size_t* len_out) = nullptr;
   void (*adblock_string_free)(char* s) = nullptr;
 
   // Engine cache. serialize returns null on failure, else bytes to free

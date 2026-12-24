@@ -21,6 +21,11 @@ function startCosmeticFilters(sendClassIds, config, doc, win) {
   'use strict';
 
   const MIN_INTERVAL_MS = 100;
+  // Exponential rescan backoff for consecutive burst disconnects
+  // (MIN_INTERVAL_MS -> 250ms -> 500ms -> 1000ms), resetting on quiet frames
+  // so sustained framework DOM churn caps full-DOM rescans without delaying
+  // isolated bursts or normal page ad hiding.
+  const BURST_BACKOFF_MS = [MIN_INTERVAL_MS, 250, 500, 1000];
   // Burst thresholds: once a mutation wave exceeds either limit, disconnect
   // the observer so Blink returns to its zero-observer fast path until the
   // next throttled run() drains the burst and re-attaches.
@@ -61,6 +66,9 @@ function startCosmeticFilters(sendClassIds, config, doc, win) {
   let scanAll = true;
   let observing = false;
   let permanentlyDisconnected = false;
+  let consecutiveBursts = 0;
+  let currentIntervalMs = MIN_INTERVAL_MS;
+  let burstThisCycle = false;
   // For each marking attribute, the elements it was set on last pass.
   let marked = new Map();
   let timer = 0;
@@ -225,7 +233,22 @@ function startCosmeticFilters(sendClassIds, config, doc, win) {
     observing = false;
   }
 
+  function resetBurstBackoff() {
+    consecutiveBursts = 0;
+    currentIntervalMs = MIN_INTERVAL_MS;
+  }
+
   function enterBurstMode() {
+    if (!burstThisCycle) {
+      if (Date.now() - lastRun >= currentIntervalMs) {
+        resetBurstBackoff();
+      }
+      burstThisCycle = true;
+      const idx = Math.min(consecutiveBursts, BURST_BACKOFF_MS.length - 1);
+      currentIntervalMs = BURST_BACKOFF_MS[idx];
+      consecutiveBursts = Math.min(
+          consecutiveBursts + 1, BURST_BACKOFF_MS.length - 1);
+    }
     scanAll = true;
     pendingRoots.length = 0;
     pendingSelf.length = 0;
@@ -236,6 +259,11 @@ function startCosmeticFilters(sendClassIds, config, doc, win) {
   function run() {
     timer = 0;
     lastRun = Date.now();
+    const wasBurst = burstThisCycle;
+    burstThisCycle = false;
+    if (!wasBurst) {
+      resetBurstBackoff();
+    }
     if (generic) {
       scanGeneric();
     }
@@ -253,7 +281,7 @@ function startCosmeticFilters(sendClassIds, config, doc, win) {
     if (timer) {
       return;
     }
-    const wait = Math.max(0, lastRun + MIN_INTERVAL_MS - Date.now());
+    const wait = Math.max(0, lastRun + currentIntervalMs - Date.now());
     timer = win.setTimeout(run, wait);
   }
 
@@ -290,6 +318,9 @@ function startCosmeticFilters(sendClassIds, config, doc, win) {
       }
     }
     if (pendingRoots.length || pendingSelf.length || filters.length) {
+      if (!burstThisCycle) {
+        resetBurstBackoff();
+      }
       schedule();
     }
   });

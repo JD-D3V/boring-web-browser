@@ -6,10 +6,11 @@
 #include <utility>
 
 #include "base/functional/bind.h"
-#include "base/no_destructor.h"
+#include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+#include "net/base/url_util.h"
 #include "url/gurl.h"
 
 namespace boring {
@@ -20,13 +21,28 @@ namespace {
 // than this at once is not a page we want to spend the browser's time on.
 constexpr size_t kMaxNames = 10000;
 
-// One background sequence answers all renderers' cosmetic questions.
-// USER_BLOCKING because a frame's scripts wait on GetUrlResources.
-scoped_refptr<base::SequencedTaskRunner> CosmeticTaskRunner() {
-  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
-      base::ThreadPool::CreateSequencedTaskRunner(
-          {base::TaskPriority::USER_BLOCKING}));
-  return *runner;
+// True for bare loopback hosts ("localhost", "localhost.", 127.0.0.0/8, ::1),
+// while deliberately preserving synthetic `*.localhost` subdomains (such as
+// `boring-test.localhost` and `publisher.localhost`) used by offline cosmetic
+// and protection test fixtures.
+bool IsBareLoopbackUrl(const GURL& url) {
+  if (!net::IsLocalhost(url)) {
+    return false;
+  }
+  if (url.HostIsIPAddress()) {
+    return true;
+  }
+  const std::string_view host = url.HostNoBracketsPiece();
+  return base::EqualsCaseInsensitiveASCII(host, "localhost") ||
+         base::EqualsCaseInsensitiveASCII(host, "localhost.");
+}
+
+// Each renderer gets its own SequencedTaskRunner on Chromium's ThreadPool so
+// document_start sync GetUrlResources() calls scale across cores instead of
+// serializing every tab through one global sequence.
+scoped_refptr<base::SequencedTaskRunner> CreateCosmeticTaskRunner() {
+  return base::ThreadPool::CreateSequencedTaskRunner(
+      {base::TaskPriority::USER_BLOCKING});
 }
 
 void BindOnTaskRunner(scoped_refptr<BlockingOffSites> off_sites,
@@ -45,7 +61,7 @@ void CosmeticFiltersImpl::Bind(
     scoped_refptr<ProfileLists> lists,
     mojo::PendingReceiver<mojom::CosmeticFilters> receiver) {
   AdblockService::GetInstance()->EnsureLoading();
-  CosmeticTaskRunner()->PostTask(
+  CreateCosmeticTaskRunner()->PostTask(
       FROM_HERE, base::BindOnce(&BindOnTaskRunner, std::move(off_sites),
                                 std::move(lists), std::move(receiver)));
 }
@@ -73,10 +89,17 @@ void CosmeticFiltersImpl::GetUrlResources(const GURL& frame_url,
     std::move(callback).Run(nullptr);
     return;
   }
+  const EnabledLists lists = lists_ ? lists_->Get() : EnabledLists();
+  // Loopback fast-exit: skip isolated-world injection and MutationObserver on
+  // localhost / 127.0.0.1 / [::1] unless the user has custom rules active.
+  if (!lists.custom &&
+      (IsBareLoopbackUrl(frame_url) || IsBareLoopbackUrl(top_frame_url))) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
   AdblockService* service = AdblockService::GetInstance();
   service->EnsureLoading();
-  std::move(callback).Run(service->GetCosmeticResources(
-      frame_url, lists_ ? lists_->Get() : EnabledLists()));
+  std::move(callback).Run(service->GetCosmeticResources(frame_url, lists));
 }
 
 void CosmeticFiltersImpl::GetHiddenClassIdSelectors(
@@ -90,9 +113,14 @@ void CosmeticFiltersImpl::GetHiddenClassIdSelectors(
     std::move(callback).Run({});
     return;
   }
+  const EnabledLists lists = lists_ ? lists_->Get() : EnabledLists();
+  if (!lists.custom && IsBareLoopbackUrl(top_frame_url)) {
+    std::move(callback).Run({});
+    return;
+  }
   std::move(callback).Run(
       AdblockService::GetInstance()->GetHiddenClassIdSelectors(
-          classes, ids, exceptions, lists_ ? lists_->Get() : EnabledLists()));
+          classes, ids, exceptions, lists));
 }
 
 }  // namespace boring

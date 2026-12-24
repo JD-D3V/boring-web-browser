@@ -46,16 +46,26 @@ BlockedKind ClassifyBlocked(const GURL& url, const std::string& request_type);
 class BlockedCounts {
  public:
   // Notes one blocked request for the page at `top_frame_url`. Does
-  // nothing when that is not an http(s) page.
+  // nothing when that is not an http(s) page or when `is_off_the_record`
+  // is true, so Incognito/Guest visits never pollute or overwrite
+  // regular-profile counts.
   static void Note(const GURL& top_frame_url,
                    const GURL& blocked_url,
-                   const std::string& request_type);
+                   const std::string& request_type,
+                   bool is_off_the_record = false);
 
   // A document is starting to load at `page_url`: its count starts again.
-  static void Reset(const GURL& page_url);
+  // Ignored when `is_off_the_record` is true so Incognito navigations
+  // never wipe regular-profile counts on the same origin.
+  static void Reset(const GURL& page_url, bool is_off_the_record = false);
 
-  // The count so far for the page at `page_url`.
-  static BlockedTotals Get(const GURL& page_url);
+  // The count so far for the page at `page_url`. Always returns zeroed
+  // totals when `is_off_the_record` is true.
+  static BlockedTotals Get(const GURL& page_url,
+                           bool is_off_the_record = false);
+
+  // Empties the process-wide table for deterministic unit tests.
+  static void ClearForTesting();
 };
 
 }  // namespace boring

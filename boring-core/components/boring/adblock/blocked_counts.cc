@@ -134,7 +134,11 @@ BlockedKind ClassifyBlocked(const GURL& url, const std::string& request_type) {
 // static
 void BlockedCounts::Note(const GURL& top_frame_url,
                          const GURL& blocked_url,
-                         const std::string& request_type) {
+                         const std::string& request_type,
+                         bool is_off_the_record) {
+  if (is_off_the_record) {
+    return;
+  }
   const std::string key = PageKey(top_frame_url);
   if (key.empty()) {
     return;
@@ -149,7 +153,10 @@ void BlockedCounts::Note(const GURL& top_frame_url,
 }
 
 // static
-void BlockedCounts::Reset(const GURL& page_url) {
+void BlockedCounts::Reset(const GURL& page_url, bool is_off_the_record) {
+  if (is_off_the_record) {
+    return;
+  }
   const std::string key = PageKey(page_url);
   if (key.empty()) {
     return;
@@ -160,12 +167,22 @@ void BlockedCounts::Reset(const GURL& page_url) {
 }
 
 // static
-BlockedTotals BlockedCounts::Get(const GURL& page_url) {
+BlockedTotals BlockedCounts::Get(const GURL& page_url, bool is_off_the_record) {
+  if (is_off_the_record) {
+    return BlockedTotals();
+  }
   const std::string key = PageKey(page_url);
   Store& store = GetStore();
   base::AutoLock lock(store.lock);
   auto it = store.pages.find(key);
   return it == store.pages.end() ? BlockedTotals() : it->second;
+}
+
+// static
+void BlockedCounts::ClearForTesting() {
+  Store& store = GetStore();
+  base::AutoLock lock(store.lock);
+  store.pages.clear();
 }
 
 }  // namespace boring

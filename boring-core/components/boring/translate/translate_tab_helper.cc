@@ -21,6 +21,7 @@
 #include "base/location.h"
 #include "base/no_destructor.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
@@ -58,6 +59,21 @@ constexpr size_t kMaxNeverTranslateSites = 512;
 constexpr char16_t kHtmlLangFastPathScript[] =
     u"document.documentElement?.lang||''";
 static_assert(std::char_traits<char16_t>::length(kHtmlLangFastPathScript) < 50);
+
+// True for loopback hosts ("localhost", "localhost.", IPv4 127.0.0.0/8, and
+// IPv6 ::1). Used to skip spinning up the translate V8 isolated world on local
+// dev servers and offline benchmarks.
+bool IsLoopbackUrl(const GURL& url) {
+  if (!url.is_valid() || !url.has_host()) {
+    return false;
+  }
+  const std::string_view host = url.HostNoBracketsPiece();
+  if (url.HostIsIPAddress()) {
+    return host == "::1" || base::StartsWith(host, "127.");
+  }
+  return base::EqualsCaseInsensitiveASCII(host, "localhost") ||
+         base::EqualsCaseInsensitiveASCII(host, "localhost.");
+}
 
 // Ensures dom_translator.js is installed in the translate isolated world and
 // creates a single per-document translator instance so original text nodes are
@@ -609,8 +625,10 @@ void TranslateTabHelper::DocumentOnLoadCompletedInPrimaryMainFrame() {
     return;
   }
 
-  // Skip JS injection completely on sites the user marked "Never translate".
-  if (bar_state_.IsSiteNeverTranslated(url.spec())) {
+  // Skip JS injection completely on sites the user marked "Never translate"
+  // and on loopback hosts (localhost / 127.0.0.1 / [::1]) so local apps and
+  // benchmarks never spin up an extra V8 isolated world.
+  if (bar_state_.IsSiteNeverTranslated(url.spec()) || IsLoopbackUrl(url)) {
     return;
   }
 

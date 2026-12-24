@@ -14,6 +14,7 @@
 #include "base/json/json_writer.h"
 #include "base/rand_util.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/values.h"
 #include "components/boring/adblock/cosmetic/cosmetic_css.h"
 #include "components/boring/adblock/cosmetic/cosmetic_scripts.h"
@@ -55,6 +56,21 @@ void SetUpIsolatedWorld(int32_t world_id) {
   info.human_readable_name =
       blink::WebString::FromUtf8("Boring Browser cosmetic filters");
   blink::SetIsolatedWorldInfo(world_id, info);
+}
+
+// True for bare loopback hosts ("localhost", "localhost.", 127.0.0.0/8, ::1),
+// while preserving synthetic `*.localhost` subdomains used by offline smoke
+// and protection test fixtures.
+bool IsBareLoopbackUrl(const GURL& url) {
+  if (!url.is_valid() || !url.has_host()) {
+    return false;
+  }
+  const std::string_view host = url.HostNoBracketsPiece();
+  if (url.HostIsIPAddress()) {
+    return host == "::1" || base::StartsWith(host, "127.");
+  }
+  return base::EqualsCaseInsensitiveASCII(host, "localhost") ||
+         base::EqualsCaseInsensitiveASCII(host, "localhost.");
 }
 
 // The page in the tab. A main frame is its own; for a subframe the top
@@ -230,9 +246,12 @@ void CosmeticFilterAgent::ApplyAtDocumentStart() {
                    procedural.css);
 
   // Cookie banners are answered from the main frame only: every platform
-  // draws its banner in the top document.
+  // draws its banner in the top document. Skip cookie-banner auto-reject on
+  // bare loopback dev servers (127.0.0.1 / [::1] / localhost).
+  const bool is_loopback =
+      IsBareLoopbackUrl(url) || IsBareLoopbackUrl(top_frame_url_);
   const bool reject_cookies =
-      resources->auto_reject_cookies && !frame->Parent();
+      resources->auto_reject_cookies && !frame->Parent() && !is_loopback;
 
   base::WeakPtr<CosmeticFilterAgent> alive = weak_factory_.GetWeakPtr();
   if (!resources->generichide || !procedural.filters.empty() ||

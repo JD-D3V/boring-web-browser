@@ -9,7 +9,6 @@
 #include <vector>
 
 #include "base/functional/bind.h"
-#include "base/no_destructor.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "components/boring/adblock/adblock_redirect_proxy.h"
@@ -27,21 +26,23 @@ namespace boring {
 
 namespace {
 
-// One background sequence answers all renderer checks.
-scoped_refptr<base::SequencedTaskRunner> CheckTaskRunner() {
-  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
-      base::ThreadPool::CreateSequencedTaskRunner(
-          {base::TaskPriority::USER_BLOCKING}));
-  return *runner;
+// Each renderer (and cloned worker pipe) receives its own SequencedTaskRunner
+// on Chromium's ThreadPool so 50 concurrent tabs never serialize behind one
+// global background sequence.
+scoped_refptr<base::SequencedTaskRunner> CreateCheckTaskRunner() {
+  return base::ThreadPool::CreateSequencedTaskRunner(
+      {base::TaskPriority::USER_BLOCKING});
 }
 
 void BindOnTaskRunner(int render_process_id,
                       scoped_refptr<BlockingOffSites> off_sites,
                       scoped_refptr<ProfileLists> lists,
+                      bool is_off_the_record,
                       mojo::PendingReceiver<mojom::AdblockChecker> receiver) {
   mojo::MakeSelfOwnedReceiver(
       std::make_unique<AdblockCheckerImpl>(
-          render_process_id, std::move(off_sites), std::move(lists)),
+          render_process_id, std::move(off_sites), std::move(lists),
+          is_off_the_record),
       std::move(receiver));
 }
 
@@ -68,6 +69,7 @@ void RecordCnameUncloakedOnUI(int render_process_id,
 // (cnameReplayFullURL off). A tracker behind a first party subdomain is
 // listed under its own domain, so that is where it gets caught.
 void CheckAliases(int render_process_id,
+                  bool is_off_the_record,
                   GURL url,
                   GURL initiator,
                   GURL top_frame_url,
@@ -92,14 +94,18 @@ void CheckAliases(int render_process_id,
     if (decision.block) {
       // Blocked, never stubbed: a stub is chosen for a URL, and this is
       // not the URL the page asked for.
-      BlockedCounts::Note(top_frame_url, url, request_type);
-      const GURL& page_url = top_frame_url.is_valid() ? top_frame_url : initiator;
-      if (page_url.is_valid() && page_url.SchemeIsHTTPOrHTTPS() &&
-          !alias.empty()) {
-        content::GetUIThreadTaskRunner({})->PostTask(
-            FROM_HERE,
-            base::BindOnce(&RecordCnameUncloakedOnUI, render_process_id,
-                           std::string(page_url.host()), alias));
+      if (!is_off_the_record) {
+        BlockedCounts::Note(top_frame_url, url, request_type,
+                            /*is_off_the_record=*/false);
+        const GURL& page_url =
+            top_frame_url.is_valid() ? top_frame_url : initiator;
+        if (page_url.is_valid() && page_url.SchemeIsHTTPOrHTTPS() &&
+            !alias.empty()) {
+          content::GetUIThreadTaskRunner({})->PostTask(
+              FROM_HERE,
+              base::BindOnce(&RecordCnameUncloakedOnUI, render_process_id,
+                             std::string(page_url.host()), alias));
+        }
       }
       std::move(callback).Run(true, std::nullopt);
       return;
@@ -116,20 +122,36 @@ void AdblockCheckerImpl::Bind(
     scoped_refptr<BlockingOffSites> off_sites,
     scoped_refptr<ProfileLists> lists,
     mojo::PendingReceiver<mojom::AdblockChecker> receiver) {
+  bool is_off_the_record = lists && lists->is_off_the_record();
+  if (!is_off_the_record &&
+      content::BrowserThread::IsThreadInitialized(content::BrowserThread::UI) &&
+      content::BrowserThread::CurrentlyOn(content::BrowserThread::UI)) {
+    content::RenderProcessHost* host =
+        content::RenderProcessHost::FromID(render_process_id);
+    if (host) {
+      content::BrowserContext* context = host->GetBrowserContext();
+      if (!context || context->IsOffTheRecord()) {
+        is_off_the_record = true;
+      }
+    }
+  }
   AdblockService::GetInstance()->EnsureLoading();
-  CheckTaskRunner()->PostTask(
+  CreateCheckTaskRunner()->PostTask(
       FROM_HERE,
       base::BindOnce(&BindOnTaskRunner, render_process_id, std::move(off_sites),
-                     std::move(lists), std::move(receiver)));
+                     std::move(lists), is_off_the_record, std::move(receiver)));
 }
 
 AdblockCheckerImpl::AdblockCheckerImpl(
     int render_process_id,
     scoped_refptr<BlockingOffSites> off_sites,
-    scoped_refptr<ProfileLists> lists)
+    scoped_refptr<ProfileLists> lists,
+    bool is_off_the_record)
     : render_process_id_(render_process_id),
       off_sites_(std::move(off_sites)),
-      lists_(std::move(lists)) {}
+      lists_(std::move(lists)),
+      is_off_the_record_(is_off_the_record ||
+                         (lists_ && lists_->is_off_the_record())) {}
 AdblockCheckerImpl::~AdblockCheckerImpl() = default;
 
 void AdblockCheckerImpl::Check(const GURL& url,
@@ -145,21 +167,23 @@ void AdblockCheckerImpl::Check(const GURL& url,
     return;
   }
   const EnabledLists lists = lists_ ? lists_->Get() : EnabledLists();
+  const bool is_otr = is_off_the_record_ || lists.is_off_the_record;
   AdblockService::Decision decision =
       AdblockService::GetInstance()->Check(url, initiator, request_type, lists);
   if (!decision.block && AdblockService::GetInstance()->IsReady()) {
     CnameUncloaker::GetAliases(
         render_process_id_, url, initiator, top_frame_url,
-        base::BindOnce(&CheckAliases, render_process_id_, url, initiator,
-                       top_frame_url, request_type, lists,
+        base::BindOnce(&CheckAliases, render_process_id_, is_otr, url,
+                       initiator, top_frame_url, request_type, lists,
                        std::move(callback)));
     return;
   }
   // Offering the stub tells the renderer to let the request go on, for
   // the proxy to answer. Without a proxy in front of this renderer it
   // would reach the real server, so it is plainly blocked instead.
-  if (decision.block) {
-    BlockedCounts::Note(top_frame_url, url, request_type);
+  if (decision.block && !is_otr) {
+    BlockedCounts::Note(top_frame_url, url, request_type,
+                        /*is_off_the_record=*/false);
   }
   std::optional<std::string> redirect;
   if (decision.block && !decision.redirect.empty() &&
@@ -171,9 +195,10 @@ void AdblockCheckerImpl::Check(const GURL& url,
 
 void AdblockCheckerImpl::Clone(
     mojo::PendingReceiver<mojom::AdblockChecker> receiver) {
-  mojo::MakeSelfOwnedReceiver(std::make_unique<AdblockCheckerImpl>(
-                                  render_process_id_, off_sites_, lists_),
-                              std::move(receiver));
+  CreateCheckTaskRunner()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&BindOnTaskRunner, render_process_id_, off_sites_, lists_,
+                     is_off_the_record_, std::move(receiver)));
 }
 
 }  // namespace boring

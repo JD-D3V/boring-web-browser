@@ -37,6 +37,26 @@
       "max_p50_us": 25000.0,
       "max_p95_us": 60000.0
     },
+    "link_unwrapper_unwrap": {
+      "suite": "cpp_hotpaths",
+      "max_p50_us": 60.0,
+      "max_p95_us": 180.0
+    },
+    "bitb_oauth_classify": {
+      "suite": "cpp_hotpaths",
+      "max_p50_us": 250.0,
+      "max_p95_us": 750.0
+    },
+    "search_bang_expand": {
+      "suite": "cpp_hotpaths",
+      "max_p50_us": 60.0,
+      "max_p95_us": 180.0
+    },
+    "article_archiver_sanitize": {
+      "suite": "cpp_hotpaths",
+      "max_p50_us": 15000.0,
+      "max_p95_us": 45000.0
+    },
     "boring_adblock_check_request": {
       "suite": "rust_adblock_ffi",
       "max_p50_us": 50.0,
@@ -66,6 +86,11 @@
       "suite": "rust_adblock_ffi",
       "max_p50_us": 200.0,
       "max_p95_us": 600.0
+    },
+    "adblock_hidden_selectors_packed": {
+      "suite": "rust_adblock_ffi",
+      "max_p50_us": 160.0,
+      "max_p95_us": 480.0
     },
     "boring_adblock_check_rules": {
       "suite": "rust_adblock_ffi",

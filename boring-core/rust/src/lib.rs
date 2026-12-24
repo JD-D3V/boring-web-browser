@@ -11,6 +11,7 @@ use std::ffi::{CStr, CString};
 use std::hash::{BuildHasher, Hasher};
 use std::os::raw::{c_char, c_int};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use adblock::lists::{FilterSet, ParseOptions};
@@ -22,7 +23,67 @@ use adblock::Engine;
 
 pub mod check;
 
-pub struct EngineHandle(RwLock<Engine>);
+// Shared scriptlet/$redirect resource slot installed once into each Engine
+// before wrapping it in an immutable Arc<Engine>. Hot-path checks read `&Engine`
+// directly with zero locks and zero atomic RMWs; `boring_adblock_use_resources`
+// hot-swaps the Arc<InMemoryResourceStorage> safely under concurrent reads.
+struct SwappableResources {
+    has_storage: AtomicBool,
+    storage: RwLock<Option<Arc<InMemoryResourceStorage>>>,
+}
+
+impl SwappableResources {
+    fn new() -> Self {
+        Self {
+            has_storage: AtomicBool::new(false),
+            storage: RwLock::new(None),
+        }
+    }
+
+    fn set(&self, next: Arc<InMemoryResourceStorage>) -> bool {
+        match self.storage.write() {
+            Ok(mut guard) => {
+                *guard = Some(next);
+                self.has_storage.store(true, Ordering::Release);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+struct SharedResources(Arc<SwappableResources>);
+
+impl ResourceStorageBackend for SharedResources {
+    fn get_resource(&self, resource_ident: &str) -> Option<ResourceImpl> {
+        if !self.0.has_storage.load(Ordering::Acquire) {
+            return None;
+        }
+        let guard = self.0.storage.read().ok()?;
+        guard.as_ref()?.get_resource(resource_ident)
+    }
+}
+
+pub struct EngineHandle {
+    engine: Arc<Engine>,
+    resources: Arc<SwappableResources>,
+}
+
+impl EngineHandle {
+    fn new(mut engine: Engine) -> Self {
+        let resources = Arc::new(SwappableResources::new());
+        engine.use_resource_storage(SharedResources(Arc::clone(&resources)));
+        Self {
+            engine: Arc::new(engine),
+            resources,
+        }
+    }
+
+    #[inline]
+    fn engine(&self) -> &Engine {
+        &self.engine
+    }
+}
 
 /// The adblock crate this library is built with. A serialized engine
 /// only loads into the same version, so the browser keys its engine
@@ -35,6 +96,7 @@ pub const ADBLOCK_CRATE_VERSION: &CStr = c"0.13.3";
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Engine>();
+    assert_send_sync::<EngineHandle>();
 };
 
 fn cstr<'a>(p: *const c_char) -> Option<&'a str> {
@@ -87,7 +149,7 @@ pub unsafe extern "C" fn boring_adblock_new(rules: *const u8, len: usize) -> *mu
         Engine::new_with_list_text(text.as_ref())
     });
     match result {
-        Ok(engine) => Box::into_raw(Box::new(EngineHandle(RwLock::new(engine)))),
+        Ok(engine) => Box::into_raw(Box::new(EngineHandle::new(engine))),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -172,7 +234,7 @@ pub unsafe extern "C" fn boring_adblock_new_lists(
         )
     });
     match result {
-        Ok(engine) => Box::into_raw(Box::new(EngineHandle(RwLock::new(engine)))),
+        Ok(engine) => Box::into_raw(Box::new(EngineHandle::new(engine))),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -208,10 +270,9 @@ pub unsafe extern "C" fn boring_adblock_serialize(
         return std::ptr::null_mut();
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let guard = engine.0.read().ok()?;
-        Some(guard.serialize().into_boxed_slice())
+        engine.engine().serialize().into_boxed_slice()
     }));
-    let Ok(Some(bytes)) = result else {
+    let Ok(bytes) = result else {
         return std::ptr::null_mut();
     };
     // SAFETY: as above.
@@ -257,7 +318,7 @@ pub unsafe extern "C" fn boring_adblock_deserialize(
         Some(engine)
     });
     match result {
-        Ok(Some(engine)) => Box::into_raw(Box::new(EngineHandle(RwLock::new(engine)))),
+        Ok(Some(engine)) => Box::into_raw(Box::new(EngineHandle::new(engine))),
         _ => std::ptr::null_mut(),
     }
 }
@@ -298,14 +359,6 @@ pub unsafe extern "C" fn boring_adblock_check_rules(text: *const u8, len: usize)
 pub struct ResourcesHandle {
     storage: Arc<InMemoryResourceStorage>,
     count: usize,
-}
-
-struct SharedResources(Arc<InMemoryResourceStorage>);
-
-impl ResourceStorageBackend for SharedResources {
-    fn get_resource(&self, resource_ident: &str) -> Option<ResourceImpl> {
-        self.0.get_resource(resource_ident)
-    }
 }
 
 // Parses an adblock-rust `Resource` array. An entry that does not parse
@@ -382,9 +435,9 @@ pub unsafe extern "C" fn boring_resources_free(handle: *mut ResourcesHandle) {
 /// with or without resources; without them, ##+js rules inject nothing
 /// and $redirect rules block instead of redirecting.
 ///
-/// Safe while other threads are checking requests: this takes the
-/// engine's write lock, so it waits for checks in progress and holds
-/// new ones back for the moment it takes to swap.
+/// Safe while other threads are checking requests: `EngineHandle` holds an
+/// immutable `Arc<Engine>` and swaps only the shared resource backend slot,
+/// so concurrent request checks never block on an engine write lock.
 ///
 /// # Safety
 /// `handle` must be null, or an engine from `boring_adblock_new*` that
@@ -401,12 +454,10 @@ pub unsafe extern "C" fn boring_adblock_use_resources(
     let result = catch_unwind(AssertUnwindSafe(|| {
         let engine = unsafe { &*handle };
         let storage = Arc::clone(&unsafe { &*resources }.storage);
-        match engine.0.write() {
-            Ok(mut guard) => {
-                guard.use_resource_storage(SharedResources(storage));
-                1
-            }
-            Err(_) => 0,
+        if engine.resources.set(storage) {
+            1
+        } else {
+            0
         }
     }));
     result.unwrap_or(0)
@@ -434,7 +485,7 @@ pub unsafe extern "C" fn boring_adblock_check(
     if handle.is_null() {
         return 0;
     }
-    let result = catch_unwind(|| {
+    let result = catch_unwind(AssertUnwindSafe(|| {
         let url = match cstr(url) {
             Some(u) => u,
             None => return 0,
@@ -445,17 +496,13 @@ pub unsafe extern "C" fn boring_adblock_check(
             Ok(r) => r,
             Err(_) => return 0,
         };
-        let engine = unsafe { &*handle };
-        let guard = match engine.0.read() {
-            Ok(g) => g,
-            Err(_) => return 0,
-        };
-        if guard.check_network_request(&request).should_block() {
+        let engine = unsafe { &*handle }.engine();
+        if engine.check_network_request(&request).should_block() {
             1
         } else {
             0
         }
-    });
+    }));
     result.unwrap_or(0)
 }
 
@@ -509,8 +556,7 @@ pub unsafe extern "C" fn boring_adblock_check_request(
         let source = cstr(source_url).unwrap_or("");
         let rtype = cstr(request_type).unwrap_or("other");
         let request = Request::new(url, source, rtype, "GET").ok()?;
-        let guard = engine.0.read().ok()?;
-        Some(guard.check_network_request_subset(
+        Some(engine.engine().check_network_request_subset(
             &request,
             previously_matched != 0,
             force_check_exceptions != 0,
@@ -594,11 +640,11 @@ pub unsafe extern "C" fn boring_adblock_check_request_multi(
         let mut redirect: Option<String> = None;
 
         for engine in active[..active_count].iter().flatten() {
-            let Ok(guard) = engine.0.read() else {
-                continue;
-            };
-            let checked =
-                guard.check_network_request_subset(&request, matched, force_check_exceptions);
+            let checked = engine.engine().check_network_request_subset(
+                &request,
+                matched,
+                force_check_exceptions,
+            );
             if redirect.is_none() {
                 if let Some(r) = checked.redirect {
                     redirect = Some(r);
@@ -658,8 +704,7 @@ pub unsafe extern "C" fn boring_adblock_url_cosmetic_resources(
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
         let url = cstr(url)?;
-        let guard = engine.0.read().ok()?;
-        serde_json::to_string(&guard.url_cosmetic_resources(url)).ok()
+        serde_json::to_string(&engine.engine().url_cosmetic_resources(url)).ok()
     }));
     match result {
         Ok(Some(json)) => to_c_string(json),
@@ -697,8 +742,9 @@ pub unsafe extern "C" fn boring_adblock_hidden_class_id_selectors(
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let guard = engine.0.read().ok()?;
-        let selectors = guard.hidden_class_id_selectors(classes, ids, &exceptions);
+        let selectors = engine
+            .engine()
+            .hidden_class_id_selectors(classes, ids, &exceptions);
         serde_json::to_string(&selectors).ok()
     }));
     match result {
@@ -766,8 +812,7 @@ pub unsafe extern "C" fn boring_adblock_url_cosmetic_resources_multi(
         }
         let url = cstr(url)?;
         if active_count == 1 {
-            let guard = active[0]?.0.read().ok()?;
-            return serde_json::to_string(&guard.url_cosmetic_resources(url)).ok();
+            return serde_json::to_string(&active[0]?.engine().url_cosmetic_resources(url)).ok();
         }
 
         let mut hide_selectors: HashSet<String, FastHostBuildHasher> =
@@ -778,14 +823,9 @@ pub unsafe extern "C" fn boring_adblock_url_cosmetic_resources_multi(
             HashSet::with_hasher(FastHostBuildHasher);
         let mut injected_script = String::new();
         let mut generichide = false;
-        let mut any_ok = false;
 
         for engine in active[..active_count].iter().flatten() {
-            let Ok(guard) = engine.0.read() else {
-                continue;
-            };
-            any_ok = true;
-            let res = guard.url_cosmetic_resources(url);
+            let res = engine.engine().url_cosmetic_resources(url);
             hide_selectors.extend(res.hide_selectors);
             procedural_actions.extend(res.procedural_actions);
             exceptions.extend(res.exceptions);
@@ -796,9 +836,6 @@ pub unsafe extern "C" fn boring_adblock_url_cosmetic_resources_multi(
                 injected_script.push_str(&res.injected_script);
             }
             generichide |= res.generichide;
-        }
-        if !any_ok {
-            return None;
         }
         for exception in &exceptions {
             hide_selectors.remove(exception);
@@ -873,24 +910,20 @@ pub unsafe extern "C" fn boring_adblock_hidden_class_id_selectors_multi(
             .map(str::to_owned)
             .collect();
         if active_count == 1 {
-            let guard = active[0]?.0.read().ok()?;
-            let selectors = guard.hidden_class_id_selectors(classes, ids, &exceptions);
+            let selectors =
+                active[0]?
+                    .engine()
+                    .hidden_class_id_selectors(classes, ids, &exceptions);
             return serde_json::to_string(&selectors).ok();
         }
 
         let mut merged: HashSet<String, FastHostBuildHasher> =
             HashSet::with_hasher(FastHostBuildHasher);
-        let mut any_ok = false;
         for engine in active[..active_count].iter().flatten() {
-            let Ok(guard) = engine.0.read() else {
-                continue;
-            };
-            any_ok = true;
-            let selectors = guard.hidden_class_id_selectors(&classes, &ids, &exceptions);
+            let selectors = engine
+                .engine()
+                .hidden_class_id_selectors(&classes, &ids, &exceptions);
             merged.extend(selectors);
-        }
-        if !any_ok {
-            return None;
         }
         let mut buf = Vec::with_capacity(64 + merged.len() * 24);
         write_json_str_array(&mut buf, merged.iter().map(String::as_str)).ok()?;
@@ -912,6 +945,109 @@ pub unsafe extern "C" fn boring_adblock_string_free(s: *mut c_char) {
     if !s.is_null() {
         drop(unsafe { CString::from_raw(s) });
     }
+}
+
+// Packs non-empty UTF-8 selectors containing no embedded NUL into a flat
+// NUL-terminated buffer (`sel1\0sel2\0...`). Returns None when empty.
+fn pack_nul_separated<'a>(
+    items: impl IntoIterator<Item = &'a str>,
+    hint_count: usize,
+) -> Option<Box<[u8]>> {
+    let mut buf = Vec::with_capacity(hint_count.saturating_mul(24));
+    for item in items {
+        let bytes = item.as_bytes();
+        if bytes.is_empty() || bytes.contains(&0) {
+            continue;
+        }
+        buf.extend_from_slice(bytes);
+        buf.push(0);
+    }
+    if buf.is_empty() {
+        None
+    } else {
+        Some(buf.into_boxed_slice())
+    }
+}
+
+/// Zero-JSON packed-buffer variant of
+/// `boring_adblock_hidden_class_id_selectors_multi`.
+///
+/// Writes matching UTF-8 CSS selectors as consecutive NUL-terminated entries
+/// (`selector1\0selector2\0...`) into a single flat buffer, storing its byte
+/// length in `*len_out`. Free non-null results with `boring_adblock_bytes_free`.
+/// Returns null with `*len_out = 0` when zero selectors match or on invalid
+/// arguments, oversize `engine_count > BORING_ADBLOCK_MAX_MULTI_ENGINES`, or
+/// panic.
+///
+/// # Safety
+/// `engines` must be null or point to `engine_count` pointers that are each
+/// null or a valid unfreed engine from `boring_adblock_new*`. Each string
+/// array must be null or point to its count of pointers, each null or a valid
+/// NUL-terminated C string. `len_out` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn boring_adblock_hidden_class_id_selectors_multi_packed(
+    engines: *const *const EngineHandle,
+    engine_count: usize,
+    classes: *const *const c_char,
+    class_count: usize,
+    ids: *const *const c_char,
+    id_count: usize,
+    exceptions: *const *const c_char,
+    exception_count: usize,
+    len_out: *mut usize,
+) -> *mut u8 {
+    if len_out.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: checked for null above; caller promises `len_out` is writable.
+    unsafe { *len_out = 0 };
+    if engines.is_null() || engine_count == 0 || engine_count > BORING_ADBLOCK_MAX_MULTI_ENGINES {
+        return std::ptr::null_mut();
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let raw_ptrs = unsafe { std::slice::from_raw_parts(engines, engine_count) };
+        let mut active: [Option<&EngineHandle>; BORING_ADBLOCK_MAX_MULTI_ENGINES] =
+            [None; BORING_ADBLOCK_MAX_MULTI_ENGINES];
+        let mut active_count = 0usize;
+        for &ptr in raw_ptrs {
+            if let Some(engine) = engine_ref(ptr) {
+                active[active_count] = Some(engine);
+                active_count += 1;
+            }
+        }
+        if active_count == 0 {
+            return None;
+        }
+        let classes = unsafe { str_array(classes, class_count) };
+        let ids = unsafe { str_array(ids, id_count) };
+        let exceptions: HashSet<String> = unsafe { str_array(exceptions, exception_count) }
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if active_count == 1 {
+            let selectors =
+                active[0]?
+                    .engine()
+                    .hidden_class_id_selectors(classes, ids, &exceptions);
+            return pack_nul_separated(selectors.iter().map(String::as_str), selectors.len());
+        }
+
+        let mut merged: HashSet<String, FastHostBuildHasher> =
+            HashSet::with_hasher(FastHostBuildHasher);
+        for engine in active[..active_count].iter().flatten() {
+            let selectors = engine
+                .engine()
+                .hidden_class_id_selectors(&classes, &ids, &exceptions);
+            merged.extend(selectors);
+        }
+        pack_nul_separated(merged.iter().map(String::as_str), merged.len())
+    }));
+    let Ok(Some(bytes)) = result else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: checked for null above.
+    unsafe { *len_out = bytes.len() };
+    Box::into_raw(bytes).cast()
 }
 
 /// Frees an engine.
@@ -2074,6 +2210,274 @@ fake-shop.co.uk
             )
             .is_null());
         }
+    }
+
+    fn decode_packed_selectors(ptr: *mut u8, len: usize) -> Vec<String> {
+        if ptr.is_null() || len == 0 {
+            return Vec::new();
+        }
+        let raw = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+        unsafe { boring_adblock_bytes_free(ptr, len) };
+        raw.split(|&b| b == 0)
+            .filter(|chunk| !chunk.is_empty())
+            .map(|chunk| std::str::from_utf8(chunk).unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn hidden_class_id_selectors_multi_packed_matches_json_and_guards_bounds() {
+        let e_main = engine(&[(
+            "##.ad-banner\n\
+             ##.shared-slot\n\
+             ##.excepted-card\n\
+             ###ad-header\n",
+            false,
+        )]);
+        let e_cookies = engine(&[(
+            "##.cookie-modal\n\
+             ##.shared-slot\n\
+             ###consent-bar\n",
+            false,
+        )]);
+
+        let classes_cs: Vec<CString> = [
+            "ad-banner",
+            "shared-slot",
+            "excepted-card",
+            "cookie-modal",
+            "unrelated",
+        ]
+        .into_iter()
+        .map(|s| CString::new(s).unwrap())
+        .collect();
+        let ids_cs: Vec<CString> = ["ad-header", "consent-bar", "main-app"]
+            .into_iter()
+            .map(|s| CString::new(s).unwrap())
+            .collect();
+        let exc_cs: Vec<CString> = [".excepted-card"]
+            .into_iter()
+            .map(|s| CString::new(s).unwrap())
+            .collect();
+        let class_ptrs: Vec<*const c_char> = classes_cs.iter().map(|s| s.as_ptr()).collect();
+        let id_ptrs: Vec<*const c_char> = ids_cs.iter().map(|s| s.as_ptr()).collect();
+        let exc_ptrs: Vec<*const c_char> = exc_cs.iter().map(|s| s.as_ptr()).collect();
+        let handles: [*const EngineHandle; 2] = [e_main.0, e_cookies.0];
+
+        // 2-engine packed vs JSON exact parity.
+        let mut packed_len: usize = 999;
+        let packed_ptr = unsafe {
+            boring_adblock_hidden_class_id_selectors_multi_packed(
+                handles.as_ptr(),
+                handles.len(),
+                class_ptrs.as_ptr(),
+                class_ptrs.len(),
+                id_ptrs.as_ptr(),
+                id_ptrs.len(),
+                exc_ptrs.as_ptr(),
+                exc_ptrs.len(),
+                &mut packed_len,
+            )
+        };
+        assert!(!packed_ptr.is_null());
+        assert!(packed_len > 0);
+        let mut got_packed = decode_packed_selectors(packed_ptr, packed_len);
+        got_packed.sort();
+
+        let json = take_string(unsafe {
+            boring_adblock_hidden_class_id_selectors_multi(
+                handles.as_ptr(),
+                handles.len(),
+                class_ptrs.as_ptr(),
+                class_ptrs.len(),
+                id_ptrs.as_ptr(),
+                id_ptrs.len(),
+                exc_ptrs.as_ptr(),
+                exc_ptrs.len(),
+            )
+        });
+        let mut got_json: Vec<String> = serde_json::from_str(&json).unwrap();
+        got_json.sort();
+        assert_eq!(got_packed, got_json);
+
+        // Single-engine packed fast path parity.
+        let single_handles: [*const EngineHandle; 1] = [e_main.0];
+        let mut single_len: usize = 0;
+        let single_ptr = unsafe {
+            boring_adblock_hidden_class_id_selectors_multi_packed(
+                single_handles.as_ptr(),
+                single_handles.len(),
+                class_ptrs.as_ptr(),
+                class_ptrs.len(),
+                id_ptrs.as_ptr(),
+                id_ptrs.len(),
+                exc_ptrs.as_ptr(),
+                exc_ptrs.len(),
+                &mut single_len,
+            )
+        };
+        let mut got_single = decode_packed_selectors(single_ptr, single_len);
+        got_single.sort();
+        assert_eq!(
+            got_single,
+            vec![
+                "#ad-header".to_string(),
+                ".ad-banner".to_string(),
+                ".shared-slot".to_string(),
+            ]
+        );
+
+        // Zero matches return null + len_out == 0 (zero heap allocation).
+        let miss_cs = CString::new("totally-unknown-class").unwrap();
+        let miss_ptrs = [miss_cs.as_ptr()];
+        let mut miss_len: usize = 123;
+        let miss_ptr = unsafe {
+            boring_adblock_hidden_class_id_selectors_multi_packed(
+                handles.as_ptr(),
+                handles.len(),
+                miss_ptrs.as_ptr(),
+                miss_ptrs.len(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                &mut miss_len,
+            )
+        };
+        assert!(miss_ptr.is_null());
+        assert_eq!(miss_len, 0);
+
+        // Invalid args and oversize engine_count fail closed.
+        unsafe {
+            assert!(boring_adblock_hidden_class_id_selectors_multi_packed(
+                handles.as_ptr(),
+                handles.len(),
+                class_ptrs.as_ptr(),
+                class_ptrs.len(),
+                id_ptrs.as_ptr(),
+                id_ptrs.len(),
+                exc_ptrs.as_ptr(),
+                exc_ptrs.len(),
+                std::ptr::null_mut(),
+            )
+            .is_null());
+            let mut err_len: usize = 77;
+            assert!(boring_adblock_hidden_class_id_selectors_multi_packed(
+                std::ptr::null(),
+                2,
+                class_ptrs.as_ptr(),
+                class_ptrs.len(),
+                id_ptrs.as_ptr(),
+                id_ptrs.len(),
+                exc_ptrs.as_ptr(),
+                exc_ptrs.len(),
+                &mut err_len,
+            )
+            .is_null());
+            assert_eq!(err_len, 0);
+            let too_many = [e_main.0 as *const EngineHandle; BORING_ADBLOCK_MAX_MULTI_ENGINES + 1];
+            assert!(boring_adblock_hidden_class_id_selectors_multi_packed(
+                too_many.as_ptr(),
+                too_many.len(),
+                class_ptrs.as_ptr(),
+                class_ptrs.len(),
+                id_ptrs.as_ptr(),
+                id_ptrs.len(),
+                exc_ptrs.as_ptr(),
+                exc_ptrs.len(),
+                &mut err_len,
+            )
+            .is_null());
+            assert_eq!(err_len, 0);
+        }
+    }
+
+    #[test]
+    fn concurrent_reads_and_resource_hotswap_stay_lock_free_and_consistent() {
+        let e = engine(&[(
+            "||ads.test/player.js$script,redirect=noop.js\n\
+             example.com##+js(boring-swap, ok)\n",
+            false,
+        )]);
+        let res_v1 = format!(
+            "[{}, {}]",
+            resource(
+                "noop.js",
+                serde_json::json!({ "mime": "application/javascript" }),
+                "/*v1*/",
+                0,
+            ),
+            resource(
+                "boring-swap.js",
+                serde_json::json!("template"),
+                "window.__v = 'v1-{{1}}';",
+                0,
+            ),
+        );
+        let res_v2 = format!(
+            "[{}, {}]",
+            resource(
+                "noop.js",
+                serde_json::json!({ "mime": "application/javascript" }),
+                "/*v2*/",
+                0,
+            ),
+            resource(
+                "boring-swap.js",
+                serde_json::json!("template"),
+                "window.__v = 'v2-{{1}}';",
+                0,
+            ),
+        );
+        give_resources(&e, &res_v1);
+
+        let raw_addr = e.0 as usize;
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(move || {
+                    let ptr = raw_addr as *const EngineHandle;
+                    let url = CString::new("https://ads.test/player.js").unwrap();
+                    let source = CString::new("https://page.test/").unwrap();
+                    let rtype = CString::new("script").unwrap();
+                    let cos_url = CString::new("https://example.com/").unwrap();
+                    for _ in 0..200 {
+                        let mut redirect: *mut c_char = std::ptr::null_mut();
+                        let flags = unsafe {
+                            boring_adblock_check_request(
+                                ptr,
+                                url.as_ptr(),
+                                source.as_ptr(),
+                                rtype.as_ptr(),
+                                0,
+                                0,
+                                &mut redirect,
+                            )
+                        };
+                        assert_ne!(flags & BORING_ADBLOCK_MATCHED, 0);
+                        assert!(!redirect.is_null());
+                        let r = take_string(redirect);
+                        assert!(r.starts_with("data:application/javascript;base64,"));
+
+                        let cos_json = take_string(unsafe {
+                            boring_adblock_url_cosmetic_resources(ptr, cos_url.as_ptr())
+                        });
+                        assert!(
+                            cos_json.contains("v1-ok") || cos_json.contains("v2-ok"),
+                            "{cos_json}"
+                        );
+                    }
+                });
+            }
+            // Swap resources concurrently on the main thread while 6 reader threads run.
+            for iter in 0..40 {
+                give_resources(&e, if iter % 2 == 0 { &res_v2 } else { &res_v1 });
+            }
+            give_resources(&e, &res_v2);
+        });
+        let final_res = cosmetic(&e, "https://example.com/");
+        assert!(final_res["injected_script"]
+            .as_str()
+            .unwrap()
+            .contains("v2-ok"));
     }
 
     #[test]

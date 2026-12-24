@@ -17,9 +17,10 @@ class GURL;
 namespace boring {
 
 // Answers renderers' cosmetic filter questions: what to hide and which
-// scriptlets to run in a frame. Lives in the browser process on its own
-// background sequence, self owned by its mojo pipe, so a renderer's sync
-// call at document start never waits behind the network checks.
+// scriptlets to run in a frame. Lives in the browser process on a
+// per-renderer background sequence, self owned by its mojo pipe, so
+// concurrent tabs resolve document_start sync calls in parallel without
+// waiting behind network checks or other renderers.
 class CosmeticFiltersImpl : public mojom::CosmeticFilters {
  public:
   // Binds a new instance. Safe to call from any thread. `off_sites` and

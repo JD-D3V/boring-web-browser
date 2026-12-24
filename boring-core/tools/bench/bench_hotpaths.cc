@@ -23,8 +23,12 @@
 
 #include "components/boring/adblock/startup_cache.h"
 #include "components/boring/folder_copy/folder_sync_crypto.h"
+#include "components/boring/privacy/link_unwrapper.h"
 #include "components/boring/privacy/privacy_shields_v2.h"
+#include "components/boring/reader/article_archiver.h"
+#include "components/boring/scam/bitb_oauth_guard.h"
 #include "components/boring/scam/login_impersonation.h"
+#include "components/boring/search/search_bangs.h"
 
 namespace {
 
@@ -146,6 +150,34 @@ std::string BuildSyntheticSyncSnapshot() {
     out += buf;
   }
   out += "],\"settings\":{\"block_cookies\":true,\"strip_params\":true}}";
+  return out;
+}
+
+std::string BuildAdversarialArticleHtml(size_t target_bytes) {
+  std::string out;
+  out.reserve(target_bytes + 4096);
+  out += "<article><h1>Deep Technical Report on Browser Memory</h1>";
+  out += "<p>By Engineering Team &amp; Contributors &ndash; 2026</p>";
+  int section = 0;
+  while (out.size() < target_bytes) {
+    ++section;
+    out += "<section><h2>Section " + std::to_string(section) + "</h2>";
+    out += "<p onclick=\"alert(1)\" style=\"color:red\">Paragraph with "
+           "<a href=\"https://example.org/docs?id=" +
+           std::to_string(section) +
+           "&amp;utm_source=feed\">safe link</a> and "
+           "<a href=\"javascript:alert(document.cookie)\">bad link</a>.</p>";
+    out += "<script>window.__xss = true; fetch('https://evil.invalid');</script>";
+    out += "<iframe src=\"https://ads.invalid/frame.html\"></iframe>";
+    out += "<img src=\"data:image/svg+xml;base64,PHN2Zy8+\" onerror=\"x()\">";
+    out += "<blockquote><p>Quoted &lt;code&gt; snippet with &#x2605; entities "
+           "and <strong>bold</strong> <em>emphasis</em>.</p></blockquote>";
+    out += "<table><thead><tr><th>Metric</th><th>Value</th></tr></thead>"
+           "<tbody><tr><td>RAM</td><td>412 MB</td></tr></tbody></table>";
+    out += "<ul><li>First bullet item</li><li>Second bullet item</li></ul>";
+    out += "</section>\n";
+  }
+  out += "</article>";
   return out;
 }
 
@@ -435,6 +467,131 @@ int main(int argc, char** argv) {
             DoNotOptimize(dec.plaintext.size());
           }));
     }
+  }
+
+  // 8. LinkUnwrapper::UnwrapUrl (SafeLinks/Proofpoint/AMP/ClearURLs).
+  if (want("link_unwrapper_unwrap")) {
+    constexpr std::array<std::string_view, 8> kUrls = {{
+        "https://nam01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fdocs.example.org%2Freport%3Fid%3D42%26utm_source%3Dmail&data=05%7C01&sdata=abc&reserved=0",
+        "https://urldefense.proofpoint.com/v2/url?u=https-3A__news.example.com_story_99-3Fref-3Dhome&d=DwMFaQ&c=abc&r=def&m=ghi&s=jkl&e=",
+        "https://urldefense.com/v3/__https://engineering.example.org/post/123?fbclid=xyz__;!!AbCdEf!12345$",
+        "https://www.google.com/url?q=https%3A%2F%2Fen.wikipedia.org%2Fwiki%2FCache&sa=D&source=editors",
+        "https://news-example-com.cdn.ampproject.org/c/s/news.example.com/world/2026/update?amp_js_v=a6",
+        "https://www.amazon.com/Some-Product-Title/dp/B08N5WRWNW/ref=sr_1_3?qid=1700000&sr=8-3&tag=aff-20&keywords=test",
+        "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=abcdef123456&utm_source=copy-link",
+        "https://github.com/JD-D3V/boring-web-browser/releases/tag/v1.0.0",
+    }};
+    results.push_back(Measure(
+        "link_unwrapper_unwrap", cfg.iters, 32, cfg.warmup, [&](size_t i) {
+          const auto res = boring::privacy::UnwrapUrl(kUrls[i % kUrls.size()]);
+          DoNotOptimize(res.unwrapped_url.size() +
+                        static_cast<size_t>(res.primary_rule));
+        }));
+  }
+
+  // 9. BitB + OAuth/Device-Code phishing classifiers.
+  if (want("bitb_oauth_classify")) {
+    std::vector<boring::BitbSignal> bitb_cases;
+    {
+      boring::BitbSignal phish;
+      phish.page_host = "promo-bonus.shop-check.invalid";
+      phish.page_registrable_domain = "shop-check.invalid";
+      phish.has_floating_overlay = true;
+      phish.has_titlebar = true;
+      phish.has_window_controls = true;
+      phish.has_fake_address_bar = true;
+      phish.has_fake_https_lock = true;
+      phish.has_signin_surface = true;
+      phish.spoofed_url_text =
+          "https://accounts.google.com/v3/signin/identifier";
+      phish.fake_title_text = "Sign in - Google Accounts";
+      phish.overlay_z_index = 99999;
+      bitb_cases.push_back(std::move(phish));
+    }
+    {
+      boring::BitbSignal benign;
+      benign.page_host = "docs.example.org";
+      benign.page_registrable_domain = "example.org";
+      benign.is_engaged_site = true;
+      benign.has_floating_overlay = true;
+      benign.has_signin_surface = true;
+      benign.overlay_z_index = 50;
+      bitb_cases.push_back(std::move(benign));
+    }
+    constexpr std::array<std::string_view, 3> kOAuthUrls = {{
+        "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=1111&response_type=code&redirect_uri=https%3A%2F%2Fmail-sync.evil-app.top%2Fcb&scope=openid%20offline_access%20Mail.ReadWrite%20Files.ReadWrite.All",
+        "https://microsoft.com/devicelogin?otc=ABCD1234",
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id=2222&response_type=code&redirect_uri=https%3A%2F%2Fapp.example.org%2Foauth&scope=openid%20email%20profile",
+    }};
+    boring::OAuthNavigationContext lure_ctx;
+    lure_ctx.referrer_url = "https://verify-access.bad-lure.invalid/step1";
+    lure_ctx.is_renderer_initiated = true;
+
+    results.push_back(Measure(
+        "bitb_oauth_classify", cfg.iters, 16, cfg.warmup, [&](size_t i) {
+          const auto bv =
+              boring::AnalyzeBitbSignal(bitb_cases[i % bitb_cases.size()]);
+          const auto ov = boring::AnalyzeOAuthAuthorizationUrl(
+              kOAuthUrls[i % kOAuthUrls.size()], lure_ctx);
+          DoNotOptimize(static_cast<uint64_t>(bv.is_bitb) +
+                        static_cast<uint64_t>(ov.is_phishing) + ov.flags);
+        }));
+  }
+
+  // 10. Search bangs prefix match + URL expansion (built-in + custom store).
+  if (want("search_bang_expand")) {
+    boring::CustomBangStore custom;
+    custom.AddOrUpdate("mywiki", "My Wiki",
+                       "https://wiki.example.org/search?q={searchTerms}");
+    custom.AddOrUpdate("cr", "Chromium Code",
+                       "https://source.chromium.org/search?q={searchTerms}");
+    custom.AddOrUpdate("rfc", "IETF RFCs",
+                       "https://datatracker.ietf.org/doc/search?name=%s");
+    custom.AddOrUpdate("pkg", "Packages",
+                       "https://packages.example.org/find?term={searchTerms}");
+    constexpr std::array<std::string_view, 8> kInputs = {{
+        "!w quantum error correction",
+        "!gh rust adblock engine",
+        "!mdn MutationObserver disconnect",
+        "!mywiki distributed consensus",
+        "!cr base::FeatureList",
+        "!g",
+        "!m",
+        "regular omnibox search query",
+    }};
+    results.push_back(Measure(
+        "search_bang_expand", cfg.iters, 32, cfg.warmup, [&](size_t i) {
+          const std::string_view raw = kInputs[i % kInputs.size()];
+          const auto parsed = boring::ParseBangInput(raw);
+          if (parsed.kind == boring::BangInputKind::kQuery) {
+            const auto exp =
+                boring::ExpandBangQuery(parsed.trigger, parsed.query, &custom);
+            DoNotOptimize(exp.expanded_url.size());
+          } else if (parsed.kind == boring::BangInputKind::kPrefix) {
+            const auto matches = boring::MatchBangPrefix(raw, &custom, 6);
+            DoNotOptimize(matches.size());
+          } else {
+            DoNotOptimize(static_cast<size_t>(parsed.kind));
+          }
+        }));
+  }
+
+  // 11. ArticleArchiver 64 KB adversarial HTML allowlist sanitize.
+  if (want("article_archiver_sanitize")) {
+    const std::string adversarial_html =
+        BuildAdversarialArticleHtml(64u * 1024u);
+    results.push_back(Measure(
+        "article_archiver_sanitize", cfg.deserialize_iters, 1,
+        std::min<size_t>(cfg.warmup, 8), [&](size_t) {
+          boring::reader::SanitizeStats stats;
+          const std::string clean = boring::reader::SanitizeArticleHtml(
+              adversarial_html, &stats);
+          if (clean.empty() || stats.stripped_tags == 0) {
+            std::cerr << "SanitizeArticleHtml failed\n";
+            std::exit(1);
+          }
+          DoNotOptimize(clean.size() + stats.stripped_tags);
+        }));
   }
 
   // Emit strict JSON on stdout.

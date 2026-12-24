@@ -12,7 +12,7 @@ diff --git a/chrome/browser/metrics/BUILD.gn b/chrome/browser/metrics/BUILD.gn
 diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/browser/metrics/chrome_feature_list_creator.cc
 --- a/chrome/browser/metrics/chrome_feature_list_creator.cc
 +++ b/chrome/browser/metrics/chrome_feature_list_creator.cc
-@@ -58,6 +58,183 @@
+@@ -58,6 +58,205 @@
  #include "chromeos/ash/components/dbus/dbus_thread_manager.h"
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
@@ -99,6 +99,23 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
 +    "DragThresholdRequiresMouseMovement",
 +};
 +
++// Non-Blink Chromium 159 PerformanceManager and process-priority features
++// enabled by default unless named on the command line or in chrome://flags.
++// Kept separate from kBoringDefaultOnFeatures[] (Blink features verified
++// against runtime_enabled_features.json5).
++constexpr const char* kBoringPerfDefaultOnFeatures[] = {
++    "BrowserProcessAboveNormalPriority",
++    "UserBlockingAboveNormalPriority",
++    "EnableBestEffortTaskInhibitingPolicy",
++    "LevelDBSiteDataStoreBestEffort",
++    "BoostClosingTabs",
++    "InfiniteTabsFreezing",
++    "DiscardFrozenBrowsingInstancesWithGrowingPMF",
++    "DiscardOnCommitLimit",
++    "UnimportantFramesPriority",
++    "ThrottleUnimportantFrameRate",
++};
++
 +// Non-Blink base::Feature parameter overrides enabled by default unless the
 +// user already named the feature on the command line or in chrome://flags.
 +// PdfInk2:text-annotations-extra-styles/true adds local Underline and
@@ -165,6 +182,11 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
 +      enabled.push_back(name);
 +    }
 +  }
++  for (const char* name : kBoringPerfDefaultOnFeatures) {
++    if (!named.contains(name)) {
++      enabled.push_back(name);
++    }
++  }
 +  for (const char* entry : kBoringDefaultFeatureParams) {
 +    if (!named.contains(BoringFeatureName(entry))) {
 +      enabled.push_back(entry);
@@ -196,7 +218,7 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
  // static
  ChromeFeatureListCreator* ChromeFeatureListCreator::GetInstance() {
    static base::NoDestructor<ChromeFeatureListCreator> instance;
-@@ -219,6 +396,8 @@ void ChromeFeatureListCreator::ConvertFlagsToSwitches() {
+@@ -219,6 +418,8 @@ void ChromeFeatureListCreator::ConvertFlagsToSwitches() {
    about_flags::ConvertFlagsToSwitches(&flags_storage,
                                        base::CommandLine::ForCurrentProcess(),
                                        flags_ui::kAddSentinels);
@@ -205,7 +227,7 @@ diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/brow
  }
  
  void ChromeFeatureListCreator::CreateNetworkTimeTracker() {
-@@ -248,6 +427,10 @@ void ChromeFeatureListCreator::SetUpFieldTrials() {
+@@ -248,6 +449,10 @@ void ChromeFeatureListCreator::SetUpFieldTrials() {
    cros_feature_list_accessor_ = feature_list->ConstructAccessor();
  #endif  // BUILDFLAG(IS_CHROMEOS)
  

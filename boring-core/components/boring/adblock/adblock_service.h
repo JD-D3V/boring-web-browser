@@ -65,6 +65,9 @@ struct EnabledLists {
   bool cookie_notices = false;        // prefs::kBoringBlockCookieBanners
   std::vector<std::string> regional;  // prefs::kBoringRegionalLists
   bool aggressive = false;            // prefs::kBoringBlockingLevel is 1
+  // True when these lists belong to an Off-The-Record / Guest BrowserContext.
+  // Used to partition/skip process-wide BlockedCounts writes on OTR sessions.
+  bool is_off_the_record = false;
   // The profile's own rules (prefs::kBoringCustomRules), built into an
   // engine of their own. Null when there are none, or while they are
   // being built.
@@ -87,10 +90,12 @@ class ProfileLists : public base::RefCountedThreadSafe<ProfileLists> {
   // custom rules engine is active. UI thread only.
   static EnabledLists GetSnapshotForContext(content::BrowserContext* context);
 
-  ProfileLists();
+  explicit ProfileLists(bool is_off_the_record = false);
 
   ProfileLists(const ProfileLists&) = delete;
   ProfileLists& operator=(const ProfileLists&) = delete;
+
+  bool is_off_the_record() const { return is_off_the_record_; }
 
   // Safe on any thread. Get() includes the custom rules engine; Set()
   // leaves it alone.
@@ -110,6 +115,7 @@ class ProfileLists : public base::RefCountedThreadSafe<ProfileLists> {
   friend class base::RefCountedThreadSafe<ProfileLists>;
   ~ProfileLists();
 
+  const bool is_off_the_record_;
   mutable base::Lock lock_;
   EnabledLists lists_ GUARDED_BY(lock_);
   // The newest custom rules text noted, and the engine built from the
@@ -307,6 +313,65 @@ class AdblockService {
     size_t count = 0;
   };
 
+  // Immutable ref-counted engine snapshot published on reloads so concurrent
+  // request and cosmetic hot paths read active engines without taking lock_.
+  struct EngineSnapshot : public base::RefCountedThreadSafe<EngineSnapshot> {
+    EngineSnapshot();
+
+    scoped_refptr<AdblockEngine> main;
+    scoped_refptr<AdblockEngine> cookies;
+    scoped_refptr<AdblockEngine> aggressive;
+    std::vector<std::pair<std::string, scoped_refptr<AdblockEngine>>> regional;
+    bool cookies_wanted = false;
+    bool aggressive_wanted = false;
+    std::vector<std::string> regional_wanted;
+
+    scoped_refptr<AdblockEngine> FindRegional(std::string_view id) const;
+    bool IsRegionalWanted(std::string_view id) const;
+
+   private:
+    friend class base::RefCountedThreadSafe<EngineSnapshot>;
+    ~EngineSnapshot();
+  };
+
+  // Lock-free multi-reader / single-writer snapshot slot with cache-line-padded
+  // reader stripes and seq_cst Dekker fencing so hot-path checks never acquire
+  // a mutex and retired snapshots are reclaimed without leaking engines.
+  class SnapshotCell {
+   public:
+    static constexpr size_t kReaderStripes = 8;
+
+    SnapshotCell();
+    ~SnapshotCell();
+    SnapshotCell(const SnapshotCell&) = delete;
+    SnapshotCell& operator=(const SnapshotCell&) = delete;
+
+    scoped_refptr<const EngineSnapshot> Load() const;
+    void Store(scoped_refptr<const EngineSnapshot> next);
+
+   private:
+    struct alignas(64) ReaderStripe {
+      std::atomic<uint32_t> count{0};
+    };
+    struct Slot {
+      Slot();
+      ~Slot();
+
+      std::array<ReaderStripe, kReaderStripes> stripes;
+      std::atomic<const EngineSnapshot*> ptr{nullptr};
+      scoped_refptr<const EngineSnapshot> owned;
+    };
+
+    static size_t ThreadStripe();
+    void WaitForZeroReaders(size_t slot_index) const;
+
+    mutable std::array<Slot, 2> slots_;
+    std::atomic<size_t> active_slot_{0};
+  };
+
+  // Builds and publishes a fresh immutable EngineSnapshot. Caller holds lock_.
+  void PublishSnapshotLocked() EXCLUSIVE_LOCKS_REQUIRED(lock_);
+
   // The engines to ask for `lists`, main first. Empty when the main one
   // is not ready. Asks for any optional engine not built yet.
   EngineList EnginesFor(const EnabledLists& lists);
@@ -328,6 +393,11 @@ class AdblockService {
   base::FilePath resources_path_;
   int64_t resources_mtime_us_ = 0;
 
+  // Lock-free hot-path snapshot and wait-free status read without taking lock_.
+  SnapshotCell snapshot_cell_;
+  std::atomic<Status> status_{Status::kLoading};
+
+  // Serializes reload writes, wanted-list updates, and cold status metadata.
   mutable base::Lock lock_;
   scoped_refptr<AdblockEngine> main_ GUARDED_BY(lock_);
   Sources main_sources_ GUARDED_BY(lock_);
@@ -345,7 +415,6 @@ class AdblockService {
   std::set<std::string> regional_wanted_ GUARDED_BY(lock_);
   // What list_time() answers.
   base::Time list_time_ GUARDED_BY(lock_);
-  Status status_ GUARDED_BY(lock_) = Status::kLoading;
   std::string status_message_ GUARDED_BY(lock_);
 };
 

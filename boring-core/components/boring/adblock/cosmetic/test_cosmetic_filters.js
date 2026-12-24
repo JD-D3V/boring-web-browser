@@ -650,3 +650,84 @@ test('6600-mutation DOM stress loop stays disconnected during burst and catches 
   env.advanceTime(100);
   assert.ok(sentClasses.has('ad-after-stress'));
 });
+
+test('consecutive burst disconnects back off 100ms -> 250ms -> 500ms -> 1000ms and reset on quiet frames', () => {
+  const env = createHarness();
+  const sentClasses = new Set();
+  const css = (arg) => ({type: 'css-selector', arg});
+  const op = (type, arg) => ({type, arg});
+
+  env.startCosmeticFilters(
+      (classes) => {
+        for (const c of classes) sentClasses.add(c);
+      },
+      {
+        generic: true,
+        filters: [
+          {selector: [css('div'), op('has-text', 'Sponsored')], attr: 'bb-ad'},
+        ],
+      },
+      env.doc,
+      env.win);
+  env.advanceTime(0);
+
+  function triggerBurst(tag) {
+    for (let i = 0; i < 20; i++) {
+      env.body.appendChild(env.h('span', {class: `${tag}-row-${i}`}));
+    }
+    env.deliverMutations();
+    assert.equal(env.activeObservers.length, 0);
+    assert.equal(env.timers.length, 1);
+    return env.timers[0].delay;
+  }
+
+  // Consecutive bursts step up cleanly: 100 -> 250 -> 500 -> 1000 -> 1000.
+  assert.equal(triggerBurst('b1'), 100);
+  env.advanceTime(100);
+
+  assert.equal(triggerBurst('b2'), 250);
+  const midBackoffAd = env.body.appendChild(
+      env.h('div', {class: 'ad-during-250ms-backoff'}, 'Sponsored card'));
+  env.advanceTime(250);
+  assert.ok(sentClasses.has('ad-during-250ms-backoff'));
+  assert.ok(midBackoffAd.hasAttribute('bb-ad'));
+
+  assert.equal(triggerBurst('b3'), 500);
+  env.advanceTime(500);
+
+  assert.equal(triggerBurst('b4'), 1000);
+  const maxBackoffAd = env.body.appendChild(
+      env.h('div', {class: 'ad-during-1000ms-backoff'}, 'Sponsored max'));
+  env.advanceTime(1000);
+  assert.ok(sentClasses.has('ad-during-1000ms-backoff'));
+  assert.ok(maxBackoffAd.hasAttribute('bb-ad'));
+
+  // Further consecutive bursts stay capped at 1000ms.
+  assert.equal(triggerBurst('b5'), 1000);
+  env.advanceTime(1000);
+
+  // Quiet frame (non-burst single mutation) resets backoff back to 100ms!
+  const quietAd = env.body.appendChild(
+      env.h('div', {class: 'quiet-frame-ad'}, 'Sponsored quiet'));
+  assert.equal(env.deliverMutations(), 1);
+  assert.equal(env.timers.length, 1);
+  assert.equal(env.timers[0].delay, 100);
+  env.advanceTime(100);
+  assert.ok(sentClasses.has('quiet-frame-ad'));
+  assert.ok(quietAd.hasAttribute('bb-ad'));
+
+  // Next burst after quiet reset starts fresh at 100ms.
+  assert.equal(triggerBurst('b6'), 100);
+  env.advanceTime(100);
+
+  // Quiet elapsed time (>= currentIntervalMs) without any mutation also resets:
+  // after 300ms quiet (>= 250ms), b8 resets to 100ms window so wait is 0ms
+  // (would have been 200ms if escalated to 500ms), and immediate b9 steps to 250ms.
+  assert.equal(triggerBurst('b7'), 250);
+  env.advanceTime(250);
+  env.advanceTime(300);  // Quiet gap >= 250ms.
+  assert.equal(triggerBurst('b8'), 0);
+  env.advanceTime(0);
+  assert.equal(triggerBurst('b9'), 250);
+  env.advanceTime(250);
+});
