@@ -108,6 +108,7 @@ if str(TOOLS) not in sys.path:
 import _probe_cache  # noqa: E402
 import check_compile  # noqa: E402
 import check_connections  # noqa: E402
+import page_checks  # noqa: E402
 import patch_budget  # noqa: E402
 
 PROBE_SOURCE = r"""
@@ -406,10 +407,7 @@ def read(path: Path) -> str:
 
 
 def extract_protection_script() -> str:
-    src = read(PROTECTION_UI_CC)
-    return src.split('constexpr char kScript[] = R"SCRIPT(', 1)[1].split(
-        ')SCRIPT";', 1
-    )[0]
+    return page_checks.protection_js()
 
 
 def find_clang_cl() -> Path | None:
@@ -1013,15 +1011,18 @@ class SecurityContractsHygieneAndBuildTest(unittest.TestCase):
         bridge = read(PERMISSIONS_BRIDGE_IMPL_CC)
 
         # Quad9 strictly outside function load(s) (test_phone_banner.py guardrail).
-        load_start = prot.index("function load(s) {")
-        load_end = prot.index("function say(", load_start)
-        self.assertNotIn("Quad9", prot[load_start:load_end])
+        prot_js = page_checks.protection_js()
+        load_start = prot_js.index("function load(s) {")
+        load_end = prot_js.index("function say(", load_start)
+        self.assertNotIn("Quad9", prot_js[load_start:load_end])
         self.assertNotIn("innerHTML", prot)
+        self.assertNotIn("innerHTML", prot_js)
         self.assertNotIn("insertAdjacentHTML", prot)
+        self.assertNotIn("insertAdjacentHTML", prot_js)
 
         # Hardcoded captive-portal Quad9 strings removed.
-        self.assertNotIn("'Restore Quad9 Secure DNS'", prot)
-        self.assertNotIn("'Restoring Quad9 Secure DNS.'", prot)
+        self.assertNotIn("'Restore Quad9 Secure DNS'", prot_js)
+        self.assertNotIn("'Restoring Quad9 Secure DNS.'", prot_js)
 
         # All 15 GPO *Managed flags exported in protection_ui.cc HandleGet.
         for key in (

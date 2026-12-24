@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title data-i18n="protection.title">Protection</title>
+<link rel="icon" type="image/svg+xml" href="brand.svg">
+<link rel="stylesheet" href="chrome://theme/colors.css?sets=ui,chrome">
+<style>/* BORING_INLINE_CSS */</style>
+</head>
+<body>
+<div class="page">
+  <header class="page-head">
+    <h1 data-i18n="protection.title">Protection</h1>
+    <a class="text-button settings-link" data-i18n="protection.open_settings" href="chrome://settings/protection">Open Protection settings</a>
+  </header>
+  <p class="muted" data-i18n="protection.subtitle">Useful safeguards. Clear choices.</p>
+
+  <div id="session-recovery-box" role="region"
+      aria-label="Session recovery"></div>
+
+  <div class="state-row">
+    <div class="state-line"><strong data-i18n="protection.scam_sites">Scam &amp; phishing sites</strong>
+      <span class="state-value loading" id="scam-state">Starting</span></div>
+    <p id="scam-desc"></p>
+  </div>
+  <div class="state-row">
+    <div class="state-line"><strong data-i18n="protection.ads_trackers">Ads &amp; trackers</strong>
+      <span class="state-value loading" id="ads-state">Starting</span></div>
+    <p id="ads-desc"></p>
+  </div>
+  <div class="state-row">
+    <div class="state-line"><strong data-i18n="protection.sites_blocking_off">Sites with blocking off</strong>
+      <span class="state-value loading" id="off-sites-state">Starting</span></div>
+    <p id="off-sites-desc" data-i18n="protection.sites_blocking_off_desc">Turn blocking off for a site from the shield in
+    the toolbar.</p>
+    <ul class="site-list" id="off-sites" aria-label="Sites with blocking off"></ul>
+  </div>
+  <div class="state-row">
+    <div class="state-line"><strong data-i18n="protection.secure_connections">Secure connections</strong>
+      <span class="state-value loading" id="https-state">Starting</span></div>
+    <p id="https-desc"></p>
+  </div>
+  <div class="state-row">
+    <div class="state-line"><strong data-i18n="protection.webrtc_ip">Your IP address in calls</strong>
+      <span class="state-value loading" id="webrtc-state">Starting</span></div>
+    <p id="webrtc-desc"></p>
+  </div>
+  <div id="webrtc-policy-box" role="region" aria-label="WebRTC call policy"></div>
+  <div id="doh-ech-box" role="region" aria-label="Encrypted DNS and ECH status"></div>
+  <div class="state-row">
+    <div class="state-line"><strong data-i18n="protection.webstore">Chrome Web Store</strong>
+      <span class="state-value loading" id="webstore-state">Starting</span></div>
+    <p id="webstore-desc">Built in so you can add extensions from the Chrome
+    Web Store. With store extensions installed, it asks Google for updates
+    every 5 hours, when you add or remove one, and when you open its menu.
+    It sends their IDs and the browser version. Turn off automatic checks
+    in its options, or remove it in
+    <a class="text-button" href="chrome://extensions">Extensions</a>.</p>
+  </div>
+  <div class="state-row">
+    <div class="state-line"><strong data-i18n="protection.blocking_lists">Blocking lists</strong>
+      <span class="state-value loading" id="lists-state">Starting</span></div>
+    <p id="lists-age"></p>
+  </div>
+  <label class="setting-row" for="scriptlet-updates">
+    <span><strong data-i18n="protection.scriptlet_updates">Signed scriptlet updates</strong>
+      <p id="scriptlet-updates-desc">Updates uBlock Origin site-fix scriptlets
+      between browser releases using signed, reviewed bundles.</p></span>
+    <input class="switch" type="checkbox" id="scriptlet-updates">
+  </label>
+  <div class="state-row" id="scriptlet-status-row">
+    <div class="state-line"><strong data-i18n="protection.active_scriptlets">Active scriptlets</strong>
+      <span class="state-value loading" id="scriptlet-state">Shipped</span></div>
+    <p id="scriptlet-desc"></p>
+  </div>
+
+  <label class="setting-row" for="hide-cookies">
+    <span><strong>Block cookie banners</strong>
+      <p>Hides cookie banners, and says no on the ones that ask for an
+      answer.</p></span>
+    <input class="switch" type="checkbox" id="hide-cookies">
+  </label>
+
+  <fieldset class="regional" id="regional" hidden>
+    <legend data-i18n="protection.regional_lists">Regional lists</legend>
+    <div id="regional-lists"></div>
+  </fieldset>
+
+  <fieldset class="choice" id="level-choice">
+    <legend data-i18n="protection.blocking_level">Blocking level</legend>
+    <label class="check-row"><input type="radio" name="level" value="0"
+        id="level-standard"> <span data-i18n="protection.level_standard">Standard</span></label>
+    <label class="check-row"><input type="radio" name="level" value="1"
+        id="level-aggressive"> <span data-i18n="protection.level_aggressive">Aggressive</span></label>
+  </fieldset>
+
+  <div class="state-row filters">
+    <label for="my-filters"><strong data-i18n="protection.my_filters">My filters</strong></label>
+    <p id="my-filters-desc" data-i18n="protection.my_filters_desc">One rule per line, as in uBlock Origin.</p>
+    <textarea id="my-filters" rows="6" spellcheck="false"
+        autocomplete="off" aria-describedby="my-filters-desc"></textarea>
+    <div class="actions">
+      <button class="secondary" id="save-filters" data-i18n="protection.save">Save</button>
+    </div>
+    <p id="my-filters-status" role="status"></p>
+    <div id="filter-problems" hidden>
+      <strong id="filter-problems-title">Not used</strong>
+      <ul class="problem-list" id="filter-problems-list"
+          aria-labelledby="filter-problems-title"></ul>
+    </div>
+  </div>
+
+  <div class="state-row">
+    <div class="state-line"><strong data-i18n="protection.browser_updates">Browser updates</strong>
+      <span class="state-value loading" id="update-state">Starting</span></div>
+    <p id="update-desc"></p>
+  </div>
+
+  <div class="setting-row" id="check-update-row" hidden>
+    <span><strong data-i18n="protection.check_now">Check now</strong>
+      <p id="check-update-desc">Look for a new version straight away.</p></span>
+    <button class="secondary" id="check-update" data-i18n="protection.check_for_updates">Check for updates</button>
+  </div>
+  <div id="update-recovery-box" role="region"
+      aria-label="Update policy and portable update status"></div>
+
+  <label class="setting-row" for="strip-params">
+    <span><strong data-i18n="protection.strip_tracking">Remove tracking from links</strong>
+      <p>Takes identifiers such as fbclid and gclid out of an address
+      when one site sends you to another, before the request is sent.
+      Campaign labels like utm_source are left alone: they name an
+      advert, not you.</p></span>
+    <input class="switch" type="checkbox" id="strip-params">
+  </label>
+
+  <label class="setting-row" for="skip-redirects">
+    <span><strong data-i18n="protection.skip_redirects">Skip tracking redirects</strong>
+      <p>Opens the real page when a link goes through a redirect page
+      first, such as the ones Facebook and Google use for outside links,
+      or through an AMP copy.</p></span>
+    <input class="switch" type="checkbox" id="skip-redirects">
+  </label>
+
+  <label class="setting-row" for="fingerprint">
+    <span><strong data-i18n="protection.fingerprint_noise">Fingerprint noise</strong>
+      <p>Adds a tiny random change to what pages read back from canvas
+      drawing, text sizes, WebAudio output and element sizes, so those
+      readings stop identifying this browser. Every page also reads the same
+      graphics card name, core count, touch points and a common screen size.
+      A few sites that draw charts or games may look very slightly
+      different.</p></span>
+    <input class="switch" type="checkbox" id="fingerprint">
+  </label>
+  <div id="fingerprint-allowlist-box" role="region"
+      aria-label="Fingerprint shield site exceptions"></div>
+  <div id="lna-allowlist-box" role="region"
+      aria-label="Local network access exceptions"></div>
+  <label class="setting-row" for="ephemeral-global">
+    <span><strong data-i18n="protection.forget_when_closed">Forget sites when closed</strong>
+      <p>Clears cookies, site storage, and cache 5 seconds after the last tab
+      for a site closes. Sites in Keep signed in below are left alone.</p></span>
+    <input class="switch" type="checkbox" id="ephemeral-global">
+  </label>
+  <div id="ephemeral-sites-box" role="region"
+      aria-label="Sites forgotten when closed"></div>
+  <div id="ephemeral-keep-sites-box" role="region"
+      aria-label="Sites kept signed in"></div>
+
+  <div id="family-safe-mode-box" role="region"
+      aria-label="Extra Protection (Family Safe Mode)"></div>
+
+  <label class="setting-row" for="stop-takeovers">
+    <span><strong>Stop screen takeovers</strong>
+      <p>Stops a page from locking your screen or keyboard with fake
+      alerts.</p></span>
+    <input class="switch" type="checkbox" id="stop-takeovers">
+  </label>
+
+  <label class="setting-row" for="warn-scam-tricks">
+    <span><strong>Warn about scam tricks</strong>
+      <p>Asks first before a download of a remote control tool such as
+      AnyDesk, stops a page from copying a command for you to run, and
+      warns when a site's name copies another site's.</p></span>
+    <input class="switch" type="checkbox" id="warn-scam-tricks">
+  </label>
+
+  <label class="setting-row" for="no-bypass">
+    <span><strong>No way past scam warnings</strong>
+      <p>Takes away the continue anyway link on a scam warning.</p></span>
+    <input class="switch" type="checkbox" id="no-bypass">
+  </label>
+  <div id="confirm-off" class="information warning-note hidden"
+      role="alertdialog" aria-labelledby="confirm-text">
+    <p id="confirm-text">Nobody from a bank or tech company will ever ask
+    you to turn this off. If someone is asking, hang up.</p>
+    <div class="actions">
+      <button class="primary" id="keep-on" data-i18n="protection.keep_on">Keep it on</button>
+      <button class="secondary" id="turn-off" data-i18n="protection.turn_off">Turn it off</button>
+    </div>
+  </div>
+
+  <div id="safety-log-box" role="region"
+      aria-label="Local safety log"></div>
+
+  <label class="setting-row" for="hide-ads">
+    <span><strong>Hide sponsored results</strong>
+      <p>Removes paid results from Google and Bing searches.</p></span>
+    <input class="switch" type="checkbox" id="hide-ads">
+  </label>
+
+  <h2 class="section" data-i18n="protection.permissions_audit_heading" id="permissions-audit-title">Site permissions and privacy audit</h2>
+  <p class="muted">Review camera, microphone, location, notifications,
+  clipboard, USB, Bluetooth, serial, HID, MIDI, autoplay, pop-up, JavaScript,
+  and local network access granted to websites.</p>
+  <div id="permissions-audit-box" role="region"
+      aria-labelledby="permissions-audit-title"></div>
+
+  <h2 class="section" data-i18n="protection.storage_footprint_heading" id="storage-footprint-title">Storage footprint and profile health</h2>
+  <p class="muted">Review Boring profile stores, reclaim cached site bloat
+  without signing out of accounts, and audit cookie counts by domain.</p>
+  <div id="storage-footprint-box" role="region"
+      aria-labelledby="storage-footprint-title"></div>
+
+  <h2 class="section" data-i18n="protection.connections_heading" id="connections-title">What the browser connects to</h2>
+  <p class="muted" data-i18n="protection.connections_subtitle">Everything this browser reaches on its own. Turn off
+  what you do not want.</p>
+  <div class="conn-part" id="connections-own" role="group"
+      aria-label="On its own"></div>
+  <div class="conn-part" id="connections-lists" role="group"
+      aria-label="Filter lists you added">
+    <div id="user-list-rows"></div>
+    <div class="add-list">
+      <label for="user-list-address"><strong data-i18n="protection.add_filter_list">Add a filter list</strong></label>
+      <p id="user-list-desc">Paste its address. It must start with https://
+      and be under 5 MB. Custom filter lists are refreshed about once a week.
+      A list can hide or change parts of any site. Add lists only from
+      people you trust.</p>
+      <div class="actions">
+        <input type="text" id="user-list-address" spellcheck="false"
+            autocomplete="off" aria-describedby="user-list-desc">
+        <button class="secondary" id="add-user-list" data-i18n="protection.add">Add</button>
+      </div>
+      <p id="user-list-status" role="status"></p>
+    </div>
+  </div>
+  <div class="conn-part" id="connections-apps" role="group"
+      aria-label="Apps you added"></div>
+  <div class="conn-part" id="connections-hosts" role="group"
+      aria-label="Apps on this computer"></div>
+
+  <h2 class="section" data-i18n="protection.memory_heading">Memory</h2>
+  <label class="setting-row" for="memory-saver" id="memory-saver-row">
+    <span><strong data-i18n="protection.memory_saver">Memory Saver</strong>
+      <p id="memory-saver-desc">Tabs you have not used for a while sleep
+      to free memory.</p></span>
+    <input class="switch" type="checkbox" id="memory-saver">
+  </label>
+  <fieldset class="choice" id="memory-level">
+    <legend data-i18n="protection.memory_saver_level">Memory Saver level</legend>
+    <label class="check-row"><input type="radio" name="memory-level"
+        value="0" id="memory-moderate"> <span data-i18n="protection.memory_moderate">Moderate</span></label>
+    <label class="check-row"><input type="radio" name="memory-level"
+        value="1" id="memory-balanced"> <span data-i18n="protection.memory_balanced">Balanced</span></label>
+    <label class="check-row"><input type="radio" name="memory-level"
+        value="2" id="memory-maximum"> <span data-i18n="protection.memory_maximum">Maximum</span></label>
+  </fieldset>
+  <div id="memory-timeout-box" role="region"
+      aria-label="Idle tab sleep timeout"></div>
+  <div class="state-row">
+    <div class="state-line"><strong data-i18n="protection.never_sleep">Never sleep</strong>
+      <span class="state-value" id="never-sleep-state">None</span></div>
+    <p>Add a site from the shield in the toolbar.</p>
+    <ul class="site-list" id="never-sleep" aria-label="Sites that never sleep"></ul>
+  </div>
+
+  <h2 class="section" data-i18n="protection.graphics_heading" id="graphics-title">Graphics and hardware acceleration</h2>
+  <p class="muted">Graphics card acceleration, WebGL resilience, and
+  Skia backend status.</p>
+  <div id="gpu-diagnostics-box" role="region"
+      aria-labelledby="graphics-title"></div>
+
+  <h2 class="section" data-i18n="protection.password_health_heading" id="password-health-title">Password and passkey health</h2>
+  <p class="muted">Offline password checks and local Windows Hello diagnostics.
+  Nothing leaves this device unless you click Check for breaches.</p>
+  <div id="password-health-box" role="region"
+      aria-label="Saved password audit"></div>
+  <div id="passkey-health-box" role="region"
+      aria-label="Passkey and password manager health"></div>
+
+  <h2 class="section" data-i18n="protection.reading_comfort_heading" id="reading-comfort-title">Reading comfort</h2>
+  <p class="muted">Adjust default text size, motion, and keyboard focus for
+  easier reading. Pick a preset or tune individual settings below.</p>
+  <div id="reading-comfort-box" role="region"
+      aria-labelledby="reading-comfort-title"></div>
+
+  <h2 class="section" data-i18n="protection.reader_appearance_heading" id="reader-appearance-title">Reader Mode appearance</h2>
+  <p class="muted" data-i18n="protection.reader_appearance_subtitle">Typography, theme, width, and read-aloud speed saved locally for Reader Mode.</p>
+  <div id="reader-appearance-box" role="region"
+      aria-labelledby="reader-appearance-title"></div>
+
+  <h2 class="section" data-i18n="protection.shortcuts_heading" id="shortcuts-title">Keyboard shortcuts</h2>
+  <p class="muted" data-i18n="protection.shortcuts_subtitle">Customize Boring Browser shortcuts. Windows AltGr (Ctrl+Alt), bare keys, and reserved browser shortcuts are blocked for safety.</p>
+  <div id="shortcuts-box" role="region"
+      aria-labelledby="shortcuts-title"></div>
+
+  <h2 class="section" data-i18n="protection.backup_sync_heading" id="backup-sync-title">Portable backup and self-hosted auto-sync</h2>
+  <p class="muted">Create an encrypted .bbackup file (never cookies, passwords, or history), opt into scheduled self-hosted sync, or show an offline device-pairing QR code.</p>
+  <div id="backup-sync-auto-box" role="region"
+      aria-labelledby="backup-sync-title"></div>
+
+  <div id="status" class="sr-only" role="status"></div>
+</div>
+<script src="i18n.js"></script>
+<script src="protection.js"></script>
+</body>
+</html>

@@ -27,6 +27,7 @@ if str(TOOLS) not in sys.path:
 
 import check_connections  # noqa: E402
 import compat_matrix as cm  # noqa: E402
+import page_checks  # noqa: E402
 import smoke_privacy  # noqa: E402
 
 PREFS_H = BORING / "core" / "boring_prefs.h"
@@ -51,15 +52,13 @@ def read(path: Path) -> str:
 
 
 def extract_protection_script() -> str:
-    src = read(PROTECTION_UI)
-    return src.split('constexpr char kScript[] = R"SCRIPT(', 1)[1].split(
-        ')SCRIPT";', 1
-    )[0]
+    return page_checks.protection_js()
 
 
 def extract_protection_html() -> str:
-    src = read(PROTECTION_UI)
-    return src.split('constexpr char kPage[] = R"PAGE(', 1)[1].split(')PAGE";', 1)[0]
+    html = page_checks.raw_string(read(PROTECTION_UI), "kPage")
+    assert html is not None
+    return html
 
 
 class PrefsAndValidationContractsTest(unittest.TestCase):

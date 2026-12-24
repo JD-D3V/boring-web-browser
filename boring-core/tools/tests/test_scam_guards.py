@@ -597,9 +597,10 @@ class GuardWiring(unittest.TestCase):
         self.assertIn("TakeoverTabHelper::LooksLikeScam", cc)
 
     def test_protection_page_has_the_row(self):
+        html = text_of("components", "boring", "protection", "protection_page.html")
         page = text_of("components", "boring", "protection", "protection_ui.cc")
-        self.assertIn('for="warn-scam-tricks"', page)
-        self.assertIn("<strong>Warn about scam tricks</strong>", page)
+        self.assertIn('for="warn-scam-tricks"', html)
+        self.assertIn("<strong>Warn about scam tricks</strong>", html)
         self.assertIn("kWarnScamTricks", page)
 
     def test_wording_has_no_em_dash(self):

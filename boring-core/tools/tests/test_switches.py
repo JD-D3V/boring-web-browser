@@ -20,6 +20,9 @@ PATCHES = CORE / "patches"
 PREFS_H = BORING / "core" / "boring_prefs.h"
 PREFS_CC = BORING / "core" / "boring_prefs.cc"
 PROTECTION = BORING / "protection" / "protection_ui.cc"
+PROTECTION_HTML = BORING / "protection" / "protection_page.html"
+PROTECTION_CSS = BORING / "protection" / "protection_page.css"
+PROTECTION_JS = BORING / "protection" / "protection_page.js"
 WELCOME = BORING / "welcome" / "welcome_ui.cc"
 
 # The one place the old name may still appear: the pref that migration
@@ -162,17 +165,18 @@ class EveryPrefHasASwitchTest(unittest.TestCase):
 
 class PagesTest(unittest.TestCase):
     def test_protection_page_has_the_three_switches_with_their_lines(self):
-        text = flat(read(PROTECTION))
+        text = flat(read(PROTECTION_HTML))
         for label, line in LINES.items():
             self.assertIn(f"<strong>{label}</strong> <p>{line}</p>", text)
 
     def test_protection_page_asks_before_turning_off_the_bypass_switch(self):
-        text = read(PROTECTION)
-        self.assertIn("Nobody from a bank or tech company will ever ask", text)
-        self.assertIn("chrome.send('setNoScamBypass', [true]);", text)
-        self.assertIn("chrome.send('setNoScamBypass', [false]);", text)
+        html = read(PROTECTION_HTML)
+        js = read(PROTECTION_JS)
+        self.assertIn("Nobody from a bank or tech company will ever ask", html)
+        self.assertIn("chrome.send('setNoScamBypass', [true]);", js)
+        self.assertIn("chrome.send('setNoScamBypass', [false]);", js)
         # Only the turn off button sends the off message.
-        self.assertEqual(text.count("setNoScamBypass', [false]"), 1)
+        self.assertEqual(js.count("setNoScamBypass', [false]"), 1)
 
     def test_welcome_offers_only_the_one_that_starts_off(self):
         text = flat(read(WELCOME))
@@ -183,9 +187,15 @@ class PagesTest(unittest.TestCase):
             self.assertIn(line, text)
 
     def test_no_em_dash_in_either_page(self):
-        for path in (PROTECTION, WELCOME):
-            self.assertNotIn("—", read(path))
-            self.assertNotIn("&mdash;", read(path))
+        for path in (
+            PROTECTION,
+            PROTECTION_HTML,
+            PROTECTION_CSS,
+            PROTECTION_JS,
+            WELCOME,
+        ):
+            self.assertNotIn("—", read(path), path.name)
+            self.assertNotIn("&mdash;", read(path), path.name)
 
     def test_settings_page_binds_the_same_prefs(self):
         for path in (

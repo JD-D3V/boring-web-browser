@@ -1143,23 +1143,28 @@ class Wave21BContractsGnAndHygieneTest(unittest.TestCase):
 
         # 4. Protection UI & SiteRulesHandler contracts.
         prot_cc = read(PROTECTION_UI_CC)
+        prot_html = page_checks.protection_html()
+        prot_js = page_checks.protection_js()
         sr_cc = read(SITE_RULES_CC)
-        load_start = prot_cc.index("function load(s) {")
-        load_end = prot_cc.index("function say(", load_start)
-        self.assertNotIn("Quad9", prot_cc[load_start:load_end])
+        load_start = prot_js.index("function load(s) {")
+        load_end = prot_js.index("function say(", load_start)
+        self.assertNotIn("Quad9", prot_js[load_start:load_end])
         for needle in (
             '"enableFamilySafeMode"',
             '"revertFamilySafeMode"',
             '"getSafetyLog"',
             '"clearSafetyLog"',
             '"exportSafetyLog"',
-            "family-safe-mode-box",
-            "safety-log-box",
             "GetFamilySafeModeTaskRunner(",
             "GetSafetyLogTaskRunner(",
-            "setTimeout(function() { URL.revokeObjectURL(url); }, 1000);",
         ):
             self.assertIn(needle, prot_cc, needle)
+        for needle in ("family-safe-mode-box", "safety-log-box"):
+            self.assertIn(needle, prot_html, needle)
+        self.assertIn(
+            "setTimeout(function() { URL.revokeObjectURL(url); }, 1000);",
+            prot_js,
+        )
         for needle in (
             '"boringFamilySafeModeGetState"',
             '"boringFamilySafeModeEnable"',

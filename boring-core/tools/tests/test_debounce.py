@@ -15,10 +15,16 @@ import hashlib
 import importlib.util
 import json
 import re
+import sys
 import unittest
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
+import page_checks  # noqa: E402
+
 CORE = TOOLS.parent
 PRIVACY = CORE / "components" / "boring" / "privacy"
 BRAVE_INC = PRIVACY / "debounce_brave.inc"
@@ -155,9 +161,7 @@ class WiringTest(unittest.TestCase):
 
 class ProtectionRowTest(unittest.TestCase):
     def setUp(self):
-        self.text = read(
-            CORE / "components" / "boring" / "protection" / "protection_ui.cc"
-        )
+        self.text = page_checks.protection_page_bundle()
 
     def test_one_switch_in_each_of_the_places_it_has_to_be(self):
         for needle in (

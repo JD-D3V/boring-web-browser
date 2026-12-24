@@ -137,7 +137,11 @@ class PageThemeTest(unittest.TestCase):
 
     def test_all_glass_pages_wire_dynamic_mesh_variables(self):
         for path in GLASS_PAGES:
-            text = path.read_text(encoding="utf-8")
+            text = (
+                page_checks.protection_page_bundle()
+                if path.name == "protection_ui.cc"
+                else path.read_text(encoding="utf-8")
+            )
             self.assertGreaterEqual(
                 text.count("var(--boring-glass-mesh-a,"), 4, path.name
             )
@@ -148,7 +152,11 @@ class PageThemeTest(unittest.TestCase):
 
     def test_boring_pages_use_ntp_surface_and_drop_release2_green(self):
         for path in GLASS_PAGES[1:]:
-            text = path.read_text(encoding="utf-8")
+            text = (
+                page_checks.protection_page_bundle()
+                if path.name == "protection_ui.cc"
+                else path.read_text(encoding="utf-8")
+            )
             self.assertIn(
                 "--surface: var(--color-new-tab-page-background,", text, path.name
             )
@@ -160,7 +168,7 @@ class PageThemeTest(unittest.TestCase):
         self.assertIn("#4f46e5", js)
 
     def test_protection_page_links_back_to_protection_settings(self):
-        text = (BORING / "protection" / "protection_ui.cc").read_text(encoding="utf-8")
+        text = page_checks.protection_html()
         self.assertIn(
             '<header class="page-head">',
             text,
@@ -183,10 +191,11 @@ class PageThemeTest(unittest.TestCase):
             self.assertIn(
                 'CallJavascriptFunction("refreshThemeColors")', text, path.name
             )
-            self.assertIn("function refreshThemeColors()", text, path.name)
-            self.assertNotIn("\u2014", text, path.name)
             js = page_checks.raw_string(text, "kScript")
             self.assertIsNotNone(js, path.name)
+            self.assertIn("function refreshThemeColors()", js, path.name)
+            self.assertNotIn("\u2014", text, path.name)
+            self.assertNotIn("\u2014", js, path.name)
             if page_checks.have_node():
                 self.assertIsNone(page_checks.js_syntax_error(js), path.name)
 

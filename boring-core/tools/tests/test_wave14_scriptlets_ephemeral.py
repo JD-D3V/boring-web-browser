@@ -53,6 +53,7 @@ import _probe_cache  # noqa: E402
 import check_compile  # noqa: E402
 import check_connections  # noqa: E402
 import get_ubo_resources as gr  # noqa: E402
+import page_checks  # noqa: E402
 import patch_budget  # noqa: E402
 import publish_lists  # noqa: E402
 import publish_scriptlets as ps  # noqa: E402
@@ -375,7 +376,7 @@ class Wave14BHygieneAndGuardrailsTest(unittest.TestCase):
         )
 
         # Protection UI load(s) MUST NEVER mention Quad9.
-        ui = read(PROTECTION_CC)
+        ui = page_checks.protection_js()
         load_start = ui.index("function load(s) {")
         load_end = ui.index("function say(", load_start)
         self.assertNotIn("Quad9", ui[load_start:load_end])
@@ -1055,12 +1056,9 @@ class RuntimeWiringAndSecurityInvariantsTest(unittest.TestCase):
 class ProtectionUiNodeHarnessTest(unittest.TestCase):
     def test_scriptlet_and_ephemeral_controls_in_real_protection_js(self) -> None:
         src = read(PROTECTION_CC)
-        script = src.split('constexpr char kScript[] = R"SCRIPT(', 1)[1].split(
-            ')SCRIPT";', 1
-        )[0]
-        html = src.split('constexpr char kPage[] = R"PAGE(', 1)[1].split(')PAGE";', 1)[
-            0
-        ]
+        script = page_checks.protection_js()
+        html = page_checks.raw_string(src, "kPage")
+        assert html is not None
         for elem_id in (
             "scriptlet-updates",
             "scriptlet-state",

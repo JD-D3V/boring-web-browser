@@ -10,7 +10,7 @@ CORE = pathlib.Path(__file__).resolve().parents[2]
 
 class ProtectionRows(unittest.TestCase):
     def test_rows_use_one_padding(self):
-        css = (CORE / "components/boring/protection/protection_ui.cc").read_text(
+        css = (CORE / "components/boring/protection/protection_page.css").read_text(
             encoding="utf-8"
         )
         rows = re.findall(

@@ -247,7 +247,7 @@ class NoteFixes(unittest.TestCase):
     """Item 67: the cheap note-level findings (S12, S13, S14)."""
 
     def test_s12_add_box_warns_about_lists(self):
-        ui = read(BORING / "protection" / "protection_ui.cc")
+        ui = read(BORING / "protection" / "protection_page.html")
         self.assertIn("A list can hide or change parts of any site", ui)
         self.assertIn("Add lists only from", ui)
         self.assertIn(

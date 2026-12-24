@@ -13,10 +13,14 @@ or build.
 
 import argparse
 import ctypes
+import importlib.util
+import os
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -88,6 +92,62 @@ def ninja_command(out: Path, obj: str) -> list[str]:
     return split_command(lines[-1])
 
 
+PROTECTION_DIR = BORING_CORE / "components" / "boring" / "protection"
+PROTECTION_ASSETS_REL = Path("components/boring/protection/protection_assets.h")
+
+
+def _ensure_protection_assets_header() -> Path:
+    """Generate protection_assets.h atomically under TMP for standalone /Zs checks."""
+    gen_root = Path(tempfile.gettempdir()) / "boring-check-compile-gen"
+    target = gen_root / PROTECTION_ASSETS_REL
+    embed_py = PROTECTION_DIR / "embed_protection_assets.py"
+    html_path = PROTECTION_DIR / "protection_page.html"
+    css_path = PROTECTION_DIR / "protection_page.css"
+    js_path = PROTECTION_DIR / "protection_page.js"
+
+    spec = importlib.util.spec_from_file_location(
+        "_boring_embed_protection_assets", embed_py
+    )
+    if spec is None or spec.loader is None:
+        raise CheckError(f"cannot load {embed_py}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    rendered = module.render_header(
+        html_path.read_text(encoding="utf-8"),
+        css_path.read_text(encoding="utf-8"),
+        js_path.read_text(encoding="utf-8"),
+    )
+    rendered_bytes = rendered.encode("utf-8")
+
+    try:
+        if target.is_file() and target.read_bytes() == rendered_bytes:
+            return gen_root
+    except OSError:
+        pass
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    tmp_path.write_bytes(rendered_bytes)
+    for attempt in range(5):
+        try:
+            os.replace(tmp_path, target)
+            return gen_root
+        except PermissionError:
+            if target.is_file():
+                try:
+                    if target.read_bytes() == rendered_bytes:
+                        tmp_path.unlink(missing_ok=True)
+                        return gen_root
+                except OSError:
+                    pass
+            if attempt == 4:
+                tmp_path.unlink(missing_ok=True)
+                raise
+            time.sleep(0.05)
+    return gen_root
+
+
 def retarget(command: list[str], source: Path, gen_include: Path | None) -> list[str]:
     """Point a compile command at source and make it a syntax-only check."""
     cut = 0
@@ -115,6 +175,11 @@ def retarget(command: list[str], source: Path, gen_include: Path | None) -> list
     ]
     if gen_include is not None:
         added.append(f"/I{gen_include.as_posix()}")
+    if source.name == "protection_ui.cc" and (
+        gen_include is None or not (gen_include / PROTECTION_ASSETS_REL).is_file()
+    ):
+        auto_gen = _ensure_protection_assets_header()
+        added.append(f"/I{auto_gen.as_posix()}")
     # Our roots go before the first include path, so they win the lookup.
     first = next(
         (i for i, arg in enumerate(kept) if arg.startswith(("-I", "/I"))),

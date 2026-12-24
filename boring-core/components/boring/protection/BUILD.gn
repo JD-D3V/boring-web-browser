@@ -5,6 +5,24 @@
 # which are built into chrome/browser/ui/views/toolbar:impl. Safe Restore Picker
 # helpers declared in protection_ui.h are defined in
 # chrome/browser/ui/views/boring/boring_session_recovery_bridge.cc.
+# Embed standalone Protection WebUI assets (HTML, CSS, JS) into a generated
+# header at build time so protection_page.js can be tested directly with Node.
+action("protection_assets") {
+  script = "embed_protection_assets.py"
+  sources = [
+    "protection_page.css",
+    "protection_page.html",
+    "protection_page.js",
+  ]
+  outputs = [ "$target_gen_dir/protection_assets.h" ]
+  args = [
+    rebase_path(outputs[0], root_build_dir),
+    rebase_path("protection_page.html", root_build_dir),
+    rebase_path("protection_page.css", root_build_dir),
+    rebase_path("protection_page.js", root_build_dir),
+  ]
+}
+
 static_library("protection") {
   sources = [
     "apps_data.h",
@@ -23,6 +41,7 @@ static_library("protection") {
     "//components/boring/session_guard",
   ]
   deps = [
+    ":protection_assets",
     "//base",
     "//chrome/browser/extensions",
     "//chrome/browser/profiles:profile",

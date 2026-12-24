@@ -41,15 +41,18 @@ class CookiePref(unittest.TestCase):
         )
 
     def test_the_protection_page_has_a_row_for_it(self):
+        html = source(COMPONENTS / "protection" / "protection_page.html")
+        js = source(COMPONENTS / "protection" / "protection_page.js")
         page = source(COMPONENTS / "protection" / "protection_ui.cc")
         self.assertRegex(
-            page,
+            html,
             r'<label class="setting-row" for="hide-cookies">\s*<span><strong>Block cookie banners</strong>',
         )
         self.assertIn("prefs->SetBoolean(prefs::kBoringBlockCookieBanners", page)
         self.assertIn("prefs->GetBoolean(prefs::kBoringBlockCookieBanners)", page)
         # The old pref name is gone everywhere.
         self.assertNotIn("kBoringHideCookieNotices", page)
+        self.assertNotIn("kBoringHideCookieNotices", js)
         self.assertNotIn(
             "kBoringHideCookieNotices", source(COMPONENTS / "core" / "boring_prefs.h")
         )

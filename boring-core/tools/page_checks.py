@@ -27,6 +27,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+PROTECTION_DIR = ROOT / "boring-core" / "components" / "boring" / "protection"
+PROTECTION_ASSETS_INCLUDE = "components/boring/protection/protection_assets.h"
+PROTECTION_CSS_PLACEHOLDER = "/* BORING_INLINE_CSS */"
 CAPTURES_ENV = "BORING_CAPTURES"
 DESIGN_ENV = "BORING_DESIGN"
 
@@ -58,14 +61,55 @@ REFERENCES = {
 }
 
 
+def protection_html():
+    """Return the Protection WebUI HTML template (protection_page.html)."""
+    return (PROTECTION_DIR / "protection_page.html").read_text(encoding="utf-8")
+
+
+def protection_css():
+    """Return the Protection WebUI stylesheet (protection_page.css)."""
+    return (PROTECTION_DIR / "protection_page.css").read_text(encoding="utf-8")
+
+
+def protection_js():
+    """Return the Protection WebUI script (protection_page.js)."""
+    return (PROTECTION_DIR / "protection_page.js").read_text(encoding="utf-8")
+
+
+def _protection_page_with_css():
+    html = protection_html()
+    css = protection_css().strip("\r\n")
+    if PROTECTION_CSS_PLACEHOLDER in html:
+        return html.replace(PROTECTION_CSS_PLACEHOLDER, f"\n{css}\n", 1)
+    return html + "\n<style>\n" + css + "\n</style>\n"
+
+
+def protection_page_bundle():
+    """Return combined Protection HTML+CSS, JS, and C++ source text."""
+    cpp = (PROTECTION_DIR / "protection_ui.cc").read_text(encoding="utf-8")
+    return f"{_protection_page_with_css()}\n{protection_js()}\n{cpp}"
+
+
 def raw_string(cc_text, name):
-    """The text of constexpr char name[] = R"TAG( ... )TAG"; or None."""
+    """The text of constexpr char name[] = R"TAG( ... )TAG"; or None.
+
+    When kPage or kScript is split out of protection_ui.cc into standalone
+    protection_page.{html,css,js} assets (signaled by protection_assets.h),
+    transparently returns the authoritative split asset text.
+    """
     m = re.search(
         r"constexpr\s+char\s+" + re.escape(name) + r'\[\]\s*=\s*R"(\w*)\((.*?)\)\1";',
         cc_text,
         re.DOTALL,
     )
-    return m.group(2) if m else None
+    if m:
+        return m.group(2)
+    if PROTECTION_ASSETS_INCLUDE in cc_text:
+        if name == "kScript":
+            return protection_js()
+        if name == "kPage":
+            return _protection_page_with_css()
+    return None
 
 
 def script_blocks(html):

@@ -30,6 +30,7 @@ if str(TOOLS) not in sys.path:
 
 import check_compile  # noqa: E402
 import check_connections  # noqa: E402
+import page_checks  # noqa: E402
 import patch_budget  # noqa: E402
 
 UPDATER_H = BORING / "update" / "browser_updater.h"
@@ -98,15 +99,13 @@ def strip_cpp_comments(text: str) -> str:
 
 
 def extract_protection_script() -> str:
-    src = read(PROTECTION_CC)
-    return src.split('constexpr char kScript[] = R"SCRIPT(', 1)[1].split(
-        ')SCRIPT";', 1
-    )[0]
+    return page_checks.protection_js()
 
 
 def extract_protection_html() -> str:
-    src = read(PROTECTION_CC)
-    return src.split('constexpr char kPage[] = R"PAGE(', 1)[1].split(')PAGE";', 1)[0]
+    html = page_checks.raw_string(read(PROTECTION_CC), "kPage")
+    assert html is not None
+    return html
 
 
 def find_chromium_159_gen_dir() -> Path | None:

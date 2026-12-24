@@ -815,10 +815,11 @@ class Wave19StaticAndContractTests(unittest.TestCase):
         self.assertIn('"fingerprintCanChange"', sr_cc)
         self.assertIn('"fingerprintManaged"', prot_cc)
 
-        # 4. Keep Quad9 strictly out of function load(s) in protection_ui.cc.
-        load_start = prot_cc.index("function load(s) {")
-        load_end = prot_cc.index("function say(", load_start)
-        self.assertNotIn("Quad9", prot_cc[load_start:load_end])
+        # 4. Keep Quad9 strictly out of function load(s) in protection_page.js.
+        prot_js = page_checks.protection_js()
+        load_start = prot_js.index("function load(s) {")
+        load_end = prot_js.index("function say(", load_start)
+        self.assertNotIn("Quad9", prot_js[load_start:load_end])
 
     def test_com_sta_shell_execute_otr_crashpad_guard_and_palette_hint(self) -> None:
         drm_cc = DRM_INFOBAR_CC.read_text(encoding="utf-8")

@@ -92,6 +92,7 @@ if str(TOOLS) not in sys.path:
 import _probe_cache  # noqa: E402
 import check_compile  # noqa: E402
 import check_connections  # noqa: E402
+import page_checks  # noqa: E402
 
 PROBE_SOURCE = r"""
 #include <iostream>
@@ -490,10 +491,7 @@ def read(path: Path) -> str:
 
 
 def extract_protection_script() -> str:
-    src = read(PROTECTION_UI_CC)
-    return src.split('constexpr char kScript[] = R"SCRIPT(', 1)[1].split(
-        ')SCRIPT";', 1
-    )[0]
+    return page_checks.protection_js()
 
 
 def find_clang_cl() -> Path | None:
@@ -991,11 +989,14 @@ console.log('WAVE20_UI_OK');
 class ContractsHygieneAndBuildTest(unittest.TestCase):
     def test_phone_banner_quad9_guardrail_and_wiring_contracts(self) -> None:
         prot = read(PROTECTION_UI_CC)
-        load_start = prot.index("function load(s) {")
-        load_end = prot.index("function say(", load_start)
-        self.assertNotIn("Quad9", prot[load_start:load_end])
+        prot_js = page_checks.protection_js()
+        load_start = prot_js.index("function load(s) {")
+        load_end = prot_js.index("function say(", load_start)
+        self.assertNotIn("Quad9", prot_js[load_start:load_end])
         self.assertNotIn("innerHTML", prot)
+        self.assertNotIn("innerHTML", prot_js)
         self.assertNotIn("insertAdjacentHTML", prot)
+        self.assertNotIn("insertAdjacentHTML", prot_js)
 
         # AppRows integrates live ExtensionRegistry + ExtensionPrefs + AuditInstalledExtension.
         app_rows = prot.split("base::ListValue AppRows() {", 1)[1].split(

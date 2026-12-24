@@ -119,7 +119,7 @@ class PageSummaries(unittest.TestCase):
         )
 
     def test_the_service_rows_match_the_protection_page(self):
-        protection = read(BORING / "protection" / "protection_ui.cc")
+        protection = read(BORING / "protection" / "protection_page.css")
         for ours, theirs in (
             (".radio", ".check-row"),
             (".radio input", ".check-row input"),
@@ -141,7 +141,12 @@ class ScrollBarRoom(unittest.TestCase):
 
 class ProtectionPage(unittest.TestCase):
     def setUp(self):
-        self.page = read(BORING / "protection" / "protection_ui.cc")
+        prot = BORING / "protection"
+        self.page = (
+            read(prot / "protection_page.css")
+            + "\n"
+            + read(prot / "protection_page.js")
+        )
 
     def test_nothing_stands_after_a_rows_switch(self):
         self.assertIn("built.controls.prepend(remove);", self.page)
